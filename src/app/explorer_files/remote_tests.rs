@@ -207,8 +207,10 @@ fn a_remote_job_relays_progress_answers_and_its_result() {
 #[test]
 fn a_lost_connection_or_refusal_ends_the_job() {
     let (ws, request) = queued(Operation::Trash(vec!["/srv/a".into()]));
-    let (sess, _rx) =
+    let (mut sess, _rx) =
         crate::app::attach_client::tests::test_session_with_frames(ws, HashMap::new());
+    // 결과를 모르는 카드는 attach 프로필 이름으로 원격을 가리킨다.
+    sess.state.profile = Some("host".into());
     let mut sessions = vec![sess];
     let mut files = super::super::ExplorerFiles::default();
     start(&mut files, &sessions, ws, request);
@@ -219,7 +221,7 @@ fn a_lost_connection_or_refusal_ends_the_job() {
     };
     assert_eq!(
         lost.title(),
-        crate::i18n::t_fmt("explorer.remote.lost_title", "127.0.0.1:0")
+        crate::i18n::t_fmt("explorer.remote.lost_title", "host")
     );
     assert_eq!(
         lost.body(),
@@ -430,11 +432,25 @@ fn a_waiting_create_or_rename_resumes_editing_once_its_request_is_gone() {
             user(),
         )
         .expect("받아야 한다");
-    state.dialogs.rename_waiting = Some(crate::state::RenameWaiting {
+    let mut waiting_rename = crate::adapters::ui::rename_popup::RenamePayload::new(
+        crate::state::RenameTarget::NewCategory,
+        String::new(),
+    );
+    waiting_rename.waiting = Some(crate::state::RenameWaiting {
         request: rename,
         host: "build-eu".into(),
         done: false,
     });
+    crate::adapters::ui::rename_popup::open_for_test(
+        &mut state,
+        waiting_rename,
+        crate::model::popup_kind::PopupScope::Window,
+        None,
+    );
+    let rename_waits = |state: &crate::state::MainViewState| {
+        crate::adapters::ui::rename_popup::instances(state).any(|r| r.waiting.is_some())
+    };
+    assert!(rename_waits(&state));
     let waiting = |state: &crate::state::MainViewState| {
         state
             .explorer_views
@@ -476,5 +492,23 @@ fn a_waiting_create_or_rename_resumes_editing_once_its_request_is_gone() {
             .buf,
         name
     );
-    assert!(state.dialogs.rename_waiting.is_none());
+    assert!(!rename_waits(&state));
+}
+
+/// 결과를 모르는 카드의 제목은 호스트 글자가 비면(프로필 이름이 없는 attach) 호스트 없는 문구다. 본문은 같다.
+#[test]
+fn a_lost_card_without_a_host_name_uses_the_no_host_title() {
+    let lost = |host: &str| Lost {
+        host: host.into(),
+        verb: "explorer.remote.op_copy",
+    };
+    assert_eq!(
+        lost("build-eu").title(),
+        "Connection to build-eu lost · result unknown"
+    );
+    assert_eq!(
+        lost("").title(),
+        "Connection to remote Tasty lost · result unknown"
+    );
+    assert_eq!(lost("").body(), lost("build-eu").body());
 }

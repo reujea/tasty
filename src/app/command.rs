@@ -40,6 +40,17 @@ pub(crate) enum RestoreScope {
     Local,
 }
 
+/// 알림이 놓인 workspace에 속하는지. 원격 attach client에 소리를 넘길지는 이 값으로 정한다.
+/// 생성 자리마다 직접 고르도록 기본값을 두지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotificationBelonging {
+    /// 그 workspace(또는 그 안의 surface)에서 일어났거나 호출자가 그 대상을 지정했다.
+    Workspace,
+    /// 대상이 없거나 사라져 요청을 받은 엔진에 저장한다. ws_id와 surface_id는 사용하지 않는다.
+    /// 원격 attach client에 소리를 넘기지 않는다.
+    Placed,
+}
+
 /// 알림을 저장소에 넣을 때 앞 항목과 합칠지 정한다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NotificationMerge {
@@ -50,26 +61,42 @@ pub(crate) enum NotificationMerge {
     Separate,
 }
 
+impl NotificationBelonging {
+    pub(crate) fn origin(
+        self,
+        ws: u32,
+        surface: u32,
+        producer: &str,
+    ) -> crate::notification::NotificationSource {
+        use crate::notification::NotificationSource;
+        match self {
+            Self::Workspace => NotificationSource::target(ws, surface),
+            Self::Placed if producer == "host" => NotificationSource::None,
+            Self::Placed => NotificationSource::Host,
+        }
+    }
+}
+
 impl NotificationMerge {
     /// 새 항목을 만들었으면 그 ID를, 앞 항목에 합쳤으면 `None`을 돌려준다.
     pub(crate) fn add(
         self,
         store: &mut crate::notification::NotificationStore,
-        ws_id: u32,
-        surface_id: u32,
+        source: crate::notification::NotificationSource,
         title: String,
         body: String,
         level: crate::notification::NotificationLevel,
     ) -> Option<u64> {
         match self {
-            Self::Coalesce => store.add_with_level(ws_id, surface_id, title, body, level),
-            Self::Separate => Some(store.add_separate(ws_id, surface_id, title, body, level)),
+            Self::Coalesce => store.add_from(source, title, body, level),
+            Self::Separate => {
+                Some(store.add_separate_with_ipc_body(source, title, body, None, level))
+            }
         }
     }
 }
 
-/// GUI 알림 저장 경로(`App::cascade_notification_pushed`)가 받는 알림 한 건.
-#[cfg(feature = "gui")]
+/// 표시와 전달에 필요한 알림 한 건.
 pub(crate) struct NotificationPush {
     pub level: crate::notification::NotificationLevel,
     pub ws_id: u32,
@@ -78,6 +105,30 @@ pub(crate) struct NotificationPush {
     pub body: String,
     pub source: String,
     pub merge: NotificationMerge,
+    /// 터미널 바이트에서 생긴 알림(OSC 알림·Bell·명령 기록 한도). attach mirror에서는 같은 알림을
+    /// 서버가 만들어 소리를 넘겨주므로 client는 이 알림의 소리를 내지 않는다.
+    pub terminal_event: bool,
+    pub belonging: NotificationBelonging,
+    /// 새 알림일 때 알림음을 낼지. 벨 알림만 `false`다(터미널 벨 소리는 알림과 별개 경로).
+    /// `false`면 이 기기의 재생도, attach client로의 소리 넘김도 하지 않는다.
+    pub sound: bool,
+}
+
+impl From<NotificationPush> for DomainIntent {
+    fn from(notice: NotificationPush) -> Self {
+        Self::PushNotification {
+            level: notice.level,
+            ws_id: notice.ws_id,
+            surface_id: notice.surface_id,
+            title: notice.title,
+            body: notice.body,
+            source: notice.source,
+            merge: notice.merge,
+            terminal_event: notice.terminal_event,
+            belonging: notice.belonging,
+            sound: notice.sound,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -173,6 +224,16 @@ pub(crate) enum DomainIntent {
     CreateTab {
         pane_id: u32,
         cwd: Option<PathBuf>,
+        /// cwd 상속 원본 surface. 사용자 입력이면 입력 때 정한 값이다. mirror 전달은 이 surface를 원본으로 싣고,
+        /// None이면 넘길 때 그 pane에서 View가 고른 surface를 쓴다(입력 대상이 없는 에이전트 요청 등).
+        #[cfg_attr(
+            not(feature = "gui"),
+            expect(
+                dead_code,
+                reason = "only the GUI mirror forward reads the cwd source; headless has no mirror"
+            )
+        )]
+        cwd_source: Option<u32>,
         kind: String,
         /// 명시 이름은 자동 제목보다 우선한다.
         name: Option<String>,
@@ -223,6 +284,16 @@ pub(crate) enum DomainIntent {
         target_pane_id: u32,
         direction: crate::model::SplitDirection,
         cwd: Option<PathBuf>,
+        /// cwd 상속 원본 surface. 사용자 입력이면 입력 때 정한 값이다. mirror 전달은 이 surface를 원본으로 싣고,
+        /// None이면 넘길 때 그 pane에서 View가 고른 surface를 쓴다(입력 대상이 없는 에이전트 요청 등).
+        #[cfg_attr(
+            not(feature = "gui"),
+            expect(
+                dead_code,
+                reason = "only the GUI mirror forward reads the cwd source; headless has no mirror"
+            )
+        )]
+        cwd_source: Option<u32>,
         kind: String,
         surface_params: Value,
     },
@@ -310,6 +381,13 @@ pub(crate) enum DomainIntent {
         body: String,
         source: String,
         merge: NotificationMerge,
+        /// 터미널 바이트에서 생긴 알림(OSC 알림·Bell·명령 기록 한도). attach mirror에서는 같은 알림을
+        /// 서버가 만들어 소리를 넘겨주므로 client는 이 알림의 소리를 내지 않는다.
+        terminal_event: bool,
+        belonging: NotificationBelonging,
+        /// 새 알림일 때 알림음을 낼지. 벨 알림만 `false`다(터미널 벨 소리는 알림과 별개 경로).
+        /// `false`면 이 기기의 재생도, attach client로의 소리 넘김도 하지 않는다.
+        sound: bool,
     },
     #[cfg(feature = "gui")]
     MarkNotificationRead {
@@ -343,6 +421,20 @@ pub(crate) enum DomainIntent {
         kind: Option<crate::core::AttentionKind>,
     },
 
+    /// surface의 공통 표시 모드를 바꾼다. 휘발 상태이고 저장하지 않는다. 사용자 명령으로만 바꾸며, 지금 진입은
+    /// debug IPC뿐이다(`docs/concepts/state-model/surface.md` "상태 축").
+    #[cfg_attr(
+        not(debug_assertions),
+        expect(
+            dead_code,
+            reason = "only the debug IPC entry sends it until the public entry opens"
+        )
+    )]
+    SetSurfaceDisplayMode {
+        surface_id: u32,
+        mode: crate::core::display_mode::SurfaceDisplayMode,
+    },
+
     /// scope에 맞는 최신 항목을 꺼내 복원한다. workspace 자체를 복원할 때는 target_pane_id를 쓰지 않는다.
     /// 그 외에는 대상 pane이 필요하며, 꺼낸 뒤 대상이 없다고 실패해도 항목을 복원 목록에 돌려놓지 않는다.
     RestoreClosedItem {
@@ -371,6 +463,8 @@ pub(crate) enum DomainIntent {
         ignore_size_limit: bool,
         /// 최종 결과를 받을 요청의 run([`crate::request_runs`]). IPC 요청만 가진다.
         run: Option<u64>,
+        /// 결과 탭을 열 자리. `origin_surface_id`가 있으면 그 pane이 우선한다.
+        result_place: crate::core::origin::FileResultPlace,
     },
 }
 
@@ -405,6 +499,13 @@ pub(crate) enum CoreEvent {
         body: String,
         source: String,
         merge: NotificationMerge,
+        /// 터미널 바이트에서 생긴 알림(OSC 알림·Bell·명령 기록 한도). attach mirror에서는 같은 알림을
+        /// 서버가 만들어 소리를 넘겨주므로 client는 이 알림의 소리를 내지 않는다.
+        terminal_event: bool,
+        belonging: NotificationBelonging,
+        /// 새 알림일 때 알림음을 낼지. 벨 알림만 `false`다(터미널 벨 소리는 알림과 별개 경로).
+        /// `false`면 이 기기의 재생도, attach client로의 소리 넘김도 하지 않는다.
+        sound: bool,
     },
     #[cfg(feature = "gui")]
     NotificationReadRequested {
@@ -530,6 +631,10 @@ pub(crate) enum CoreEvent {
         generation: tasty_terminal::ResourceGeneration,
     },
 
+    /// surface 의 표시 모드가 바뀌었다. 그 상태를 가진 창이 다시 그려야 한다(포커스 창이 아닐 수 있다).
+    #[cfg(feature = "gui")]
+    SurfaceDisplayModeChanged,
+
     /// 탭 표시를 다시 그리기 위한 결과. OSC 제목은 레이아웃 저장 대상이 아니다.
     #[cfg(feature = "gui")]
     TabNameUpdated {
@@ -590,14 +695,19 @@ pub(crate) enum CoreEvent {
 pub(crate) enum PluginRegistryChange {
     Installed { version: String },
     Removed,
-    PermissionGranted { permission: String },
-    PermissionRevoked { permission: String },
 }
 
 /// PTY 출력 처리 뒤 호출자가 이어 처리할 이벤트 목록.
 #[derive(Debug, Default)]
 pub(crate) struct ProcessPtyOutcome {
     pub events: Vec<CoreEvent>,
+    /// 이번 처리에서 읽은 출력이 있던 surface. 전역 처리만 채운다.
+    // 이유: 창이 다시 그릴지와 repaint 유발원을 정할 때만 이 값을 읽고, 헤드리스에는 창이 없다.
+    #[cfg_attr(
+        not(feature = "gui"),
+        expect(dead_code, reason = "only gui windows classify the repaint source")
+    )]
+    pub output_surfaces: Vec<u32>,
 }
 
 impl CoreEvent {

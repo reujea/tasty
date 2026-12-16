@@ -17,49 +17,33 @@ pub(crate) fn clipboard_set_text(
     let Some(text) = params.get("text").and_then(|v| v.as_str()) else {
         return JsonRpcResponse::error(rpc_id, -32602, "Missing 'text' parameter (string)");
     };
+    // 플러그인 호출에는 외부 IPC의 한 줄 제한이 없으므로 같은 바이트 예산을 적용한다.
+    if text.len() > tasty_ipc::protocol::MAX_REQUEST_LINE_BYTES {
+        return JsonRpcResponse::error(rpc_id, -32602, "Clipboard text exceeds the IPC byte limit");
+    }
     match core.clipboard_arc().write_text(text) {
         Ok(()) => JsonRpcResponse::success(rpc_id, serde_json::json!({"ok": true})),
         Err(e) => JsonRpcResponse::error(rpc_id, -32000, format!("Failed to write clipboard: {e}")),
     }
 }
 
-/// remote.workspaces와 remote.attach가 공유하는 접속 인자. profile과 ssh 중 하나만 받는다.
+/// The CLI and IPC select the same saved attach profile.
 pub(crate) struct RemoteConnParams {
-    pub(crate) profile: Option<String>,
-    pub(crate) ssh: Option<String>,
-    pub(crate) remote_tasty: String,
-    pub(crate) remote_port_mode: String,
+    pub(crate) profile: String,
 }
 
 impl RemoteConnParams {
     pub(crate) fn parse(params: &Value) -> Result<Self, &'static str> {
+        if params.get("ssh").is_some() {
+            return Err("use a saved tasty-attach profile instead of 'ssh'");
+        }
         let profile = params
             .get("profile")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        let ssh = params
-            .get("ssh")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        if profile.is_some() && ssh.is_some() {
-            return Err("'profile' and 'ssh' are mutually exclusive");
-        }
-        if profile.is_none() && ssh.is_none() {
-            return Err("one of 'profile' or 'ssh' is required");
-        }
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .ok_or("a non-empty 'profile' is required")?;
         Ok(Self {
-            profile,
-            ssh,
-            remote_tasty: params
-                .get("remote_tasty")
-                .and_then(|v| v.as_str())
-                .unwrap_or("tasty")
-                .to_string(),
-            remote_port_mode: params
-                .get("remote_port_mode")
-                .and_then(|v| v.as_str())
-                .unwrap_or("auto")
-                .to_string(),
+            profile: profile.to_owned(),
         })
     }
 }
@@ -77,38 +61,29 @@ pub(crate) fn spawn_remote_workspaces(
             return;
         }
     };
-    let RemoteConnParams {
-        profile,
-        ssh,
-        remote_tasty,
-        remote_port_mode,
-    } = conn;
     let response_tx = response_tx.clone();
     std::thread::spawn(move || {
-        let resp = match tasty_remote::browse::resolve_connection_spec(
-            profile.as_deref(),
-            ssh.as_deref(),
-            &remote_tasty,
-            &remote_port_mode,
-        ) {
-            Ok((target, rt, pm, pf)) => {
-                match tasty_remote::browse::browse(&target, &rt, &pm, pf.as_deref()) {
-                    Ok(list) => JsonRpcResponse::success(
-                        rpc_id,
-                        serde_json::to_value(list).unwrap_or(Value::Null),
-                    ),
-                    // `{e:#}`로 원인 체인까지 싣는다. remote.attach 생성 실패 응답과 같은 형식이다.
-                    Err(e) => JsonRpcResponse::error(
-                        rpc_id,
-                        -32050,
-                        format!("remote browse failed: {e:#}"),
-                    ),
-                }
-            }
+        let resp = match tasty_remote::browse::resolve_connection_spec(&conn.profile) {
+            Ok((target, rt, pm, pf)) => browse_response(rpc_id, &target, &rt, &pm, pf.as_deref()),
             Err(e) => JsonRpcResponse::error(rpc_id, -32050, format!("{e:#}")),
         };
         send_response(&response_tx, resp);
     });
+}
+
+fn browse_response(
+    rpc_id: Value,
+    target: &tasty_remote::browse::SshTarget,
+    rt: &str,
+    pm: &str,
+    pf: Option<&str>,
+) -> JsonRpcResponse {
+    match tasty_remote::browse::browse(target, rt, pm, pf) {
+        Ok(list) => {
+            JsonRpcResponse::success(rpc_id, serde_json::to_value(list).unwrap_or(Value::Null))
+        }
+        Err(e) => JsonRpcResponse::error(rpc_id, -32050, format!("remote browse failed: {e:#}")),
+    }
 }
 
 #[cfg(feature = "gui")]
@@ -138,15 +113,8 @@ mod tests {
             .unwrap();
             sock.write_all(b"\n").unwrap();
         });
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        spawn_remote_workspaces(
-            serde_json::json!(7),
-            &serde_json::json!({ "ssh": format!("127.0.0.1:{port}") }),
-            &tx,
-        );
-        let resp = rx
-            .recv_timeout(std::time::Duration::from_secs(30))
-            .expect("response");
+        let target = tasty_remote::browse::SshTarget::parse(&format!("127.0.0.1:{port}"));
+        let resp = browse_response(serde_json::json!(7), &target, "tasty", "auto", None);
         server.join().unwrap();
         let err = resp.error.expect("error response");
         assert_eq!(err.code, -32050);
@@ -172,12 +140,22 @@ mod tests {
     }
 
     #[test]
-    fn remote_conn_params_default_the_discovery_options() {
-        let p = RemoteConnParams::parse(&serde_json::json!({ "ssh": "u@h" }))
-            .expect("ssh alone is a valid spec");
-        assert_eq!(p.remote_tasty, "tasty");
-        assert_eq!(p.remote_port_mode, "auto");
-        assert!(p.profile.is_none());
+    fn only_a_nonempty_profile_can_select_the_remote_target() {
+        for bad in [
+            serde_json::json!({"ssh":"u@h"}),
+            serde_json::json!({"profile":""}),
+            serde_json::json!({"profile":"p","ssh":null}),
+        ] {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            spawn_remote_workspaces(serde_json::json!(7), &bad, &tx);
+            assert_eq!(rx.try_recv().unwrap().error.unwrap().code, -32602);
+        }
+        assert_eq!(
+            RemoteConnParams::parse(&serde_json::json!({"profile":" Mac"}))
+                .unwrap()
+                .profile,
+            " Mac"
+        );
     }
 
     /// 빈 params의 text 조회 결과만 검사한다. 실제 핸들러나 클립보드 호출 순서는 실행하지 않는다.

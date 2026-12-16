@@ -18,7 +18,10 @@ const PORT_SCANNER_ID: &str = "port_scanner";
 fn state_with_picker(owner: Option<u64>) -> RequestContext {
     let (mut state, mut _engine_session) = test_state();
     let _engine = _engine_session.borrow_mut();
-    state.dialogs.file_picker = Some(FilePickerData {
+    if let Some(id) = owner {
+        state.popups.mount_plugin_for_test(id, PopupScope::Window);
+    }
+    let data = FilePickerData {
         save_name: None,
         folder: false,
         request_id: crate::state::FilePickerRequestId(1),
@@ -29,15 +32,34 @@ fn state_with_picker(owner: Option<u64>) -> RequestContext {
         local_query: None,
         entries: Vec::new(),
         selected: Vec::new(),
+        row_focus: Default::default(),
         result: None,
         requester: owner.map(|iid| FilePickerRequester {
             plugin_id: "com.example.any".to_string(),
             request_id: 1,
             owner_popup_instance: Some(iid),
+            origin_surface_id: None,
         }),
         filters: Vec::new(),
-    });
+    };
+    crate::adapters::ui::popup::file_picker::instances::install_for_test(
+        &mut state,
+        PopupScope::Window,
+        data,
+    );
     state
+}
+
+/// 닫힌 피커의 결과. 닫기 훅이 하는 일을 시험에서 대신 한다.
+fn settled(state: &mut RequestContext) -> crate::state::FinishedFilePicker {
+    for closed in state.popups.take_closed_queue() {
+        crate::adapters::ui::popup::file_picker::instances::finish(state, &closed);
+    }
+    state
+        .dialogs
+        .finished_file_pickers
+        .pop()
+        .expect("the picker closed")
 }
 
 #[test]
@@ -64,10 +86,7 @@ fn no_picker_open_means_no_child() {
 fn closing_the_owner_cancels_its_child_picker() {
     let mut state = state_with_picker(Some(OWNER_IID));
     cancel_child_file_picker(&mut state, &[(OWNER_IID, PopupCloseReason::OutsideClick)]);
-    assert!(matches!(
-        state.dialogs.file_picker.as_ref().unwrap().result,
-        Some(FilePickerResult::Cancelled)
-    ));
+    assert_eq!(settled(&mut state).result, FilePickerResult::Cancelled);
 }
 
 // 닫기 사유별 직접 호출을 검사한다. 각 진입점이 이 함수를 호출하는지는
@@ -83,9 +102,10 @@ fn cascade_cleanup_is_independent_of_the_close_reason() {
         let mut state = state_with_picker(Some(OWNER_IID));
         cancel_child_file_picker(&mut state, &[(OWNER_IID, reason)]);
         assert!(
-            state.dialogs.file_picker.as_ref().unwrap().result.is_some(),
+            !state.popups.is_open(FILE_PICKER_POPUP_ID),
             "close reason {reason:?} should still clean up the child"
         );
+        assert_eq!(settled(&mut state).result, FilePickerResult::Cancelled);
     }
 }
 
@@ -93,19 +113,26 @@ fn cascade_cleanup_is_independent_of_the_close_reason() {
 fn closing_an_unrelated_plugin_popup_leaves_the_picker_alone() {
     let mut state = state_with_picker(Some(OWNER_IID));
     cancel_child_file_picker(&mut state, &[(OWNER_IID + 1, PopupCloseReason::Escape)]);
-    assert!(state.dialogs.file_picker.as_ref().unwrap().result.is_none());
+    assert!(
+        crate::adapters::ui::popup::file_picker::instances::current(&mut state)
+            .unwrap()
+            .result
+            .is_none()
+    );
 }
 
 #[test]
 fn cascade_cleanup_does_not_overwrite_a_settled_result() {
     let mut state = state_with_picker(Some(OWNER_IID));
-    state.dialogs.file_picker.as_mut().unwrap().result = Some(FilePickerResult::Confirmed {
+    crate::adapters::ui::popup::file_picker::instances::current_mut(&mut state)
+        .unwrap()
+        .result = Some(FilePickerResult::Confirmed {
         paths: vec!["/tmp/a.md".to_string()],
     });
     cancel_child_file_picker(&mut state, &[(OWNER_IID, PopupCloseReason::Escape)]);
     assert!(matches!(
-        state.dialogs.file_picker.as_ref().unwrap().result,
-        Some(FilePickerResult::Confirmed { .. })
+        settled(&mut state).result,
+        FilePickerResult::Confirmed { .. }
     ));
 }
 
@@ -114,14 +141,7 @@ fn cascade_cleanup_does_not_overwrite_a_settled_result() {
 fn successful_cascade_cleanup_severs_the_owner_link() {
     let mut state = state_with_picker(Some(OWNER_IID));
     cancel_child_file_picker(&mut state, &[(OWNER_IID, PopupCloseReason::PluginRequest)]);
-    let req = state
-        .dialogs
-        .file_picker
-        .as_ref()
-        .unwrap()
-        .requester
-        .as_ref()
-        .unwrap();
+    let req = settled(&mut state).requester.unwrap();
     assert_eq!(req.owner_popup_instance, None);
     assert_eq!(req.request_id, 1);
     assert_eq!(req.plugin_id, "com.example.any");
@@ -131,20 +151,14 @@ fn successful_cascade_cleanup_severs_the_owner_link() {
 #[test]
 fn a_settled_result_keeps_the_owner_link_for_the_loss_warning() {
     let mut state = state_with_picker(Some(OWNER_IID));
-    state.dialogs.file_picker.as_mut().unwrap().result = Some(FilePickerResult::Confirmed {
+    crate::adapters::ui::popup::file_picker::instances::current_mut(&mut state)
+        .unwrap()
+        .result = Some(FilePickerResult::Confirmed {
         paths: vec!["/tmp/a.md".to_string()],
     });
     cancel_child_file_picker(&mut state, &[(OWNER_IID, PopupCloseReason::PluginRequest)]);
     assert_eq!(
-        state
-            .dialogs
-            .file_picker
-            .as_ref()
-            .unwrap()
-            .requester
-            .as_ref()
-            .unwrap()
-            .owner_popup_instance,
+        settled(&mut state).requester.unwrap().owner_popup_instance,
         Some(OWNER_IID)
     );
 }
@@ -161,7 +175,12 @@ fn severed_link_stops_reporting_an_open_child() {
 fn tools_menu_picker_survives_plugin_popup_closes() {
     let mut state = state_with_picker(None);
     cancel_child_file_picker(&mut state, &[(OWNER_IID, PopupCloseReason::Escape)]);
-    assert!(state.dialogs.file_picker.as_ref().unwrap().result.is_none());
+    assert!(
+        crate::adapters::ui::popup::file_picker::instances::current(&mut state)
+            .unwrap()
+            .result
+            .is_none()
+    );
 }
 
 fn registered_manager() -> PopupManager {
@@ -178,23 +197,25 @@ fn layout_ctx(active_workspace_id: u32) -> LayoutContext {
         active_workspace_id,
         pane_rects: Vec::new(),
         surface_rects: Vec::new(),
-        active_tabs: Vec::new(),
         active_tab_ids: Vec::new(),
+        workspace_rect: None,
+        surface_owners: Vec::new(),
+        tab_content_rects: Vec::new(),
     }
 }
 
 #[test]
 fn topmost_visible_open_picks_the_highest_z() {
     let mut mgr = registered_manager();
-    mgr.open(FILE_PICKER_POPUP_ID);
-    mgr.open(PORT_SCANNER_ID);
-    let (id, _) = mgr
+    mgr.open(FILE_PICKER_POPUP_ID, PopupScope::Window);
+    mgr.open(PORT_SCANNER_ID, PopupScope::Window);
+    let (id, _, _) = mgr
         .topmost_visible_open(None)
         .expect("two popups are open, one must be topmost");
     assert_eq!(id, PORT_SCANNER_ID, "later open wins");
 
     mgr.close(PORT_SCANNER_ID);
-    let (id, _) = mgr.topmost_visible_open(None).unwrap();
+    let (id, _, _) = mgr.topmost_visible_open(None).unwrap();
     assert_eq!(id, FILE_PICKER_POPUP_ID);
 }
 
@@ -207,12 +228,12 @@ fn topmost_visible_open_is_none_without_open_popups() {
 #[test]
 fn scope_hidden_popup_is_not_the_escape_candidate() {
     let mut mgr = registered_manager();
-    mgr.open(FILE_PICKER_POPUP_ID);
-    mgr.open_with_scope(PORT_SCANNER_ID, PopupScope::Workspace(9));
+    mgr.open(FILE_PICKER_POPUP_ID, PopupScope::Window);
+    mgr.open_centered_focused(PORT_SCANNER_ID, PopupScope::Workspace(9));
     let ctx = layout_ctx(0);
-    let (id, _) = mgr.topmost_visible_open(Some(&ctx)).unwrap();
+    let (id, _, _) = mgr.topmost_visible_open(Some(&ctx)).unwrap();
     assert_eq!(id, FILE_PICKER_POPUP_ID);
     let ctx = layout_ctx(9);
-    let (id, _) = mgr.topmost_visible_open(Some(&ctx)).unwrap();
+    let (id, _, _) = mgr.topmost_visible_open(Some(&ctx)).unwrap();
     assert_eq!(id, PORT_SCANNER_ID);
 }

@@ -45,8 +45,17 @@ mod gui {
 
     const CONNECT_WAIT: Duration = Duration::from_secs(30);
 
-    fn loopback(server: &TastyInstance) -> String {
-        format!("127.0.0.1:{}", server.port())
+    /// 서버의 연결 레코드를 클라이언트 사용자의 알려진 데이터 루트(`~/.tasty-debug`)에 게시한다.
+    /// loopback 직결은 같은 사용자의 다른 Tasty가 그 자리에 둔 레코드에서 토큰을 얻는데, 시험의 두
+    /// 인스턴스는 홈이 따로라 서버의 레코드가 그 자리에 없다.
+    fn publish_for_the_client_user(
+        server: &TastyInstance,
+        client: &TastyInstance,
+    ) -> tasty_ipc::connection_record::RecordPublication {
+        use tasty_ipc::connection_record::{read_record, record_path_for};
+        let record = read_record(&server.connection_record_path()).expect("the server record");
+        let path = record_path_for(&client.user_home().join(".tasty-debug").join("tasty.port"));
+        record.publish(&path).expect("publish for the client user")
     }
 
     fn mirrors(client: &TastyInstance) -> Vec<Value> {
@@ -61,27 +70,28 @@ mod gui {
     }
 
     fn wait_for_mirror(client: &TastyInstance, name: &str) {
-        let started = Instant::now();
-        while started.elapsed() < CONNECT_WAIT {
-            if mirrors(client).iter().any(|ws| ws["name"] == name) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!("no mirror named {name}: {:?}", mirrors(client));
+        let appeared = tasty_utils::test_wait::holds_by_every(
+            Instant::now() + CONNECT_WAIT,
+            Duration::from_millis(50),
+            |_| mirrors(client).iter().any(|ws| ws["name"] == name),
+        );
+        assert!(appeared, "no mirror named {name}: {:?}", mirrors(client));
     }
 
     fn wait_for_run(client: &TastyInstance, token: &str, run: &Value) -> Value {
-        let started = Instant::now();
-        loop {
-            let reply = call_as(client, token, "run.result", json!({ "run": run }));
-            let result = &reply["result"];
-            if result["done"] == true {
-                return result.clone();
-            }
-            assert!(started.elapsed() < CONNECT_WAIT, "{reply}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let mut reply = Value::Null;
+        assert!(
+            tasty_utils::test_wait::holds_by_every(
+                Instant::now() + CONNECT_WAIT,
+                Duration::from_millis(50),
+                |_| {
+                    reply = call_as(client, token, "run.result", json!({ "run": run }));
+                    reply["result"]["done"] == true
+                }
+            ),
+            "{reply}"
+        );
+        reply["result"].clone()
     }
 
     /// 활성 workspace와 포커스 surface. 호출 전후가 같아야 한다.
@@ -106,6 +116,7 @@ mod gui {
     fn a_token_without_permissions_makes_mirrors_and_leaves_focus_alone() {
         let server = TastyInstance::spawn();
         let client = common::shared();
+        let _record = publish_for_the_client_user(&server, client);
         let token = issue_token(client, "no-permissions");
         let remote = server.create_workspace("token-mirror");
         let before = user_position(client);
@@ -114,7 +125,7 @@ mod gui {
             client,
             &token,
             "remote.attach",
-            json!({ "ssh": loopback(&server), "remote_workspace": remote.id }),
+            json!({ "profile": client.loopback_profile(server.port()), "remote_workspace": remote.id }),
         );
         let accepted = &reply["result"];
         assert_eq!(accepted["attaching"], true, "{reply}");
@@ -129,7 +140,7 @@ mod gui {
             client,
             &token,
             "remote.attach",
-            json!({ "ssh": loopback(&server), "new_workspace": true, "name": "token-new" }),
+            json!({ "profile": client.loopback_profile(server.port()), "new_workspace": true, "name": "token-new" }),
         );
         let created = &reply["result"];
         assert_eq!(created["created"], true, "{reply}");
@@ -147,13 +158,13 @@ mod gui {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
             listener.local_addr().expect("addr").port()
         };
-        let target = format!("127.0.0.1:{closed}");
+        let target = client.loopback_profile(closed);
 
         let reply = call_as(
             client,
             &token,
             "remote.attach",
-            json!({ "ssh": target, "remote_workspace": 1 }),
+            json!({ "profile": target, "remote_workspace": 1 }),
         );
         assert_eq!(reply["result"]["attaching"], true, "{reply}");
         let finished = wait_for_run(client, &token, &reply["result"]["run"]);
@@ -163,7 +174,7 @@ mod gui {
             client,
             &token,
             "remote.attach",
-            json!({ "ssh": target, "new_workspace": true, "name": "token-unreachable" }),
+            json!({ "profile": target, "new_workspace": true, "name": "token-unreachable" }),
         );
         assert_eq!(created["error"]["code"], -32050, "{created}");
         assert!(
@@ -190,7 +201,7 @@ mod gui {
             client,
             &token,
             "remote.attach",
-            json!({ "ssh": loopback(client), "remote_workspace": 1 }),
+            json!({ "profile": client.loopback_profile(client.port()), "remote_workspace": 1 }),
         );
         assert_eq!(reply["error"]["code"], -32602, "{reply}");
     }
@@ -207,7 +218,7 @@ fn a_headless_daemon_still_does_not_support_them_for_a_token() {
             daemon,
             &token,
             method,
-            json!({ "ssh": "127.0.0.1:1", "remote_workspace": 1 }),
+            json!({ "profile": "unused", "remote_workspace": 1 }),
         );
         assert_eq!(reply["error"]["code"], -32017, "{method}: {reply}");
     }

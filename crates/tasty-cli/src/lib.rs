@@ -3,10 +3,13 @@
 // 이유: 테스트는 let _ = 사유 주석 정책의 대상이 아니며 제품 lint는 유지한다.
 #![cfg_attr(test, allow(clippy::let_underscore_must_use))]
 
+mod argv;
 pub mod caller_context;
 pub mod commands;
 mod contract;
 pub mod cwd_resolve;
+#[cfg(test)]
+mod cwd_test;
 pub mod dispatch;
 pub mod dynamic;
 pub mod events;
@@ -35,6 +38,7 @@ pub use tasty_remote::create as remote_create;
 
 pub use tasty_ssh as ssh;
 
+pub use argv::process_args_or_exit;
 pub use commands::*;
 pub use help::{format_parse_error, print_augmented_help, print_command_tree};
 // 실제 파싱에는 번역된 명령 트리를 사용한다.
@@ -145,7 +149,7 @@ pub enum Commands {
         /// Split direction: vertical (default) or horizontal
         #[arg(long, default_value = "vertical")]
         direction: String,
-        /// Surface type: terminal (default), markdown, explorer, html, image, dag_graph
+        /// Surface type: terminal (default), markdown, explorer, html, image, workflow_graph, child_graph
         #[arg(long, default_value = "terminal")]
         r#type: String,
         /// Metadata JSON to set on the new surface (e.g. '{"nickname":"build"}')
@@ -359,7 +363,11 @@ pub enum Commands {
     },
     /// Print this instance's IPC port to stdout (first step of the auto remote
     /// port-discovery chain, `ssh host tasty port`). Reads the port file only — no IPC.
-    Port,
+    Port {
+        /// Print the connection record (one JSON line with the port, token and instance ID) instead of just the port number
+        #[arg(long)]
+        record: bool,
+    },
     /// Capture a screenshot to a PNG file (focus-independent).
     ///
     /// With `--surface`, captures that terminal surface via an offscreen render at
@@ -392,51 +400,50 @@ mod attach_surface_tests {
     use clap::Parser;
 
     #[test]
-    fn remote_attach_parses() {
-        let cli =
-            Cli::try_parse_from(["tasty", "remote", "attach", "5", "--ssh", "user@host"]).unwrap();
-        let Some(Commands::Remote {
-            command: RemoteCommands::Attach { surface, ssh, .. },
-        }) = cli.command
-        else {
-            panic!("expected remote attach");
-        };
-        assert_eq!(surface, Some(5));
-        assert_eq!(ssh.as_deref(), Some("user@host"));
+    fn remote_targets_require_a_saved_profile() {
+        for cmd in ["attach", "check", "workspaces", "new-workspace"] {
+            let args = ["tasty", "remote", cmd];
+            assert!(Cli::try_parse_from(args).is_err());
+            for old in ["--ssh", "--remote-tasty", "--remote-port-mode"] {
+                let result = Cli::try_parse_from(args.into_iter().chain([old, "host"]));
+                assert!(
+                    matches!(result, Err(e) if e.kind()==clap::error::ErrorKind::UnknownArgument)
+                );
+            }
+            assert!(Cli::try_parse_from(args.into_iter().chain(["--profile", "office"])).is_ok());
+        }
     }
 
     #[test]
-    fn remote_attach_into_gui_parses() {
-        let cli = Cli::try_parse_from([
+    fn remote_attach_parses() {
+        let cli =
+            Cli::try_parse_from(["tasty", "remote", "attach", "5", "--profile", "office"]).unwrap();
+        let Some(Commands::Remote {
+            command: RemoteCommands::Attach {
+                surface, profile, ..
+            },
+        }) = cli.command
+        else {
+            panic!("expected attach")
+        };
+        assert_eq!(surface, Some(5));
+        assert_eq!(profile.as_deref(), Some("office"));
+    }
+
+    #[test]
+    fn direct_ports_are_exclusive_and_debug_only() {
+        let args = [
             "tasty",
             "remote",
             "attach",
-            "--profile",
-            "gx10",
+            "--into-gui",
             "--workspace",
             "2",
-            "--into-gui",
             "--target-port",
             "45123",
-        ])
-        .unwrap();
-        let Some(Commands::Remote {
-            command:
-                RemoteCommands::Attach {
-                    profile,
-                    workspace,
-                    into_gui,
-                    target_port,
-                    ..
-                },
-        }) = cli.command
-        else {
-            panic!("expected remote attach");
-        };
-        assert_eq!(profile.as_deref(), Some("gx10"));
-        assert_eq!(workspace, Some(2));
-        assert!(into_gui);
-        assert_eq!(target_port, Some(45123));
+        ];
+        assert_eq!(Cli::try_parse_from(args).is_ok(), cfg!(debug_assertions));
+        assert!(Cli::try_parse_from(args.into_iter().chain(["--profile", "p"])).is_err());
     }
 
     #[test]
@@ -448,7 +455,7 @@ mod attach_surface_tests {
             "--into-gui",
             "--new-workspace",
             "--profile",
-            "gx10",
+            "host",
             "--name",
             "build",
             "--cwd",
@@ -474,7 +481,7 @@ mod attach_surface_tests {
 
     #[test]
     fn remote_attach_new_workspace_rejects_what_it_replaces() {
-        let attach = ["tasty", "remote", "attach", "--ssh", "h"];
+        let attach = ["tasty", "remote", "attach", "--profile", "h"];
         for extra in [
             &["--new-workspace"][..],
             &["--into-gui", "--new-workspace", "--workspace", "1"][..],
@@ -495,7 +502,7 @@ mod attach_surface_tests {
             "remote",
             "new-workspace",
             "--profile",
-            "gx10",
+            "host",
             "--name",
             "build",
             "--cwd",
@@ -507,40 +514,33 @@ mod attach_surface_tests {
             command:
                 RemoteCommands::NewWorkspace {
                     profile,
-                    ssh,
                     name,
                     cwd,
                     json,
-                    remote_tasty,
-                    remote_port_mode,
                 },
         }) = cli.command
         else {
             panic!("expected remote new-workspace");
         };
-        assert_eq!(profile.as_deref(), Some("gx10"));
-        assert_eq!(ssh, None);
+        assert_eq!(profile.as_deref(), Some("host"));
         assert_eq!(name.as_deref(), Some("build"));
         assert_eq!(cwd.as_deref(), Some("/srv/app"));
         assert!(json);
-        assert_eq!(remote_tasty, "tasty");
-        assert_eq!(remote_port_mode, "auto");
     }
 
     #[test]
-    fn remote_new_workspace_loopback_minimal_parses() {
+    fn remote_new_workspace_minimal_parses() {
         let cli = Cli::try_parse_from([
             "tasty",
             "remote",
             "new-workspace",
-            "--ssh",
-            "127.0.0.1:45123",
+            "--profile",
+            "local-test",
         ])
         .unwrap();
         let Some(Commands::Remote {
             command:
                 RemoteCommands::NewWorkspace {
-                    ssh,
                     profile,
                     name,
                     cwd,
@@ -551,8 +551,7 @@ mod attach_surface_tests {
         else {
             panic!("expected remote new-workspace");
         };
-        assert_eq!(ssh.as_deref(), Some("127.0.0.1:45123"));
-        assert_eq!(profile, None);
+        assert_eq!(profile.as_deref(), Some("local-test"));
         assert_eq!(name, None);
         assert_eq!(cwd, None);
         assert!(!json);
@@ -563,7 +562,7 @@ mod attach_surface_tests {
         assert!(Cli::try_parse_from(["tasty", "attach", "5"]).is_err());
     }
 
-    // 원격 사용자를 끊는 release CLI는 없다. 로컬 사용자는 GUI로 끊는다.
+    // 강제 끊기는 `remote detach`가 맡는다. attach에는 끊기 플래그가 없다.
     #[test]
     fn remote_attach_has_no_force_detach() {
         for args in [
@@ -589,26 +588,18 @@ mod attach_surface_tests {
         }
     }
 
-    #[cfg(debug_assertions)]
     #[test]
-    fn debug_attach_force_detach_uses_debug_methods() {
+    fn remote_detach_maps_to_release_force_detach_methods() {
         for (args, method, key, value) in [
             (
-                &["tasty", "debug", "attach", "5", "--force-detach"][..],
-                "debug.attach.force_detach",
+                &["tasty", "remote", "detach", "--surface", "5"][..],
+                "attach.force_detach",
                 "surface_id",
                 5,
             ),
             (
-                &[
-                    "tasty",
-                    "debug",
-                    "attach",
-                    "--workspace",
-                    "3",
-                    "--force-detach",
-                ][..],
-                "debug.attach.force_detach_workspace",
+                &["tasty", "remote", "detach", "--workspace", "3"][..],
+                "attach.force_detach_workspace",
                 "workspace_id",
                 3,
             ),
@@ -626,78 +617,41 @@ mod attach_surface_tests {
     }
 
     #[test]
-    fn remote_check_parses() {
-        let cli = Cli::try_parse_from(["tasty", "remote", "check", "--ssh", "user@host"]).unwrap();
-        let Some(Commands::Remote {
-            command:
-                RemoteCommands::Check {
-                    ssh,
-                    profile,
-                    remote_tasty,
-                    remote_port_mode,
-                },
-        }) = cli.command
-        else {
-            panic!("expected remote check");
+    fn remote_detach_all_is_client_driven() {
+        let cli = Cli::try_parse_from(["tasty", "remote", "detach", "--all"]).unwrap();
+        assert!(matches!(
+            cli.command.unwrap().dispatch().unwrap(),
+            crate::dispatch::Dispatch::ClientDriven(_)
+        ));
+    }
+
+    #[test]
+    fn remote_detach_needs_exactly_one_target() {
+        for args in [
+            &["tasty", "remote", "detach"][..],
+            &["tasty", "remote", "detach", "--all", "--workspace", "3"][..],
+            &[
+                "tasty",
+                "remote",
+                "detach",
+                "--surface",
+                "1",
+                "--workspace",
+                "3",
+            ][..],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn debug_attach_has_no_force_detach() {
+        let err = match Cli::try_parse_from(["tasty", "debug", "attach", "5", "--force-detach"]) {
+            Ok(_) => panic!("debug attach --force-detach parsed"),
+            Err(e) => e,
         };
-        assert_eq!(ssh.as_deref(), Some("user@host"));
-        assert_eq!(profile, None);
-        assert_eq!(remote_tasty, "tasty");
-        assert_eq!(remote_port_mode, "auto");
-    }
-
-    #[test]
-    fn remote_check_profile_parses() {
-        let cli = Cli::try_parse_from([
-            "tasty",
-            "remote",
-            "check",
-            "--profile",
-            "gx10",
-            "--remote-port-mode",
-            "file-unix",
-        ])
-        .unwrap();
-        let Some(Commands::Remote {
-            command:
-                RemoteCommands::Check {
-                    profile,
-                    remote_port_mode,
-                    ..
-                },
-        }) = cli.command
-        else {
-            panic!("expected remote check");
-        };
-        assert_eq!(profile.as_deref(), Some("gx10"));
-        assert_eq!(remote_port_mode, "file-unix");
-    }
-
-    #[test]
-    fn remote_check_ssh_profile_rejected() {
-        // 다른 시험의 전역 번역 초기화와 경쟁하지 않도록 오류 문구를 만들기 전에 초기화한다.
-        tasty_i18n::init("en");
-        let cli = Cli::try_parse_from(["tasty", "remote", "check", "--ssh", "h", "--profile", "p"])
-            .unwrap();
-        let err = run::run_client(cli.command.unwrap(), None).unwrap_err();
-        assert!(
-            err.to_string()
-                .contains(tasty_i18n::t("cli.dispatch.ssh_profile_exclusive")),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn remote_check_no_target_rejected() {
-        // 다른 시험의 전역 번역 초기화와 경쟁하지 않도록 오류 문구를 만들기 전에 초기화한다.
-        tasty_i18n::init("en");
-        let cli = Cli::try_parse_from(["tasty", "remote", "check"]).unwrap();
-        let err = run::run_client(cli.command.unwrap(), None).unwrap_err();
-        assert!(
-            err.to_string()
-                .contains(tasty_i18n::t("cli.dispatch.remote_check_target_required")),
-            "unexpected error: {err}"
-        );
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 
     #[test]
@@ -706,61 +660,19 @@ mod attach_surface_tests {
             "tasty",
             "remote",
             "workspaces",
-            "--ssh",
+            "--profile",
             "user@host",
             "--json",
         ])
         .unwrap();
         let Some(Commands::Remote {
-            command:
-                RemoteCommands::Workspaces {
-                    ssh,
-                    profile,
-                    remote_tasty,
-                    remote_port_mode,
-                    json,
-                },
+            command: RemoteCommands::Workspaces { profile, json },
         }) = cli.command
         else {
             panic!("expected remote workspaces");
         };
-        assert_eq!(ssh.as_deref(), Some("user@host"));
-        assert_eq!(profile, None);
-        assert_eq!(remote_tasty, "tasty");
-        assert_eq!(remote_port_mode, "auto");
+        assert_eq!(profile.as_deref(), Some("user@host"));
         assert!(json);
-    }
-
-    #[test]
-    fn remote_workspaces_ssh_profile_rejected() {
-        // 다른 시험의 전역 번역 초기화와 경쟁하지 않도록 오류 문구를 만들기 전에 초기화한다.
-        tasty_i18n::init("en");
-        let cli = Cli::try_parse_from([
-            "tasty",
-            "remote",
-            "workspaces",
-            "--ssh",
-            "h",
-            "--profile",
-            "p",
-        ])
-        .unwrap();
-        let err = run::run_client(cli.command.unwrap(), None).unwrap_err();
-        assert!(
-            err.to_string()
-                .contains(tasty_i18n::t("cli.dispatch.ssh_profile_exclusive")),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn remote_workspaces_no_target_rejected() {
-        let cli = Cli::try_parse_from(["tasty", "remote", "workspaces"]).unwrap();
-        let err = run::run_client(cli.command.unwrap(), None).unwrap_err();
-        assert!(
-            err.to_string().contains("원격 대상이 필요합니다"),
-            "unexpected error: {err}"
-        );
     }
 
     #[test]
@@ -798,19 +710,6 @@ mod attach_surface_tests {
     }
 
     #[test]
-    fn remote_attach_without_target_rejected() {
-        // 다른 시험의 전역 번역 초기화와 경쟁하지 않도록 오류 문구를 만들기 전에 초기화한다.
-        tasty_i18n::init("en");
-        let cli = Cli::try_parse_from(["tasty", "remote", "attach", "5"]).unwrap();
-        let err = run::run_client(cli.command.unwrap(), None).unwrap_err();
-        assert!(
-            err.to_string()
-                .contains(tasty_i18n::t("cli.dispatch.remote_attach_target_required")),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
     fn remote_attach_surface_workspace_exclusive() {
         // 다른 시험의 전역 번역 초기화와 경쟁하지 않도록 오류 문구를 만들기 전에 초기화한다.
         tasty_i18n::init("en");
@@ -821,7 +720,7 @@ mod attach_surface_tests {
             "5",
             "--workspace",
             "2",
-            "--ssh",
+            "--profile",
             "h",
         ])
         .unwrap();
@@ -829,29 +728,6 @@ mod attach_surface_tests {
         assert!(
             err.to_string()
                 .contains(tasty_i18n::t("cli.dispatch.surface_workspace_exclusive")),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn remote_attach_ssh_profile_exclusive() {
-        // 다른 시험의 전역 번역 초기화와 경쟁하지 않도록 오류 문구를 만들기 전에 초기화한다.
-        tasty_i18n::init("en");
-        let cli = Cli::try_parse_from([
-            "tasty",
-            "remote",
-            "attach",
-            "5",
-            "--ssh",
-            "h",
-            "--profile",
-            "p",
-        ])
-        .unwrap();
-        let err = run::run_client(cli.command.unwrap(), None).unwrap_err();
-        assert!(
-            err.to_string()
-                .contains(tasty_i18n::t("cli.dispatch.ssh_profile_exclusive")),
             "unexpected error: {err}"
         );
     }
@@ -987,9 +863,31 @@ mod workspace_category_tests {
     }
 
     #[test]
-    fn surface_html_script_maps_to_ipc() {
-        let r = req(&["tasty", "surface", "html-script", "--surface", "42"]);
-        assert_eq!(r.method, "surface.html_script");
+    fn surface_file_commands_keep_the_kind_and_explicit_target() {
+        let r = req(&[
+            "tasty",
+            "surface",
+            "open-file",
+            "--surface",
+            "42",
+            "--kind",
+            "drawing",
+            "plan.svg",
+        ]);
+        assert_eq!(r.method, "surface.file.open");
+        assert_eq!(r.params["kind"], "drawing");
+        assert_eq!(r.params["surface_id"], 42);
+        assert_eq!(r.params["path"], "plan.svg");
+        assert!(r.params["file_base"].is_string());
+        let list = req(&["tasty", "surface", "list-files", "--kind", "drawing"]);
+        assert_eq!(list.method, "surface.file.list");
+        assert_eq!(list.params, serde_json::json!({"kind":"drawing"}));
+    }
+
+    #[test]
+    fn surface_script_gate_maps_to_ipc() {
+        let r = req(&["tasty", "surface", "script-gate", "--surface", "42"]);
+        assert_eq!(r.method, "surface.script_gate");
         assert_eq!(r.params["surface_id"], 42);
     }
 
@@ -1016,14 +914,14 @@ mod workspace_category_tests {
     }
 
     #[test]
-    fn surface_html_script_allow_maps_to_ipc() {
-        let r = req(&["tasty", "surface", "html-script-allow", "--surface", "42"]);
-        assert_eq!(r.method, "surface.html_script_allow");
+    fn surface_script_gate_allow_maps_to_ipc() {
+        let r = req(&["tasty", "surface", "script-gate-allow", "--surface", "42"]);
+        assert_eq!(r.method, "surface.script_gate_allow");
         assert_eq!(r.params, serde_json::json!({ "surface_id": 42 }));
         let r = req(&[
             "tasty",
             "surface",
-            "html-script-allow",
+            "script-gate-allow",
             "--surface",
             "42",
             "--url",
@@ -1095,6 +993,30 @@ mod workspace_category_tests {
         ]);
         assert_eq!(r.method, "surface.attention.clear");
         assert_eq!(r.params["kind"], "needs_input");
+    }
+
+    #[test]
+    fn graph_commands_default_to_the_table_and_ask_the_host_for_json() {
+        let cases: [(&[&str], &str); 2] = [
+            (
+                &["tasty", "agent", "task-graph", "--workspace", "1"],
+                "agent.task_graph",
+            ),
+            (
+                &["tasty", "agent", "workflow-get", "--id", "c:a"],
+                "agent.workflow_get",
+            ),
+        ];
+        for (args, method) in cases {
+            let r = req(args);
+            assert_eq!(r.method, method);
+            assert_eq!(r.params["format"], "json", "table is rendered by the CLI");
+            for format in ["json", "dot"] {
+                let mut explicit = args.to_vec();
+                explicit.extend(["--format", format]);
+                assert_eq!(req(&explicit).params["format"], format);
+            }
+        }
     }
 
     #[test]

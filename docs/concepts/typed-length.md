@@ -2,7 +2,15 @@
 
 길이에는 `PhysicalPx` 또는 `LogicalPx`를 사용한다. 두 타입은 좌표계가 다른 값을 섞는 실수를 막는다. 원시 `f32`를 잘못 감싸거나 변환을 생략한 것까지 컴파일러가 확인해 주지는 않는다.
 
-정의는 `crates/tasty-type-geometry/src/length.rs`, 프로젝트 규칙은 [CLAUDE.md](../../CLAUDE.md)의 길이 타입 절에 있다.
+정의는 `crates/tasty-type-geometry/src/length.rs`, 프로젝트 규칙은 아래 "규칙"이다.
+
+## 규칙 (필수)
+
+- 내부 소스에서 길이 값을 단순 `f32`로 다루지 않는다. 반드시 `PhysicalPx` 또는 `LogicalPx` 타입을 사용한다.
+- `PhysicalPx`: GPU, wgpu, winit 마우스 좌표, `Rect` 필드.
+- `LogicalPx`: egui UI, Theme 상수, 사이드바 너비.
+- 두 타입 간 직접 대입은 할 수 없다. `to_physical(sf)` / `to_logical(sf)` 변환을 거친다. 사각형은 `PhysicalRect` / `LogicalRect` 짝으로 네 변을 한 번에 변환한다.
+- 두 좌표계의 타입을 섞어 쓰면 컴파일 오류가 난다. 타입 검사만으로는 `.value()`로 숫자를 꺼낸 뒤 필요한 `× ppp` 또는 `÷ scale_factor` 변환을 빠뜨린 경우를 찾을 수 없다. 변환 API 대신 scale factor 이름에 곱셈·나눗셈을 직접 붙인 수동 산술은 `src/dpi_conversion_guard.rs`가 찾는다. 변환을 아예 빠뜨린 경우는 그 가드도 찾지 못한다(아래 "집행은 셋으로 나뉜다").
 
 ## 두 타입
 
@@ -49,7 +57,7 @@ let rect: LogicalRect = physical_rect.to_logical(scale_factor);
 egui::FontId::proportional(th.font_size_body.value());
 ```
 
-내부 계산에서는 길이 타입을 유지한다. `.value()`를 꺼낸 뒤 scale factor를 곱하거나 나누는 대신 변환 API를 먼저 호출한다. 수동 산술이 맞는 변환 함수 본체와 독립 SDK 등은 DPI 가드의 `ALLOWED`에 이유와 건수를 기록한다.
+내부 계산에서는 길이 타입을 유지한다. `.value()`를 꺼낸 뒤 scale factor를 곱하거나 나누는 대신 변환 API를 먼저 호출한다. 수동 산술이 맞는 변환 함수 본체 등은 DPI 가드의 `ALLOWED`에 이유와 건수를 기록한다.
 
 ## 집행은 셋으로 나뉜다
 
@@ -57,9 +65,9 @@ egui::FontId::proportional(th.font_size_body.value());
 |---|---|---|
 | 컴파일러 | 서로 다른 길이 타입의 혼합 | raw 값에 잘못 붙인 타입 |
 | `src/dpi_conversion_guard.rs` | 인식 가능한 scale factor 이름 주변의 수동 산술 | 모든 변환 누락, 여러 줄로 분리된 식, 생성된 코드의 의미 |
-| `src/source_guards/length_constant_frontier.rs` | 길이로 보이는 f32·f64 const 선언 | 모든 변수와 함수 인자의 실제 단위 |
+| `crates/tasty-doc-guards/src/source_guards/length_constant_frontier.rs` | 길이로 보이는 f32·f64 const 선언 | 모든 변수와 함수 인자의 실제 단위 |
 
-DPI 가드는 `src`·`crates`를 검사한다. `ALLOWED`는 변환 API 본체, WebView bounds 변환, 폰트 배율 계산, 길이 타입에 의존하지 않는 plugin SDK의 산술을 사유·건수로 관리한다. `PENDING_PORT`는 아직 변환 API로 옮기지 못한 코드용이며 현재 비어 있다. 허용 파일 안에서 같은 건수를 유지한 채 식이 바뀌면 건수 검사만으로는 구분할 수 없다. 줄 번호 고정은 무관한 편집에도 실패하므로 쓰지 않으며, 정규화된 식 비교는 아직 도입하지 않았다.
+DPI 가드는 `src`·`crates`를 검사한다. `ALLOWED`는 변환 API 본체, WebView bounds 변환, 폰트 배율 계산을 사유·건수로 관리한다. `PENDING_PORT`는 아직 변환 API로 옮기지 못한 코드용이며 현재 비어 있다. 허용 파일 안에서 같은 건수를 유지한 채 식이 바뀌면 건수 검사만으로는 구분할 수 없다. 줄 번호 고정은 무관한 편집에도 실패하므로 쓰지 않으며, 정규화된 식 비교는 아직 도입하지 않았다.
 
 선언 가드의 검사 범위는 `src/`, `crates/tasty-gallery/`, `crates/tasty-platform/`이다. 갤러리는 잔여 0을 요구한다. 현재 예외로 남은 선언은 `src/app/modal/shake.rs`와 `crates/tasty-platform/src/window_chrome.rs`의 f64 경계 값 각 하나다. winit의 f64 좌표와 직접 계산하는 곳이며, 상세 이유와 건수는 가드의 `FRONTIERS`가 관리한다. 기존 UI 디렉터리 전체를 예외로 허용하는 규칙은 없다.
 

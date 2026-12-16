@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use crate::settings_rule::DeclaredNumber;
 use serde::{Deserialize, Serialize};
 
 use super::validators::{
@@ -31,16 +32,18 @@ pub struct Manifest {
     #[serde(default)]
     pub homepage: String,
     pub api_version: String,
+    /// 이 플러그인을 받아들일 가장 낮은 Tasty 본체 버전(`MAJOR.MINOR.PATCH`). 없으면 제약이 없다.
+    #[serde(default)]
+    pub min_tasty_version: Option<String>,
     pub entry: Entry,
     #[serde(default)]
     pub surface_kinds: Vec<SurfaceKindDecl>,
-    #[serde(default)]
-    pub permissions: Vec<String>,
-    /// Event Bus 구독 허용 패턴 일람. 정확한 키 또는 `<namespace>.*` 와일드카드.
-    /// 비어 있으면 plugin은 이벤트를 구독할 수 없다.
+    /// 구독할 Event Bus 이벤트의 선언. 정확한 키 또는 `<namespace>.*` 와일드카드.
+    /// 선언이 덮지 않는 구독은 계약 위반으로 거절한다. 비어 있으면 어떤 구독도 덮지 않는다.
     #[serde(default)]
     pub event_subscribe: Vec<String>,
-    /// 발행할 수 있는 이벤트 패턴. 호스트 전용 namespace를 선언하면 검증에서 거부한다.
+    /// 발행할 이벤트의 선언. 선언이 덮지 않는 발행은 계약 위반으로 거절한다.
+    /// 호스트 전용 namespace를 선언하면 검증에서 거부한다.
     #[serde(default)]
     pub event_publish: Vec<String>,
     /// event_publish 범위 안에서 실제로 발행할 이벤트의 키·설명 목록.
@@ -56,7 +59,7 @@ pub struct Manifest {
     #[serde(default = "default_lang_dir")]
     pub lang_dir: String,
     /// 배포 패키지에 포함할지 여부. 기본값은 true다.
-    /// false여도 개발용 build-plugins/link-plugins에는 영향을 주지 않는다.
+    /// false여도 개발용 just build-plugins는 공식 플러그인을 모두 받는다.
     #[serde(default = "default_bundle")]
     pub bundle: bool,
 }
@@ -80,7 +83,7 @@ pub enum Entry {
     },
 }
 
-/// 선언할 수 있는 권한. 쓰기 권한이 읽기 권한을 포함하지 않으므로 각각 선언해야 한다.
+/// Agent 세션에 부여하는 IPC 권한. 쓰기 권한이 읽기 권한을 포함하지 않으므로 각각 부여해야 한다.
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub enum Permission {
     /// surface/tab/workspace 트리 조회
@@ -267,7 +270,7 @@ impl Permission {
 }
 
 /// 발행 이벤트의 설명.
-/// key는 와일드카드·예약 namespace 없이 event_publish 허용 범위에 들어야 한다.
+/// key는 와일드카드·예약 namespace 없이 event_publish 선언 범위에 들어야 한다.
 /// description은 설명, stability는 stable 또는 experimental이다.
 /// payload_schema는 매니페스트 기준 JSON Schema 경로이며 호스트의 본문 검증에는 사용하지 않는다.
 #[derive(Debug, Clone, Deserialize)]
@@ -372,10 +375,11 @@ pub struct SurfaceKindDecl {
     /// 키·IME 입력을 호스트 egui로 보낼지 여부. 기본 false이며 플러그인 mesh 입력과 구분한다.
     #[serde(default)]
     pub consumes_egui_input: bool,
-    /// 확대 단축키로 이 화면의 글꼴 크기 설정을 바꿀 수 있는지 여부. 기본 false.
+    /// 확대·축소·되돌리기 단축키의 대상인지 여부. 기본 false. 플러그인 kind 는 설정 값이 바뀌지 않고
+    /// `surface.zoom_requested` 요청을 받는다.
     #[serde(default)]
     pub zoomable: bool,
-    /// 복사 단축키를 egui Event::Copy로 전달할지 여부. 기본 false.
+    /// 기본 false. 폐기 예정. 회신(`edit_outcome`)을 약속한 plugin 의 surface 에는 효과가 없다(편집 키 판정이 먼저 받는다). 약속하지 않은 plugin 의 surface 에만 복사 단축키를 egui Event::Copy로 보낸다.
     #[serde(default)]
     pub egui_copy: bool,
     /// 전체 선택·선택 항목 경로 복사를 이 화면이 처리할지 여부. 기본 false.
@@ -411,6 +415,9 @@ pub struct SurfaceKindDecl {
     /// 버려지므로 `surface.webview_created`를 받으면 문서 전체를 다시 실어야 한다.
     #[serde(default)]
     pub lazy_webview: bool,
+    /// host 기능 능력. 키는 이 표의 최상위에 둔다(예: `address_band = true`).
+    #[serde(flatten)]
+    pub capabilities: super::kind_capabilities::SurfaceKindCapabilityDecl,
 }
 
 /// webview kind의 설정 기본값. 키 이름은 `plugin_settings.<plugin_id>`의 저장 키와 같다.
@@ -513,8 +520,19 @@ pub enum HookMode {
     Observe,
 }
 
+/// A reading guide whose localized content ships with its provider.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TutorialGuide {
+    #[serde(default)]
+    pub order: u16,
+    pub title_key: String,
+    pub body_key: String,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Contributes {
+    #[serde(default)]
+    pub tutorial: Option<TutorialGuide>,
     #[serde(default)]
     pub commands: Vec<CommandDecl>,
     #[serde(default)]
@@ -529,13 +547,6 @@ pub struct Contributes {
     /// 플러그인이 선언하는 별도 창 정의.
     #[serde(default)]
     pub window: Vec<WindowContribute>,
-    /// Plugin이 띄울 수 있는 popup 정의. trigger 종류에 따라 자동으로 열리거나
-    /// 명시적인 IPC 호출로 열린다.
-    #[serde(default)]
-    pub popup: Vec<PopupContribute>,
-    /// 플러그인은 배너 내용만 그린다. 배치·쌓기·닫기는 호스트가 맡으며 IPC로 연다.
-    #[serde(default)]
-    pub banner: Vec<BannerContribute>,
     /// 새 감지기 또는 기존 감지기에 추가할 규칙과 메타데이터.
     /// 호스트 타입에 의존하지 않도록 JSON으로 보관하고 설치 때 구체 형식을 검사한다.
     #[serde(default)]
@@ -543,11 +554,11 @@ pub struct Contributes {
     /// 파일 핸들러 선언. JSON으로 보관하고 허용 액션과 참조는 호스트가 설치 때 검사한다.
     #[serde(default)]
     pub handler: Vec<serde_json::Value>,
-    /// IpcSequence 훅 핸들러 선언. hook_handler.define 권한이 필요하다.
+    /// IpcSequence 훅 핸들러 선언.
     /// JSON으로 보관하고 호스트가 설치 때 해석·검증하며 ShellCommand는 허용하지 않는다.
     #[serde(default)]
     pub hook_handler: Vec<serde_json::Value>,
-    /// poll/push 완료 전략 선언. completion_strategy.define 권한이 필요하다.
+    /// poll/push 완료 전략 선언.
     /// JSON으로 보관하고 호스트가 설치 때 구체 전략과 참조를 검사한다.
     #[serde(default)]
     pub completion_strategy: Vec<serde_json::Value>,
@@ -649,6 +660,7 @@ pub struct EnvValuePrefixDecl {
 /// 설정 페이지. 호스트가 플러그인 목록에서 읽어 카테고리별로 표시한다.
 /// id는 플러그인 안에서 고유하며 전역에서는 플러그인 ID를 붙인다.
 /// title_key는 제목 번역 키, category는 표시할 카테고리, items는 입력 항목이다.
+/// rules는 같은 페이지 항목 사이의 관계 규칙이다. 이 키를 모르는 호스트는 무시한다.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SettingsPageContribute {
     pub id: String,
@@ -656,6 +668,36 @@ pub struct SettingsPageContribute {
     pub category: SettingsCategory,
     #[serde(default)]
     pub items: Vec<SettingsItemDecl>,
+    #[serde(default)]
+    pub rules: Vec<SettingsRuleDecl>,
+}
+
+/// 설정 페이지의 관계 규칙 한 개. `when` 이 참이면 `require` 가 모두 참이어야 한다.
+/// 하나라도 거짓이면 어긋났고, 거짓인 `require` 의 항목이 어긋난 항목이다.
+///
+/// - `id`: 페이지 안에서 고유한 규칙 식별자(항목 id 와 같은 형식).
+/// - `message_key`: 어긋났을 때 보일 문장의 번역 키.
+/// - 조건은 같은 페이지 항목의 `id`(저장 키가 아니다)를 가리키고 toggle·select 항목만 가리킬 수 있다.
+///
+/// 선언 검증과 판정은 [`crate::settings_rule`] 에 있다.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SettingsRuleDecl {
+    pub id: String,
+    pub message_key: String,
+    pub when: SettingsConditionDecl,
+    pub require: Vec<SettingsConditionDecl>,
+}
+
+/// 관계 규칙의 조건 하나: 항목 `item` 의 값이 `equals` 와 같다, 또는 `one_of` 목록 안에 있다.
+/// 둘 중 하나만 적는다. 값의 형(toggle 은 bool, select 는 선택지의 `value` 문자열)은 읽을 때 묻지 않고
+/// 선언 검증이 본다.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SettingsConditionDecl {
+    pub item: String,
+    #[serde(default)]
+    pub equals: Option<toml::Value>,
+    #[serde(default)]
+    pub one_of: Option<toml::Value>,
 }
 
 /// 설정 모달의 상위 카테고리. host 가 받아들이는 값만 enumerate.
@@ -734,22 +776,28 @@ pub enum SettingsItemDecl {
 
     /// 수치 입력. host 는 Input(+선택적 suffix) 으로 그리고 f64 로 저장한다(정수 표기 가능).
     /// `min`/`max` 가 주어지면 clamp 범위이며 `default` 는 그 범위 안이어야 한다(검증).
+    /// 값 판정 규칙은 [`crate::settings_rule::NumberRule`] 이고, 정수 선언 항목은
+    /// [`crate::settings_rule::IntegerRule`] 이 정수를 f64 로 바꾸지 않고 판정한다.
     Number {
         id: String,
         label_key: String,
         storage_key: String,
         #[serde(default)]
-        default: f64,
+        default: DeclaredNumber,
         #[serde(default)]
-        min: Option<f64>,
+        min: Option<DeclaredNumber>,
         #[serde(default)]
-        max: Option<f64>,
+        max: Option<DeclaredNumber>,
         /// 값 뒤에 붙일 단위 라벨 i18n 키 (예 `"%"`). 없으면 suffix 미표시.
         #[serde(default)]
         suffix_key: Option<String>,
         /// 들어갈 묶음(`kind = "group"` 항목의 `id`). 없으면 묶음 밖이다.
         #[serde(default)]
         group: Option<String>,
+        /// `true` 면 정수만 받는다. 이때 `default`·`min`·`max` 는 TOML 정수 꼴(`3`)로 적어야 하고
+        /// 실수 꼴(`3.0`)은 거절한다(검증). 이 키를 모르는 호스트는 무시한다.
+        #[serde(default)]
+        integer: bool,
     },
 
     /// 글. 기본은 읽기 전용이라 host 는 고칠 수 없는 글(선택·복사는 된다)로 그린다.
@@ -920,7 +968,6 @@ pub struct WindowSizeHint {
 ///
 /// - `id`: plugin 내 고유 (소문자+숫자+`-`, 글자로 시작, 길이 ≤ 64).
 ///   호스트는 `<plugin_id>/<popup_id>`로 전역 식별.
-/// - `trigger`: 어떤 조건으로 popup을 여는지. `event` 또는 `ipc`.
 /// - `size_hint`: 옵션. 호스트가 LogicalPx 단위로 popup 크기에 적용.
 /// - `anchor`: 옵션. 위치 정책. 기본 `screen-center`. 기준 사각형은 `scope` 의 경계다.
 /// - `scope`: 옵션. popup 의 소속 범위(가시성 + 경계 clamp). 기본 `window`.
@@ -928,7 +975,6 @@ pub struct WindowSizeHint {
 #[derive(Debug, Clone, Deserialize)]
 pub struct PopupContribute {
     pub id: String,
-    pub trigger: PopupTrigger,
     #[serde(default)]
     pub size_hint: Option<PopupSizeHint>,
     #[serde(default = "default_popup_anchor")]
@@ -941,6 +987,9 @@ pub struct PopupContribute {
     /// 플러그인은 egui-mesh로 내용만 그린다. 배경·테두리·닫기는 호스트가 맡는다.
     #[serde(default)]
     pub rendering: PopupRendering,
+    /// 덮음·좁은 범위·Esc. 매니페스트 키가 아니며 실행 중 선언으로만 바뀐다.
+    #[serde(skip)]
+    pub layout: crate::popup::PopupLayout,
 }
 
 /// 팝업은 egui-mesh로만 그린다.
@@ -961,16 +1010,6 @@ fn default_popup_anchor() -> PopupAnchor {
     PopupAnchor::ScreenCenter
 }
 
-/// 팝업을 열 조건.
-/// event는 발생한 이벤트로 열며 해당 키를 구독·발행 선언에 포함해야 한다.
-/// ipc는 popup.open 호출로 연다.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum PopupTrigger {
-    Event { event_key: String },
-    Ipc,
-}
-
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct PopupSizeHint {
     pub width: u32,
@@ -987,6 +1026,13 @@ pub enum PopupScopeDecl {
     Window,
     /// 여는 진입점이 지목한 surface 가 보일 때만 그려지고 그 surface 영역에 clamp 된다.
     Surface,
+    // Layout targets require a runtime popup.show request with an explicit node id.
+    #[serde(skip)]
+    Workspace,
+    #[serde(skip)]
+    Pane,
+    #[serde(skip)]
+    Tab,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -995,65 +1041,6 @@ pub enum PopupAnchor {
     ScreenCenter,
     ActiveSurfaceCenter,
     Cursor,
-}
-
-/// 배너 선언. 플러그인은 내용만 그리고 배치·쌓기·닫기는 호스트가 맡는다.
-///
-/// - id: 플러그인 안에서 고유하며 전역에서는 플러그인 ID를 붙인다.
-/// - trigger: IPC 호출로 연다.
-/// - scope: 플러그인 소유 surface만 허용한다.
-/// - ttl_seconds: 있으면 시간이 지난 뒤 닫고, 없으면 사용자가 닫을 때까지 유지한다.
-///   호스트는 두 경우 모두 닫기 버튼을 표시한다.
-/// - size_hint: LogicalPx 높이 힌트. 너비는 대상 영역에 맞춘다.
-#[derive(Debug, Clone, Deserialize)]
-pub struct BannerContribute {
-    pub id: String,
-    pub trigger: BannerTrigger,
-    #[serde(default = "default_banner_scope")]
-    pub scope: BannerScopeDecl,
-    #[serde(default)]
-    pub ttl_seconds: Option<u32>,
-    #[serde(default)]
-    pub size_hint: Option<BannerSizeHint>,
-    /// 배너는 egui-mesh로 그린다.
-    #[serde(default)]
-    pub rendering: BannerRendering,
-}
-
-/// 배너 렌더링 방식. egui-mesh만 지원한다.
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum BannerRendering {
-    /// 플러그인의 egui mesh를 호스트가 합성한다. 열 때 플러그인의 API 버전을 검사한다.
-    #[default]
-    #[serde(rename = "egui-mesh")]
-    EguiMesh,
-}
-
-/// 배너는 banner.open IPC로 연다.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum BannerTrigger {
-    /// plugin 이 host IPC `banner.open` 을 호출해 명시적으로 연다.
-    Ipc,
-}
-
-/// 플러그인 배너는 자기 surface에만 놓을 수 있다. 다른 범위는 호스트 전용이다.
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum BannerScopeDecl {
-    #[default]
-    Surface,
-}
-
-/// banner 높이 힌트(LogicalPx). 너비는 스코프 폭 도킹이라 높이만 둔다.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-pub struct BannerSizeHint {
-    pub height: u32,
-}
-
-fn default_banner_scope() -> BannerScopeDecl {
-    BannerScopeDecl::Surface
 }
 
 /// 사이드바 도구 메뉴 항목. plugin이 자기 동작을 사용자 진입점으로 노출하는 방식.
@@ -1151,6 +1138,17 @@ pub struct CliSubcommandDecl {
     /// 첫 응답을 출력한 뒤 별도 메서드를 폴링한다. polling과 동시에 선언할 수 없다.
     #[serde(default)]
     pub auto_wait: Option<AutoWaitDecl>,
+    /// 호스트 CLI 가 응답을 찍는 방식. 생략하면 JSON 이다. polling·auto_wait 와 함께 선언할 수 없다.
+    #[serde(default)]
+    pub output: Option<CliOutputDecl>,
+}
+
+/// 호스트 CLI 가 플러그인 응답을 찍는 방식.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliOutputDecl {
+    /// `terminal.children` 항목의 목록을 부모 ID 표로 찍는다. `--format json` 이면 JSON 이다.
+    ChildTable,
 }
 
 /// 첫 응답 뒤 실행할 추가 대기. --no-wait가 아니면 지정한 메서드를 폴링하고
@@ -1300,6 +1298,13 @@ pub struct CliArg {
     /// 같은 인자를 반복 지정하면 마지막 값으로 덮지 않고 오류로 거부한다. 기본 false.
     #[serde(default)]
     pub reject_repeat: bool,
+    /// `-`로 시작하는 값을 공백 뒤에 받는다(`--prompt -x`, `--prompt '--task x'`). 기본 false.
+    /// `bool` 인자에는 쓸 수 없다. positional을 켜면 같은 group의 positional은 어느 것도
+    /// `reject_repeat`를 켤 수 없고, 같은 group의 값을 받는 flag는 모두 켜야 한다.
+    /// 켠 flag는 값을 빠뜨리면 다음 토큰(`--help`, 다른 flag)을 값으로 받는다.
+    /// positional은 알려진 flag가 값보다 우선한다.
+    #[serde(default)]
+    pub allow_hyphen_values: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

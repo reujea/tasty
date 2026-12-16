@@ -112,7 +112,8 @@ pub struct WebviewNavigationAttemptCtx {
 /// `popup.open` 콜백 컨텍스트.
 #[derive(Debug, Clone)]
 pub struct PopupOpenCtx {
-    /// 매니페스트 `[[contributes.popup]]`의 `id` (plugin 내 로컬 id).
+    /// 팝업 id(plugin 내 로컬 id).
+    /// [`crate::host::HostHandle::declare_popup`]으로 선언한 id다.
     pub popup_id: String,
     /// 같은 popup_id의 여러 인스턴스를 구분하기 위해 호스트가 발급한 id.
     pub instance_id: u64,
@@ -130,7 +131,8 @@ pub struct PopupClosedCtx {
 /// `banner.open` 콜백 컨텍스트(A3).
 #[derive(Debug, Clone)]
 pub struct BannerOpenCtx {
-    /// 매니페스트 `[[contributes.banner]]`의 `id` (plugin 내 로컬 id).
+    pub target: tasty_plugin_protocol::BannerTarget,
+    /// 실행 중 선언한 배너 ID.
     pub banner_id: String,
     /// 호스트가 발급한 banner 인스턴스 식별자.
     pub instance_id: u64,
@@ -258,8 +260,9 @@ impl IpcMethodCtx {
     /// 버려진다. 답은 [`DeferredReply::send`](crate::DeferredReply::send) 로 보낸다.
     ///
     /// 호스트가 보낸 호출에만 쓸 수 있고 한 번만 가져갈 수 있다 — 자기 호출
-    /// (`HostHandle::self_invoke`)이거나 이미 가져갔으면 `None` 이다. 호스트의
-    /// namespace 호출 상한 안에 답해야 한다(`crate::deferred` 모듈 문서).
+    /// (`HostHandle::self_invoke`)이거나 이미 가져갔으면 `None` 이다. 이 ctx 의 처리기가
+    /// 돌아온 뒤에 부르면(보관해 둔 복사본 등) 그 호출은 이미 답했으므로 역시 `None` 이다.
+    /// 호스트의 namespace 호출 상한 안에 답해야 한다(`crate::deferred` 모듈 문서).
     pub fn defer(&self) -> Option<crate::DeferredReply> {
         self.host.defer_reply()
     }
@@ -347,8 +350,35 @@ pub trait Plugin: Send + 'static {
         "0.0.0"
     }
 
+    /// 편집 요청(복사·잘라내기·붙여넣기)마다 결과를 회신하는지. true 면 hello 가 `edit_outcome` 기능을 알리고
+    /// 호스트가 결과를 기다리는 편집 요청을 보낸다. 편집 입력칸을 모두 `egui_surface::edit::EditField`로 그리고,
+    /// 패스 밖에서 처리하는 붙여넣기는 `report_edit_outcome`으로 알리는 플러그인만 true 로 한다. 어댑터 밖
+    /// 입력칸의 잘라내기·붙여넣기는 결과를 모름으로 회신해 호스트가 키를 넘기지 못한다. 기본값 false 면
+    /// 호스트는 이 플러그인 입력칸의 편집 키를 넘긴다.
+    fn reports_edit_outcomes(&self) -> bool {
+        false
+    }
+
     /// `surface.create`에 응답. display_name/snapshot 반환.
     fn create_surface(&mut self, ctx: SurfaceCreateCtx) -> SurfaceResult;
+
+    /// 생성 시점의 키 포커스. 이 정보를 보내지 않는 호스트에서는 None이다.
+    fn create_surface_with_focus(
+        &mut self,
+        ctx: SurfaceCreateCtx,
+        _focused: Option<bool>,
+    ) -> SurfaceResult {
+        self.create_surface(ctx)
+    }
+
+    /// 복원 시점의 키 포커스. 영속화한 사용자 데이터와 별도로 받는다.
+    fn restore_surface_with_focus(
+        &mut self,
+        ctx: SurfaceRestoreCtx,
+        _focused: Option<bool>,
+    ) -> SurfaceResult {
+        self.restore_surface(ctx)
+    }
 
     /// `surface.restore`에 응답. 영속화된 데이터로부터 surface 복원.
     fn restore_surface(&mut self, _ctx: SurfaceRestoreCtx) -> SurfaceResult {
@@ -392,8 +422,8 @@ pub trait Plugin: Send + 'static {
     /// (`webview.set_url` 의 반대 방향). fire-and-forget이라 반환값은 없다. 기본 구현은 no-op.
     fn on_webview_navigation_attempt(&mut self, _ctx: WebviewNavigationAttemptCtx) {}
 
-    /// `popup.open` — 매니페스트 `[[contributes.popup]]`로 contribute한 popup의
-    /// 새 인스턴스가 열림. 콘텐츠는 egui-mesh 채널(`paint_popup`)로 그린다.
+    /// `popup.open` — `HostHandle::declare_popup`으로
+    /// 선언한 popup의 새 인스턴스가 열림. 콘텐츠는 egui-mesh 채널(`paint_popup`)로 그린다.
     /// 기본 구현은 빈 결과.
     fn open_popup(&mut self, _ctx: PopupOpenCtx) -> PopupOpenResult {
         PopupOpenResult::default()

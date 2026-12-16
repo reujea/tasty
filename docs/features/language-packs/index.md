@@ -8,7 +8,7 @@
 
 ## 목적
 
-내장 3 개 언어(`en`/`ko`/`ja`) 밖의 언어를 사용자가 **파일을 놓는 것만으로** 추가하고, 설정 창에서 다른 언어와 같은 콤보로 고를 수 있게 한다. 언어팩은 번역뿐 아니라 필요한 폰트도 선언해야 한다. 폰트를 불러오지 못해 글자가 □로 표시되면 경고한다.
+내장 4 개 언어(`en`/`ko`/`ja`/`zh-Hans`) 밖의 언어를 사용자가 **파일을 놓는 것만으로** 추가하고, 설정 창에서 다른 언어와 같은 콤보로 고를 수 있게 한다. 언어팩은 번역뿐 아니라 필요한 폰트도 선언해야 한다. 폰트를 불러오지 못해 글자가 □로 표시되면 경고한다.
 
 ## 내부 동작 (headless-valid)
 
@@ -21,7 +21,8 @@
   - **크기 상한 2 MiB** — 넘으면 파싱 전에 거부하고 warn 후 목록에서 뺀다. 설정 창을 처음 열 때 렌더 스레드에서 파일을 읽으므로 큰 파일이 화면 처리를 오래 막지 않게 제한한다.
   - **빈 값은 "번역 없음"** — 값이 비었거나 공백뿐인 키는 overlay 에서 빠져 아래 층이 그대로 보인다(라벨 없는 버튼이 생기지 않는다). 로드 시 몇 개가 빠졌는지 `tracing::warn!` 한 줄. **세 로드 경로에 같은 규칙**이 걸리고([국제화 (i18n)](../../dev-guide/i18n.md)), 드러나는 것만 다르다 — 팩은 영어 베이스 위에 얹히므로 영어가, 오버라이드는 그 내장 언어 위에 얹히므로 **그 언어의 원래 문구**가, plugin 언어파일은 그 plugin 의 `en.toml` 위에 얹히므로 **그 plugin 의 영어**가 보인다. 일부러 비운 텍스트가 필요하면 **폭 없는 문자(U+200B)** 를 쓴다 — NBSP(U+00A0)는 안 된다(`str::trim` 이 유니코드 `White_Space`를 모두 제거한다).
 - **오버라이드** = `~/.tasty/lang/<builtin>.toml` 단일 파일. 내장 코드 전용, `[font]` 불필요. 내장이 아닌 코드의 단일 파일은 팩이 아니다(경고 후 무시). 크기 상한과 **빈 값 규칙**은 팩과 같다 — 빠진 키는 내장 `<code>.toml` 의 문구로 되돌아간다.
-- 내장 `lang/{en,ko,ja}.toml` 도 `[meta] name` 을 갖는다(`English` / `한국어` / `日本語`).
+- 내장 `lang/{en,ko,ja,zh-Hans}.toml` 도 `[meta] name` 을 갖는다(`English` / `한국어` / `日本語` / `简体中文`).
+- 내장 코드 이름의 팩 디렉토리는 팩이 아니다. `zh-Hans` 가 내장이 된 뒤 `~/.tasty/lang/zh-Hans/pack.toml` 은 무시되고, 덮어쓰기는 `~/.tasty/lang/zh-Hans.toml`, plugin 덮어쓰기는 `~/.tasty/lang/plugins/<plugin-id>/zh-Hans.toml` 에서 읽는다. `zh`·`zh-CN` 같은 다른 코드의 팩은 그대로 팩이다.
 
 ### plugin 문자열 덮어쓰기
 
@@ -38,7 +39,7 @@ plugin의 파일은 합치지 않는다. 구체 규약은 [i18n](../../dev-guide
 
 ### 발견 (`available_languages`)
 
-내장 3 개(고정 순서) + `~/.tasty/lang/` 의 유효한 팩(코드순). 항목마다 코드 · 표시 이름 · 출처(`Builtin` / `BuiltinOverridden` / `Pack`) · `[font]` 선언 종류 · 경로. 파싱 실패, `[font]` 부재/무효, 크기 상한 초과, 내장 코드 이름의 디렉토리, 새 코드의 단일 파일은 전부 `tracing::warn!` + 제외. 규칙 표는 [dev-guide/i18n](../../dev-guide/i18n.md) "언어팩".
+내장 4 개(고정 순서 `en`·`ko`·`ja`·`zh-Hans`) + `~/.tasty/lang/` 의 유효한 팩(코드순). 항목마다 코드 · 표시 이름 · 출처(`Builtin` / `BuiltinOverridden` / `Pack`) · `[font]` 선언 종류 · 경로. 파싱 실패, `[font]` 부재/무효, 크기 상한 초과, 내장 코드 이름의 디렉토리, 새 코드의 단일 파일은 전부 `tracing::warn!` + 제외. 규칙 표는 [dev-guide/i18n](../../dev-guide/i18n.md) "언어팩".
 
 발견은 목록에 필요한 `[meta] name` 과 `[font]` **둘만** 읽는다 — 문자열 키를 flatten 하지 않는다. 이 스캔은 설정 창 첫 오픈 때 렌더 스레드에서 동기로 돌기 때문이다. 수락/거절 판정은 실제 로드와 동일해 목록과 로드가 같은 파일 형식 조건을 사용한다.
 
@@ -84,7 +85,9 @@ RTL(아랍·히브리) 어순은 egui 한계로 범위 밖이다.
 - Given `[font] file` 경로가 틀림(없는 파일) 또는 파일이 깨진 폰트 When 부팅 Then panic 없이 `TASTY_LOCALE_FONT` 는 unset, GUI 경고 토스트 1회 / headless warn, 문자열은 그대로 로드(그 스크립트는 □).
 - Given `[font] builtin = true` When 부팅 Then 폰트를 붙이지 않고 기본 스택만(라틴 팩용), `TASTY_LOCALE_FONT` unset.
 - Given `[font] family` 가 글꼴 묶음 파일 안의 family(예: `Noto Sans CJK SC`) When 부팅 Then 그 파일 경로와 해당 글꼴 번호가 `TASTY_LOCALE_FONT`·`TASTY_LOCALE_FONT_FACE` 에 실리고 셸 UI·plugin UI 가 같은 글꼴 번호를 읽는다.
-- Given 코드가 `zh-Hans` 인 팩 When 시스템 CJK 폰트가 Noto CJK 묶음 Then 시스템 CJK 폰트도 SC 글꼴을 읽어 공용 한자가 SC 형태로 나오고 한글·가나는 □ 가 아니다(Monospace 라벨은 D2Coding 이 앞에 있어 글꼴이 섞인다).
+- Given 코드가 `zh-Hans` 인 팩 When 시스템 CJK 폰트가 Noto CJK 묶음 Then 시스템 CJK 폰트도 SC 글꼴을 읽어 공용 한자가 SC 형태로 나오고 한글·가나는 □ 가 아니다(작은 라벨은 코드의 첫 부분이 `zh` 라 UI sans 로 그린다. 고정폭으로 남는 값은 D2Coding 이 앞에 있어 글꼴이 섞일 수 있다).
+- Given Windows 기본 설치 When `zh-Hans` 로 부팅 Then 시스템 CJK 폰트는 Microsoft YaHei UI(`msyh.ttc` 1번)가 앞이라 공용 한자가 SC 형태로 나오고 한글은 맑은 고딕으로 □ 가 아니다. 다른 언어로 부팅하면 맑은 고딕이 앞이라 한자 형태는 그대로이고 맑은 고딕에 없는 간체(`简` 등)만 YaHei로 나온다.
+- Given macOS 기본 설치 When `zh-Hans` 로 부팅 Then 시스템 CJK 폰트는 Hiragino Sans GB(`Hiragino Sans GB.ttc` 0번)가 앞이라 공용 한자가 SC 형태로 나오고 한글은 Apple SD Gothic Neo로 □ 가 아니다. 다른 언어로 부팅하면 Apple SD Gothic Neo가 앞이라 한자 형태는 그대로이고 Apple SD Gothic Neo에 없는 간체(`简`·`体` 등)만 Hiragino Sans GB로 나온다.
 - Given `[font] file` 이 `..` 나 절대경로로 팩 밖을 가리킴 When 부팅 Then resolve 거부(경고) — 팩 디렉토리 밖 파일은 읽지 않는다.
 - Given `general.language = "zz"` 이고 팩 없음 When 부팅 Then 영어 UI + 경고 토스트 1회(코드 · 기대 경로), headless/CLI 는 warn 1줄, `config.toml` 의 값은 `zz` 그대로.
 - Given 콤보의 현재 값이 목록에 없음 When 콤보를 열고 닫음 Then 값이 바뀌지 않는다.

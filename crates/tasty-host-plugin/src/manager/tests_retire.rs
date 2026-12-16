@@ -8,6 +8,7 @@ use super::file_config::ConfigChange;
 use crate::process::PluginProcess;
 use crate::test_support::HomeEnvGuard;
 use tasty_terminal::waker_factory::NoopWakerFactory;
+use tasty_utils::test_wait::holds_by_every;
 
 const ID: &str = "com.example.test";
 
@@ -54,13 +55,19 @@ command = "unused"
 fn pump_until_retired(mgr: &mut PluginManager) -> Duration {
     let give_up = Instant::now() + Duration::from_secs(10);
     let mut longest = Duration::ZERO;
-    while mgr.retiring_count() > 0 {
-        assert!(Instant::now() < give_up, "회수가 10 초 안에 안 끝났다");
-        let t = Instant::now();
-        mgr.pump(Instant::now());
-        longest = longest.max(t.elapsed());
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let mut started = false;
+    assert!(
+        holds_by_every(give_up, Duration::ZERO, |last| {
+            if !last && std::mem::replace(&mut started, true) {
+                let t = Instant::now();
+                mgr.pump(Instant::now());
+                longest = longest.max(t.elapsed());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            mgr.retiring_count() == 0
+        }),
+        "회수가 10 초 안에 안 끝났다"
+    );
     longest
 }
 
@@ -118,10 +125,10 @@ fn disable_returns_before_a_stalled_child_exits() {
 fn a_disable_during_a_restart_cancels_the_restart() {
     let home = HomeEnvGuard::tasty_home();
     let mut mgr = installed(&home);
-    let proc = PluginProcess::stub_with_child(ID, slow_child());
-    proc.backdate_pong_for_test(super::HEALTHCHECK_TIMEOUT + Duration::from_secs(1));
+    let mut proc = PluginProcess::stub_with_child(ID, slow_child());
+    proc.owe_ping_for_test(super::HEALTHCHECK_TIMEOUT + Duration::from_secs(1));
     mgr.processes.insert(ID.into(), proc);
-    mgr.restart_unresponsive_plugins();
+    mgr.restart_unresponsive_plugins(Instant::now());
     assert_eq!(mgr.retiring_respawn(ID), Some(true));
 
     mgr.disable(ID).expect("disable");
@@ -161,6 +168,8 @@ fn an_explicit_enable_during_retirement_waits_and_starts_in_place() {
 
     mgr.begin_shutdown_all();
     let give_up = Instant::now() + Duration::from_secs(10);
+    // holds_by 로 바꾸지 않는다. poll_shutdown_all 은 내부 기한이 지난 살아 있는 자식을 kill 하고 기다리므로
+    // 기한 뒤 읽기로 쓰면 관측이 아니라 새 종료가 된다. 끝난 자식만 거두는 관측 경로가 없다.
     while !mgr.poll_shutdown_all() {
         assert!(Instant::now() < give_up, "종료가 10 초 안에 안 끝났다");
         std::thread::sleep(Duration::from_millis(20));
@@ -178,10 +187,10 @@ fn the_start_gate_defers_a_plugin_that_is_still_retiring() {
     fake::write(&dir);
     let mut mgr = PluginManager::new(Arc::new(NoopWakerFactory));
     mgr.set_packages_for_tests(vec![fake::package(&dir)]);
-    let proc = PluginProcess::stub_with_child(ID, slow_child());
-    proc.backdate_pong_for_test(super::HEALTHCHECK_TIMEOUT + Duration::from_secs(1));
+    let mut proc = PluginProcess::stub_with_child(ID, slow_child());
+    proc.owe_ping_for_test(super::HEALTHCHECK_TIMEOUT + Duration::from_secs(1));
     mgr.processes.insert(ID.into(), proc);
-    mgr.restart_unresponsive_plugins();
+    mgr.restart_unresponsive_plugins(Instant::now());
 
     mgr.ensure_listener();
     mgr.start_plugin_internal(&fake::package(&dir));
@@ -195,6 +204,8 @@ fn the_start_gate_defers_a_plugin_that_is_still_retiring() {
     assert!(mgr.is_running(ID), "회수 뒤에 미뤄 둔 기동이 안 됐다");
     mgr.begin_shutdown_all();
     let give_up = Instant::now() + Duration::from_secs(10);
+    // holds_by 로 바꾸지 않는다. poll_shutdown_all 은 내부 기한이 지난 살아 있는 자식을 kill 하고 기다리므로
+    // 기한 뒤 읽기로 쓰면 관측이 아니라 새 종료가 된다. 끝난 자식만 거두는 관측 경로가 없다.
     while !mgr.poll_shutdown_all() {
         assert!(Instant::now() < give_up, "종료가 10 초 안에 안 끝났다");
         std::thread::sleep(Duration::from_millis(20));
@@ -207,12 +218,12 @@ fn the_start_gate_defers_a_plugin_that_is_still_retiring() {
 fn an_unresponsive_restart_waits_for_the_old_process_before_starting() {
     let home = HomeEnvGuard::tasty_home();
     let mut mgr = installed(&home);
-    let proc = PluginProcess::stub_with_child(ID, slow_child());
-    proc.backdate_pong_for_test(super::HEALTHCHECK_TIMEOUT + Duration::from_secs(1));
+    let mut proc = PluginProcess::stub_with_child(ID, slow_child());
+    proc.owe_ping_for_test(super::HEALTHCHECK_TIMEOUT + Duration::from_secs(1));
     mgr.processes.insert(ID.into(), proc);
 
     let t = Instant::now();
-    mgr.restart_unresponsive_plugins();
+    mgr.restart_unresponsive_plugins(Instant::now());
     assert!(
         t.elapsed() < Duration::from_millis(500),
         "재시작이 회수를 기다렸다: {:?}",
@@ -232,10 +243,10 @@ fn an_unresponsive_restart_waits_for_the_old_process_before_starting() {
 fn exit_waits_for_a_retiring_plugin_and_does_not_respawn_it() {
     let home = HomeEnvGuard::tasty_home();
     let mut mgr = installed(&home);
-    let proc = PluginProcess::stub_with_child(ID, slow_child());
-    proc.backdate_pong_for_test(super::HEALTHCHECK_TIMEOUT + Duration::from_secs(1));
+    let mut proc = PluginProcess::stub_with_child(ID, slow_child());
+    proc.owe_ping_for_test(super::HEALTHCHECK_TIMEOUT + Duration::from_secs(1));
     mgr.processes.insert(ID.into(), proc);
-    mgr.restart_unresponsive_plugins();
+    mgr.restart_unresponsive_plugins(Instant::now());
 
     mgr.begin_shutdown_all();
     assert!(
@@ -244,10 +255,12 @@ fn exit_waits_for_a_retiring_plugin_and_does_not_respawn_it() {
     );
     assert_eq!(mgr.retiring_respawn(ID), Some(false));
     let give_up = Instant::now() + Duration::from_secs(10);
-    while !mgr.poll_shutdown_all() {
-        assert!(Instant::now() < give_up, "종료가 10 초 안에 안 끝났다");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    // 단건 회수로 옮긴 자식만 남아 종료 배치가 비었다. poll 은 끝난 회수 스레드만 거두므로 마지막 읽기로 쓴다.
+    assert!(
+        holds_by_every(give_up, Duration::from_millis(20), |_| mgr
+            .poll_shutdown_all()),
+        "종료가 10 초 안에 안 끝났다"
+    );
     assert_eq!(mgr.retiring_count(), 0);
     assert!(!mgr.is_running(ID));
 }
@@ -265,4 +278,22 @@ fn wait_retired_blocks_until_the_child_is_gone() {
         "disable 로 내려간 회수는 재기동 예약을 넘기지 않는다"
     );
     assert_eq!(mgr.retiring_count(), 0);
+}
+
+#[test]
+fn terminal_writes_wait_for_exit_and_consume_the_restart_intent_once() {
+    let home = HomeEnvGuard::tasty_home();
+    let mut mgr = installed(&home);
+    assert!(mgr.prepare_terminal_write(ID));
+    assert_eq!(mgr.finish_terminal_write(ID, true), None);
+    mgr.processes
+        .insert(ID.into(), PluginProcess::stub_with_child(ID, slow_child()));
+    assert!(!mgr.prepare_terminal_write(ID));
+    assert!(!mgr.is_running(ID));
+    pump_until_retired(&mut mgr);
+    assert!(mgr.prepare_terminal_write(ID));
+    assert!(mgr.terminal_swaps.contains_key(ID));
+    assert_eq!(mgr.finish_terminal_write(ID, false), None);
+    assert_eq!(mgr.finish_terminal_write(ID, true), None);
+    assert!(!mgr.is_running(ID));
 }

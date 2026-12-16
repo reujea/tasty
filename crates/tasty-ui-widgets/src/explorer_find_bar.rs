@@ -1,5 +1,5 @@
 //! Explorer 툴바 아래에 붙는 Find 바. 검색 아이콘이 있는 입력, Subfolders 체크박스(원격은 없음),
-//! 오른쪽 상태 글자(mono caption), 닫기 버튼을 `explorer-search-bar-height` 높이 한 줄에 둔다.
+//! 오른쪽 상태 글자(font-label caption), 닫기 버튼을 `explorer-search-bar-height` 높이 한 줄에 둔다.
 //! 이름에서 찾은 부분을 칠하는 글자 배치도 여기 둔다. 본체와 갤러리가 같은 함수를 부른다.
 
 use tasty_type_appearance::theme::Theme;
@@ -45,6 +45,8 @@ pub struct ExplorerFindEvents {
     pub subfolders_toggled: bool,
     /// 입력 칸에 포커스가 있다. 호출자가 이 동안 목록 타입어헤드를 끈다.
     pub field_focused: bool,
+    /// 입력 칸의 egui 위젯 ID. 호출자가 그 칸이 받을 붙여넣기를 알아볼 때 쓴다.
+    pub field_id: Option<egui::Id>,
 }
 
 /// 처음 열 때 입력 칸에 포커스를 준다.
@@ -127,6 +129,7 @@ pub fn explorer_find_bar(
     }
     events.changed = resp.changed();
     events.field_focused = resp.has_focus();
+    events.field_id = Some(resp.id);
     events.escape = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
     events
 }
@@ -137,7 +140,7 @@ fn status(
     status: &ExplorerFindStatus<'_>,
     events: &mut ExplorerFindEvents,
 ) {
-    let font = egui::FontId::monospace(theme.font_size_caption.value());
+    let font = crate::label_font(theme.font_size_caption.value());
     let muted = theme.text_muted().to_egui();
     // right_to_left 줄이라 화면 왼쪽에 올 것을 나중에 둔다.
     match status {

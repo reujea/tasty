@@ -7,9 +7,9 @@ name: Doc Guards
 
 on:
   push:
-    branches: [main]
+    branches: [develop, release, main]
   pull_request:
-    branches: [main]
+    branches: [develop, release, main]
   workflow_dispatch:
 
 jobs:
@@ -27,6 +27,13 @@ jobs:
           dir="$(bash scripts/fetch-design-source.sh "$RUNNER_TEMP/tasty-page")"
           echo "TASTY_PAGE_DIR=$dir" >> "$GITHUB_ENV"
 
+      # 소스 가드는 lib 단위 시험으로, 문서 가드는 통합 타깃도 실행한다.
       # 한 테스트 바이너리가 실패해도 나머지 결과를 수집한다.
       - name: cargo test -p tasty-doc-guards
         run: cargo test -p tasty-doc-guards --locked --no-fail-fast
+
+      # 릴리스 검사를 release·main에서 미리 돌린다. 배포를 막는 곳은 release.yml의 create-release다.
+      # 기준: docs/dev-guide/plugin-packaging.md#계약-호환-가드
+      - name: Release check (official plugin lock against the epaint contract row)
+        if: ${{ always() && (github.ref_name == 'release' || github.ref_name == 'main' || github.base_ref == 'release' || github.base_ref == 'main') }}
+        run: bash scripts/release-epaint-check.sh

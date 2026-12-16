@@ -26,6 +26,7 @@ pub const CENTER_STATE_ERROR_GLYPH: tasty_icons::Icon = tasty_icons::ALERT_TRIAN
 
 /// 보조 줄 슬롯 아래에 매달리는 선택 액션(Retry·Reconnect 등). 가운데 정렬에서 빠진다.
 struct CenterStateAction<'a> {
+    enabled: bool,
     label: &'a str,
     icon: Option<tasty_icons::Icon>,
 }
@@ -88,7 +89,18 @@ impl<'a> CenterState<'a> {
 
     /// 보조 줄 슬롯 아래 `center_state_action_gap` 에 매달리는 Secondary·sm 버튼.
     pub fn action(mut self, label: &'a str, icon: Option<tasty_icons::Icon>) -> Self {
-        self.action = Some(CenterStateAction { label, icon });
+        self.action = Some(CenterStateAction {
+            label,
+            icon,
+            enabled: true,
+        });
+        self
+    }
+
+    pub fn action_enabled(mut self, enabled: bool) -> Self {
+        if let Some(action) = &mut self.action {
+            action.enabled = enabled;
+        }
         self
     }
 
@@ -194,6 +206,7 @@ impl<'a> CenterState<'a> {
             );
             col.set_clip_rect(clip);
             let mut button = Button::new(action.label)
+                .enabled(action.enabled)
                 .variant(ButtonVariant::Secondary)
                 .size(ACTION_SIZE);
             let paint_icon = |ui: &mut egui::Ui, rect: egui::Rect, c: egui::Color32| {

@@ -10,6 +10,17 @@
 
 [사이드바](../sidebar/index.md) 설정 버튼이 여는 **설정 창**. tasty 의 환경설정을 2단계 메뉴(상단 L1 탭 + 좌측 L2 섹션)로 편집한다. `SettingsView`(모달 계열 View, [구조 계층](../../concepts/hierarchy.md))이다.
 
+## 첫 실행 설정
+
+환경 설정 파일이 없는 첫 GUI 실행에서 언어, 외관, 단축키, 셸, 명령줄, 동봉 플러그인, 완료 순으로 진행한다. 내장 언어는 선택한 즉시 미리 볼 수 있다. 셸은 설정 창과 같은 기준으로 판정한다. 완료할 때 설정을 저장하며 실패한 경우 그 화면에서 다시 시도할 수 있다. 중간에 종료하고 설정 파일이 남지 않으면 다음 시작 때 마법사가 다시 열린다.
+
+설정 창의 일반 탭이나 도구 메뉴에서 마법사를 다시 열 수 있다. 취소하면 설정 초안과 언어를 되돌린다. 명령줄 등록과 플러그인 설치는 해당 단계에서 사용자가 직접 선택한 작업이므로 취소한 뒤에도 남는다. 다시 연 마법사를 완료하면 설정 저장에 성공한 뒤 이번에 설치한 파일과 승인 기록을 대조해 앱에 등록한다. 비활성화된 항목은 실행하지 않는다.
+
+- macOS와 Linux에서 링크 생성과 셸 초기화 파일에 줄 추가는 각각 별도로 선택한다. 기존 파일과 다른 대상의 링크는 덮어쓰지 않는다. Windows에서는 ZIP 설치임을 확인한 경우에만 동의 후 사용자 Path에 설치 폴더를 추가한다.
+- 설치된 폴더는 새 설치 목록에서 뺀다. 동봉 항목의 인증을 확인하고 선택한 항목을 묶어 [설치 승인](../plugin-system/index.md#설치-승인과-실행-전-대조)을 요청한다. 선택하지 않으면 설치와 인증을 건너뛴다. 설치한 플러그인에 설정 페이지가 있으면 완료 전에 해당 항목을 검토한다.
+- 묶음 설치 도중 파일 복사나 승인 기록 저장에 실패하면 이번에 만든 폴더와 새 기록을 지우고 기존 기록을 복원한다. 설정 검토에서는 저장된 값과 새 편집을 함께 판정한다. 이전 단계로 돌아갔다가 다시 진행해도 이미 설치한 항목은 설치를 반복하지 않고 설정 검토를 다시 연다.
+- 향후 마켓플레이스 조회는 플러그인 단계의 별도 확장 지점이다. 현재는 동봉 폴더만 읽으며 마켓플레이스에 접속하지 않는다.
+
 ## 내부 동작
 
 ### 2-level IA — L1 7탭 × L2 섹션
@@ -17,19 +28,19 @@
 상단 L1 7탭, 각 탭은 좌측에 L2 섹션 목록을 가진다 (이 순서):
 
 - **General**
-  - General(레이아웃 복원 · 카테고리 · 닫기 동작 · **언어** — 내장 `en`/`ko`/`ja` + `~/.tasty/lang/<code>/pack.toml` 언어팩을 한 콤보에 노출, 라벨은 `[meta] name` 없으면 코드, 설정값이 목록에 없으면 `<code> (not found)` 행으로 유지하고 덮어쓰지 않음, 변경은 재시작 후 반영 → [language-packs](../language-packs/index.md))
+  - General(레이아웃 복원 · 카테고리 · 닫기 동작 · **언어** — 내장 `en`/`ko`/`ja`/`zh-Hans` + `~/.tasty/lang/<code>/pack.toml` 언어팩을 한 콤보에 노출, 라벨은 `[meta] name` 없으면 코드, 설정값이 목록에 없으면 `<code> (not found)` 행으로 유지하고 덮어쓰지 않음, 변경은 재시작 후 반영 → [language-packs](../language-packs/index.md))
   - Notifications
   - Accessibility
   - Overlay(오버레이류 표시 설정 — 현재는 토스트 자동 소멸 시간 `Toast duration` 1~10s 1행 → [toast](../../design/systems/toast.md))
   - Remote transfer(원격 mirror 파일 전송 수신측 저장 정책 — `Save folder`(mono 경로 Input + Browse… Tasty 폴더 피커, 기본 `~/.tasty/transfers/`) + `Maximum size`(정수 mono Input + 정적 `MiB` suffix, 기본 500 MiB) 2행, `RemoteTransferSettings{dir, max_mb}` 편집 → [remote-attach](../remote-attach/index.md))
-  - Remote attach(원격 attach 연결 — `Attach connections` 헤딩 아래 `Disconnect after`(정수 mono Input 오른쪽 정렬 + 정적 mono `s` suffix, 10~600, 기본 30) 1행, 범위 밖 입력은 공용 danger 문장. `RemoteAttachSettings{heartbeat_timeout_secs}` 편집. 저장한 값은 재시작 없이 새 연결부터 적용 → [remote-attach](../remote-attach/index.md#무응답-끊김-시간))
+  - Remote attach(원격 attach 연결 — `Attach connections` 헤딩 아래 `Disconnect after`(정수 mono Input 오른쪽 정렬 + 정적 mono `s` suffix, 10~600, 기본 30)와 `Keep reconnecting for`(같은 칸, 0~3600, 기본 300) 2행, 범위 밖 입력은 공용 danger 문장. `RemoteAttachSettings{heartbeat_timeout_secs, reconnect_timeout_secs}` 편집. 무응답 끊김 시간은 재시작 없이 새 연결부터 적용 → [remote-attach](../remote-attach/index.md#무응답-끊김-시간), 재연결 시간 창 → [remote-attach](../remote-attach/index.md#저장된-원격-행의-연결과-재연결))
   - Display(macOS 전용 — Alt/Option/Shift 단축키 표시 스타일 드롭다운 3개. 텍스트("Alt"/"Option"/"Shift", 기본값)와 macOS 심볼("⌘"/"⌥"/"⇧") 중 독립 선택, `alt` 는 "Cmd" 텍스트도 선택 가능. 저장 포맷에는 영향 없음 → [key-mapping](../../design/policies/key-mapping.md))
   - Permissions(macOS 전용 — 권한 상태 표시, [모든 권한 요청하기](파일 폴더와 화면 기록을 한 번에 요청하며 요청 중에는 비활성), 전체 디스크 접근 권한 패널 바로가기. 권한 요청이 시작되는 유일한 화면이다 → [macos-permissions](../macos-permissions/index.md)).
-- **Terminal** — L2: General(터미널 동작 설정 — 셸/셸 모드(Windows 전용)/스타트업/스크롤백/링크 수식키, macOS 빌드는 "Use Option as Meta" 토글 추가 → [terminal](../../surfaces/terminal/index.md) 키보드 입력) / Input(앱 실행 파일명별 Shift+Enter LF 전송 토글·추가·삭제, 저장 시 적용) / Mouse Capture(마우스 캡처 안내 배너 토글 + Shift 우회 Note + 캡처 비활성화 블랙리스트 에디터) / TUI(OSC 52 클립보드 읽기 허용 토글 + 바로 아래 bordered warning callout → [clipboard](../clipboard/index.md)) / Performance.
-- **Appearance** — L2: Theme / Colors / General / Display / Tasty / Terminal / Explorer + 플러그인 기여 페이지(동적). Display = UI 스케일(sm/md/lg) 전용. Tasty = 앱 크롬 색상(accent / sidebar bg / active tab indicator). Explorer는 내장 파일 관리자 전용 폰트 override 섹션이다. surface 폰트 override 섹션(Terminal · Explorer · plugin `font_override`)은 행마다 라벨 · 자기 필드 폭의 컨트롤 · 뒤따르는 **Use default** 체크박스를 두는 색 override 행과 같은 형태다. 체크박스가 남은 폭에 들어가지 않으면 컨트롤 아래 줄로 내려간다. 미리보기는 창 폭과 관계없이 격자 아래에 있다. Focused · Unfocused 칸을 나란히 두되 한 칸이 200 보다 좁아지면 위아래로 쌓고, 칸마다 그 surface 의 실제 배경과 효과 글꼴로 표본 네 줄(라틴·한글·숫자·가나)을 그린다. 그 아래 글꼴 요약 한 줄을 둔다. General 의 기본 글꼴도 같은 미리보기를 글꼴 행 아래 콘텐츠 전폭에 두고, 그 뒤 구분선 아래에 합자·배경 투명도 행이 온다. HTML viewer 설정은 호스트 고정 탭이 아니라 `com.tasty.html` 플러그인이 기여하는 동적 페이지다.
-- **Keybindings** — L2: General / Workspace / Pane / Tab / Surface / Clipboard / Zoom / Explorer / Scripts / Preset / Plugins / Import / Export(separator 아래). 단축키 편집 (아래).
+- **Terminal** — L2: General(터미널 동작 설정 — 셸/스타트업/스크롤백/벨 소리/링크 수식키, macOS 빌드는 "Use Option as Meta" 토글 추가 → [terminal](../../surfaces/terminal/index.md) 키보드 입력) / Input(앱 실행 파일명별 Shift+Enter LF 전송 토글·추가·삭제, 저장 시 적용) / Mouse Capture(마우스 캡처 안내 배너 토글 + Shift 우회 Note + 캡처 비활성화 블랙리스트 에디터) / TUI(OSC 52 클립보드 읽기 허용 토글 + 바로 아래 bordered warning callout → [clipboard](../clipboard/index.md)) / Performance / Frame rate(아래 [Frame rate](#frame-rate)).
+- **Appearance** — L2: Theme / Colors / General / Display / Bars / Toolbars / Tasty / Terminal / Explorer + 플러그인 기여 페이지(동적). Display = UI 스케일(sm/md/lg) 전용. `UI SCALE` 머리글 아래 안내가 배율이 키우는 것(모든 바 안의 글자·아이콘·간격, 사이드바는 Bars 의 폭 단계를 지키고 상·하 바는 높아짐, 제목 표시줄·탭·페인은 그대로, 설정 창·종료 확인 창은 크기 그대로, 앱 안 팝업·대화 상자는 크기도 바뀜, 크기가 정해진 팝업은 그대로, 터미널 글자 크기는 따로, 단축키 없음)을 말하고 그 아래 배율 카드 셋이 선다. Bars = 메인 창 바 배치, Toolbars = 놓인 도구 모음의 항목(아래 ‘바 배치’). Tasty = 앱 크롬 색상(accent / sidebar bg / active tab indicator). Explorer는 내장 파일 관리자 전용 폰트 override 섹션이다. surface 폰트 override 섹션(Terminal · Explorer · plugin `font_override`)은 행마다 라벨 · 자기 필드 폭의 컨트롤 · 뒤따르는 **Use default** 체크박스를 두는 색 override 행과 같은 형태다. 체크박스가 남은 폭에 들어가지 않으면 컨트롤 아래 줄로 내려간다. 미리보기는 창 폭과 관계없이 격자 아래에 있다. Focused · Unfocused 칸을 나란히 두되 한 칸이 200 보다 좁아지면 위아래로 쌓고, 칸마다 그 surface 의 실제 배경과 효과 글꼴로 표본 네 줄(라틴·한글·숫자·가나)을 그린다. 그 아래 글꼴 요약 한 줄을 둔다. General 의 기본 글꼴도 같은 미리보기를 글꼴 행 아래 콘텐츠 전폭에 두고, 그 뒤 구분선 아래에 합자·배경 투명도 행이 온다. HTML viewer 설정은 호스트 고정 탭이 아니라 `com.tasty.html` 플러그인이 기여하는 동적 페이지다.
+- **Keybindings** — L2: General / Workspace / Pane / Tab / Surface / Clipboard / Zoom / Explorer / Scripts / Preset / Plugins / Alt key(macOS 전용) / Import / Export. 구분선은 macOS에서 Alt key 위에, 다른 OS에서는 Import / Export 위에 둔다. 단축키 편집 (아래).
 - **FileHandler**(표시 라벨 **Handler** — 내부 enum 키는 `FileHandler` 유지) — L2: File Extension Mapping / File Detectors / File Handlers / Hook Handlers. File Extension Mapping 은 확장자마다 머리줄과 detector 순서 목록을 그린다. 머리줄 오른쪽 끝에는 사용자 순서가 있는 확장자에 **Reset**(설치 순서로 되돌림, 툴팁 유지), 켜진 detector 가 없는 확장자에 **Remove** 가 ghost Button sm 으로 온다. 미설치 확장자는 머리줄만 남고(`.ext` 흐린 글자 + disabled Tag "not installed" + 아래 구분선) detector 행이 없다. 머리줄 높이는 버튼 높이 이상이라 Reset 이 나타나도 행이 움직이지 않는다. 두 버튼 모두 초안만 바꾸며 확인 창이 없다. 누른 뒤 Save 전까지 머리줄은 남고, 누른 버튼은 같은 자리의 **Undo** 가 되며 disabled Tag 가 Save 때 할 일("reset on save" · "removed on save")을 적는다. Remove 대기 중인 `.ext` 에는 취소선이 그어진다. Reset 대기 중에도 행은 이미 설치 순서로 보이고, 그 상태에서 순서를 다시 바꾸면 대기가 끝나 새 사용자 순서가 된다. Undo 는 그 확장자 하나의 초안을 누르기 전 값으로 되돌리고, Save 는 둘을 적용하며(미설치 묶음과 Reset 버튼이 사라진다) Cancel 은 대기 전부를 되돌린다. File Detectors · File Handlers 는 표 대신 두 줄 행 목록이다. detector 행은 판정과 같은 설치 순서(같으면 id 순)로 놓이고, 추가 대기 중인 새 id 는 맨 뒤에 온다. handler 행은 실행 순서(priority 오름차순 → owner `user > plugin > host` → id)로 놓여 한 detector 의 행을 위에서부터 읽으면 실행 순서이고, 추가 · 교체 · 삭제 대기 행도 저장 뒤 실행될 자리에 선다. 설명 문구도 이 규칙을 적는다. 첫 줄은 id · 출처 Tag · (handler 는 `prio N`) · Save 대기 Tag · Switch · 끝 칸이고, 둘째 줄은 mono 한 줄 요약(detector 는 출처별 규칙을 병합 순서 Host → Plugin → User 로 `  ·  ` 로 잇고, handler 는 `<detector>  →  <action>`)이며 잘리면 툴팁에 전체 값을 둔다. detector 는 출처마다 Tag 를 달고(규칙 없이 켜기만 바꾼 사용자 기여는 "user override") 있다. 첫 줄이 좁아 id 가 말줄임될 때는 정해진 순서로 자리를 내준다 — 여러 출처 Tag 를 "N sources" Tag 하나로 접고, 그래도 넘치면 Save 대기 Tag 를 첫 줄 아래 자기 줄로 내리며(그 줄도 좁으면 말줄임 + 툴팁), 그 뒤에야 id 를 96px(id 가 더 짧으면 그 폭) 하한까지 말줄임한다. 단계마다 밟을 때의 폭을 기억했다가 열이 그 폭으로 넓어져야 되돌려 폭 경계에서 흔들리지 않는다. Switch · 끝 칸 · `prio N` 은 줄지 않는다. 끝 칸은 사용자 기여가 있으면 Remove, Save 대기 중이면 같은 자리의 Undo, 사용자 기여가 없으면 자물쇠 글리프(툴팁에 제공 출처)다. detector 의 Remove 는 **사용자 기여만** 지운다 — 다른 출처가 남는 행은 사용자 Tag 와 사용자 규칙 조각에만 취소선을 긋고 Switch 는 Save 뒤 상태로 비활성이며, 사용자 기여뿐인 행은 id 전체에 취소선을 긋는다. 머리의 "Add detector" · "Add handler" 는 설명과 목록 사이에 추가 카드를 연다(카드가 열린 동안 버튼은 비활성). 카드는 surface-raised 라 그 위의 Input · Select 는 raised 바탕 상자(bg-panel · border-strong)이고 Cancel 은 raised ghost 글자, 오류 줄은 raised 위 오류 색이다. 카드의 필드 행은 라벨 열 `settings-label-width` 와 컨트롤 열이며, 컨트롤 아래 한 줄은 오류 > 안내 > caption 순으로 하나만 보인다. Add 는 필수 값(detector: Id, handler: Short name · Detector · 동작별 필수 값)이 차면 눌리고 형식 오류는 누른 뒤에 보인다. detector Id 는 입력 그대로 저장되며(`[a-z0-9-]`, 64자 이하) 이미 등록된 id 를 적으면 오류가 아니라 사용자 기여를 더하거나 바꾸는 patch 다 — 입력하는 동안 안내 줄이 뜨고 버튼이 "Update detector" 가 된다. patch 는 사용자 기여를 통째로 바꾸므로, 행의 켜짐 상태가 다른 출처의 병합 결과와 다르면 그 상태를 새 기여에 적어 유지한다(plugin 이 끈 detector 를 사용자가 켜 둔 경우 포함). host·plugin 기여는 끄기만 적을 수 있어(켜기는 설치 때 버린다) 하나라도 끄면 기본은 꺼짐이고, 이를 다시 켜는 것은 사용자 기여뿐이다. 등록되지 않은 새 `$` id 는 예약 오류다. handler 는 `user/<short>` 로 저장되고(`[a-z0-9-]`, 32자 이하, "Saved as" caption 이 입력 중 보인다) 같은 short name 은 앞선 사용자 handler 를 교체한다. 카드가 열린 동안 고른 detector 가 목록에서 사라지면 선택을 비우고 Add 를 막는다. Add 는 카드를 닫고 행을 정렬 위치에 "added on save" · "your rules added on save" 등의 대기 Tag 와 함께 넣으며, Undo 가 그 한 변경을 되돌리고 Save 가 추가 → 켜기 → 삭제 순서로 적용한다. Hook Handlers 는 공유 훅 핸들러 레지스트리(host 기본 + plugin 기여 + user 매핑) 편집 — 행별 enabled 토글(전 출처), ShellCommand 행 인라인 명령 편집, **user 행만** 제거, 인라인 추가 폼(신규 행 origin=user·max+10 priority·enabled). **출처가 지울 수 있는지를 정한다** — 레지스트리가 시작마다 host/plugin 기본값을 다시 심으므로 그 행에는 휴지통 대신 자물쇠 글리프가 온다(disabled 버튼이 아니다 — 보류된 것이 없다). 출처 Tag 는 모든 행이 달고 `host` · `you` · 그 plugin 의 id 를 찍는다. `IpcSequence` 행은 mono 한 줄 요약(스텝을 `→` 로 이음)과 오른쪽 끝 **Edit** 이다. Edit 은 그 행 둘째 줄을 인라인 편집기(공용 `CodeArea` — 줄 번호 거터, 한 줄에 호출 하나: method 뒤에 선택적 한 줄 JSON params, `#` 줄은 건너뛰고 보존하지 않는다)로 바꾸며 한 번에 한 행만 연다. 입력할 때마다 해석해 첫 오류 하나를 입력 아래 한 줄(번역 문장 + serde 원문 이유)과 거터 표시로 보이고, 오류가 있으면 Apply 가 비활성이다. 빈 시퀀스는 허용하고 "No calls" 안내를 붙인다. Apply(또는 단축키 `code_area_apply`, 기본 Mod+Enter)는 탭 초안에 넣고 창의 Save 가 저장하며, Cancel(또는 `code_area_cancel`, 기본 Esc)은 편집기를 닫는다([입력칸 바인딩](../keybindings/index.md#입력칸-바인딩--text_field_binding_fields)). host/plugin 행을 고치면 같은 id 의 user override 로 저장하되 source·priority·enabled 는 건드리지 않는다. 그 override 는 기본값보다 우선하므로 이후 host·plugin 이 기본 시퀀스를 바꿔도 **따라가지 않는다**. 행에는 편집했다는 표시가 없고(origin Tag·자물쇠 그대로) 설정 창에 되돌리는 버튼도 없다 — 기본값으로 되돌리려면 `tasty hook-handler remove --id <id>` 로 user 부분을 지운다. 한 줄 형식으로 쓸 수 없는 method 가 든 시퀀스는 Edit 대신 "Edit with CLI"(툴팁 = 명령)와 `tasty hook-handler get --id <id>` 복사 버튼이고, 그 시퀀스는 [`tasty hook-handler get`/`upsert`](../hooks/index.md#핸들러-레지스트리-hook_handler) 로 고친다(`~/.tasty/hook-handlers.toml` 손편집 + `tasty hook-handler reload` 도 그대로 된다). Add handler 카드는 ShellCommand 만 만든다. 이 카드도 surface-raised 라 라벨은 text-secondary-raised, Input 은 raised 바탕, Cancel 은 raised ghost 글자다. 웹훅 리스너(bind/port/secret) 설정은 여기 노출하지 않는다(CLI 전용).
-- **Misc** — L2: Scripts (전 플랫폼·최상단 — Lua 스크립트 관리, [lua-hooks](../lua-hooks/index.md)) + Tastyrc (Windows 전용).
+- **Misc** — L2: Scripts (최상단 — Lua 스크립트 관리, [lua-hooks](../lua-hooks/index.md)) / Task pipeline / Anomaly detection.
 - **Plugins** — 플러그인 기여 설정 페이지 (동적).
 
 L2 섹션은 좌측에 목록으로 뜨고 **필터 텍스트로 검색** 가능 (L1 전환 시 클리어).
@@ -44,11 +55,12 @@ L2 섹션은 좌측에 목록으로 뜨고 **필터 텍스트로 검색** 가능
 
 ### 고정 선택지 드롭다운
 
-General 의 닫기 동작(`close_behavior`: ask · minimize · quit), Terminal 의 링크 수식키(`link_click_modifier`: ctrl · alt · none)와 Windows 셸 모드(`shell_mode`: default · tasty)는 공용 Select 로 그린다. 트리거 높이는 `select-height`이고 폭은 닫기 동작·셸 모드가 `field-width-lg`, 링크 수식키가 `field-width-md`다. 고른 옵션은 위 문자열 그대로 저장한다.
+General 의 닫기 동작(`close_behavior`: ask · minimize · quit), Terminal 의 링크 수식키(`link_click_modifier`: ctrl · alt · macOS 전용 super · none)는 공용 Select 로 그린다. 트리거 높이는 `select-height`이고 폭은 닫기 동작이 `field-width-lg`, 링크 수식키가 `field-width-md`다. 고른 옵션은 위 문자열 그대로 저장한다.
 
 - 저장 값이 목록에 없으면(설정 파일 손편집 등) 목록 끝에 `<값> (unknown)` 행을 붙여 선택해 두고 값을 덮어쓰지 않는다. 이 행을 다시 골라도 값은 그대로이며, 목록의 옵션을 고르면 첫 옵션이라도 바로 그 값이 된다.
-- 시작할 때 설정을 읽으면서 목록 밖 값을 기본값으로 정규화하므로 이 행은 정규화를 거치지 않은 값에서만 보인다.
-- 시험: `src/view/settings/ui/tabs/choice.rs`, 탭별 `general.rs`·`terminal.rs` 의 시험이 트리거 상자(높이·폭), 저장 문자열, 목록 밖 값 보존과 첫 옵션 교정을 헤드리스 egui 클릭으로 확인한다. 셸 모드 시험은 Windows 빌드에서만 돈다.
+- `close_behavior`·`link_click_modifier` 는 시작할 때 설정을 읽으면서 목록 밖 값을 기본값으로 정규화하므로, 이 두 설정에서 이 행은 정규화를 거치지 않은 값에서만 보인다.
+- 예외: Terminal › Frame rate 는 모니터보다 높은 저장 값을 `(unknown)` 이 아니라 숫자 순서 자리의 "above monitor" 행으로 보인다([Frame rate](#frame-rate)).
+- 시험: `src/view/settings/ui/tabs/choice.rs`, 탭별 `general.rs`·`terminal.rs` 의 시험이 트리거 상자(높이·폭), 저장 문자열, 목록 밖 값 보존과 첫 옵션 교정을 헤드리스 egui 클릭으로 확인한다. 플러그인 `select` 항목은 `appearance.rs` 의 `plugin_select_tests` 가 같은 방식으로 확인한다([플러그인 기여 설정](#플러그인-기여-설정-generic-컨트롤)).
 
 ### 숫자 칸
 
@@ -62,13 +74,41 @@ General 의 닫기 동작(`close_behavior`: ask · minimize · quit), Terminal �
 
 ### 플러그인 기여 설정 (generic 컨트롤)
 
-플러그인이 `[[contributes.settings_pages]]` 로 기여한 페이지를 host 가 `draw_plugin_settings_page` 로 렌더한다. manifest item `kind` 별로 generic 컨트롤을 그린다 — `toggle` → Switch(+ `caption_key` 가 있으면 행 아래 설명), `select` → Select(드롭다운), `number` → text Input(mono, + `suffix_key` 단위), `text` → 읽기 전용 글(저장 문자열 또는 `default_key`·`default` 기본 글, host 는 쓰지 않는다) · `editable` 이면 여러 줄 입력(CodeArea, 고칠 때마다 문자열 저장, 빈 칸은 기본 글 자리표시), `font_override` → surface 폰트 섹션, `group` → 묶음 머리(위 구분선 · 진한 라벨 · `storage_key` 가 있으면 Switch, 끄면 그 묶음 항목을 숨긴다 · `caption_key` 가 있으면 머리 아래 설명). `toggle`/`select`/`number` 값은 `plugin_settings.<plugin_id>.<storage_key>` 슬롯(`PluginSettingValue` = Bool/Number/Text)에 저장·영속되며(`font_override` 의 전역 `plugin_font_overrides` 와 별개 네임스페이스), 변경 즉시 write + persist 된다. 첫 소비자는 `com.tasty.html` — Appearance 에 HTML viewer 설정(zoom / color scheme / allow remote content / sandbox scripts)을 이 방식으로 노출한다.
+플러그인이 `[[contributes.settings_pages]]` 로 기여한 페이지를 host 가 `draw_plugin_settings_page` 로 렌더한다. manifest item `kind` 별로 generic 컨트롤을 그린다 — `toggle` → Switch(+ `caption_key` 가 있으면 행 아래 설명), `select` → Select(드롭다운), `number` → text Input(mono, + `suffix_key` 단위), `text` → 읽기 전용 글(저장 문자열 또는 `default_key`·`default` 기본 글, host 는 쓰지 않는다) · `editable` 이면 여러 줄 입력(CodeArea, 고칠 때마다 문자열 저장, 빈 칸은 기본 글 자리표시), `font_override` → surface 폰트 섹션, `group` → 묶음 머리(위 구분선 · 진한 라벨 · `storage_key` 가 있으면 Switch, 끄면 그 묶음 항목을 숨긴다 · `caption_key` 가 있으면 머리 아래 설명). `toggle`/`select`/`number` 값은 `plugin_settings.<plugin_id>.<storage_key>` 슬롯(`PluginSettingValue` = Bool/Integer/Number/Text, 설정 파일의 TOML 정수는 Integer, TOML 실수는 Number)에 저장·영속된다(`font_override` 의 전역 `plugin_font_overrides` 와 별개 네임스페이스). 이 값도 설정 창의 다른 값처럼 창의 draft 에 쌓였다가 Save 로 적용을 요청하며, 적용된 값은 비동기로 저장한다(Save / Cancel 은 [설정 창](screens/settings.md)). 첫 소비자는 `com.tasty.html` — Appearance 에 HTML viewer 설정(zoom / color scheme / allow remote content / sandbox scripts)을 이 방식으로 노출한다.
+
+- `select` 의 저장 값이 그 항목의 `options` 에 없으면 [고정 선택지 드롭다운](#고정-선택지-드롭다운)의 `<값> (unknown)` 행 규칙으로 보인다.
+- 페이지가 [관계 규칙](../../dev-guide/plugin-development.md#설정-페이지)을 선언하면, 규칙을 어긴 `require` 항목의 행 아래에 플러그인의 문장이 한 줄씩(선언 순서, caption · `accent-danger-raised`) 나온다. Select·Switch 자체는 바뀌지 않고, 조건 항목에는 표시가 없다. 판정 값은 창의 값이고, 저장 값이 없거나 형이 다르면 선언의 기본값이다. 어긋남이 있는 동안 Appearance·Plugins L1 탭과 그 L2 항목에 표지(alertCircle, 도움말 `settings.relation.tab_mark`)가 있다.
+- Save 는 창이 보이는 플러그인 페이지 전부를 Save 가 합칠 후보 값으로 판정한다. 어긋남이 있으면 아무것도 저장하지 않고 창과 모든 탭의 편집을 그대로 두며, 푸터 Cancel 왼쪽에 개수 문장과 Show 를 보인다(토스트·알림 없음). Show 는 창 순서(L1, L2, 행)로 다음 어긋난 항목의 탭과 페이지를 열고 그 컨트롤로 스크롤해 포커스를 넣으며(그 페이지를 떠나면 포커스 요청은 사라진다), 끝 다음은 처음이다. 막힌 직후 알림의 개수와 Show 대상은 그 Save 의 판정이다(Save 를 누른 패스에 본문에서 고친 값은 그 판정에 들지 않는다). 그 뒤 창의 플러그인 값이 바뀌면 개수는 편집을 따라가고 0 이면 알림이 사라진다. 창이 열린 동안 창 밖에서 바뀌었고 창이 건드리지 않은 값은 Save 가 찾는다. 막힌 뒤 창은 그 값으로 판정하므로 개수·행·표지·Show 가 Save 가 합친 후보를 따르고, 창 밖에서 풀린 규칙은 세지 않는다. 그 값이 어긋난 규칙에 들면 그 행에 둘째 줄(`settings.relation.changed_outside`)을, 알림에 둘째 문장(`settings.relation.save_blocked_outside`)을 더한다. L2 항목 제목이 길면 표지 앞에서 말줄임한다.
+- 플러그인 값은 설정을 읽을 때 정규화하지 않는다. 그 플러그인을 실행하는 시점에 host 가 선언에 맞춰 고쳐 쓴다([실행 시점 맞춤](../../dev-guide/plugin-development.md#실행-시점-맞춤)). 설정 창은 열릴 때 플러그인 페이지 선언을 읽으므로, 이 행은 그 창이 읽은 선언의 `options` 에 없는 저장 값에서 보인다. 새 선언으로 plugin 을 실행하면 그 전에 맞춤이 돌므로, 그 뒤 연 창에는 빠진 선택지의 저장 값이 남아 있지 않다. 이 행이 보이는 것은 맞춤 뒤에 선택지 밖 값이 들어온 경우다. 예: debug 빌드에서 `debug.settings.apply` 로 선택지 밖 값을 넣은 뒤 연 창, 선택지를 빼기 전 선언으로 열어 둔 창에서 빠진 선택지를 골라 저장한 뒤 연 창. 이미 열려 있던 창은 연 시점의 목록으로 그린다.
 
 > **surface 폰트 override 저장소**: surface-kind 폰트 override 는 전부 `appearance.plugin_font_overrides.<kind>`(generic per-kind, host 는 live 경로에서 특정 kind 이름을 모른다)로 수렴한다. 단 레거시 top-level `[markdown_font]`/`[explorer_font]` 섹션은 **전환기 back-compat 로 유지**한다(`migrate_legacy_font_overrides` 가 load 시 `plugin_font_overrides` 로 일회성 승계 — 읽기 전용, write-back 없음). 이전 버전 사용자의 설정을 옮길 수 있도록 유지하는 호환 경로다.
 
-**egui가 읽지 못하는 글꼴**: 기본 글꼴과 플러그인 surface 글꼴의 `custom_font_path`, 이름으로 찾은 글꼴은 egui에 넣기 전에 언어팩 글꼴과 같은 판정(`tasty_i18n::font::validate`, 파싱과 줄 높이)을 거친다. 판정에 실패한 값도 저장은 막지 않고 사용할 때 건너뛴다. 파일이 없을 때와 같이 경고 로그만 남기고 그 글꼴을 뺀 다음 글꼴로 동작하며(이름으로 찾은 글꼴이 유효하면 그것을 쓴다) 설정값은 고치지 않는다. 그래서 파일을 정상 글꼴로 바꾸면 설정을 건드리지 않아도 재시작 뒤 그 글꼴을 쓴다. 글리프가 글꼴 atlas보다 크면(atlas 폭 2048에서 폭 2048px 또는 높이 1024px 초과) 판정과 관계없이 그 글자만 빈 칸으로 그린다. 글꼴은 계속 쓰이고 입력란 오류나 토스트는 없다. 본체는 경고 로그를 남기고, `-p`로 빌드한 번들 플러그인은 경고도 남기지 않는다. 빈 칸의 폭은 1em 이하다. 큰 글자 크기와 배율에서는 정상 글꼴에도 해당할 수 있다. 미리보기도 입력 도중의 경로를 같은 방식으로 건너뛴다. 터미널 글꼴은 cosmic-text 경로라 이 판정을 거치지 않는다. fontdb가 읽지 못하는 파일은 건너뛰고, `font_family`로 찾지 못하면 다른 글꼴로 그린다.
+**쓸 수 없는 글꼴**: 글꼴 값은 저장을 막지 않고 사용할 때 건너뛴다. 그 글꼴을 뺀 다음 글꼴로 동작하고(이름으로 찾은 글꼴이 유효하면 그것을 쓴다) 설정값은 고치지 않는다. 그래서 파일을 정상 글꼴로 바꾸면 설정을 건드리지 않아도 재시작 뒤 그 글꼴을 쓴다. 터미널 렌더러는 창을 만들 때와 설정을 적용할 때 같은 값 묶음(크기·family·custom 파일·줄 높이)을 같은 함수(`tasty_font::FontConfig`의 `from_request`·`reconfigure`)로 적용하므로, 저장한 값은 재시작 뒤와 새 창에서도 적용 직후와 같다. 변경 감지 서명은 렌더러가 실제로 적용한 값으로 계산한다. `debug.info`의 `terminal_font_updates`는 그 창의 렌더러가 생성 뒤 글꼴을 다시 적용한 횟수다. 판정은 값을 쓰는 경로마다 다르고 `judge_font`(`src/adapters/ui/font_judge.rs`) 한 곳에 있다.
 
-**글꼴 묶음 안의 이름**: 이름으로 찾은 글꼴이 묶음 파일(`.ttc`) 안에 있으면 그 이름의 글꼴 번호를 읽는다. `custom_font_path` 는 파일만 지정하므로 묶음 파일이면 0번을 읽는다.
+| 행 | 판정 | 오류 |
+|---|---|---|
+| 기본·플러그인 custom 파일 | 읽기와 언어팩 글꼴과 같은 판정(`tasty_i18n::font::validate`) | 읽기 실패, 파싱 실패, 줄 높이 0 이하 |
+| 터미널 custom 파일 | 읽기, fontdb, 그 파일만 든 cosmic-text에서 터미널이 쓸 face의 cmap 글자를 그려 보기(`tasty_font::judge_terminal_file`) | 읽기 실패, face 없음, 그 face가 글자를 그리지 못함 |
+| 기본·플러그인 family | 이름 조회와 위 egui 판정 | 거절, 이름 없음 |
+| 터미널 family | 이름 조회와 위 그려 보기 | 이름 없음, 그리지 못함 |
+
+두 경로가 갈리는 값이 있다. 줄 높이가 음수인 파일은 터미널이 그리므로 터미널 행에서 오류가 아니고, 앞부분만 남은 파일이나 cmap 없는 파일은 egui만 받으므로 터미널 행에서만 오류다. 일부 글리프만 손상된 파일은 그릴 수 있는 글자가 있어 어느 경로에서도 잡지 못한다. 값이 비었거나 family가 `monospace`면 판정하지 않고, Use default가 켜진 행은 오류를 표시하지 않는다. family 이름은 그 행의 custom 파일이 제공해도 찾은 것으로 친다. 저장된 family 이름이 없어진 경우의 답은 `is_error` 한 함수로 정한다.
+
+**터미널이 쓰는 글꼴**: 터미널 렌더러는 설정 행과 같은 판정(`tasty_font::judge_terminal_bytes`)으로 custom 파일을 고른다. 판정을 통과한 파일은 family와 관계없이 맨 앞에 쓰므로 미리보기(custom → family → 기본 monospace 순서)와 같은 파일로 그린다.
+
+| 값 | 터미널이 쓰는 글꼴 |
+|---|---|
+| 파일 통과, family 비움·`monospace`·다른 이름 | 그 파일의 첫 face |
+| 파일 통과, family가 파일의 face를 가리킴 | 그 face |
+| 파일 거절 또는 파일 없음 | family, 비었거나 `monospace`면 묶음 D2Coding |
+
+- 고른 face와 같은 family의 face(굵기·기울임 변형)를 고유한 이름으로 등록한다. 같은 이름의 설치 글꼴이 먼저 골리지 않고, 다시 적용하면 앞 파일의 face를 지운다.
+- 파일에 없는 굵기·기울임은 고른 face의 원래 이름과 같은 설치·묶음 글꼴의 face로 그린다. 기울임 face가 그래도 없으면 cosmic-text가 굵기가 맞는 face를 기울여 그린다. 굵기가 맞는 face가 없으면 cosmic-text가 대체 글꼴로 그리며 비례폭일 수 있다.
+- 파일에 없는 글자는 미리보기와 같은 순서로 설정 family, 묶음 D2Coding, cosmic-text의 대체 순서(로케일에 따른 한자 자형 선택 포함)로 그린다. 앞의 두 단계는 지정 파일을 쓸 때만 더한다(`tasty_font`의 `fallback` 모듈). 설정 family 단계는 미리보기가 쓰는 그 family의 면을 굵기와 관계없이 보통 굵기 글자에 쓰므로, 굵은 면만 있는 family도 건너뛰지 않는다.
+
+오류가 있는 입력에는 빨간 테두리와 아래 한 줄을 표시한다. family 콤보에는 줄만 표시한다. 입력에 포커스가 있거나 목록이 열린 동안, 판정을 기다리는 동안에는 글자를 지우고 보이던 줄의 칸을 유지한다. 줄의 칸은 입력이 활성이 아니고 포인터 버튼이 눌려 있지 않은 프레임에만 판정을 따라 애니메이션 없이 열리거나 닫힌다. 눌린 동안은 어느 버튼이든 누른 프레임부터 뗌을 처리하는 프레임까지이고, 창이 포커스를 잃으면 눌리지 않은 것으로 본다. 그래서 값을 고치다 아래 행을 눌러도 뗄 때까지 그 행이 움직이지 않아 클릭이 성립한다. 빨간 테두리는 눌림을 기다리지 않고, 칸이 아직 없으면 줄은 뗀 다음 프레임에 칸과 함께 나타난다. Use default를 켠 행도 같은 규칙으로 칸을 닫는다. Save는 항상 할 수 있고 값을 지우지 않는다. 미리보기는 거절된 글꼴을 뺀 적용 글꼴로 그린다. 입력 중에 UI 행의 판정은 미리보기 등록이 키마다 돌지만 터미널 판정은 포커스가 빠진 뒤 값이 바뀌었을 때만 돈다. 저장된 값이 거절되면 부팅 뒤 한 번과 사용자 저장 직후 메인 창에 값마다 Warning 토스트 한 장을 띄운다. 판정 대상은 기본 글꼴, 플러그인 종류별 적용값, 터미널 적용값이다. 등록과 별개로 판정하므로 override 키가 없는 기본 글꼴도 대상이고, 터미널이 상속해 쓰지 못하는 기본 글꼴 값은 행에 오류가 없어도 토스트가 뜬다. 트리거 정책은 [토스트](../../design/systems/toast.md)에 있다. 글리프가 글꼴 atlas보다 크면(atlas 폭 2048에서 폭 2048px 또는 높이 1024px 초과) 판정과 관계없이 그 글자만 빈 칸으로 그린다. 글꼴은 계속 쓰이고 입력란 오류나 토스트는 없다. 본체는 경고 로그를 남기고, `-p`로 빌드한 번들 플러그인은 경고도 남기지 않는다. 빈 칸의 폭은 1em 이하다. 큰 글자 크기와 배율에서는 정상 글꼴에도 해당할 수 있다.
+
+**글꼴 묶음 안의 이름**: 이름으로 찾은 글꼴이 묶음 파일(`.ttc`) 안에 있으면 그 이름의 글꼴 번호를 읽는다. `custom_font_path` 가 묶음 파일이면 미리보기와 터미널이 모두 family가 가리키는 face를, 가리키지 않으면 0번을 읽는다(`tasty_font::terminal_face_index`).
 
 > **설정 적용**: host 가 `resolve_webview_settings` 로 `plugin_settings."com.tasty.html"` 을 읽어 네이티브 webview 에 직접 적용한다(별도 host→plugin IPC 없음 — `font_override` 호스트 적용과 같은 선례). 적용 현황:
 > - **zoom**: 3 OS 모두 실효.
@@ -96,9 +136,7 @@ General 의 닫기 동작(`close_behavior`: ask · minimize · quit), Terminal �
 - 직렬화·역직렬화에 실패하면 창의 결과를 그대로 쓰고 사유를 같은 warn 로그로 남긴다. 직렬화하지 않는 필드(`serde` skip — 저장 정책 `origin`, 레거시 `appearance.markdown_font`·`explorer_font`)는 비교에 나타나지 않으므로 `carry_unserialized` 가 창의 결과에서 잇는다. `tasty-settings` 소스의 skip 사용이 이 목록과 다르면 `serde_skipped_fields_match_the_carried_list` 시험이 실패하므로, 새 skip 필드를 더할 때 목록과 잇는 함수를 함께 고친다.
 - 사용자 입력으로 바꾸는 설정(테마 토글·줌·힌트 위치·마우스 캡처 메뉴 등)은 modal 이 열린 동안 메인 윈도우 입력이 막혀 이 병합에 들어오지 않는다(`src/view/main.rs` `handle_engine_event`). 일부 항목(FileHandler 의 파일 서브탭 → `~/.tasty/file-handlers.toml`, Hook Handlers → `~/.tasty/hook-handlers.toml`)은 Save 시 각 registry commit 후 user TOML 에 직접 atomic write.
 
-**저장 실패는 오류 토스트로 알린다.** Tastyrc(Windows) 편집 저장이 실패하면 그 사유를 모달이 들고 있다가, 창이 닫힐 때 host 가 회수해 main window 에 Error 토스트(`toast.bashrc_save_failed`)로 띄운다 — Save 는 곧바로 설정 창을 닫으므로 설정 창 안에 띄우면 보이지 않는다. 사유에는 대상 경로와 OS 에러가 들어 있어 문구에 함께 싣되, 토스트 200자 캡에 맞춰 **가운데를 생략**한다(`tasty_i18n::t_fmt_fit`) — 호스트 기본 잘림은 꼬리(=OS 에러)를 버린다. 성공 토스트는 없다(저장은 기본 기대 동작이라 매번 알리면 소음). → [toast](../../design/systems/toast.md)
-
-**설정 적용 결과도 기존 토스트로 알린다.** Save 한 설정이 검사·admission 에서 거절되면 Error 토스트(`toast.settings_not_applied`), 메모리에는 적용됐지만 `config.toml` 에 저장하지 못하면 Warning 토스트(`toast.settings_not_saved` — 이번 실행에만 적용되고 다시 시작하면 사라진다)를 포커스된 main window(없으면 첫 main window)에 띄운다. 두 경우를 다른 종류·문구로 구분한다. 사유는 `t_fmt_fit` 으로 가운데를 줄인다. category 초기화(`workspace_categories_enabled` 끄기)의 journal 실패는 공통 적용 오류 보고가 맡는다. 에이전트·plugin 요청의 같은 결과는 토스트 대신 응답으로 돌려준다 → [완료 의미](../../architecture/data-flows.md#에이전트plugin-설정-변경-요청의-완료-의미)
+**설정 적용 결과도 기존 토스트로 알린다.** Save 한 설정이 검사·admission 에서 거절되면 Error 토스트(`toast.settings_not_applied`), 메모리에는 적용됐지만 `config.toml` 에 저장하지 못하면 Warning 토스트(`toast.settings_not_saved` — 이번 실행에만 적용되고 다시 시작하면 사라진다. 같은 실행에서 새로 여는 창도 적용한 값으로 시작한다)를 포커스된 main window(없으면 첫 main window)에 띄운다. 두 경우를 다른 종류·문구로 구분한다. 사유는 `t_fmt_fit` 으로 가운데를 줄인다. category 초기화(`workspace_categories_enabled` 끄기)의 journal 실패는 공통 적용 오류 보고가 맡는다. 에이전트·plugin 요청의 같은 결과는 토스트 대신 응답으로 돌려준다 → [완료 의미](../../architecture/data-flows.md#에이전트plugin-설정-변경-요청의-완료-의미)
 
 ### 단축키 탭 (Keybindings)
 
@@ -107,6 +145,87 @@ General 의 닫기 동작(`close_behavior`: ask · minimize · quit), Terminal �
 ### 플러그인 기여 페이지
 
 플러그인이 설정 페이지를 contribute 하면 Appearance 의 sub-tab + Plugins 탭에 `(plugin_id, page_id)` 복합키로 나타난다. 등록된 plugin page 가 없으면 Plugins 탭/해당 sub-tab 이 비거나 사라진다.
+
+### Frame rate
+
+Terminal › Frame rate 는 다시 그리기 빈도 상한 두 행이다. 행마다 공용 Select(`field-width-lg`)이고 두 행 아래 muted 캡션 한 줄이 있다. 적용 안내는 두지 않는다.
+
+| 행 | 키 | 기본값 | 동작 |
+|---|---|---|---|
+| Output frame rate | `performance.output_redraw_fps` | 30 | 터미널 출력이 일으키는 다시 그리기의 초당 상한 |
+| Input frame rate | `performance.input_redraw_fps` | 60 | 사용자 입력(입력 에코 포함)이 일으키는 다시 그리기의 초당 상한 |
+
+- 선택지는 15 · 30 · 60 · 120 · 144 · 240 fps 중 연결된 모니터의 가장 높은 주사율(반올림 Hz, 주사율을 보고하지 않는 모니터는 60으로 센다) 이하의 값과, 맨 끝 Match monitor(`-1`, 모니터 주사율까지)다. 섹션을 그릴 때마다 모니터 목록을 다시 읽으므로 목록을 열 때 그때 연결된 모니터를 따른다.
+- 저장 값이 가장 빠른 모니터보다 높으면 공용 `(unknown)` 행 대신 Match monitor 앞 숫자 순서 자리에 `<값> fps (above monitor)` 행으로 선택해 둔다. 트리거도 같은 문구다. 이 행을 다시 골라도 값은 그대로이고 다른 값을 고를 때만 바뀐다.
+- 설정 창 Save 는 열린 창 전부에 바로 적용된다(다음 다시 그리기 요청부터). `config.toml` 을 직접 고치면 실행 중인 Tasty 는 파일을 다시 읽지 않으므로 재시작해야 적용된다.
+- 적용값은 창이 있는 모니터의 주사율을 넘지 않는다. 파일의 목록 밖 값은 읽을 때 기본값으로 바뀐다.
+- 동작 규칙: [GPU 렌더링 — 상한값](../../dev-guide/gpu-rendering.md#상한값). 시험: `src/view/settings/ui/tabs/frame_rate.rs`(트리거 문구, 고른 값 저장, 범위 밖 저장 값 보존), `crates/tasty-settings/src/redraw_cap.rs`(선택지 계산).
+
+### 바 배치 — Appearance › Bars
+
+메인 창의 바 배치(최상위 표 `[bars]`)는 Appearance › Bars 에서, 도구 모음의 항목은 Appearance › Toolbars 에서 고친다. 네 변의 바 `[bars.left]`·`[bars.right]`(`on`·`width`·`widgets`, 기본 왼쪽만 켜짐)·`[bars.top]`·`[bars.bottom]`(`on`·`widgets`), 모서리 `[bars.corners]`, 도구 모음 번호마다의 항목 `[bars.toolbars]`(기본 `"1" = ["tools", "plugins", "settings"]`), 다음 도구 모음 번호 `[bars] next_toolbar`(기본 2)가 여기에 든다. 위젯 항목은 `{ kind, length, n }`이고 폭 단계는 `narrow`·`medium`·`wide`(기본 `medium`)다. 예전 `[bars] sidebar`는 은퇴한 키다(경고 로그, 값을 옮기지 않음, 다음 저장에서 빠짐). `config.toml` 을 고친 뒤 다시 시작하거나(실행 중인 Tasty 는 파일을 다시 읽지 않는다) debug 빌드의 `tasty debug settings apply` 로도 바꾼다.
+
+- 위에 메인 창 그림이 있다. 켜진 바는 위젯 칩과 함께, 꺼진 바는 점선 자리(`+`, 도움말 `{변}: Off`)로 그리고, 모서리는 그 모서리를 가진 바가 차지한다. 변을 누르면 그 바를 고르고(처음은 왼쪽 사이드바), 모서리 버튼(도움말 `모서리 이름` + `Taken by {바}`)은 그 모서리를 만나는 다른 바에 준다.
+- 고른 바의 이름 아래에 `Use this bar` 스위치, 사이드바면 `Width`(Narrow·Medium·Wide) 가 선다.
+- `Widgets` 는 놓인 순서대로 한 줄씩이다: 번호, 이름(플러그인 위젯은 점), 길이 선택(워크스페이스만 사이드바에서 Fill, 그 밖은 Fixed), px 입력(1 ~ 8192, 범위 밖은 맞추고 숫자가 아니면 버린다), 위·아래 이동, Move to 메뉴, 지우기. 바가 꺼져 있으면 목록 위에 `This bar is off…` 가 서고 놓인 위젯 행은 비활성으로 남는다. 위젯이 없으면 `No widgets on this bar.` 가 목록 대신 선다.
+- `Add widget` 메뉴와 Move to 메뉴는 놓을 수 없는 항목을 흐리게 두고 이유(`Sidebars only`·`This bar is off`·`Already placed`)를 도움말로 보인다. 메뉴는 포인터로 열어도 연 버튼에 포커스가 가고, ↑·↓·Enter·Space 로 고르며 Esc 로 닫는다(버튼에 포커스가 돌아온다). Tab·Shift+Tab 은 메뉴를 닫고 버튼 옆 컨트롤로 간다. 도구 모음 번호가 소진되면 새 도구 모음 항목은 나오지 않는다. 새 도구 모음은 `next_toolbar` 번호를 받고 `[bars.toolbars]` 에 빈 목록으로 생기며, 도구 모음을 지우면 그 목록도 지운다.
+- 새 위젯의 길이: 사이드바에서는 표의 시작 길이(워크스페이스는 Fill), 위·아래 바에서는 표의 시작 길이와 UI 배율 1 에서 잰 내용 길이(4 의 배수로 올림) 중 큰 값이다. 워크스페이스는 사이드바에만 놓이고, 그 길이를 Fixed 로 바꾸면 240 에서 시작한다.
+- 다른 변으로 옮긴 위젯의 길이: 위·아래 바로 옮기면 어느 바에서 왔든(위에서 아래로도) 새 위젯과 같은 가로 시작 길이에서 다시 시작한다. 사이드바로 옮기면 Fill 은 Fill 로, 다른 사이드바에서 온 고정 길이는 그대로 남고, 위·아래 바에서 왔으면 표의 세로 시작 길이다.
+- Toolbars 는 위에 `Toolbar` 선택(놓인 도구 모음을 번호 순서로 `Toolbar N · 바 이름`, 꺼진 바에 놓인 것 포함)을 두고, 그 아래 미리보기(그 바가 그리는 모양: 사이드바면 그 폭 단계로 세로, 상·하 바면 가로, UI 배율 1, 누름·키·포커스를 받지 않고 앱이 모르는 항목만 포인터를 올리면 id 툴팁을 보임)와 항목 목록(번호, 아이콘, 이름, 메뉴를 여는 항목이면 `Menu` 태그, 위·아래 이동, 지우기)을 둔다. `Add item` 메뉴는 앱 항목(Tools·Plugins·Settings·Collapse)만 갖고, 이 도구 모음에 이미 있는 항목은 `Already in this toolbar` 이유와 함께 흐리게 둔다. Collapse 글리프는 도구 모음이 선 변을 따른다. 앱이 모르는 id 는 미리보기에 `unknownItem` 아이콘으로, 행에 그 글리프와 적힌 그대로의 id(mono, 한 줄, 말줄임, 툴팁은 id 전체)로 서고 위·아래·지우기는 저장 목록 위치로 한다. 항목이 없으면 `No items in this toolbar.`, 놓인 도구 모음이 없으면 `No toolbar is placed. Add one to a bar in Bars.` 가 선다. 고른 번호가 사라지면 첫 번호를 보인다. Bars 와 같은 초안을 읽어 Bars 에서 더한 도구 모음이 바로 보인다.
+- 그리기만 해서는 `[bars]` 를 바꾸지 않는다. 편집(바 켬·폭·모서리 포함)은 성공하면 `[bars]` 를 정규화한 꼴로 쓴다. 고른 변은 창이 열린 동안 남고(Save 가 거절돼도 남는다), 다른 L1·L2 항목으로 가면 열린 메뉴와 입력 중인 길이를 버린다(고른 도구 모음은 남는다).
+
+설정 창 Save 는 `[bars]` 를 한 값으로 병합한다: 창이 `[bars]` 를 건드리지 않았으면 현재 값이 그대로 남고, 창과 현재가 다르게 바꿨으면 창의 `[bars]` 전체를 쓰고 충돌 `bars` 하나를 알린다. 동작 규칙: [사이드바 — 영역 구성](../sidebar/index.md#영역-구성), [상단바·하단바](../top-bottom-bars/index.md).
+
+상단바·하단바와 모서리도 같은 표의 하위 표다.
+
+| 키 | 값 | 기본값 |
+|---|---|---|
+| `[bars.top] on`·`[bars.bottom] on` | 불 | `false` |
+| `[bars.top] widgets`·`[bars.bottom] widgets` | 표 배열. 항목 하나는 `kind`(`"logo"`·`"notifications"`·`"toolbar"`), 생략할 수 있는 `length`(UI 배율 1의 px, 정수), 도구 모음이면 `n`(그 번호의 `[bars.toolbars]` 목록) | 빈 배열 |
+| `[bars.corners] top_left`·`top_right`·`bottom_left`·`bottom_right` | 그 모서리에서 만나는 두 변 이름 중 하나(`top_left`는 `"top"`·`"left"` 등) | 좌·우 변(`"left"`·`"right"`) |
+
+아래 예는 기본 왼쪽 사이드바의 로고와 도구 모음 1을 상단바로 옮기고, 상단바가 위 두 모서리를 갖게 한다. 로고는 한 번만 놓이므로 사이드바 목록에서 뺐다.
+
+```toml
+[bars.left]
+widgets = [
+  { kind = "workspaces", length = "fill" },
+  { kind = "notifications", length = 60 },
+]
+
+[bars.top]
+on = true
+widgets = [
+  { kind = "logo", length = 100 },
+  { kind = "toolbar", length = 320, n = 1 },
+]
+
+[bars.toolbars]
+"1" = ["tools", "plugins", "settings"]
+
+[bars.corners]
+top_left = "top"
+top_right = "top"
+```
+
+- `length`가 없거나 1 미만(0·음수)이거나 정수가 아니면(`length = "x"` 같은 글자, 상·하 바의 `"fill"`) 그 종류의 가로 시작 길이(UI 배율 1에서 로고 100, 알림 232, 도구 모음 272)로 읽는다.
+- 모르는 `kind`와 상·하 바의 `"workspaces"`(사이드바에만 놓임)는 버린다. 로고·워크스페이스·알림은 창 전체에서 한 번, 도구 모음은 번호마다 한 번만 남는다: 켜짐과 무관하게 변 순서 왼쪽 → 위 → 오른쪽 → 아래, 목록 안에서는 앞에서부터 첫 것만 남는다. 그래서 로고를 상단바에 놓으려면 사이드바 목록에서 빼야 한다. `n`이 없거나 범위 밖인 도구 모음은 새 번호(`[bars] next_toolbar`부터)와 빈 목록을 받는다. 모르는 폭 단계는 `medium`, 모르는 모서리 값은 기본 변으로 읽는다.
+- `kind`·모서리 값·`length`의 글자는 문자열이고 `length`·`n`의 숫자는 부호 있는 정수라, 모르는 값·0·음수는 파일 읽기를 지난다. `length = true`·`n = "1"`·`on = 1`처럼 타입이 틀린 값만 파싱 오류(파일 전체를 기본값으로 읽음)가 된다.
+- 위 규칙은 읽는 쪽(배치·그리기)과 설정 정규화(첫 GUI 부팅, 새 창)가 같은 함수로 적용하고, 정규화는 고친 값을 파일에 쓸 꼴로 바꾼다. 설정 창의 편집도 성공하면 같은 꼴로 되쓴다: 네 변의 `widgets`(버린 항목을 빼고 `length`와 도구 모음 `n`을 채운 꼴), `[bars.toolbars]`(놓인 번호의 목록만, 목록 안 중복 id는 첫 것만), `next_toolbar`, 모르는 `width`·모서리 값(기본으로)이다. `on`은 켜거나 끈 바의 것만 바뀐다.
+- 파일을 고치면 다시 시작한 뒤 적용된다. debug 빌드의 `tasty debug settings apply` 는 열린 메인 창의 다음 프레임 배치에 바로 들어간다.
+- 동작 규칙: [상단바·하단바](../top-bottom-bars/index.md).
+
+### 장비 예산 — Misc › Resource budget
+
+장비 예산(표 `[agent]` 의 `budget_cpu_millicores`·`budget_memory_mib`, 정수, 기본 없음 = 제한 없음)과 세션 종류별 사용량 값(표 `[agent.budget_sessions.<종류>]` 의 `cpu_millicores`·`memory_mib`, 정수, 기본 없음 = 0)은 설정 창 Misc 의 마지막 서브탭 Resource budget 에서 고친다. `tasty agent budget-set` 도 설정 창 Save 와 같은 경로로 바꾸고 저장하며, `config.toml` 을 고친 뒤 다시 시작해도 된다.
+
+- 칸은 CLI 가 받는 글자를 그대로 받는다: CPU 는 코어 수(`2`, `0.5`)나 밀리코어(`1500m`), 메모리는 `Ki`·`Mi`·`Gi`·`Ti`(1024 기준)를 붙인 정수나 단위 없는 바이트 수다. 예산은 내림, 세션 사용량은 올림으로 읽는다(`budget-set` 과 같다). 저장한 뒤 칸은 저장 값의 표기(`1500m`, `48Gi`)로 보인다.
+- 빈 칸도 값이다. 장비 예산의 빈 칸은 제한 없음이고 칸 뒤에 "no limit" 이 보인다. 세션 사용량의 빈 칸은 0 이고 칸 뒤에 "counts as 0" 이 보인다. 세션 종류의 두 축이 모두 비면 그 종류의 표를 지운다.
+- 입력 중에는 보정하지 않고 Enter 나 포커스 이동에서 확정한다. 상한(CPU 1000000m, 메모리 4294967295 MiB)을 넘는 값은 확정 전까지 칸 테두리와 범위 줄("At most …. Value to save: ….")로 알리고 확정하면 상한으로 저장한다. 읽을 수 없는 글자는 줄 없이 마지막 값으로 돌아간다. 장비 예산 값이 0 으로 저장되면(1 MiB 미만의 메모리, `0`) 그 자원을 요구하는 task 가 시작할 수 없다는 경고 한 줄이 칸 아래에 붙는다.
+- 칸 아래 읽기 전용 줄은 이 장비에서 잰 값이다: 장비 예산 칸은 논리 코어 수와 전체 메모리(잴 수 없으면 "Measurement unavailable"), 세션 사용량 칸은 그 종류 세션의 잰 평균(없으면 "No measurements yet")이다. 잰 값은 칸을 채우지 않고, 창을 열 때 읽은 값이다.
+- 잰 평균은 창을 열 때 떠 있는 그 종류 세션들의 평균이다. 세션 하나의 값은 세션 프로세스와 자손 전부의 합이고, 메모리는 그때의 상주 크기, CPU 는 그 프로세스들이 쓴 CPU 시간을 세션이 떠 있던 시간으로 나눈 값이다. 닫힌 세션의 값은 남지 않는다. 앱을 다시 켠 뒤에는 그 뒤에 열린 세션만 잰다.
+- 이 장비의 다른 Tasty 인스턴스가 예산을 설정해 돌고 있으면 안내 아래에 경고 상자가 보인다. 장부가 인스턴스마다 따로라 두 예산의 합이 장비를 넘을 수 있다는 뜻이고, 칸은 그대로 고칠 수 있다. 창을 열 때 판정한다.
+- 세션 종류는 Claude 세션과 Codex 세션 둘이다. 그 밖의 종류의 값은 `budget-set --session` 이나 `config.toml` 로 적는다. 동작 규칙: [agent runner — 장비 예산](../../dev-guide/agent-runner.md#장비-예산).
 
 ## 인터페이스
 
@@ -134,13 +253,16 @@ General 의 닫기 동작(`close_behavior`: ask · minimize · quit), Terminal �
 - Given 설정 파일의 디스크 보관 줄 수가 9223372036854775807 이다 When 성능 탭을 연다 Then 칸에 19자리가 그대로 보이고 칸 안에 모두 들어가며 값은 바뀌지 않는다(`number.rs` 시험).
 - Given 정수 칸을 편집한다 When 글자를 더 친다 Then 다음 프레임에 칸이 한 글자만큼 자라고 값 앞부분이 칸 밖으로 밀리지 않는다(`number.rs` 시험).
 - 플러그인이 설정 페이지를 contribute 하면 Plugins 탭/Appearance sub-tab 에 나타난다.
+- Given 파일 행에 거절된 값이 있어 줄이 보인다 When 입력에 포커스를 넣어 값을 비우고 바로 아래 행의 체크박스를 눌렀다 뗀다 Then 체크박스가 켜지고 그 행은 뗀 다음 프레임에 올라간다(`field_error_tests.rs`).
+- Given 정상 값을 입력 중이고 칸이 없다 When 거절될 값으로 고치고 아래 행의 체크박스를 눌렀다 뗀다 Then 누른 프레임에 테두리만 나타나고 체크박스가 켜진 뒤 다음 프레임에 줄이 열린다(`field_error_tests.rs`).
+- Given 칸이 있는 값을 비운 채 아래 행을 누르고 있다 When 뗌 없이 창이 포커스를 잃는다 Then 칸이 닫히고 창에 돌아와도 눌림으로 치지 않는다(`field_error_tests.rs`).
 
 > 모달 창이라 시각 검증은 스크린샷, draft/save·plugin page 등록은 시나리오로 검증.
 
 ## 구현
 
 - `src/view/settings.rs` — `SettingsView`, `SettingsUiState`(draft/active_tab/sub-tab 상태).
-- `src/view/settings/ui.rs` — `SettingsTab`(L1 7탭: General / Terminal / Appearance / Keybindings / FileHandler / Misc / Plugins), L2 enum 군 `GeneralSubTab` / `TerminalSubTab` / `AppearanceSubTab`(Theme / Colors / General / Display / Tasty / Terminal / Explorer / Plugin) / `MiscSubTab` / `PluginSubTab`, L2 필터. FileHandler 의 L2 는 `FileHandlerSubTab`(ExtensionMapping / Detectors / Handlers / HookHandlers).
+- `src/view/settings/ui.rs` — `SettingsTab`(L1 7탭: General / Terminal / Appearance / Keybindings / FileHandler / Misc / Plugins), L2 enum 군 `GeneralSubTab` / `TerminalSubTab` / `AppearanceSubTab`(Theme / Colors / General / Display / Bars / Toolbars / Tasty / Terminal / Explorer / Plugin) / `MiscSubTab` / `PluginSubTab`, L2 필터. FileHandler 의 L2 는 `FileHandlerSubTab`(ExtensionMapping / Detectors / Handlers / HookHandlers).
 - 언어 콤보: `src/view/settings/ui/tabs/general.rs` → `tasty_ui_widgets::language_select`(갤러리 Settings specimen 공유), 목록은 `SettingsUiState.languages`(창 오픈 시 `tasty_i18n::available_languages()` 1회).
 - `src/app/settings_change.rs` — 설정 변경 요청(`SettingsChange`)과 결과 채널(`SettingsDone`·`SettingsWait`), 결과 전달(적용·저장 결과와 거절을 기다리는 요청에 돌려주고 사용자 출처면 토스트). 바로 적용하는 경로와 category 초기화 뒤 journal 완료 경로가 같은 결과 전달을 쓴다. 단축키가 바뀌면 plugin에 `command.host_shortcut_changed`를 발행한다.
 - 탭별: `src/view/settings/ui/tabs/*` + `keybindings_tab.rs` + `file_handler_tab.rs`(+ `file_handler_tab/hook_handlers.rs` — 훅 핸들러 레지스트리 편집).

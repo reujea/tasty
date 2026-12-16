@@ -6,7 +6,7 @@ impl RemoteSurface {
     #[cfg(feature = "gui")]
     pub fn with_html_script<R>(
         &self,
-        f: impl FnOnce(&mut tasty_model::html_script::HtmlScriptState) -> R,
+        f: impl FnOnce(&mut tasty_html_script::HtmlScriptState) -> R,
     ) -> R {
         f(&mut crate::poison::recover_mutex(
             self.html_script.lock(),
@@ -25,7 +25,7 @@ impl RemoteSurface {
     }
 
     pub fn set_html_source(&self, raw: Option<&str>) {
-        if self.kind_static != "html" {
+        if !self.capabilities.address_band {
             return;
         }
         let cwd = self.source_cwd();

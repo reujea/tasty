@@ -1,5 +1,5 @@
 //! DTCG 디자인 토큰을 저장하고 Rust 상수와 Theme 접근자를 생성한다.
-//! primitive → semantic → component, 총 1494 토큰을 `dtcg/tasty.tokens.json`에 보관한다.
+//! primitive → semantic → component, 총 1835 토큰을 `dtcg/tasty.tokens.json`에 보관한다.
 //! 생성 결과는 커밋하며 `tests/freshness.rs`가 현재 생성기 출력과 비교한다.
 //!
 //! # Tier 규율 (컴파일 타임 강제)
@@ -29,3 +29,6 @@ pub mod generated;
 
 /// vendor 된 DTCG 토큰 파일 원문. 파서/생성기/테스트가 공유하는 단일 입력.
 pub const DTCG_JSON: &str = include_str!("../dtcg/tasty.tokens.json");
+
+/// vendor 된 바탕·잉크 칸 규칙 원문. 생성기가 파생 잉크의 대비 칸 표를 만드는 입력이다.
+pub const GROUND_INK_JSON: &str = include_str!("../dtcg/ground-ink-rules.json");

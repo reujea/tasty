@@ -1,5 +1,6 @@
 mod group_failure;
 mod metadata_pipeline;
+mod object_lifecycle;
 
 use super::*;
 use crate::app::journal::stall_budget::StallBudget;
@@ -100,6 +101,8 @@ fn category_wire_results_and_rejections_survive_deletion_and_worker_restart() {
     assert_eq!(session.core_state.categories().len(), 1);
     drop(journal);
     let release_deadline = Instant::now() + Duration::from_secs(5);
+    // holds_by_every 로 바꾸지 않는다. 완료는 이 poll 의 반환값으로만 보이고 poll 은 종료 진행(재제출·회수)을
+    // 함께 돌아, 기한 뒤 진행 없이 관측할 저장 상태가 없다.
     while !crate::runtime::resource_retirement::poll_engine_release(&mut session, None) {
         assert!(
             Instant::now() < release_deadline,
@@ -543,6 +546,7 @@ fn stale_settings_reset_completion_cannot_overwrite_a_newer_settings_intent() {
             command: tasty_core::StructuralCommand::ResetCategories,
         }],
         off,
+        Default::default(),
         &crate::intent::IntentOrigin::System,
         Some(done),
     );
@@ -611,6 +615,7 @@ fn failed_settings_reset_rejects_the_waiting_request_without_applying_the_settin
             command: tasty_core::StructuralCommand::ResetCategories,
         }],
         target,
+        Default::default(),
         &crate::intent::IntentOrigin::System,
         Some(done),
     );
@@ -823,13 +828,17 @@ fn each_keyed_journal_request_reports_only_its_initial_retry_decision() {
 #[path = "divider_tests.rs"]
 mod divider;
 
+#[cfg(all(feature = "gui", target_os = "linux"))]
+#[path = "font_notice_tests.rs"]
+mod font_notice;
+
 #[test]
 fn workspace_create_waits_for_final_wire_and_replays_without_a_second_resource() {
     let (mut session, mut journal) = boot();
     let before = session.core_state.workspaces().len();
     let initial = request(
         "workspace.create",
-        serde_json::json!({"name":"durable-created","subtitle":"sub","description":"desc","attach_profile":"work-profile"}),
+        serde_json::json!({"name":"durable-created","subtitle":"sub","description":"desc"}),
         Some("workspace-created"),
         501,
     );
@@ -1169,7 +1178,7 @@ fn an_explicit_cwd_opens_an_explorer_there_from_every_creation_method() {
         dir
     };
     let explorer = |session: &EngineSession, sid: u32| {
-        let surface = session.runtime.surfaces.get(&sid).expect("surface exists");
+        let surface = session.surface_object(sid).expect("surface exists");
         let ex = surface
             .as_any()
             .downcast_ref::<crate::model::ExplorerPanel>()
@@ -1194,22 +1203,21 @@ fn an_explicit_cwd_opens_an_explorer_there_from_every_creation_method() {
     // workspace.create 는 실제 해소 함수로 cwd 를 정한 뒤 만든다.
     let ws_dir = folder("ws");
     let params = serde_json::json!({"type":"explorer","cwd":ws_dir.to_string_lossy()});
-    let (mut state, scope_engine) = crate::state::tests::test_state();
+    let (state, scope_engine) = crate::state::tests::test_state();
     let cwd = crate::ipc::handler::workspace::resolve_create_cwd(
         &params,
         "explorer",
-        &crate::ipc::request_scope::RequestScope::capture(
-            &mut state,
-            &scope_engine.core_state,
-            #[cfg(feature = "gui")]
-            None,
-        ),
+        state.focused_surface_id(&scope_engine.core_state),
         &scope_engine.as_ref(),
+        &|_| None,
         &serde_json::Value::Null,
     )
     .unwrap();
     assert_eq!(cwd.as_deref(), Some(ws_dir.as_path()));
     let rx = send(&mut journal, request("workspace.create", params, None, 901));
+    // 응답은 이 스레드의 poll_bootstrap 이 worker 의 완료를 처리할 때에만 rx 에 실린다. 진행 없이
+    // 다시 읽으면 직전 읽기와 같은 값이라, 한도 뒤 재읽기를 따로 두지 않고 nap 이 한도를 건다.
+    let mut stall = StallBudget::new(&journal);
     let ws = loop {
         journal.poll_bootstrap(&mut [&mut session], None).unwrap();
         for (ticket, _) in journal.requests_needing_resolution() {
@@ -1218,7 +1226,7 @@ fn an_explicit_cwd_opens_an_explorer_there_from_every_creation_method() {
         if let Ok(response) = rx.try_recv() {
             break response;
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        stall.nap("workspace creation reply");
     };
     assert!(ws.error.is_none(), "{ws:?}");
     let ws = ws.result.unwrap();
@@ -1231,6 +1239,7 @@ fn an_explicit_cwd_opens_an_explorer_there_from_every_creation_method() {
     let public = |journal: &mut JournalApplication,
                   session: &mut EngineSession,
                   rx: &std::sync::mpsc::Receiver<JsonRpcResponse>| {
+        // 위 workspace.create 루프와 같은 이유로 한도 뒤 재읽기를 두지 않는다.
         let mut stall = StallBudget::new(journal);
         loop {
             journal.poll_bootstrap(&mut [&mut *session], None).unwrap();

@@ -55,7 +55,7 @@ pub(super) fn request(method: &str, params: serde_json::Value, id: u64) -> JsonR
 }
 
 /// Run one public IPC request to its reply.
-fn public(
+pub(super) fn public(
     journal: &mut JournalApplication,
     session: &mut EngineSession,
     request: JsonRpcRequest,
@@ -399,8 +399,8 @@ fn bytes_held_by_other_requests_shrink_the_history_budget_without_failing_the_cl
     let holder = journal.next_ticket;
     journal.admit_intent_request(
         session.id,
-        "intent.workspace-mapping",
-        serde_json::json!({"id": 0, "mapping": null}),
+        "intent.remote-row",
+        serde_json::json!({"id": 0, "remove": true}),
         &origin,
         None,
     );
@@ -472,6 +472,7 @@ fn a_remote_user_close_takes_the_same_history_budget() {
                 restore: false,
                 closes_workspace: false,
                 converted: None,
+                inherit_cwd: None,
             });
         assert_eq!(resolve(&mut journal, &mut session), ticket);
         let pending = &journal.commands.pending[&ticket];

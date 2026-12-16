@@ -4,6 +4,7 @@
 //! 소수·정수 칸 모두 범위 밖이어도 경고하거나 바꾸지 않는다. 정수 칸은 값 전체를 담도록 폭이 자란다.
 
 use crate::i18n::t_args;
+use tasty_plugin_manifest::IntegerRule;
 use tasty_type_appearance::theme::Theme;
 
 /// 호출자가 지정하는 숫자 범위·자릿수·단위.
@@ -16,9 +17,9 @@ pub(super) struct NumberSpec<'a> {
     pub decimals: usize,
     /// 필드 **밖**에 muted 로 찍는 단위. 타이핑 대상이 아니다.
     pub suffix: Option<&'a str>,
-    /// 단위를 고정폭 글꼴로 표시할지 여부.
-    pub suffix_mono: bool,
-    /// 칸 뒤 단위(mono, `number-field-unit-fg`). `suffix` 와 함께 쓰지 않는다.
+    /// 단위를 `font-label` 로 표시할지 여부.
+    pub suffix_label: bool,
+    /// 칸 뒤 단위(`font-label`, `number-field-unit-fg`). `suffix` 와 함께 쓰지 않는다.
     pub unit: Option<&'a str>,
     /// 칸의 글자가 이 값이면 단위 자리에 단위 대신 이 설명을 적는다(예: -1 의 "no limit").
     pub no_limit: Option<(i128, &'a str)>,
@@ -39,7 +40,7 @@ impl<'a> NumberSpec<'a> {
             step: None,
             decimals: 0,
             suffix: None,
-            suffix_mono: false,
+            suffix_label: false,
             unit: None,
             no_limit: None,
             range_note: None,
@@ -177,21 +178,27 @@ fn out_of_range_int(text: &str, spec: &NumberSpec<'_>) -> Option<i128> {
     }
 }
 
+/// 범위 줄에 적는 경계 표기.
+struct BoundText {
+    lo: Option<String>,
+    hi: Option<String>,
+}
+
+impl BoundText {
+    fn of(spec: &NumberSpec<'_>) -> Self {
+        Self {
+            lo: spec.min.map(|v| spec.format(v)),
+            hi: spec.max.map(|v| spec.format(v)),
+        }
+    }
+}
+
 /// 경고 한 줄 — 범위와 **확정될 값**을 함께 적는다.
-fn range_line(spec: &NumberSpec<'_>, settled: &str) -> String {
-    match (spec.min, spec.max) {
-        (Some(lo), Some(hi)) => t_args(
-            "settings.number.range_between",
-            &[&spec.format(lo), &spec.format(hi), settled],
-        ),
-        (Some(lo), None) => t_args(
-            "settings.number.range_at_least",
-            &[&spec.format(lo), settled],
-        ),
-        (None, Some(hi)) => t_args(
-            "settings.number.range_at_most",
-            &[&spec.format(hi), settled],
-        ),
+fn range_line(bounds: &BoundText, settled: &str) -> String {
+    match (&bounds.lo, &bounds.hi) {
+        (Some(lo), Some(hi)) => t_args("settings.number.range_between", &[lo, hi, settled]),
+        (Some(lo), None) => t_args("settings.number.range_at_least", &[lo, settled]),
+        (None, Some(hi)) => t_args("settings.number.range_at_most", &[hi, settled]),
         (None, None) => t_args("settings.number.range_snapped", &[settled]),
     }
 }
@@ -229,6 +236,7 @@ pub(super) fn number_field(
         theme,
         id_salt,
         spec,
+        &BoundText::of(spec),
         &shown,
         |text| out_of_range(text, spec).map(|v| spec.format(v)),
         |text| {
@@ -263,6 +271,7 @@ pub(super) fn integer_field(
         theme,
         id_salt,
         spec,
+        &BoundText::of(spec),
         &shown,
         |text| out_of_range_int(text, spec).map(|v| v.to_string()),
         |text| {
@@ -277,12 +286,55 @@ pub(super) fn integer_field(
     committed
 }
 
+/// 정수 선언 플러그인 항목의 칸. 친 글자(십진·지수 꼴)는 f64 를 거치지 않고 정수 경로([`IntegerRule::conform_typed`])로
+/// 맞춰 2^53 밖 정수도 반올림되지 않게 하고, 범위 줄도 같은 규칙의 정확한 경계로 적는다. `spec` 의 `min`·`max` 는 쓰지 않는다.
+/// `shown` 은 저장값의 표기, `current` 는 저장값이 정수일 때 그 값이다. 확정으로 값이 바뀐 프레임에만
+/// 새 값을 돌려준다. 그리기만으로는 저장값을 바꾸지 않는다.
+pub(super) fn declared_integer_field(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    id_salt: impl std::hash::Hash,
+    spec: &NumberSpec<'_>,
+    rule: &IntegerRule,
+    shown: &str,
+    current: Option<i64>,
+) -> Option<i64> {
+    let bounds = BoundText {
+        lo: rule.min.map(|v| v.to_string()),
+        hi: rule.max.map(|v| v.to_string()),
+    };
+    let mut changed = None;
+    field(
+        ui,
+        theme,
+        id_salt,
+        spec,
+        &bounds,
+        shown,
+        |text| {
+            let typed = rule.conform_typed(text)?;
+            typed.adjusted.then(|| typed.value.to_string())
+        },
+        |text| {
+            let v = rule.conform_typed(text)?.value;
+            if current == Some(v) {
+                return None;
+            }
+            changed = Some(v);
+            Some(v.to_string())
+        },
+    );
+    changed
+}
+
 /// 칸·단위·범위 줄을 그리고 blur·↵ 에서 `commit` 을 부른다. `commit` 은 값이 바뀌면 새 표기를 돌려준다.
+#[allow(clippy::too_many_arguments)] // 이유: 칸 세 종류가 범위·표기·판정을 각자 넘기는 공용 본체
 fn field(
     ui: &mut egui::Ui,
     theme: &Theme,
     id_salt: impl std::hash::Hash,
     spec: &NumberSpec<'_>,
+    bounds: &BoundText,
     shown: &str,
     pending: impl Fn(&str) -> Option<String>,
     mut commit: impl FnMut(&str) -> Option<String>,
@@ -328,7 +380,9 @@ fn field(
                     }
                     None => buf = shown.to_owned(),
                 }
-            } else if !resp.has_focus() && buf != shown {
+            } else if buf != shown && !ui.memory(|m| m.has_focus(resp.id)) {
+                // Response::has_focus also requires OS focus. A window switch
+                // alone must not discard the widget's uncommitted input.
                 // 편집 중이 아니면 바깥에서 바뀐 값을 그대로 비춘다.
                 buf = shown.to_owned();
             }
@@ -343,8 +397,8 @@ fn field(
                 let mut text = egui::RichText::new(sfx)
                     .size(theme.font_size_caption.value())
                     .color(ink);
-                if spec.suffix_mono {
-                    text = text.monospace();
+                if spec.suffix_label {
+                    text = text.family(tasty_ui_widgets::label_font_family());
                 }
                 ui.label(text);
             }
@@ -368,12 +422,12 @@ fn field(
                 Some(note) => {
                     // A caller may translate the range sentence with three positional slots.
                     // Static notes without slots retain their original text.
-                    let note = translated_range_note(note, spec, &settled);
+                    let note = translated_range_note(note, bounds, &settled);
                     tasty_ui_widgets::number_field_note(ui, theme, &note);
                 }
                 None => {
                     ui.label(
-                        egui::RichText::new(range_line(spec, &settled))
+                        egui::RichText::new(range_line(bounds, &settled))
                             .size(theme.font_size_caption.value())
                             .color(theme.accent_danger_raised()),
                     );
@@ -386,10 +440,10 @@ fn field(
     committed
 }
 
-fn translated_range_note(note: &str, spec: &NumberSpec<'_>, settled: &str) -> String {
-    let lo = spec.min.map(|v| spec.format(v)).unwrap_or_default();
-    let hi = spec.max.map(|v| spec.format(v)).unwrap_or_default();
-    tasty_i18n::fill_args(note, &[&lo, &hi, settled])
+fn translated_range_note(note: &str, bounds: &BoundText, settled: &str) -> String {
+    let lo = bounds.lo.as_deref().unwrap_or_default();
+    let hi = bounds.hi.as_deref().unwrap_or_default();
+    tasty_i18n::fill_args(note, &[lo, hi, settled])
 }
 
 #[cfg(test)]
@@ -404,17 +458,17 @@ mod tests {
         assert_eq!(
             translated_range_note(
                 "Between {} and {}. Commits as {}.",
-                &spec,
+                &BoundText::of(&spec),
                 &settled.to_string()
             ),
             "Between 2 and 10000. Commits as 2."
         );
         assert_eq!(
-            translated_range_note("{2} within {0}–{1}", &spec, "2"),
+            translated_range_note("{2} within {0}–{1}", &BoundText::of(&spec), "2"),
             "2 within 2–10000"
         );
         assert_eq!(
-            translated_range_note("Fixed note", &spec, "2"),
+            translated_range_note("Fixed note", &BoundText::of(&spec), "2"),
             "Fixed note"
         );
     }
@@ -470,7 +524,7 @@ mod tests {
             step: None,
             decimals: 0,
             suffix: None,
-            suffix_mono: false,
+            suffix_label: false,
             unit: None,
             no_limit: None,
             range_note: None,
@@ -550,7 +604,19 @@ mod tests {
         value: &mut i128,
         events: Vec<egui::Event>,
     ) -> Shot {
+        shot_in_window(ctx, th, spec, value, events, true)
+    }
+
+    fn shot_in_window(
+        ctx: &egui::Context,
+        th: &Theme,
+        spec: &NumberSpec<'_>,
+        value: &mut i128,
+        events: Vec<egui::Event>,
+        focused: bool,
+    ) -> Shot {
         let raw = egui::RawInput {
+            focused,
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(800.0, 300.0),
@@ -585,6 +651,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn losing_window_focus_preserves_the_numeric_draft_and_caret() {
+        let (ctx, th) = setup();
+        let spec = NumberSpec::int(10.0, 200.0).align(egui::Align::RIGHT);
+        let mut value = 50;
+        let field = shot(&ctx, &th, &spec, &mut value, Vec::new()).field().0;
+        for events in click(field.center()) {
+            shot(&ctx, &th, &spec, &mut value, events);
+        }
+        let id = ctx
+            .memory(|m| m.focused())
+            .expect("field has keyboard focus");
+        shot(
+            &ctx,
+            &th,
+            &spec,
+            &mut value,
+            vec![egui::Event::Text("9".into())],
+        );
+        for focused in [false, false, true] {
+            let frame = shot_in_window(&ctx, &th, &spec, &mut value, vec![], focused);
+            assert!(frame.text("950").is_some(), "{:?}", frame.texts);
+            assert!(ctx.memory(|m| m.has_focus(id)));
+            assert_eq!(value, 50);
+        }
+    }
+
     fn click(pos: egui::Pos2) -> [Vec<egui::Event>; 2] {
         let button = |pressed| egui::Event::PointerButton {
             pos,
@@ -596,6 +689,92 @@ mod tests {
             vec![egui::Event::PointerMoved(pos), button(true)],
             vec![button(false)],
         ]
+    }
+
+    /// 실제 탭에서 클릭이 끝난 다음 OS 창 포커스가 없어도 편집 중인 문자는 남는다.
+    #[test]
+    fn real_settings_rows_keep_text_focus_across_injected_frames() {
+        use super::super::{draw_general_tab, draw_terminal_tab};
+        use crate::adapters::ui::popup::window_input_test_support::click_widget_at;
+        use egui::{Event, RawInput, Rect, Shape};
+        for (field, text) in [
+            ("general", "50"),
+            ("terminal", "10000"),
+            ("startup", "echo"),
+        ] {
+            let (ctx, _) = setup();
+            let mut settings = crate::settings::Settings::default();
+            settings.general.wheel_line_scroll = 50.0;
+            settings.general.scrollback_lines = 10000;
+            settings.general.startup_command = "echo".into();
+            let mut frame = |events, focused| {
+                ctx.run(
+                    RawInput {
+                        events,
+                        focused,
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(840.0, 640.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                if field == "general" {
+                                    draw_general_tab(ui, &mut settings, &[]);
+                                } else {
+                                    draw_terminal_tab(ui, &mut settings);
+                                }
+                            });
+                        });
+                    },
+                )
+            };
+            drop(frame(vec![], true));
+            let out = frame(vec![], true);
+            // ScrollArea도 포커스를 받는다. 글자와 겹치는 가장 작은 클릭 영역이 입력 칸이다.
+            let point = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == text => {
+                        Some(Rect::from_min_size(t.pos, t.galley.size()).center())
+                    }
+                    _ => None,
+                })
+                .expect("initial field value");
+            let id = click_widget_at(&ctx, point).expect("text edit");
+            let pos = ctx.viewport(|v| v.prev_pass.widgets.get(id).unwrap().rect.center());
+            let [press, release] = click(pos);
+            for (step, events) in [
+                ("press", press),
+                ("release", release),
+                ("idle", vec![]),
+                ("text", vec![Event::Text("9".into())]),
+                ("blur", vec![]),
+                ("blur_again", vec![]),
+                ("return", vec![]),
+            ] {
+                let out = frame(events, !step.starts_with("blur"));
+                let focus = ctx.memory(|m| m.focused());
+                let edited = out.shapes.iter().find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text().replace('9', "") == text => {
+                        Some(t.galley.text())
+                    }
+                    _ => None,
+                });
+                assert_eq!(
+                    focus,
+                    Some(id),
+                    "{field} {step} pos={pos:?} discard={:?} value={edited:?}",
+                    out.platform_output.request_discard_reasons
+                );
+                if matches!(step, "blur" | "blur_again" | "return") {
+                    assert!(edited.is_some_and(|value| value.contains('9')), "{field}");
+                }
+            }
+        }
     }
 
     fn setup() -> (egui::Context, Theme) {

@@ -7,6 +7,8 @@ description = "Theme ↔ egui adapter helpers (Visuals/Style apply, hint_text wr
 
 [dependencies]
 egui = "0.31"
+tasty-design-tokens = { path = "../tasty-design-tokens" }
+tasty-font-assets = { path = "../tasty-font-assets" }
 tasty-i18n = { path = "../tasty-i18n" }
 tasty-type-appearance = { path = "../tasty-type-appearance", features = ["egui-compat"] }
 tasty-type-geometry = { path = "../tasty-type-geometry" }
@@ -14,7 +16,13 @@ tracing = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
+toml = "0.8"
+ttf-parser = "0.25"
 tasty-themes = { path = "../tasty-themes" }
+
+# 설치된 Windows·macOS 글꼴의 글자 보유를 egui와 같은 파서로 재는 시험만 쓴다.
+[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
+ab_glyph = "0.2"
 
 [lints]
 workspace = true

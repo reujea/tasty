@@ -57,7 +57,7 @@ const LEAF_ICON_ONLY_MIN: LogicalPx = LogicalPx(46.0);
 const HANDLE_GAP: LogicalPx = tasty_ui_widgets::tokens::STRUCT_GAP_2;
 
 /// registry가 없을 때의 후보와 기본 정렬 순서. 사용자가 만들 수 없는 empty는 제외한다.
-const EDIT_KINDS: &[&str] = &["terminal", "markdown", "image", "explorer", "html"];
+const EDIT_KINDS: &[&str] = &["terminal", "explorer"];
 
 /// 편집기 kind 드롭다운에서 숨길 시스템 kind. `empty` 는 사용자가
 /// 직접 만들 수 없는 내부 상태라 capture/apply 정규화와 정합하게 후보에서 제외한다.
@@ -86,41 +86,59 @@ impl KindCatalog {
     /// - 순서: builtin 우선([`EDIT_KINDS`] 순), 그 외 plugin kind 는 알파벳순.
     /// - 표시명: registry `display_name_i18n_key` 번역 우선, 미번역/미등록이면 capitalize.
     pub fn from_registry(registry: &crate::runtime::kind_catalog::KindCatalog) -> Self {
-        let snapshot = registry.kinds_snapshot();
-        let mut kinds: Vec<&'static str> = snapshot
-            .iter()
-            .map(|(k, _)| *k)
-            .filter(|k| !HIDDEN_EDIT_KINDS.contains(k))
-            .collect();
-        kinds.sort_by(|a, b| {
-            let ia = EDIT_KINDS.iter().position(|p| p == a);
-            let ib = EDIT_KINDS.iter().position(|p| p == b);
-            match (ia, ib) {
-                (Some(x), Some(y)) => x.cmp(&y),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => a.cmp(b),
-            }
+        let mut snapshot = registry.kinds_snapshot();
+        snapshot.retain(|(kind, _)| !HIDDEN_EDIT_KINDS.contains(kind));
+        snapshot.sort_by_key(|(kind, _)| {
+            (
+                EDIT_KINDS
+                    .iter()
+                    .position(|k| k == kind)
+                    .unwrap_or(usize::MAX),
+                *kind,
+            )
         });
-        let specs = kinds
-            .iter()
-            .map(|k| {
-                let def = registry.get(k);
-                KindSpec {
-                    kind: (*k).to_string(),
-                    label: def
-                        .as_ref()
-                        .map(|def| label_from_i18n_key(def.display_name_i18n_key, k))
-                        .unwrap_or_else(|| fallback_kind_label(k)),
-                    icon: def.as_ref().and_then(|def| def.icon.clone()),
-                    fields: def
-                        .as_ref()
-                        .map(|def| def.preset_fields.clone())
-                        .unwrap_or_default(),
-                }
+        let specs = snapshot
+            .into_iter()
+            .map(|(kind, def)| KindSpec {
+                kind: kind.to_string(),
+                label: label_from_i18n_key(def.display_name_i18n_key, kind),
+                icon: def.icon.clone(),
+                fields: def.preset_fields.clone(),
             })
             .collect();
         Self { specs }
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_catalog() -> Self {
+        let mut cat = Self::from_pairs(
+            EDIT_KINDS
+                .iter()
+                .map(|k| (k.to_string(), capitalize_first(k)))
+                .collect(),
+        );
+        for (kind, key, input) in [
+            ("markdown", "file", PresetFieldInput::FilePath),
+            ("image", "file", PresetFieldInput::FilePath),
+            ("html", "url", PresetFieldInput::Url),
+        ] {
+            cat.specs.push(KindSpec {
+                kind: kind.to_string(),
+                label: capitalize_first(kind),
+                icon: None,
+                fields: vec![PresetFieldSpec {
+                    id: key.into(),
+                    label_key: format!("preset.field.{key}"),
+                    target: PresetFieldTarget::Params(key.into()),
+                    derive_cwd: input == PresetFieldInput::FilePath,
+                    input,
+                    required: true,
+                    placeholder_key: Some(format!("preset.field.{key}_hint")),
+                    default: None,
+                }],
+            });
+        }
+        cat
     }
 
     /// 테스트·데모용 표시명과 fallback 필드로 만든 catalog.
@@ -156,6 +174,9 @@ impl KindCatalog {
 
     /// 등록된 표시명을 사용하고 없으면 fallback_kind_label로 구한다.
     pub(super) fn label(&self, kind: &str) -> String {
+        if self.is_missing(kind) {
+            return capitalize_first(kind);
+        }
         self.specs
             .iter()
             .find(|s| s.kind == kind)
@@ -172,8 +193,35 @@ impl KindCatalog {
             .unwrap_or_else(|| fallback_fields(kind))
     }
 
-    /// registry의 아이콘 이름을 해석한다. 없으면 FILE이다.
+    pub(super) fn is_missing(&self, kind: &str) -> bool {
+        if self.specs.is_empty() {
+            !EDIT_KINDS.contains(&kind)
+        } else {
+            !self.specs.iter().any(|s| s.kind == kind)
+        }
+    }
+
+    pub(super) fn kind_accent(&self, theme: &Theme, kind: &str) -> egui::Color32 {
+        match kind {
+            _ if self.is_missing(kind) => theme.text_muted().to_egui(),
+            "terminal" => theme.accent_success_raised().to_egui(),
+            "explorer" => theme.accent_agent_raised().to_egui(),
+            _ => theme.text_secondary().to_egui(),
+        }
+    }
+
+    /// 등록 해제와 아이콘을 선언하지 않은 종류를 구별한다.
     pub(super) fn kind_icon(&self, kind: &str) -> Icon {
+        if self.is_missing(kind) {
+            return icons::UNKNOWN_ITEM;
+        }
+        if self.specs.is_empty() {
+            return if kind == "terminal" {
+                icons::TERM
+            } else {
+                icons::FOLDER
+            };
+        }
         self.specs
             .iter()
             .find(|s| s.kind == kind)
@@ -183,14 +231,7 @@ impl KindCatalog {
     }
 }
 
-/// registry 미주입/미등록 kind 의 편집 필드 fallback. builtin/plugin 이 registry 에
-/// 선언하는 스키마와 동형이라 registry 주입 여부와 무관하게 같은 폼을 그린다.
-///
-/// - `terminal`: cwd(dir) + startup(text).
-/// - `explorer`: cwd(dir) 루트.
-/// - `markdown`/`image`: file(file_path, derive_cwd) — `PresetSurface.params.file`.
-/// - `html`: url(url) — `PresetSurface.params.url`.
-/// - 그 외/미지정: cwd(dir) 만(안전한 기본값).
+/// 등록 정보가 없을 때는 호스트 기본 필드만 제공하고 저장된 plugin params를 보존한다.
 fn fallback_fields(kind: &str) -> Vec<PresetFieldSpec> {
     fn cwd_field() -> PresetFieldSpec {
         PresetFieldSpec {
@@ -218,40 +259,7 @@ fn fallback_fields(kind: &str) -> Vec<PresetFieldSpec> {
                 derive_cwd: false,
             },
         ],
-        "explorer" => vec![cwd_field()],
-        "markdown" | "image" => vec![PresetFieldSpec {
-            id: "file".to_string(),
-            label_key: "preset.field.file".to_string(),
-            target: PresetFieldTarget::Params("file".to_string()),
-            input: PresetFieldInput::FilePath,
-            required: true,
-            placeholder_key: Some("preset.field.file_hint".to_string()),
-            default: None,
-            derive_cwd: true,
-        }],
-        "html" => vec![PresetFieldSpec {
-            id: "url".to_string(),
-            label_key: "preset.field.url".to_string(),
-            target: PresetFieldTarget::Params("url".to_string()),
-            input: PresetFieldInput::Url,
-            required: true,
-            placeholder_key: Some("preset.field.url_hint".to_string()),
-            default: None,
-            derive_cwd: false,
-        }],
         _ => vec![cwd_field()],
-    }
-}
-
-// 아이콘은 registry에서 읽는다. 종류별 accent는 대응 토큰이 없어 여기서 정하며 미지정 종류는 중립색이다.
-
-pub(super) fn kind_accent(theme: &Theme, kind: &str) -> egui::Color32 {
-    match kind {
-        "terminal" => theme.accent_success().to_egui(),
-        "markdown" => theme.accent_primary().to_egui(),
-        "image" => theme.accent_info().to_egui(),
-        "explorer" => theme.accent_agent().to_egui(),
-        _ => theme.text_secondary().to_egui(),
     }
 }
 
@@ -1571,6 +1579,13 @@ fn draw_surface_box(
             };
             ui.ctx().set_cursor_icon(cursor);
         }
+        if cx.catalog.is_missing(&leaf.kind) {
+            resp.clone().on_hover_text(format!(
+                "{} · {}",
+                cx.catalog.label(&leaf.kind),
+                t("plugins.attn_not_registered")
+            ));
+        }
         if resp.double_clicked() && zone.is_none() {
             // 중앙 더블클릭은 설정을 열고 경계의 연속 클릭은 분할을 반복한다.
             cx.act = Some(Act::OpenSettings(leaf.id));
@@ -1589,6 +1604,18 @@ fn draw_surface_box(
         }
     }
 
+    if !cx.edit && cx.catalog.is_missing(&leaf.kind) {
+        ui.interact(
+            rect,
+            ui.id().with(("missing_kind", leaf.id)),
+            egui::Sense::hover(),
+        )
+        .on_hover_text(format!(
+            "{} · {}",
+            cx.catalog.label(&leaf.kind),
+            t("plugins.attn_not_registered")
+        ));
+    }
     draw_leaf_preview(ui, theme, rect, leaf, cx.catalog);
 
     if selected {
@@ -1638,13 +1665,18 @@ fn draw_leaf_preview(
         && rect.width() >= z(theme, LEAF_SUMMARY_MIN_W).value()
         && rect.height() >= z(theme, LEAF_SUMMARY_MIN_H).value();
 
-    let rows = if show_summary {
+    let missing = catalog.is_missing(&leaf.kind);
+
+    let rows = if show_summary && !missing {
         leaf_summary_rows(leaf, catalog)
     } else {
         Vec::new()
     };
 
     let mut total = icon;
+    if missing && show_summary {
+        total += gap + row_h;
+    }
     if show_kind {
         total += z(theme, LEAF_GAP) + label_h;
     }
@@ -1660,20 +1692,40 @@ fn draw_leaf_preview(
         catalog.kind_icon(&leaf.kind),
         egui::pos2(cx_x.value(), (y + icon.scaled(0.5)).value()),
         icon,
-        kind_accent(theme, &leaf.kind),
+        catalog.kind_accent(theme, &leaf.kind),
     );
     y += icon;
 
     if show_kind {
         y += z(theme, LEAF_GAP);
+        let label = if missing {
+            catalog.label(&leaf.kind)
+        } else {
+            leaf.label.clone()
+        };
         ui.painter_at(rect).text(
             egui::pos2(cx_x.value(), (y + label_h.scaled(0.5)).value()),
             egui::Align2::CENTER_CENTER,
-            &leaf.label,
-            egui::FontId::monospace(label_h.value()),
+            elide_to_width(
+                ui,
+                &label,
+                tasty_ui_widgets::label_font(label_h.value()),
+                LogicalPx(rect.width()) - gap.scaled(2.0),
+                false,
+            ),
+            tasty_ui_widgets::label_font(label_h.value()),
             theme.text_secondary().to_egui(),
         );
         y += label_h;
+        if missing && show_summary {
+            ui.painter_at(rect).text(
+                egui::pos2(cx_x.value(), (y + gap + row_h.scaled(0.5)).value()),
+                egui::Align2::CENTER_CENTER,
+                t("plugins.attn_not_registered"),
+                tasty_ui_widgets::label_font(row_h.value()),
+                theme.text_muted().to_egui(),
+            );
+        }
     }
 
     if !rows.is_empty() {
@@ -2044,7 +2096,7 @@ fn draw_pane_card(
             tab_rect.center().y,
         );
         let icon_color = if on {
-            kind_accent(theme, rep)
+            cx.catalog.kind_accent(theme, rep)
         } else {
             theme.text_muted().to_egui()
         };
@@ -2249,10 +2301,78 @@ mod tests {
         }
     }
 
-    /// 테스트용 catalog — `EDIT_KINDS` 를 capitalize 라벨로 담아 registry 없이
-    /// 결정적으로 kind→표시명을 해석한다(`up` 과 동일 규칙).
     fn tc() -> KindCatalog {
-        KindCatalog::from_pairs(EDIT_KINDS.iter().map(|k| (k.to_string(), up(k))).collect())
+        KindCatalog::test_catalog()
+    }
+
+    #[test]
+    fn plugin_fields_follow_the_live_schema_and_preserve_custom_param_keys() {
+        use crate::runtime::surface_registry::{KindSource, SurfaceKindRegistry, test_definition};
+        let registry = std::sync::Arc::new(SurfaceKindRegistry::new());
+        let live = crate::runtime::kind_catalog::KindCatalog::new(registry.clone());
+        let mut def = test_definition("blueprint");
+        def.source = KindSource::Plugin("org.example.blueprint".into());
+        let mut file = KindCatalog::test_catalog().fields("image").remove(0);
+        file.target = PresetFieldTarget::Params("drawing".into());
+        def.preset_fields.push(file.clone());
+        registry.register(def);
+        let cat = KindCatalog::from_registry(&live);
+        assert_eq!(cat.fields("blueprint"), vec![file]);
+        assert_eq!(cat.candidates("terminal"), ["blueprint", "terminal"]);
+        registry.withdraw_plugin("org.example.blueprint");
+        let after = KindCatalog::from_registry(&live);
+        assert!(
+            !after
+                .candidates("terminal")
+                .contains(&"blueprint".to_string())
+        );
+        assert!(
+            after
+                .candidates("blueprint")
+                .contains(&"blueprint".to_string())
+        );
+        for kind in ["blueprint", "image", "markdown", "html"] {
+            assert_eq!(after.fields(kind), fallback_fields("unknown"));
+        }
+    }
+
+    #[test]
+    fn plugin_ink_and_missing_kind_are_independent_of_plugin_name() {
+        let cat = KindCatalog::from_pairs(
+            ["markdown", "image", "plugin:csv", "terminal", "explorer"]
+                .into_iter()
+                .map(|k| (k.into(), k.into()))
+                .collect(),
+        );
+        let theme = Theme::with_colors_and_zoom(tasty_themes::mocha_fallback_colors(), false, 1.0);
+        for k in ["markdown", "image", "plugin:csv"] {
+            assert_eq!(cat.kind_accent(&theme, k), theme.text_secondary().to_egui());
+        }
+        assert_eq!(cat.kind_icon("plugin:csv").uri, icons::FILE.uri);
+        assert_eq!(cat.kind_icon("plugin:gone").uri, icons::UNKNOWN_ITEM.uri);
+        assert_eq!(
+            cat.kind_accent(&theme, "plugin:gone"),
+            theme.text_muted().to_egui()
+        );
+        assert_eq!(cat.label("plugin:gone"), "Plugin:gone");
+        assert!(
+            cat.candidates("plugin:gone")
+                .iter()
+                .any(|k| k == "plugin:gone")
+        );
+        assert!(
+            !cat.candidates("terminal")
+                .iter()
+                .any(|k| k == "plugin:gone")
+        );
+        assert_eq!(
+            cat.kind_accent(&theme, "terminal"),
+            theme.accent_success_raised().to_egui()
+        );
+        assert_eq!(
+            cat.kind_accent(&theme, "explorer"),
+            theme.accent_agent_raised().to_egui()
+        );
     }
 
     #[test]

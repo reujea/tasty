@@ -12,16 +12,22 @@ impl AppServices {
     ) -> ProcessPtyOutcome {
         engine.process_surface(surface_id);
         let events = self.drain_terminal_events(engine);
-        ProcessPtyOutcome { events }
+        ProcessPtyOutcome {
+            events,
+            output_surfaces: Vec::new(),
+        }
     }
 
     pub(crate) fn process_all_pty_output(
         &mut self,
         engine: &mut EngineMut<'_>,
     ) -> ProcessPtyOutcome {
-        engine.process_all();
+        let output_surfaces = engine.process_all();
         let events = self.drain_terminal_events(engine);
-        ProcessPtyOutcome { events }
+        ProcessPtyOutcome {
+            events,
+            output_surfaces,
+        }
     }
 
     /// observer·명령 이력·클립보드는 여기서 처리하고 App 후속 처리가 필요한 이벤트를 반환한다.
@@ -34,6 +40,8 @@ impl AppServices {
         for ev in raw {
             let sid = ev.surface_id;
             let generation = ev.generation;
+            // 이 사건의 바이트를 attach client가 받았다. 그 사용자 쪽 효과는 client 몫이다.
+            let streamed = ev.attach_streamed;
             if !engine.runtime.terminals.matches_generation(sid, generation) {
                 continue;
             }
@@ -44,6 +52,9 @@ impl AppServices {
                 TerminalEventKind::PromptBoundary { phase, payload } => {
                     self.handle_prompt_boundary(engine, sid, generation, phase, &payload, &mut out);
                 }
+                // client가 같은 바이트로 자기 클립보드에 쓰고 결과를 알린다. 서버 OS 클립보드와
+                // 서버 토스트는 건드리지 않으며 client가 바이트를 잃어도 서버가 대신 쓰지 않는다.
+                TerminalEventKind::ClipboardSet(_) if streamed => {}
                 TerminalEventKind::ClipboardSet(text) => {
                     let result = self.clipboard.write_text(&text).map_err(|error| {
                         // Keep clipboard contents out of diagnostics, including custom adapter errors.
@@ -63,6 +74,9 @@ impl AppServices {
                         surface_id: sid,
                     });
                 }
+                // client가 자기 설정과 클립보드로 답한다. 서버 클립보드를 읽어 답하면 접속 사용자의 것이
+                // 아닌 내용이 나가고 응답도 둘이 된다.
+                TerminalEventKind::ClipboardQuery if streamed => {}
                 TerminalEventKind::ClipboardQuery => {
                     self.handle_clipboard_query(engine, sid, generation);
                 }
@@ -194,26 +208,41 @@ impl AppServices {
     }
 
     /// 레이아웃의 목표 크기를 Terminal store에 적용한다. 탭 바 높이는 창 계층이 값으로 넘긴다.
+    /// 그리지 않는 target은 목표만 기록한다(`TerminalStore::apply_layout_size`).
     #[cfg(feature = "gui")]
-    pub(crate) fn resize_terminals(engine: &mut EngineMut<'_>, targets: Vec<(u32, usize, usize)>) {
-        for (sid, cols, rows) in targets {
+    pub(crate) fn resize_terminals(
+        engine: &mut EngineMut<'_>,
+        targets: Vec<crate::app::frame_effect::LayoutTarget>,
+        origin: tasty_model::banner_kind::BannerOrigin,
+    ) {
+        use crate::runtime::terminal_store::LayoutSizeOutcome;
+        for target in targets {
+            let sid = target.surface_id;
             // 점유 client가 정한 크기를 서버 창 레이아웃으로 덮지 않는다.
             if engine.live.occupancy.is_hard_occupied(sid) {
+                engine.runtime.terminals.clear_deferred_size(sid);
                 continue;
             }
-            if let Some(t) = engine.runtime.terminals.get(sid) {
-                // mirror에 먼저 크기를 적용하면 서버의 reflow 전 출력과 어긋날 수 있다.
-                // 서버에 resize를 요청하고 echo를 받아 로컬 크기를 바꾼다.
-                if engine.runtime.terminals.pty(sid).is_none() {
-                    if t.cols() != cols || t.rows() != rows {
-                        engine
-                            .remote
-                            .pending_resize_forward
-                            .insert(sid, (cols, rows));
-                    }
-                    continue;
+            // mirror에 먼저 크기를 적용하면 서버의 reflow 전 출력과 어긋날 수 있다.
+            // 서버에 resize를 요청하고 echo를 받아 로컬 크기를 바꾼다.
+            match engine.runtime.terminals.apply_layout_size(
+                sid,
+                target.cols,
+                target.rows,
+                target.drawn,
+            ) {
+                LayoutSizeOutcome::ForwardMirror => {
+                    engine
+                        .remote
+                        .pending_resize_forward
+                        .insert(sid, (target.cols, target.rows, origin));
                 }
-                engine.runtime.terminals.resize(sid, cols, rows);
+                LayoutSizeOutcome::MirrorSettled => {
+                    engine.remote.pending_resize_forward.remove(&sid);
+                }
+                LayoutSizeOutcome::Missing
+                | LayoutSizeOutcome::Deferred
+                | LayoutSizeOutcome::Applied => {}
             }
         }
     }

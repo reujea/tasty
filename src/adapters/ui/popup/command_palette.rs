@@ -3,7 +3,7 @@
 //! 표시 함수는 갤러리에서도 앱 상태 없이 사용할 수 있다.
 
 use crate::adapters::ui::icons;
-use crate::adapters::ui::popup::PopupAction;
+use crate::adapters::ui::popup::PopupChoice;
 use crate::i18n::t;
 use crate::state::MainViewState;
 use crate::state::command_palette::{self, PaletteCommand};
@@ -11,7 +11,7 @@ use crate::theme;
 use crate::theme::Theme;
 use tasty_settings::KeybindingSettings;
 use tasty_type_geometry::length::LogicalPx;
-use tasty_ui_widgets::{KbdKey, margin_all};
+use tasty_ui_widgets::{MenuItemVariant, margin_all, menu_item_kbd};
 
 /// footer 힌트 사이 가로 간격. 디자인 전사값 14 로 4px 그리드 밖이다
 /// (`spacing_md`=12 와 2px 차).
@@ -74,6 +74,8 @@ pub struct CommandItemView {
     /// 행 좌측 leading 아이콘. 6개 디자인 명시 명령은 전용 아이콘, 나머지 동적
     /// 명령은 `COMMAND` fallback 글리프. None 이면 빈 슬롯 (라벨 정렬은 유지).
     pub icon: Option<icons::Icon>,
+    /// 지금 실행할 수 있는지. false 면 클릭과 Enter 로 실행하지 않는다. 비활성 잉크로 그린다.
+    pub enabled: bool,
 }
 
 /// 명령 팔레트 입력. 검색 버퍼는 호출부에서 빌려 쓴다.
@@ -85,7 +87,7 @@ pub struct CommandPaletteProps<'a> {
     /// 필터된 명령 목록. 순서는 wrapper 의 score 정렬 결과.
     pub items: Vec<CommandItemView>,
     /// 현재 선택 인덱스 — items 가 비어 있으면 무시.
-    pub selected_index: usize,
+    pub selected_index: Option<usize>,
     /// 쿼리 입력 버퍼. View 가 `TextEdit` 으로 직접 mutate.
     pub query_buffer: &'a mut String,
     /// 푸터 힌트 — 네비게이션 동작 라벨 (`↑↓ {navigate}`).
@@ -104,31 +106,25 @@ pub enum CommandPaletteAction {
     Execute {
         index: usize,
     },
-    /// TextEdit 의 내용이 변경됨. wrapper 는 selected_index 를 0 으로 리셋.
+    /// TextEdit 의 내용이 변경됨. wrapper 는 다음 결과에서 실행 가능한 첫 행을 고른다.
     QueryChanged,
-    /// 키보드 ↑/↓ 또는 마우스 hover 로 선택 인덱스 변경. items 범위 내에서만 발생.
+    /// 키보드 ↑/↓ 로 선택 인덱스 변경. items 범위 내에서만 발생.
     SelectionChanged(usize),
-    /// Escape 키.
-    Close,
 }
 
-/// 키 입력과 검색 변경을 화면 동작으로 반환한다.
-pub fn draw_command_palette_view(
+/// 키 입력과 검색 변경을 화면 동작으로 반환한다. 목록·확정 키는 팝업 키 통로 `keys` 로 읽는다.
+pub(crate) fn draw_command_palette_view(
     ui: &mut egui::Ui,
     theme: &Theme,
     props: &mut CommandPaletteProps<'_>,
+    keys: &mut crate::adapters::ui::popup::keys::PopupKeys,
 ) -> CommandPaletteAction {
-    if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
-        return CommandPaletteAction::Close;
-    }
-
-    let (up, down, enter) = ui.ctx().input(|i| {
-        (
-            i.key_pressed(egui::Key::ArrowUp),
-            i.key_pressed(egui::Key::ArrowDown),
-            i.key_pressed(egui::Key::Enter),
-        )
-    });
+    use crate::adapters::ui::popup::keys::BasicKey;
+    let (up, down, enter) = (
+        keys.consume(BasicKey::Up),
+        keys.consume(BasicKey::Down),
+        keys.consume_fresh(BasicKey::Confirm),
+    );
 
     let mut action = CommandPaletteAction::None;
 
@@ -136,21 +132,25 @@ pub fn draw_command_palette_view(
     // 행도 강조하지 않는다. 한 글자라도 입력하면 첫 매칭 행이 강조된다.
     let query_empty = props.query_buffer.is_empty();
 
-    if !props.items.is_empty() {
-        if down {
-            let next = (props.selected_index + 1).min(props.items.len() - 1);
-            if next != props.selected_index {
-                action = CommandPaletteAction::SelectionChanged(next);
-            }
-        }
-        if up {
-            let next = props.selected_index.saturating_sub(1);
-            if next != props.selected_index {
-                action = CommandPaletteAction::SelectionChanged(next);
-            }
+    let mut selected = props
+        .selected_index
+        .or_else(|| props.items.iter().position(|item| item.enabled))
+        .filter(|&i| props.items.get(i).is_some_and(|item| item.enabled));
+    if let Some(i) = selected {
+        let next = if down {
+            (i + 1..props.items.len()).find(|&n| props.items[n].enabled)
+        } else if up {
+            (0..i).rev().find(|&n| props.items[n].enabled)
+        } else {
+            None
+        };
+        if let Some(n) = next {
+            selected = Some(n);
+            action = CommandPaletteAction::SelectionChanged(n);
         }
     }
-
+    let mut reason = None;
+    let field_id = ui.make_persistent_id("command_palette_query");
     // 공통 content_margin 없이 검색·목록·푸터에 각각 여백을 준다.
     let full = ui.max_rect();
     let sep = egui::Stroke::new(theme.border_width.value(), theme.border_strong());
@@ -160,16 +160,18 @@ pub fn draw_command_palette_view(
     let search_ir = egui::Frame::NONE
         .inner_margin(margin_all(theme.spacing_md))
         .show(ui, |ui| {
+            // 첫 그리기 몫에 이미 글자가 있으면 TextEdit이 그 입력을 읽기 전에 포커스를 준다.
+            if keys.receives() {
+                ui.memory_mut(|memory| memory.request_focus(field_id));
+            }
             let resp = tasty_ui_widgets::Input::new()
+                .id(field_id)
                 .ground(tasty_ui_widgets::Ground::Raised)
                 .placeholder(&props.placeholder)
                 .icon(&|ui, rect, color| {
                     icons::SEARCH.image(rect.height(), color).paint_at(ui, rect);
                 })
                 .show(ui, theme, props.query_buffer);
-            if !resp.has_focus() {
-                resp.request_focus();
-            }
             if resp.changed() {
                 query_changed = true;
             }
@@ -197,74 +199,69 @@ pub fn draw_command_palette_view(
                 return;
             }
             let row_height = palette_row_height(theme);
-            // 행 치수는 디자인 MenuItem과 같은 토큰이다(갤러리 `menu_item_kbd`와 공용).
-            let pad_x = theme.menu_item_padding_x().value();
-            let icon_size = theme.icon_glyph_size_md.value();
-            let icon_gap = theme.spacing_sm.value();
-            let radius = theme.menu_item_radius().value();
-            let selected_idx = props.selected_index;
             let list_h =
                 (footer_top - ui.cursor().top() - theme.spacing_sm.value()).max(row_height);
-            egui::ScrollArea::vertical()
+            let mut area = egui::ScrollArea::vertical()
                 .max_height(list_h)
                 .auto_shrink([false, false])
-                .drag_to_scroll(false)
-                .show(ui, |ui| {
-                    for (i, item) in props.items.iter().enumerate() {
-                        let (rect, resp) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), row_height),
-                            egui::Sense::click(),
-                        );
-                        let is_selected = row_highlighted(query_empty, i, selected_idx);
-                        if is_selected {
-                            ui.painter().rect_filled(
-                                rect,
-                                radius,
-                                theme.active_overlay.to_egui_premultiplied(),
-                            );
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(
-                                rect,
-                                radius,
-                                theme.hover_overlay.to_egui_premultiplied(),
-                            );
-                        }
-                        let color: egui::Color32 = if is_selected || resp.hovered() {
-                            theme.text_on_active().into()
-                        } else {
-                            theme.text_muted_raised().into()
-                        };
-
+                .drag_to_scroll(false);
+            if query_changed {
+                area = area.vertical_scroll_offset(0.0);
+            }
+            area.show_viewport(ui, |ui, viewport| {
+                let visible = viewport.translate(ui.max_rect().min.to_vec2());
+                for (i, item) in props.items.iter().enumerate() {
+                    let paint = |ui: &mut egui::Ui, rect: egui::Rect, c: egui::Color32| {
                         if let Some(icon) = item.icon {
-                            let icon_rect = egui::Rect::from_min_size(
-                                egui::pos2(rect.min.x + pad_x, rect.center().y - icon_size / 2.0),
-                                egui::vec2(icon_size, icon_size),
-                            );
-                            icon.image(icon_size, color).paint_at(ui, icon_rect);
+                            icon.image(rect.height(), c).paint_at(ui, rect);
                         }
-                        let label_x = rect.min.x + pad_x + icon_size + icon_gap;
-                        ui.painter().text(
-                            egui::pos2(label_x, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            &item.label,
-                            egui::FontId::proportional(theme.font_size_body.value()),
-                            color,
-                        );
-                        draw_keycaps(
-                            ui,
-                            theme,
-                            rect.max.x - pad_x,
-                            rect.center().y,
-                            &item.shortcut_keys,
-                            is_selected,
-                        );
-                        if resp.clicked() {
-                            action = CommandPaletteAction::Execute { index: i };
+                    };
+                    let caps: Vec<_> = item.shortcut_keys.iter().map(String::as_str).collect();
+                    let active = selected.is_some_and(|n| row_highlighted(query_empty, i, n));
+                    let resp = menu_item_kbd(
+                        ui,
+                        theme,
+                        Some(&paint),
+                        &item.label,
+                        &caps,
+                        MenuItemVariant::Normal,
+                        active,
+                        item.enabled,
+                    );
+                    if !item.enabled {
+                        if resp.contains_pointer()
+                            && ui.input(|i| {
+                                i.pointer.hover_pos().is_some_and(|p| resp.rect.contains(p))
+                            })
+                        {
+                            reason = Some((resp.id, resp.rect, item.label.as_str()));
+                            if keys.receives() {
+                                ui.memory_mut(|m| m.request_focus(field_id));
+                            }
                         }
+                        continue;
                     }
-                });
+                    if query_changed {
+                        continue;
+                    }
+                    if resp.clicked() {
+                        action = CommandPaletteAction::Execute { index: i };
+                    }
+                    if selected != Some(i) {
+                        continue;
+                    }
+                    let shown = visible.intersect(resp.rect).is_positive();
+                    if enter && shown {
+                        action = CommandPaletteAction::Execute { index: i };
+                    } else if (enter || down || up || props.selected_index.is_none())
+                        && !visible.contains_rect(resp.rect)
+                    {
+                        resp.scroll_to_me(None);
+                    }
+                }
+            });
         });
-
+    palette_reason(ui, theme, full, reason, query_changed);
     let cur = ui.cursor().top();
     if cur < footer_top {
         ui.add_space(footer_top - cur);
@@ -279,7 +276,7 @@ pub fn draw_command_palette_view(
         })
         .show(ui, |ui| {
             let hint_color = theme.text_muted_raised().to_egui();
-            let hint_font = egui::FontId::monospace(theme.font_size_caption.value());
+            let hint_font = tasty_ui_widgets::label_font(theme.font_size_caption.value());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = PALETTE_HINT_GAP_X.value();
                 for hint in [
@@ -296,12 +293,6 @@ pub fn draw_command_palette_view(
             });
         });
 
-    if enter && !props.items.is_empty() {
-        action = CommandPaletteAction::Execute {
-            index: props.selected_index,
-        };
-    }
-
     action
 }
 
@@ -311,25 +302,53 @@ fn row_highlighted(query_empty: bool, row: usize, selected: usize) -> bool {
     !query_empty && row == selected
 }
 
-/// 공용 키캡 위젯으로 키캡을 오른쪽 정렬한다. 강조 행이면 `+`를 선택 행 색으로 그린다.
-fn draw_keycaps(
+fn palette_reason(
     ui: &egui::Ui,
     theme: &Theme,
-    right_x: f32,
-    center_y: f32,
-    keys: &[String],
-    on_active: bool,
+    card: egui::Rect,
+    hover: Option<(egui::Id, egui::Rect, &str)>,
+    edited: bool,
 ) {
-    if keys.is_empty() {
+    use tasty_ui_widgets::{Tooltip, TooltipPlacement, tooltip_hover_delay_elapsed};
+    let ctx = ui.ctx();
+    let timer = ui.id().with("unavailable");
+    let room = ctx.screen_rect();
+    let slot = hover.map(|(id, row, label)| {
+        id.with((
+            row.min.x.to_bits(),
+            row.min.y.to_bits(),
+            label,
+            room.width().to_bits(),
+            room.height().to_bits(),
+        ))
+    });
+    let changed = ctx.data_mut(|d| {
+        let old = d.get_temp::<Option<egui::Id>>(timer).flatten();
+        d.insert_temp(timer, slot);
+        old != slot
+    });
+    if edited || changed || ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO) {
+        tooltip_hover_delay_elapsed(ctx, theme, timer, false);
+    }
+    let Some((id, row, _)) = hover else {
+        return;
+    };
+    if edited || !tooltip_hover_delay_elapsed(ctx, theme, timer, true) {
         return;
     }
-    let parts: Vec<KbdKey<'_>> = keys.iter().map(|k| KbdKey::Text(k.as_str())).collect();
-    let ground = if on_active {
-        tasty_ui_widgets::Ground::Active
+    let tip = Tooltip::new(t("command_palette.unavailable_no_surface")).id_source(id);
+    let size = tip.bubble_size(ctx, theme);
+    let gap = theme.spacing_xs.value();
+    let side = egui::Rect::from_x_y_ranges(card.x_range(), row.y_range());
+    if card.right() + gap + size.x <= room.right() {
+        tip.placement(TooltipPlacement::Right).show(ui, theme, side);
+    } else if card.left() - gap - size.x >= room.left() {
+        tip.placement(TooltipPlacement::Left).show(ui, theme, side);
+    } else if row.bottom() + gap + size.y <= room.bottom() {
+        tip.placement(TooltipPlacement::Bottom).show(ui, theme, row);
     } else {
-        tasty_ui_widgets::Ground::Raised
-    };
-    tasty_ui_widgets::kbd_parts_at(ui, theme, &parts, right_x, center_y, ground);
+        tip.placement(TooltipPlacement::Top).show(ui, theme, row);
+    }
 }
 
 /// 화면 항목과 실행할 명령을 같은 순서로 반환한다.
@@ -348,25 +367,25 @@ fn items_from_state(
             .iter()
             .position(|c| std::ptr::eq(c, cmd))
             .and_then(|i| labels.get(i))
-            .map(|s| s.trim_end_matches(':').to_string())
+            .cloned()
             .unwrap_or_default();
         items.push(CommandItemView {
             label: raw_label,
             shortcut_keys: keys_for(cmd),
             icon: icon_for(cmd),
+            enabled: true,
         });
         ids.push(cmd.clone());
     }
     (items, ids)
 }
 
-/// 바깥 클릭 등 그리기를 거치지 않는 닫기에서도 검색어·선택을 초기화한다.
-pub fn on_close_command_palette_popup(
-    _ctx: &egui::Context,
-    state: &mut MainViewState,
-    _engine: &crate::runtime::engine_read::EngineRead<'_>,
-) {
-    state.command_palette.reset();
+/// 인스턴스의 검색어. 아직 처음 그리기 전이면 빈 검색어다.
+pub(super) fn query_of(payload: &crate::adapters::ui::popup::PopupPayload) -> &str {
+    match payload {
+        crate::adapters::ui::popup::PopupPayload::CommandPalette(input) => &input.query,
+        _ => "",
+    }
 }
 
 /// 현재 검색 결과 수에 맞춰 카드 높이를 계산한다. 사용자 리사이즈 전까지 매 프레임 적용된다.
@@ -374,79 +393,146 @@ pub fn on_close_command_palette_popup(
 pub fn command_palette_sizer(
     state: &MainViewState,
     _engine: &crate::runtime::engine_read::EngineRead<'_>,
+    payload: &crate::adapters::ui::popup::PopupPayload,
 ) -> egui::Vec2 {
     let commands = command_palette::all_commands(&state.palette_plugin_commands);
     let labels: Vec<String> = commands.iter().map(label_for).collect();
-    let matched = command_palette::search(&state.command_palette.query, &commands, &labels).len();
+    let matched = command_palette::search(query_of(payload), &commands, &labels).len();
     let th = theme::theme();
     egui::vec2(th.palette_width().value(), palette_height(&th, matched))
 }
 
-/// 앱 상태를 화면 입력으로 바꾸고 반환된 동작을 처리한다.
-pub fn draw_command_palette_popup(
-    ui: &mut egui::Ui,
-    state: &mut MainViewState,
+/// 지금 검색어에 맞는 팔레트 행과 그 명령. 행마다 지금 실행할 수 있는지(`enabled`)를 공용 판정으로 정한다.
+pub(super) fn palette_rows(
+    state: &MainViewState,
     engine: &crate::runtime::engine_read::EngineRead<'_>,
-) -> PopupAction {
+    query: &str,
+) -> (Vec<CommandItemView>, Vec<PaletteCommand>) {
     let commands = command_palette::all_commands(&state.palette_plugin_commands);
     let labels: Vec<String> = commands.iter().map(label_for).collect();
-    let (items, matched_commands) =
-        items_from_state(&commands, &labels, &state.command_palette.query, |cmd| {
-            // 여기서는 PluginManager의 사용자 단축키 설정을 읽을 수 없어 플러그인 키캡을 생략한다.
-            let PaletteCommand::Host { id, .. } = cmd else {
-                return Vec::new();
-            };
-            // + 키가 구분자와 섞이지 않도록 표시 문자열을 split하지 않고 토큰으로 받는다.
-            engine
-                .settings
-                .keybindings
-                .get_bindings(id)
-                .and_then(|b| b.first())
-                .map(|s| KeybindingSettings::format_display_parts(s, &engine.settings.general))
-                .unwrap_or_default()
-        });
+    let (items, matched_commands) = items_from_state(&commands, &labels, query, |cmd| {
+        // 여기서는 PluginManager의 사용자 단축키 설정을 읽을 수 없어 플러그인 키캡을 생략한다.
+        let PaletteCommand::Host { id, .. } = cmd else {
+            return Vec::new();
+        };
+        // + 키가 구분자와 섞이지 않도록 표시 문자열을 split하지 않고 토큰으로 받는다.
+        engine
+            .settings
+            .keybindings
+            .get_bindings(id)
+            .and_then(|b| b.first())
+            .map(|s| KeybindingSettings::format_display_parts(s, &engine.settings.general))
+            .unwrap_or_default()
+    });
 
-    if items.is_empty() {
-        state.command_palette.selected = 0;
-    } else if state.command_palette.selected >= items.len() {
-        state.command_palette.selected = items.len() - 1;
+    let mut items = items;
+    for (item, cmd) in items.iter_mut().zip(&matched_commands) {
+        item.enabled = palette_command_enabled(state, engine, cmd);
     }
+    (items, matched_commands)
+}
 
+/// 열기 훅. 팔레트를 연 것을 튜토리얼 연습 진행에 알린다.
+pub fn on_open_command_palette_popup(state: &mut MainViewState) {
+    state
+        .tutorial
+        .observe(tasty_tutorial::PracticeEvent::OpenPalette);
+}
+
+/// 앱 상태를 화면 입력으로 바꾸고 반환된 동작을 처리한다.
+pub(super) fn draw_command_palette_popup(
+    ui: &mut egui::Ui,
+    (items, matched_commands): (Vec<CommandItemView>, Vec<PaletteCommand>),
+    cx: &mut crate::adapters::ui::popup::PopupCx<'_>,
+) -> PopupChoice<PaletteCommand> {
+    use crate::adapters::ui::popup::PopupPayload;
+    if !matches!(cx.payload, PopupPayload::CommandPalette(_)) {
+        *cx.payload = PopupPayload::CommandPalette(Default::default());
+    }
+    let PopupPayload::CommandPalette(input) = cx.payload else {
+        return PopupChoice::Close;
+    };
+
+    let previous = input
+        .selected
+        .filter(|&i| items.get(i).is_some_and(|item| item.enabled));
+    input.selected = previous.or_else(|| items.iter().position(|item| item.enabled));
     let mut props = CommandPaletteProps {
         placeholder: t("command_palette.placeholder").to_string(),
         no_results_text: t("command_palette.no_results").to_string(),
         items,
-        selected_index: state.command_palette.selected,
-        query_buffer: &mut state.command_palette.query,
+        selected_index: previous,
+        query_buffer: &mut input.query,
         hint_navigate: t("command_palette.hint_navigate").to_string(),
         hint_run: t("command_palette.hint_run").to_string(),
         hint_close: t("command_palette.hint_close").to_string(),
     };
 
-    let view_action = draw_command_palette_view(ui, &theme::theme(), &mut props);
+    let view_action = draw_command_palette_view(ui, &theme::theme(), &mut props, &mut cx.keys);
 
     match view_action {
-        CommandPaletteAction::None => PopupAction::None,
-        CommandPaletteAction::Close => {
-            state.command_palette.reset();
-            PopupAction::Close
-        }
+        CommandPaletteAction::None => PopupChoice::Stay,
         CommandPaletteAction::QueryChanged => {
-            state.command_palette.selected = 0;
-            PopupAction::None
+            input.selected = None;
+            PopupChoice::Stay
         }
         CommandPaletteAction::SelectionChanged(idx) => {
-            state.command_palette.selected = idx;
-            PopupAction::None
+            input.selected = Some(idx);
+            PopupChoice::Stay
         }
-        CommandPaletteAction::Execute { index } => {
-            if let Some(cmd) = matched_commands.get(index) {
-                state.command_palette.pending_run = Some(cmd.clone());
-            }
-            state.command_palette.reset();
-            PopupAction::Close
-        }
+        CommandPaletteAction::Execute { index } => matched_commands
+            .into_iter()
+            .nth(index)
+            .map_or(PopupChoice::Close, PopupChoice::Submit),
     }
+}
+
+/// 실행 예약 전에 사용자가 명령을 고른 시점의 대상을 결속한다.
+pub(super) fn submit_command(
+    state: &mut MainViewState,
+    engine: &crate::runtime::engine_read::EngineRead<'_>,
+    cmd: PaletteCommand,
+) {
+    let target = state.command_target(engine);
+    if !crate::adapters::ui::tools_menu::defer_palette_command(state, engine, &cmd, &target) {
+        state.command_palette.pending_run = Some((cmd, target));
+    }
+}
+
+#[cfg(test)]
+pub(super) fn draw_for_test(
+    ui: &mut egui::Ui,
+    state: &mut MainViewState,
+    engine: &crate::runtime::engine_read::EngineRead<'_>,
+    cx: &mut super::PopupCx<'_>,
+) -> super::PopupAction {
+    draw_command_palette_popup(ui, palette_rows(state, engine, query_of(cx.payload)), cx)
+        .finish(|cmd| submit_command(state, engine, cmd))
+}
+
+/// 팔레트 명령을 지금 실행할 수 있는지. 플러그인 명령의 동작이 대상 surface 없이 열 수 없는
+/// 팝업이면 false 다. 도구 메뉴와 같은 판정을 쓴다.
+fn palette_command_enabled(
+    state: &MainViewState,
+    engine: &crate::runtime::engine_read::EngineRead<'_>,
+    cmd: &PaletteCommand,
+) -> bool {
+    let PaletteCommand::Plugin {
+        plugin_id,
+        command_id,
+        ..
+    } = cmd
+    else {
+        return true;
+    };
+    state
+        .palette_plugin_commands
+        .iter()
+        .find(|e| e.plugin_id == *plugin_id && e.command_id == *command_id)
+        .and_then(|e| e.action.as_ref())
+        .is_none_or(|action| {
+            !crate::adapters::ui::tools_menu::tool_action_blocked(state, engine, action)
+        })
 }
 
 /// leading 아이콘. 디자인(`command_palette.jsx`)이 명시한 6개 호스트 명령은 전용
@@ -458,14 +544,13 @@ fn icon_for(cmd: &PaletteCommand) -> Option<icons::Icon> {
     Some(match *id {
         "new_workspace" => icons::PLUS,
         "new_tab" => icons::TERM,
-        "open_markdown" => icons::MD,
         "toggle_settings" => icons::SETTINGS,
         "split_pane_vertical" => icons::SPLIT,
         _ => icons::COMMAND,
     })
 }
 
-/// 플러그인을 포함한 공용 번역에서 라벨을 읽고 끝의 :를 제거한다. 키가 없으면 원문을 쓴다.
+/// 플러그인을 포함한 공용 번역에서 라벨을 읽고 끝의 반각·전각 콜론을 제거한다. 키가 없으면 원문을 쓴다.
 fn label_for(cmd: &PaletteCommand) -> String {
     let raw = match cmd {
         PaletteCommand::Host { label_key, .. } => t(label_key).to_string(),
@@ -473,7 +558,7 @@ fn label_for(cmd: &PaletteCommand) -> String {
             crate::adapters::ui::label_or_raw_key(title_i18n_key)
         }
     };
-    raw.trim_end_matches(':').to_string()
+    crate::i18n::command_label(&raw)
 }
 
 #[cfg(test)]
@@ -496,6 +581,29 @@ mod props_tests {
         match cmd {
             PaletteCommand::Host { id, .. } => id,
             PaletteCommand::Plugin { .. } => panic!("expected Host"),
+        }
+    }
+
+    /// 바 명령(좌·우 사이드바, 상·하 바)이 팔레트에 있고 이름은 키 설정 라벨에서 끝 콜론을 뺀 것이다. 옛
+    /// `toggle_sidebar`는 없다.
+    #[test]
+    fn the_bar_toggle_commands_are_in_the_palette() {
+        let all = crate::state::command_palette::all_commands(&[]);
+        assert!(
+            !all.iter()
+                .any(|c| matches!(c, PaletteCommand::Host { id, .. } if *id == "toggle_sidebar"))
+        );
+        for (id, name) in [
+            ("toggle_left_sidebar", "Toggle left sidebar"),
+            ("toggle_right_sidebar", "Toggle right sidebar"),
+            ("toggle_top_bar", "Toggle top bar"),
+            ("toggle_bottom_bar", "Toggle bottom bar"),
+        ] {
+            let cmd = all
+                .iter()
+                .find(|c| matches!(c, PaletteCommand::Host { id: found, .. } if *found == id))
+                .unwrap_or_else(|| panic!("{id} is in the palette"));
+            assert_eq!(label_for(cmd), name);
         }
     }
 
@@ -526,11 +634,22 @@ mod props_tests {
     }
 
     #[test]
-    fn items_from_state_strips_trailing_colon_from_labels() {
-        let cmds = vec![host("a", "k.a")];
-        let labels = vec!["Settings: New window:".to_string()];
-        let (items, _ids) = items_from_state(&cmds, &labels, "", |_| Vec::new());
-        assert_eq!(items[0].label, "Settings: New window");
+    fn chinese_bar_labels_drop_the_fullwidth_colon() {
+        if !crate::i18n::in_chinese_test_process() {
+            return;
+        }
+        let all = crate::state::command_palette::all_commands(&[]);
+        for (id, expected) in [
+            ("toggle_left_sidebar", "显示/隐藏左侧边栏"),
+            ("toggle_top_bar", "显示/隐藏顶部栏"),
+            ("toggle_workflow_list", "打开/关闭工作流列表"),
+        ] {
+            let cmd = all
+                .iter()
+                .find(|cmd| matches!(cmd, PaletteCommand::Host { id: found, .. } if *found == id))
+                .unwrap();
+            assert_eq!(label_for(cmd), expected);
+        }
     }
 
     #[test]
@@ -549,12 +668,23 @@ mod view_tests {
     use super::*;
     use tasty_themes::mocha_fallback;
 
+    /// 이번 패스 키 주인인 팔레트의 키 통로(선언 `keyboard` 는 Text).
+    fn owner_keys(ctx: &egui::Context) -> crate::adapters::ui::popup::keys::PopupKeys {
+        crate::adapters::ui::popup::keys::PopupKeys::new(
+            ctx,
+            true,
+            crate::adapters::ui::popup::PopupKeyboard::Text,
+            &crate::adapters::ui::input::edit_key::EditBindings::default(),
+        )
+    }
+
     fn make_items(count: usize) -> Vec<CommandItemView> {
         (0..count)
             .map(|i| CommandItemView {
                 label: format!("Item {i}"),
                 shortcut_keys: Vec::new(),
                 icon: None,
+                enabled: true,
             })
             .collect()
     }
@@ -566,20 +696,33 @@ mod view_tests {
         pressed_key: Option<egui::Key>,
     ) -> CommandPaletteAction {
         let ctx = egui::Context::default();
+        let events = pressed_key
+            .map(|key| {
+                crate::adapters::ui::popup::window_input_test_support::held_press(&ctx, key, None)
+            })
+            .into_iter()
+            .collect();
+        run_view_on(&ctx, items, selected_index, events)
+    }
+
+    /// `ctx` 로 `events` 한 프레임을 그린다.
+    fn run_view_on(
+        ctx: &egui::Context,
+        items: Vec<CommandItemView>,
+        selected_index: usize,
+        events: Vec<egui::Event>,
+    ) -> CommandPaletteAction {
         let mut action = CommandPaletteAction::None;
         let mut buf = String::new();
         let theme = mocha_fallback();
-
-        let mut raw_input = egui::RawInput::default();
-        if let Some(key) = pressed_key {
-            raw_input.events.push(egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            });
-        }
+        let raw_input = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(540.0, 320.0),
+            )),
+            ..Default::default()
+        };
 
         let mut items_opt = Some(items);
         let _full = ctx.run(raw_input, |ctx| {
@@ -588,13 +731,13 @@ mod view_tests {
                     placeholder: "Search…".to_string(),
                     no_results_text: "No matches".to_string(),
                     items: items_opt.take().unwrap_or_default(),
-                    selected_index,
+                    selected_index: Some(selected_index),
                     query_buffer: &mut buf,
                     hint_navigate: "navigate".to_string(),
                     hint_run: "run".to_string(),
                     hint_close: "close".to_string(),
                 };
-                action = draw_command_palette_view(ui, &theme, &mut props);
+                action = draw_command_palette_view(ui, &theme, &mut props, &mut owner_keys(ctx));
             });
         });
         action
@@ -631,13 +774,13 @@ mod view_tests {
                     placeholder: "Search…".to_string(),
                     no_results_text: "No matches".to_string(),
                     items: items_opt.take().unwrap_or_default(),
-                    selected_index: 0,
+                    selected_index: Some(0),
                     query_buffer: &mut buf,
                     hint_navigate: "navigate".to_string(),
                     hint_run: "run".to_string(),
                     hint_close: "close".to_string(),
                 };
-                draw_command_palette_view(&mut child, &theme, &mut props);
+                draw_command_palette_view(&mut child, &theme, &mut props, &mut owner_keys(ctx));
             });
         });
         let mut texts = Vec::new();
@@ -754,13 +897,13 @@ mod view_tests {
                         placeholder: "Search…".to_string(),
                         no_results_text: "No matches".to_string(),
                         items: items.take().unwrap_or_default(),
-                        selected_index: 0,
+                        selected_index: Some(0),
                         query_buffer: &mut buf,
                         hint_navigate: "navigate".to_string(),
                         hint_run: "run".to_string(),
                         hint_close: "close".to_string(),
                     };
-                    draw_command_palette_view(&mut child, &th, &mut props);
+                    draw_command_palette_view(&mut child, &th, &mut props, &mut owner_keys(ctx));
                 });
             });
             let mut texts = Vec::new();
@@ -807,15 +950,230 @@ mod view_tests {
     }
 
     #[test]
-    fn escape_key_returns_close() {
+    fn the_view_does_not_read_escape() {
         let action = run_view(make_items(3), 0, Some(egui::Key::Escape));
-        assert_eq!(action, CommandPaletteAction::Close);
+        assert_eq!(action, CommandPaletteAction::None);
+    }
+
+    /// 둘째 줄을 고른 세 줄 팔레트에 `held` 를 붙인 `key` 한 프레임.
+    fn run_held(
+        key: egui::Key,
+        held: Option<crate::adapters::ui::popup::window_input_test_support::Held>,
+    ) -> CommandPaletteAction {
+        let ctx = egui::Context::default();
+        let press =
+            crate::adapters::ui::popup::window_input_test_support::held_press(&ctx, key, held);
+        run_view_on(&ctx, make_items(3), 1, vec![press])
+    }
+
+    /// T-9a-p1: Given 둘째 줄을 고른 팔레트, When 수식키 없는 Enter 를 누르면, Then 그 줄을 실행한다.
+    #[test]
+    fn enter_runs_the_item() {
+        assert_eq!(
+            run_held(egui::Key::Enter, None),
+            CommandPaletteAction::Execute { index: 1 }
+        );
+    }
+
+    /// T-9a-p2: Given 둘째 줄을 고른 팔레트, When Ctrl+Enter 를 누르면, Then 실행하지 않는다.
+    #[test]
+    fn ctrl_enter_does_not_run_the_item() {
+        use crate::adapters::ui::popup::window_input_test_support::Held;
+        assert_eq!(
+            run_held(egui::Key::Enter, Some(Held::Ctrl)),
+            CommandPaletteAction::None
+        );
+    }
+
+    /// T-9a: Given 둘째 줄을 고른 팔레트, When 수식키 없는 ↑·↓ 를 누르면, Then 선택을 옮긴다.
+    #[test]
+    fn bare_arrows_move_the_palette_selection() {
+        assert_eq!(
+            run_held(egui::Key::ArrowUp, None),
+            CommandPaletteAction::SelectionChanged(0)
+        );
+        assert_eq!(
+            run_held(egui::Key::ArrowDown, None),
+            CommandPaletteAction::SelectionChanged(2)
+        );
+    }
+
+    /// T-9a: Given 둘째 줄을 고른 팔레트, When Shift·Ctrl·Alt·Cmd(비-macOS Super)+Enter·↑·↓ 를 누르면, Then 아무
+    /// 동작도 없다.
+    #[test]
+    fn modified_enter_and_arrows_are_ignored_by_the_palette() {
+        for held in crate::adapters::ui::popup::window_input_test_support::Held::ALL {
+            for key in [egui::Key::Enter, egui::Key::ArrowUp, egui::Key::ArrowDown] {
+                assert_eq!(
+                    run_held(key, Some(held)),
+                    CommandPaletteAction::None,
+                    "{held:?} {key:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_query_accepts_text_on_the_first_keyboard_owned_frame() {
+        assert_eq!(
+            run_view_on(
+                &egui::Context::default(),
+                make_items(1),
+                0,
+                vec![egui::Event::Text("x".to_owned())],
+            ),
+            CommandPaletteAction::QueryChanged
+        );
     }
 
     #[test]
     fn enter_key_executes_selected_item() {
         let action = run_view(make_items(3), 1, Some(egui::Key::Enter));
         assert_eq!(action, CommandPaletteAction::Execute { index: 1 });
+    }
+
+    #[test]
+    fn arrows_skip_disabled_rows_and_stop_at_the_last_available_command() {
+        use CommandPaletteAction::{None as Idle, SelectionChanged};
+        use egui::Key::{ArrowDown, ArrowUp, Enter};
+        assert_eq!(
+            run_view(with_disabled(3, 1), 0, Some(ArrowDown)),
+            SelectionChanged(2)
+        );
+        assert_eq!(
+            run_view(with_disabled(3, 1), 2, Some(ArrowUp)),
+            SelectionChanged(0)
+        );
+        assert_eq!(run_view(with_disabled(3, 2), 1, Some(ArrowDown)), Idle);
+        assert_eq!(run_view(with_disabled(1, 0), 0, Some(Enter)), Idle);
+    }
+
+    #[test]
+    fn enter_reveals_a_hidden_row_before_a_new_press_can_execute_it() {
+        use crate::adapters::ui::popup::window_input_test_support::held_press;
+        let ctx = egui::Context::default();
+        ctx.set_style({
+            let mut style = (*ctx.style()).clone();
+            style.animation_time = 0.0;
+            style
+        });
+        let draw = |events| run_view_on(&ctx, make_items(40), 39, events);
+        let enter = || held_press(&ctx, egui::Key::Enter, None);
+        draw(vec![]);
+        assert_eq!(draw(vec![enter()]), CommandPaletteAction::None);
+        assert_eq!(draw(vec![enter()]), CommandPaletteAction::None);
+        let mut release = enter();
+        if let egui::Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        draw(vec![release]);
+        for _ in 0..30 {
+            draw(vec![]);
+        }
+        assert_eq!(
+            draw(vec![enter()]),
+            CommandPaletteAction::Execute { index: 39 }
+        );
+    }
+
+    fn with_disabled(count: usize, disabled: usize) -> Vec<CommandItemView> {
+        let mut items = make_items(count);
+        items[disabled].enabled = false;
+        items
+    }
+
+    /// 행 라벨 위를 눌렀다 떼는 프레임을 차례로 그리고, 그동안 나온 실행 동작을 모은다.
+    fn click_row(items: Vec<CommandItemView>, label: &str) -> Vec<CommandPaletteAction> {
+        let ctx = egui::Context::default();
+        let theme = mocha_fallback();
+        let mut buf = String::new();
+        let disabled = items
+            .iter()
+            .any(|item| item.label == label && !item.enabled);
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            time += theme.tooltip_delay().to_secs_f64() + 0.1;
+            let raw = egui::RawInput {
+                events,
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut action = CommandPaletteAction::None;
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut props = CommandPaletteProps {
+                        placeholder: "Search…".to_string(),
+                        no_results_text: "No matches".to_string(),
+                        items: items.clone(),
+                        selected_index: Some(0),
+                        query_buffer: &mut buf,
+                        hint_navigate: "navigate".to_string(),
+                        hint_run: "run".to_string(),
+                        hint_close: "close".to_string(),
+                    };
+                    action =
+                        draw_command_palette_view(ui, &theme, &mut props, &mut owner_keys(ctx));
+                });
+            });
+            (action, out)
+        };
+        let (_, out) = frame(Vec::new());
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label} was not painted"));
+        if disabled {
+            let has_reason = |out: &egui::FullOutput| {
+                out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(text) if text.galley.text()==t("command_palette.unavailable_no_surface")))
+            };
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(text) if text.galley.text()==label && text.fallback_color==theme.state_disabled_fg().to_egui())));
+            assert!(!has_reason(&frame(vec![egui::Event::PointerMoved(pos)]).1));
+            frame(vec![]);
+            assert!(has_reason(&frame(vec![]).1));
+            assert!(!has_reason(&frame(vec![egui::Event::PointerGone]).1));
+        }
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        [
+            vec![egui::Event::PointerMoved(pos)],
+            vec![button(true)],
+            vec![button(false)],
+            Vec::new(),
+        ]
+        .into_iter()
+        .map(|events| frame(events).0)
+        .filter(|a| matches!(a, CommandPaletteAction::Execute { .. }))
+        .collect()
+    }
+
+    /// 실행할 수 없는 행은 Enter 로 실행하지 않는다.
+    #[test]
+    fn enter_on_a_disabled_row_does_not_execute() {
+        let action = run_view(with_disabled(3, 1), 1, Some(egui::Key::Enter));
+        assert_eq!(action, CommandPaletteAction::None);
+        let action = run_view(with_disabled(3, 1), 2, Some(egui::Key::Enter));
+        assert_eq!(action, CommandPaletteAction::Execute { index: 2 });
+    }
+
+    /// 실행할 수 없는 행은 눌러도 실행하지 않는다. 같은 방법으로 누른 다른 행은 실행한다.
+    #[test]
+    fn a_click_on_a_disabled_row_does_not_execute() {
+        assert_eq!(
+            click_row(make_items(3), "Item 1"),
+            vec![CommandPaletteAction::Execute { index: 1 }],
+            "the click helper must reach an enabled row"
+        );
+        assert_eq!(click_row(with_disabled(3, 1), "Item 1"), Vec::new());
     }
 
     #[test]
@@ -888,10 +1246,21 @@ mod sizer_wiring_tests {
     fn card_height_after_a_frame(query: &str) -> f32 {
         let (mut state, mut engine_session) = test_state();
         let engine = engine_session.borrow_mut();
-        state
-            .popups
-            .open_at_focused(COMMAND_PALETTE_POPUP_ID, egui::pos2(100.0, 100.0));
-        state.command_palette.query = query.to_string();
+        state.popups.open_request(
+            &crate::intent::OpenRequest::new(
+                COMMAND_PALETTE_POPUP_ID,
+                crate::model::popup_kind::PopupScope::Window,
+            )
+            .at(egui::pos2(100.0, 100.0))
+            .focused()
+            .with_payload(crate::adapters::ui::popup::PopupPayload::CommandPalette(
+                crate::state::command_palette::PaletteInput {
+                    query: query.to_string(),
+                    selected: Some(0),
+                },
+            )),
+            true,
+        );
         run_one_frame(&mut state, &engine.read());
         state
             .popups
@@ -899,6 +1268,55 @@ mod sizer_wiring_tests {
             .expect("palette registered")
             .size
             .y
+    }
+
+    /// Given 열린 팔레트에서 명령을 Enter 로 고르면, Then 팔레트는 닫히고 검색어는 사라지며 고른 명령만
+    /// 닫힌 뒤 App 이 꺼낼 출력함에 남는다.
+    #[test]
+    fn a_command_chosen_before_close_runs_after_the_palette_closes() {
+        let (mut state, mut engine_session) = test_state();
+        let engine = engine_session.borrow_mut();
+        state.popups.open_request(
+            &crate::intent::OpenRequest::new(
+                COMMAND_PALETTE_POPUP_ID,
+                crate::model::popup_kind::PopupScope::Window,
+            )
+            .at(egui::pos2(100.0, 100.0))
+            .focused()
+            .with_payload(crate::adapters::ui::popup::PopupPayload::CommandPalette(
+                Default::default(),
+            )),
+            true,
+        );
+        let ctx = egui::Context::default();
+        let term = PhysicalRect {
+            x: PhysicalPx(0.0),
+            y: PhysicalPx(0.0),
+            width: PhysicalPx(1920.0),
+            height: PhysicalPx(1080.0),
+        };
+        let enter = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        drop(ctx.run(enter, |ctx| {
+            draw_popups(ctx, &mut state, &engine.read(), &[], term, 1.0);
+        }));
+        assert!(!state.popups.is_open(COMMAND_PALETTE_POPUP_ID));
+        assert!(
+            state
+                .popups
+                .instances_of(COMMAND_PALETTE_POPUP_ID)
+                .next()
+                .is_none()
+        );
+        assert!(state.command_palette.pending_run.is_some());
     }
 
     /// 실제 프레임 처리 후 sizer 결과가 팝업 크기에 적용됐는지 확인한다.
@@ -915,5 +1333,205 @@ mod sizer_wiring_tests {
             full > empty,
             "full list should be taller than the empty state"
         );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod enabled_tests {
+    use super::*;
+
+    const SURFACE_POPUP: &str = "com.example.viewer/confirm";
+
+    #[test]
+    fn an_empty_session_keeps_surface_commands_visible_but_inert() {
+        let (mut state, _session) = palette_with_popup_command();
+        state
+            .tool_registry
+            .set_surface_popups([SURFACE_POPUP.to_string()].into_iter().collect());
+        let (_, mut empty) = crate::state::tests::test_state_from_model(Default::default());
+        let engine = empty.borrow_mut();
+        let read = engine.read();
+        assert!(state.command_surface_target(&read).is_none());
+        let (items, _) = palette_rows(&state, &read, "viewer.confirm.only");
+        assert_eq!(items.len(), 1);
+        assert!(!items[0].enabled);
+        press_enter_on_confirm(&mut state, &read);
+        assert!(state.command_palette.pending_run.is_none());
+    }
+
+    /// 생성 대기 초안이 대상일 때도 surface 팝업을 여는 plugin 명령은 실행할 수 있는 행이다.
+    #[test]
+    fn a_surface_popup_command_is_enabled_while_a_draft_is_pending() {
+        let (mut state, mut session) = crate::state::tests::test_mirror_state();
+        state
+            .tool_registry
+            .set_surface_popups([SURFACE_POPUP.to_string()].into_iter().collect());
+        state
+            .palette_plugin_commands
+            .push(crate::plugin::command_registry::PluginCommandEntry {
+                plugin_id: "com.example.viewer".into(),
+                command_id: "confirm".into(),
+                title_i18n_key: "viewer.confirm".into(),
+                manifest_default: None,
+                binding_mode: Default::default(),
+                scope: Default::default(),
+                action: Some(crate::plugin::manifest::ToolAction::OpenPopup {
+                    popup_id: SURFACE_POPUP.into(),
+                }),
+            });
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let enabled_of = |state: &MainViewState| {
+            let (items, commands) = palette_rows(state, &read, "");
+            let plugin = commands
+                .iter()
+                .position(|c| matches!(c, PaletteCommand::Plugin { command_id, .. } if command_id == "confirm"))
+                .expect("the plugin command is listed");
+            let host = commands
+                .iter()
+                .position(|c| matches!(c, PaletteCommand::Host { .. }))
+                .expect("a host command is listed");
+            (items[plugin].enabled, items[host].enabled)
+        };
+        assert_eq!(enabled_of(&state), (true, true));
+        let _draft = crate::state::tests::select_pending_draft(&mut state, &read);
+        assert_eq!(enabled_of(&state), (true, true));
+    }
+
+    /// 시험용: 팝업을 여는 plugin 명령 `confirm` 하나를 팔레트에 등록한 장면.
+    pub(crate) fn palette_with_popup_command()
+    -> (MainViewState, crate::runtime::engine_session::EngineSession) {
+        let (mut state, session) = crate::state::tests::test_mirror_state();
+        state
+            .palette_plugin_commands
+            .push(crate::plugin::command_registry::PluginCommandEntry {
+                plugin_id: "com.example.viewer".into(),
+                command_id: "confirm".into(),
+                title_i18n_key: "viewer.confirm.only".into(),
+                manifest_default: None,
+                binding_mode: Default::default(),
+                scope: Default::default(),
+                action: Some(crate::plugin::manifest::ToolAction::OpenPopup {
+                    popup_id: SURFACE_POPUP.into(),
+                }),
+            });
+        (state, session)
+    }
+
+    /// 시험용: 그 명령을 찾아 Enter 로 고르는 한 프레임.
+    pub(crate) fn press_enter_on_confirm(
+        state: &mut MainViewState,
+        read: &crate::runtime::engine_read::EngineRead<'_>,
+    ) {
+        press_enter_with_query(state, read, "viewer.confirm.only");
+    }
+
+    /// 시험용: `query` 로 거른 첫 행을 Enter 로 고르는 한 프레임.
+    pub(crate) fn press_enter_with_query(
+        state: &mut MainViewState,
+        read: &crate::runtime::engine_read::EngineRead<'_>,
+        query: &str,
+    ) {
+        let mut payload = crate::adapters::ui::popup::PopupPayload::CommandPalette(
+            crate::state::command_palette::PaletteInput {
+                query: query.into(),
+                selected: Some(0),
+            },
+        );
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        drop(ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_for_test(
+                    ui,
+                    state,
+                    read,
+                    &mut crate::adapters::ui::popup::PopupCx {
+                        id: COMMAND_PALETTE_POPUP_ID,
+                        instance: crate::adapters::ui::popup::PopupInstanceId::NONE,
+                        focused: true,
+                        keys: crate::adapters::ui::popup::keys::PopupKeys::new(
+                            ctx,
+                            true,
+                            crate::adapters::ui::popup::PopupKeyboard::Text,
+                            &crate::adapters::ui::input::edit_key::EditBindings::default(),
+                        ),
+                        payload: &mut payload,
+                    },
+                );
+            });
+        }));
+    }
+
+    /// 대상 surface 가 있으면 고른 시점의 그 surface 를 명령과 함께 App 큐로 넘긴다.
+    #[test]
+    fn executing_a_plugin_command_on_a_surface_queues_it_with_that_target() {
+        let (mut state, mut session) = palette_with_popup_command();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let anchor = state.focused_surface_id(&read).unwrap();
+        press_enter_on_confirm(&mut state, &read);
+        let (cmd, command_target) = state.command_palette.pending_run.take().expect("executed");
+        let target = command_target.surface;
+        assert!(
+            matches!(cmd, PaletteCommand::Plugin { command_id, .. } if command_id == "confirm")
+        );
+        assert_eq!(
+            target,
+            Some(crate::state::attach_pending::deferred::CommandSurfaceTarget::Surface(anchor))
+        );
+    }
+
+    /// 초안을 대상으로 고른 명령은 Enter 때 초안에 걸린다. App 큐를 처리하기 전에 생성이 정산돼도
+    /// 생성된 surface 에서 한 번 실행되고 command.invoked 도 한 번 나간다.
+    #[test]
+    fn a_draft_command_settled_before_the_app_queue_runs_once_on_the_created_surface() {
+        let (mut state, mut session) = palette_with_popup_command();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let anchor = state.focused_surface_id(&read).unwrap();
+        let _draft = crate::state::tests::select_pending_draft(&mut state, &read);
+        let pending = state.attach_pending.entries[0].id;
+        press_enter_on_confirm(&mut state, &read);
+        assert!(state.command_palette.pending_run.is_none());
+        assert_eq!(state.attach_pending.deferred.waiting_for(pending), 1);
+        crate::state::attach_pending::deferred::settle_first_created(&mut state, &read, anchor);
+        let notices = crate::adapters::ui::tools_menu::run_deferred_tools(&mut state, &read);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].command_id, "confirm");
+        let targets: Vec<_> = state
+            .pending_popup_opens
+            .iter()
+            .map(|o| o.target_surface)
+            .collect();
+        assert_eq!(targets, vec![Some(anchor)]);
+    }
+
+    /// 같은 자리에서 요청이 실패하면 걸린 명령은 버려지고 남지 않는다.
+    #[test]
+    fn a_draft_command_is_dropped_when_the_request_fails_before_the_app_queue() {
+        let (mut state, mut session) = palette_with_popup_command();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let _draft = crate::state::tests::select_pending_draft(&mut state, &read);
+        let pending = state.attach_pending.entries[0].id;
+        press_enter_on_confirm(&mut state, &read);
+        assert_eq!(state.attach_pending.deferred.waiting_for(pending), 1);
+        let epoch = state.attach_pending.entries[0].epoch.clone();
+        state.attach_pending.entries[0].receipt.bind(0);
+        state.attach_pending.result(&epoch, 0, None, false);
+        state.attach_pending.retain(&read);
+        assert_eq!(state.attach_pending.deferred.waiting_for(pending), 0);
+        assert!(crate::adapters::ui::tools_menu::run_deferred_tools(&mut state, &read).is_empty());
+        assert!(state.pending_popup_opens.is_empty());
     }
 }

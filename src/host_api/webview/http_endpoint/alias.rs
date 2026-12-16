@@ -7,13 +7,6 @@ use std::net::{IpAddr, Ipv4Addr};
 const SUFFIX: &str = ".tasty.localhost";
 const IPV6_LOOPBACK: &str = "ipv6-loopback";
 
-#[cfg_attr(
-    not(any(target_os = "macos", test)),
-    expect(
-        dead_code,
-        reason = "only the macOS WebKit view addresses hosts by alias"
-    )
-)]
 /// The alias for a host WebKit would reach on the client itself, if it needs one.
 pub(crate) fn alias_host(host: &str) -> Option<String> {
     let bare = host
@@ -47,13 +40,6 @@ pub(crate) fn logical_host(host: &str) -> Option<String> {
     }
 }
 
-#[cfg_attr(
-    not(any(target_os = "macos", test)),
-    expect(
-        dead_code,
-        reason = "only the macOS WebKit view addresses hosts by alias"
-    )
-)]
 fn map_url(url: &str, map: impl Fn(&str) -> Option<String>) -> Option<String> {
     let mut url = url::Url::parse(url).ok()?;
     if !matches!(url.scheme(), "http" | "https" | "ws" | "wss") {
@@ -128,7 +114,7 @@ mod tests {
     fn other_hosts_and_schemes_keep_their_address() {
         for url in [
             "http://example.test/",
-            "http://192.168.0.5:8080/",
+            "http://10.0.0.5:8080/",
             "http://[2001:db8::1]/",
             "http://app.localhost/",
             "http://[::ffff:127.0.0.1]/",

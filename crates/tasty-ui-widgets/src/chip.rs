@@ -81,37 +81,72 @@ fn disabled_chip_ground(ui: &egui::Ui) -> Ground {
 
 /// 상태 점 없는 태그의 폭을 계산한다. 그리기 전 가용 폭과 비교할 때 사용한다.
 pub fn tag_width(ui: &egui::Ui, theme: &Theme, label: &str) -> f32 {
+    tag_width_in(ui, theme, label, TagFace::label())
+}
+
+/// [`tag_mono`]의 폭을 계산한다.
+pub fn tag_mono_width(ui: &egui::Ui, theme: &Theme, label: &str) -> f32 {
+    tag_width_in(ui, theme, label, TagFace::mono())
+}
+
+fn tag_width_in(ui: &egui::Ui, theme: &Theme, label: &str, face: TagFace) -> f32 {
     let pad_x = theme.tag_padding_x().value();
-    let galley = tag_galley(ui, theme, label, None, None);
+    let galley = tag_galley(ui, theme, label, &face);
     galley.rect.width() + 2.0 * pad_x
 }
 
-/// Tag 라벨 galley. 대문자 Tag만 `tracking`에 caps 자간을 넘기고, 나머지는 자간 없이 그린다.
+/// Tag 라벨 글자의 형태.
+struct TagFace {
+    /// 낱말 Tag는 `font-label`, 값 Tag는 `font-mono`.
+    family: egui::FontFamily,
+    /// 대문자 Tag의 caps 자간. 나머지는 자간 없이 그린다.
+    tracking: Option<LogicalPx>,
+    /// 글자가 넘치면 말줄임하는 폭.
+    max_text_w: Option<f32>,
+}
+
+impl TagFace {
+    fn label() -> Self {
+        Self {
+            family: crate::label_font_family(),
+            tracking: None,
+            max_text_w: None,
+        }
+    }
+
+    fn mono() -> Self {
+        Self {
+            family: egui::FontFamily::Monospace,
+            ..Self::label()
+        }
+    }
+}
+
+/// Tag 라벨 galley.
 fn tag_galley(
     ui: &egui::Ui,
     theme: &Theme,
     label: &str,
-    tracking: Option<LogicalPx>,
-    max_text_w: Option<f32>,
+    face: &TagFace,
 ) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::default();
     job.append(
         label,
         0.0,
         egui::TextFormat {
-            font_id: mono(theme.tag_font_size().value()),
-            extra_letter_spacing: tracking.map_or(0.0, |t| t.value()),
+            font_id: egui::FontId::new(theme.tag_font_size().value(), face.family.clone()),
+            extra_letter_spacing: face.tracking.map_or(0.0, |t| t.value()),
             color: egui::Color32::PLACEHOLDER,
             ..Default::default()
         },
     );
-    if let Some(w) = max_text_w {
+    if let Some(w) = face.max_text_w {
         job.wrap = egui::text::TextWrapping::truncate_at_width(w.max(0.0));
     }
     ui.painter().layout_job(job)
 }
 
-/// Tag — 모노 라벨 chip. `dot` 이 true 면 선행 상태 점(현재 fg 색).
+/// Tag — 낱말을 `font-label`로 그리는 라벨 chip. `dot` 이 true 면 선행 상태 점(현재 fg 색).
 /// [`disabled_chip_scope`] 안에서는 [`tag_disabled`]와 같게 그린다.
 pub fn tag(
     ui: &mut egui::Ui,
@@ -125,7 +160,31 @@ pub fn tag(
     } else {
         tag_colors(theme, variant)
     };
-    paint_tag(ui, theme, label, TagLead::dot(dot), colors, None, None)
+    paint_tag(
+        ui,
+        theme,
+        label,
+        TagLead::dot(dot),
+        colors,
+        TagFace::label(),
+    )
+}
+
+/// 값 Tag(디자인 `Tag mono`) — ID·버전·크기·권한처럼 모든 언어에서 고정폭인 값을 담는다.
+/// 색과 disabled 문맥 처리는 [`tag`]와 같다.
+pub fn tag_mono(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    label: &str,
+    variant: TagVariant,
+    dot: bool,
+) -> egui::Response {
+    let colors = if in_disabled_chip_scope(ui) {
+        tag_disabled_colors(theme, disabled_chip_ground(ui))
+    } else {
+        tag_colors(theme, variant)
+    };
+    paint_tag(ui, theme, label, TagLead::dot(dot), colors, TagFace::mono())
 }
 
 /// [`tag`]와 같고 라벨 앞에 글자색 글리프를 둔다.
@@ -141,7 +200,14 @@ pub fn tag_with_icon(
     } else {
         tag_colors(theme, variant)
     };
-    paint_tag(ui, theme, label, TagLead::Icon(icon), colors, None, None)
+    paint_tag(
+        ui,
+        theme,
+        label,
+        TagLead::Icon(icon),
+        colors,
+        TagFace::label(),
+    )
 }
 
 /// 대문자 Tag(디자인 `Tag caps`) — 라벨을 대문자로 바꾸고 `letter-spacing-caps` 자간으로 그린다.
@@ -165,8 +231,10 @@ pub fn tag_caps(
         &label.to_uppercase(),
         TagLead::dot(dot),
         colors,
-        Some(tracking),
-        None,
+        TagFace {
+            tracking: Some(tracking),
+            ..TagFace::label()
+        },
     )
 }
 
@@ -186,8 +254,7 @@ pub fn tag_disabled(
         label,
         TagLead::dot(dot),
         tag_disabled_colors(theme, ground),
-        None,
-        None,
+        TagFace::label(),
     )
 }
 
@@ -206,8 +273,10 @@ pub fn tag_truncated(
         label,
         TagLead::None,
         tag_colors(theme, TagVariant::Default),
-        None,
-        Some(text_w),
+        TagFace {
+            max_text_w: Some(text_w),
+            ..TagFace::label()
+        },
     )
 }
 
@@ -241,8 +310,7 @@ fn tag_disabled_colors(theme: &Theme, ground: Ground) -> TagColors {
 }
 
 pub(crate) fn tag_colors(theme: &Theme, variant: TagVariant) -> TagColors {
-    // 상태 variant 테두리의 color-mix 비율. 대응 토큰이 없다.
-    const TAG_BORDER_OPACITY: f32 = 0.4;
+    // 상태 variant 테두리는 정본 tag-*-border(tint-border-alpha)다.
     match variant {
         TagVariant::Default => (
             theme.tag_bg().to_egui(),
@@ -261,52 +329,27 @@ pub(crate) fn tag_colors(theme: &Theme, variant: TagVariant) -> TagColors {
         ),
         TagVariant::Info => (
             theme.tag_bg().to_egui(),
-            Some(
-                theme
-                    .accent_info()
-                    .to_egui()
-                    .gamma_multiply(TAG_BORDER_OPACITY),
-            ),
+            Some(theme.tag_info_border().to_egui()),
             theme.tag_info_fg().to_egui(),
         ),
         TagVariant::Success => (
             theme.tag_bg().to_egui(),
-            Some(
-                theme
-                    .accent_success()
-                    .to_egui()
-                    .gamma_multiply(TAG_BORDER_OPACITY),
-            ),
+            Some(theme.tag_success_border().to_egui()),
             theme.tag_success_fg().to_egui(),
         ),
         TagVariant::Warning => (
             theme.tag_bg().to_egui(),
-            Some(
-                theme
-                    .accent_warning()
-                    .to_egui()
-                    .gamma_multiply(TAG_BORDER_OPACITY),
-            ),
+            Some(theme.tag_warning_border().to_egui()),
             theme.tag_warning_fg().to_egui(),
         ),
         TagVariant::Danger => (
             theme.tag_bg().to_egui(),
-            Some(
-                theme
-                    .accent_danger()
-                    .to_egui()
-                    .gamma_multiply(TAG_BORDER_OPACITY),
-            ),
+            Some(theme.tag_danger_border().to_egui()),
             theme.tag_danger_fg().to_egui(),
         ),
         TagVariant::Attached => (
             theme.tag_bg().to_egui(),
-            Some(
-                theme
-                    .border_attached()
-                    .to_egui()
-                    .gamma_multiply(TAG_BORDER_OPACITY),
-            ),
+            Some(theme.tag_attached_border().to_egui()),
             theme.tag_attached_fg().to_egui(),
         ),
     }
@@ -318,8 +361,7 @@ fn paint_tag(
     label: &str,
     lead: TagLead,
     (fill, border, fg): TagColors,
-    tracking: Option<LogicalPx>,
-    max_text_w: Option<f32>,
+    face: TagFace,
 ) -> egui::Response {
     let radius = theme.tag_radius().value();
     let bw = theme.border_width.value();
@@ -327,7 +369,7 @@ fn paint_tag(
     let gap = theme.tag_gap().value();
     let dot_sz = theme.tag_dot_size().value();
     let tag_h = theme.tag_size().value();
-    let galley = tag_galley(ui, theme, label, tracking, max_text_w);
+    let galley = tag_galley(ui, theme, label, &face);
     let icon_sz = theme.icon_glyph_size_xs.value();
     let lead_w = match lead {
         TagLead::None => 0.0,
@@ -489,6 +531,25 @@ pub fn num_keycap(ui: &mut egui::Ui, theme: &Theme, digit: &str, active: bool) -
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
     paint_num_keycap(ui.painter(), theme, rect.center(), digit, active, 1.0);
     resp
+}
+
+/// 숫자 키캡의 표시 여부에 따라 양방향 페이드를 갱신한다. 그리지 않는 프레임에도 호출해야 한다.
+/// 인스턴스마다 id_salt를 구분하고 모션 감소 설정이면 즉시 전환한다.
+pub fn num_keycap_fade(
+    ctx: &egui::Context,
+    theme: &Theme,
+    id_salt: impl std::hash::Hash,
+    visible: bool,
+) -> f32 {
+    ctx.animate_bool_with_time(
+        egui::Id::new("switch_overlay_fade").with(id_salt),
+        visible,
+        if theme.reduced_motion {
+            0.0
+        } else {
+            theme.switch_overlay_fade().to_secs_f32()
+        },
+    )
 }
 
 /// 이미 계산된 좌표에 숫자 키캡을 그린다.
@@ -873,6 +934,47 @@ mod tests {
                 assert_eq!(fill, theme.tag_bg().to_egui());
                 assert_eq!(fg, ink.to_egui());
                 assert!(border.is_some(), "status tag keeps its accent edge");
+            }
+        }
+    }
+
+    /// 상태 Tag를 하나 그려 그 상자에 그린 테두리 색을 읽는다.
+    fn painted_tag_border(theme: &Theme, variant: TagVariant) -> egui::Color32 {
+        let ctx = egui::Context::default();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                tag(ui, theme, "state", variant, false);
+            });
+        });
+        let strokes: Vec<egui::Color32> = output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) if r.stroke.width > 0.0 => Some(r.stroke.color),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(strokes.len(), 1, "one tag border is painted");
+        strokes[0]
+    }
+
+    /// 상태 Tag 테두리는 정본 tag-*-border(tint-border-alpha)다.
+    #[test]
+    fn status_tag_borders_read_the_tag_border_tokens() {
+        let file = tasty_themes::ThemeFile::parse(tasty_themes::LATTE_TOML_TEXT).unwrap();
+        let (partial, is_light) = file.to_partial();
+        let mut colors = tasty_themes::mocha_fallback_colors();
+        colors.apply_partial(&partial);
+        let latte = Theme::with_colors(colors, is_light.unwrap_or(true));
+        for theme in [tasty_themes::mocha_fallback(), latte] {
+            for (variant, edge) in [
+                (TagVariant::Info, theme.tag_info_border()),
+                (TagVariant::Success, theme.tag_success_border()),
+                (TagVariant::Warning, theme.tag_warning_border()),
+                (TagVariant::Danger, theme.tag_danger_border()),
+                (TagVariant::Attached, theme.tag_attached_border()),
+            ] {
+                assert_eq!(painted_tag_border(&theme, variant), edge.to_egui());
             }
         }
     }

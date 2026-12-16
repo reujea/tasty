@@ -29,6 +29,8 @@ fn ctx() -> (tempfile::TempDir, RunnerContext) {
         agent_turns: Default::default(),
         completion: Arc::new(crate::completion::fixture::Resolver::default()),
         report_limits: Default::default(),
+        budget: Default::default(),
+        host_dispatch_timeout: crate::runner_host::HOST_DISPATCH_TIMEOUT,
     };
     (td, ctx)
 }
@@ -39,6 +41,7 @@ fn running_holder(ctx: &RunnerContext, metadata: serde_json::Value) -> String {
         let mut store = TaskStore::new(mem, HOST_OWNER, ctx.agent_seq.as_ref());
         let t = store
             .create(TaskCreateOpts {
+                created_by_surface: None,
                 workspace_id: 1,
                 name: "semhold".into(),
                 command: TaskCommand::Run {

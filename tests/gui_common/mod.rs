@@ -36,10 +36,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 static SHARED_INSTANCE: OnceLock<Mutex<GuiTestInstance>> = OnceLock::new();
 static CLEANUP_PID: AtomicU32 = AtomicU32::new(0);
-/// static 인스턴스는 종료 시 Drop되지 않으므로 atexit에서 격리 홈을 별도로 지운다.
-static CLEANUP_HOME: OnceLock<PathBuf> = OnceLock::new();
-/// static 인스턴스의 포트 파일도 atexit에서 정리한다. 남으면 종료된 인스턴스로 잘못 조회할 수 있다.
-static CLEANUP_PORT: OnceLock<PathBuf> = OnceLock::new();
+/// static 인스턴스는 종료 시 Drop되지 않으므로 atexit에서 시험 루트(격리 홈과 포트 파일 폴더)를 직접 지운다.
+static CLEANUP_ROOT: OnceLock<PathBuf> = OnceLock::new();
 /// 첫 spawn이 실패한 뒤 다른 테스트가 새 프로세스를 반복 생성하지 못하게 한다.
 static SPAWN_LATCH: spawn_diag::SpawnOnceLatch = spawn_diag::SpawnOnceLatch::new();
 
@@ -51,34 +49,34 @@ pub fn shared() -> std::sync::MutexGuard<'static, GuiTestInstance> {
         SPAWN_LATCH.succeeded();
         CLEANUP_PID.store(inst.process_id(), Ordering::Relaxed);
         // reason: 최초 초기화에서 한 번 저장한다. 이미 값이 있으면 기존 경로를 유지한다.
-        let _ = CLEANUP_HOME.set(inst.isolated_home.clone());
-        // reason: 이미 저장된 포트 경로가 있으면 유지한다.
-        let _ = CLEANUP_PORT.set(inst.port_file.clone());
+        let _ = CLEANUP_ROOT.set(inst.root.path().to_path_buf());
         extern "C" fn on_exit() {
             let pid = CLEANUP_PID.load(Ordering::Relaxed);
-            if pid != 0 {
+            // 자식을 회수한 뒤에만 루트를 지운다. 살아 있는 자식은 지운 홈을 다시 만들 수 있다.
+            let reaped = pid == 0 || {
                 #[cfg(target_os = "windows")]
                 {
+                    // taskkill /F /T 는 끝날 때까지 기다린다.
                     let _ = std::process::Command::new("taskkill")
                         .args(["/F", "/T", "/PID", &pid.to_string()])
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
                         .status();
+                    true
                 }
                 #[cfg(not(target_os = "windows"))]
-                // SAFETY: SIGTERM 송신은 thread-safe POSIX. pid가 이미 종료된 상태여도
-                // kill은 errno만 set하고 UB 없음.
-                unsafe {
-                    libc::kill(pid as i32, libc::SIGTERM);
+                {
+                    // SAFETY: SIGTERM 송신은 thread-safe POSIX. pid가 이미 종료된 상태여도
+                    // kill은 errno만 set하고 UB 없음.
+                    unsafe {
+                        libc::kill(pid as i32, libc::SIGTERM);
+                    }
+                    spawn_diag::reap_or_kill(pid, Duration::from_secs(1))
                 }
-            }
-            if let Some(home) = CLEANUP_HOME.get() {
+            };
+            if reaped && let Some(root) = CLEANUP_ROOT.get() {
                 // reason: atexit 정리 실패로 panic하지 않는다. 다음 시험은 별도 경로를 사용한다.
-                let _ = std::fs::remove_dir_all(home);
-            }
-            if let Some(port) = CLEANUP_PORT.get() {
-                // reason: atexit에서 포트 파일 삭제 실패는 무시한다.
-                let _ = std::fs::remove_file(port);
+                let _ = std::fs::remove_dir_all(root);
             }
         }
         // SAFETY: atexit는 process-lifetime callback을 등록. on_exit는 'static fn 포인터.
@@ -101,11 +99,12 @@ pub struct GuiTestInstance {
     stderr: StderrCapture,
     port: u16,
     port_file: PathBuf,
-    /// 인스턴스 전용 홈. 일반 인스턴스는 Drop, static 인스턴스는 atexit에서 정리한다.
-    isolated_home: PathBuf,
     pub enigo: Enigo,
     #[cfg(target_os = "windows")]
     hwnd: HWND,
+    /// 격리 홈(`home`)과 포트 파일 폴더(`port`)를 담는 시험 루트. 마지막 필드라 Drop 본문이 자식을 회수한 뒤
+    /// 지워진다. static 인스턴스는 drop되지 않으므로 atexit에서 회수를 확인한 뒤 지운다.
+    root: tempfile::TempDir,
 }
 
 // SAFETY: GuiTestInstance는 OnceLock<Mutex<>> 안에 들어가 모든 접근이 Mutex로 직렬화된다.
@@ -126,16 +125,16 @@ impl GuiTestInstance {
 
     /// 격리 홈에 `config.toml` 을 먼저 써 두고 띄운다 — 시작할 때만 읽는 설정(plugin 설정 등)을 켠 채 시험한다.
     pub fn spawn_with_config(config: Option<&str>) -> Self {
-        // 시계 해상도에 의존하지 않고 PID와 프로세스 내 카운터로 임시 경로를 구별한다.
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let unique = format!(
-            "{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
-        let port_file = std::env::temp_dir().join(format!("tasty-gui-test-{unique}.port"));
-
-        let isolated_home = std::env::temp_dir().join(format!("tasty-gui-test-home-{unique}"));
+        // 경로를 정한 즉시 시험 루트를 소유한다. 아래 spawn·포트 대기 중 panic해도 자식 회수(ChildReaper) 뒤 지운다.
+        let root = spawn_diag::owned_root(&format!("tasty-gui-test-{}-", std::process::id()));
+        // 서버가 포트 파일 옆에 만드는 레코드·잠금 파일도 루트 안에 남도록 전용 폴더에 둔다. 권한은 예전 경로
+        // (임시 폴더 바로 아래)의 게시 여부를 따른다.
+        // 이유: 만들지 않는 경로다. 예전 위치였다면 서버가 연결 레코드를 게시했을지 판정하는 데만 쓴다.
+        let legacy_port_file = std::env::temp_dir().join("tasty-gui-test.port");
+        let port_file = spawn_diag::private_port_dir(root.path(), &legacy_port_file)
+            .join("tasty-gui-test.port");
+        // 데이터 루트는 포트 파일 폴더와 다른 하위 폴더다(서버가 포트 파일 폴더가 데이터 루트면 notify를 지운다).
+        let isolated_home = root.path().join("home");
         if let Some(config) = config {
             std::fs::create_dir_all(&isolated_home).expect("격리 홈");
             std::fs::write(isolated_home.join("config.toml"), config).expect("config.toml 쓰기");
@@ -170,39 +169,43 @@ impl GuiTestInstance {
         // 부팅 이후에도 stderr를 보관한다. 일반 Drop은 자식 종료 뒤 배출 스레드를 join하지만 static의 atexit 경로는 join하지 않는다.
         let mut stderr = StderrCapture::start(process.child().stderr.take(), STDERR_TAIL_LINES);
 
-        let start = Instant::now();
-        let port = loop {
-            if start.elapsed() > GUI_SPAWN_PORT_TIMEOUT {
-                // panic 전에 링 잠금을 해제하도록 last_line_age 메서드에서 값을 읽는다.
-                panic!(
-                    "{}",
-                    spawn_diag::spawn_timeout_message(
-                        "tasty GUI failed to write the port file",
-                        GUI_SPAWN_PORT_TIMEOUT,
-                        stderr.tail_lines(),
-                        &stderr.tail(),
-                        stderr.last_line_age(),
-                    )
-                );
-            }
-            if let Ok(content) = std::fs::read_to_string(&port_file)
-                && let Ok(port) = content.trim().parse::<u16>()
-            {
-                break port;
-            }
-            if let Ok(Some(status)) = process.child().try_wait() {
-                panic!(
-                    "{}",
-                    spawn_diag::early_exit_message(
-                        &status.to_string(),
-                        stderr.tail_lines(),
-                        // 자식 종료 확인이 stderr 배출보다 먼저 끝날 수 있어 배출 완료를 기다려 꼬리를 얻는다.
-                        &stderr.tail_after_exit(spawn_diag::STDERR_SETTLE_BUDGET),
-                    )
-                );
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        };
+        let deadline = Instant::now() + GUI_SPAWN_PORT_TIMEOUT;
+        let mut published = None;
+        let written =
+            tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(100), |_| {
+                if let Ok(content) = std::fs::read_to_string(&port_file)
+                    && let Ok(port) = content.trim().parse::<u16>()
+                {
+                    published = Some(port);
+                    return true;
+                }
+                if let Ok(Some(status)) = process.child().try_wait() {
+                    panic!(
+                        "{}",
+                        spawn_diag::early_exit_message(
+                            &status.to_string(),
+                            stderr.tail_lines(),
+                            // 자식 종료 확인이 stderr 배출보다 먼저 끝날 수 있어 배출 완료를 기다려 꼬리를 얻는다.
+                            &stderr.tail_after_exit(spawn_diag::STDERR_SETTLE_BUDGET),
+                        )
+                    );
+                }
+                false
+            });
+        if !written {
+            // panic 전에 링 잠금을 해제하도록 last_line_age 메서드에서 값을 읽는다.
+            panic!(
+                "{}",
+                spawn_diag::spawn_timeout_message(
+                    "tasty GUI failed to write the port file",
+                    GUI_SPAWN_PORT_TIMEOUT,
+                    stderr.tail_lines(),
+                    &stderr.tail(),
+                    stderr.last_line_age(),
+                )
+            );
+        }
+        let port = published.expect("written implies a parsed port");
 
         #[cfg(target_os = "windows")]
         let hwnd = Self::wait_for_window("Tasty", Duration::from_secs(15));
@@ -216,10 +219,10 @@ impl GuiTestInstance {
             stderr,
             port,
             port_file,
-            isolated_home,
             enigo,
             #[cfg(target_os = "windows")]
             hwnd,
+            root,
         };
 
         instance.focus();
@@ -234,8 +237,8 @@ impl GuiTestInstance {
 
     /// 격리 홈 — plugin 데이터(프로필 등)를 미리 깔아야 하는 시험이 쓴다.
     #[cfg(target_os = "macos")]
-    pub fn home(&self) -> &std::path::Path {
-        &self.isolated_home
+    pub fn home(&self) -> std::path::PathBuf {
+        self.root.path().join("home")
     }
 
     /// 화면 좌표(논리 pt, 주 화면 왼쪽 위 기준)를 OS 수준으로 한 번 누른다. native WebView 처럼 egui · 터미널
@@ -456,9 +459,13 @@ impl GuiTestInstance {
                 settings_open_requested: result["gate_settings_open_requested"]
                     .as_bool()
                     .unwrap_or(false),
-                input_dialog_open: result["gate_input_dialog_open"].as_bool().unwrap_or(false),
+                input_dialog_owns_keys: result["gate_input_dialog_owns_keys"]
+                    .as_bool()
+                    .unwrap_or(false),
                 host_popup_focused: result["gate_host_popup_focused"].as_bool().unwrap_or(false),
-                plugin_popup_open: result["gate_plugin_popup_open"].as_bool().unwrap_or(false),
+                plugin_popup_owns_keys: result["gate_plugin_popup_owns_keys"]
+                    .as_bool()
+                    .unwrap_or(false),
             },
             notification_panel_open: result["notification_panel_open"].as_bool().unwrap_or(false),
             workspace_count: result["workspace_count"].as_u64().unwrap_or(0) as usize,
@@ -759,20 +766,25 @@ impl GuiTestInstance {
         timeout: Duration,
         condition: F,
     ) -> UiState {
-        let start = Instant::now();
-        loop {
-            let state = self.ui_state();
-            if condition(&state) {
-                return state;
-            }
-            if start.elapsed() > timeout {
-                self.fail(format_args!(
-                    "Timeout waiting for UI condition: {}. Current state: {:?}",
-                    description, state
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(100));
+        let mut state = None;
+        let held = tasty_utils::test_wait::holds_by_every(
+            Instant::now() + timeout,
+            Duration::from_millis(100),
+            |_| {
+                let now = self.ui_state();
+                let hit = condition(&now);
+                state = Some(now);
+                hit
+            },
+        );
+        let state = state.expect("the wait reads the state at least once");
+        if !held {
+            self.fail(format_args!(
+                "Timeout waiting for UI condition: {}. Current state: {:?}",
+                description, state
+            ));
         }
+        state
     }
 
     #[allow(dead_code)]
@@ -783,20 +795,23 @@ impl GuiTestInstance {
     #[cfg(target_os = "windows")]
     fn wait_for_window(title: &str, timeout: Duration) -> HWND {
         let wide_title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-        let start = Instant::now();
-        loop {
-            if start.elapsed() > timeout {
-                panic!("Window '{}' did not appear within {:?}", title, timeout);
-            }
-            // SAFETY: wide_title은 null-terminated UTF-16 local Vec, 호출 동안 살아있음.
-            let hwnd = unsafe { FindWindowW(None, windows::core::PCWSTR(wide_title.as_ptr())) };
-            match hwnd {
-                Ok(h) if !h.is_invalid() => return h,
-                _ => {
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-            }
-        }
+        let mut found = None;
+        let appeared = tasty_utils::test_wait::holds_by_every(
+            Instant::now() + timeout,
+            Duration::from_millis(200),
+            |_| {
+                // SAFETY: wide_title은 null-terminated UTF-16 local Vec, 호출 동안 살아있음.
+                let hwnd = unsafe { FindWindowW(None, windows::core::PCWSTR(wide_title.as_ptr())) };
+                found = hwnd.ok().filter(|h| !h.is_invalid());
+                found.is_some()
+            },
+        );
+        assert!(
+            appeared,
+            "Window '{}' did not appear within {:?}",
+            title, timeout
+        );
+        found.expect("appeared implies a window handle")
     }
 }
 
@@ -819,9 +834,7 @@ impl Drop for GuiTestInstance {
         let _ = self.process.wait();
         // 살아 있는 자식의 stderr를 먼저 join하면 EOF를 기다리며 멈출 수 있어 종료 뒤 join한다.
         self.stderr.join();
-        let _ = std::fs::remove_file(&self.port_file);
-        // reason: 임시 홈 삭제 실패로 원래 시험 오류를 덮지 않는다. 다음 실행은 별도 경로를 사용한다.
-        let _ = std::fs::remove_dir_all(&self.isolated_home);
+        // 격리 홈과 포트 파일은 이 뒤 root 필드가 drop되며 함께 지운다.
     }
 }
 
@@ -852,9 +865,9 @@ impl ModalKind {
 pub struct GateTerms {
     pub fullscreen_stage_active: bool,
     pub settings_open_requested: bool,
-    pub input_dialog_open: bool,
+    pub input_dialog_owns_keys: bool,
     pub host_popup_focused: bool,
-    pub plugin_popup_open: bool,
+    pub plugin_popup_owns_keys: bool,
 }
 
 #[derive(Debug, Clone)]

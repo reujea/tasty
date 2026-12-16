@@ -3,6 +3,7 @@
 mod profile_admission;
 #[cfg(target_os = "linux")]
 mod profile_fixture;
+mod setup_errors;
 use super::*;
 #[cfg(target_os = "linux")]
 use crate::host_api::webview::http_context::preparation::Preparation;
@@ -13,7 +14,7 @@ use std::{
 static TEST: Mutex<()> = Mutex::new(());
 /// Limit for work that never ends. Slow work has no other deadline, and work that ended without
 /// a result fails at once through `wait_result` or `ready`.
-pub(in super::super) const HANG_LIMIT: Duration = Duration::from_secs(300);
+pub(crate) const HANG_LIMIT: Duration = Duration::from_secs(300);
 /// Serializes the process-wide owner budget. A failed test is reported by its own panic: the next
 /// test ignores the poison and starts only after the owners that test left have terminated.
 pub(super) fn serial() -> MutexGuard<'static, ()> {
@@ -24,13 +25,12 @@ pub(super) fn serial() -> MutexGuard<'static, ()> {
 /// Waits for a state with no result to lose: only a hang can fail it.
 pub(super) fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + HANG_LIMIT;
-    while !condition() {
-        assert!(
-            Instant::now() < deadline,
-            "{what}: hung, not finished within {HANG_LIMIT:?}"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    // 기한 뒤 읽기도 condition 을 부른다. 비차단 flock 시도로 읽는 호출자는 실패한 시도가 상태를 바꾸지
+    // 않고 성공이 곧 기다린 결과다.
+    assert!(
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(1), |_| condition()),
+        "{what}: hung, not finished within {HANG_LIMIT:?}"
+    );
 }
 /// Waits for a result of work that reports `ended`. Work publishes before it ends, so `ended` is
 /// read first: if it was already true and there is still no result, the result was lost.
@@ -63,7 +63,7 @@ pub(super) fn start(current: Current) -> Started {
         current,
         Arc::new(move || wake.store(true, Ordering::Release)),
     )
-    .unwrap_or_else(|_| panic!("setup"));
+    .unwrap_or_else(|error| panic!("setup: {error:?}"));
     Started { setup, published }
 }
 pub(super) fn ready(started: &mut Started) -> NativeRuntime {
@@ -73,13 +73,72 @@ pub(super) fn ready(started: &mut Started) -> NativeRuntime {
         || published.load(Ordering::Acquire),
         || setup.poll(),
     )
-    .unwrap_or_else(|_| panic!("runtime setup"))
+    .unwrap_or_else(|error| panic!("runtime setup: {error:?}"))
 }
 pub(super) fn reaped() {
     wait_for("retired runtime owners", || {
         retirement::reap().unwrap();
         retirement::owners() == 0
     });
+}
+/// One injected setup failure, taken by the calling thread's next `Setup::start` only, so tests
+/// running beside it never meet it.
+pub(crate) mod fault {
+    use std::{cell::Cell, io};
+    #[derive(Clone, Copy)]
+    pub(crate) enum Fault {
+        /// The setup thread cannot be created.
+        Spawn(i32),
+        /// The setup thread cannot build its Tokio runtime.
+        Build(i32),
+        /// Building the Tokio runtime panics, as Tokio does when it cannot spawn a thread.
+        BuildPanic,
+        /// Building panics with a non-string payload whose destructor panics too.
+        BuildPanicDropPanics,
+    }
+    /// What the setup thread meets in place of building its runtime.
+    pub(crate) enum BuildFault {
+        Error(io::Error),
+        Panic,
+        PanicDropPanics,
+    }
+    /// A panic payload whose destructor panics.
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("the build panic payload destructor panics on purpose");
+        }
+    }
+    /// The panic message an injected build panic carries.
+    pub(crate) const BUILD_PANIC: &str = "injected runtime build panic";
+    impl BuildFault {
+        pub(crate) fn build(self) -> io::Result<tokio::runtime::Runtime> {
+            match self {
+                Self::Error(error) => Err(error),
+                Self::Panic => panic!("{BUILD_PANIC}"),
+                Self::PanicDropPanics => std::panic::panic_any(PanicsOnDrop),
+            }
+        }
+    }
+    thread_local! {
+        static NEXT: Cell<Option<Fault>> = const { Cell::new(None) };
+    }
+    pub(crate) fn inject(fault: Fault) {
+        NEXT.with(|next| next.set(Some(fault)));
+    }
+    /// The spawn error and build fault the injection stands for, errors as raw OS errors.
+    pub(crate) fn take() -> (Option<io::Error>, Option<BuildFault>) {
+        match NEXT.with(Cell::take) {
+            Some(Fault::Spawn(code)) => (Some(io::Error::from_raw_os_error(code)), None),
+            Some(Fault::Build(code)) => (
+                None,
+                Some(BuildFault::Error(io::Error::from_raw_os_error(code))),
+            ),
+            Some(Fault::BuildPanic) => (None, Some(BuildFault::Panic)),
+            Some(Fault::BuildPanicDropPanics) => (None, Some(BuildFault::PanicDropPanics)),
+            None => (None, None),
+        }
+    }
 }
 /// All fixtures using the process-wide runtime owner budget share TEST through actual teardown.
 pub(in super::super) fn with_runtime(run: impl FnOnce(NativeRuntime)) {
@@ -120,7 +179,7 @@ fn setup_capacity_and_retired_workers_remain_charged_until_actual_job_terminatio
     for _ in 0..7 {
         pending.push(
             Setup::start(Arc::new(|| true), Arc::new(|| {}))
-                .unwrap_or_else(|_| panic!("bounded setup")),
+                .unwrap_or_else(|error| panic!("bounded setup: {error:?}")),
         );
     }
     assert!(matches!(

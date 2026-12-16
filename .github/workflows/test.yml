@@ -1,14 +1,14 @@
 name: Test
 
-# semver-guards는 main push와 수동 실행에서 API 호환성·변경 기록·CLI 명칭을 검사한다.
-# GUI가 필요하지 않으므로 --no-default-features로 실행한다.
+# semver-guards는 develop·release·main push와 수동 실행에서 API 호환성·변경 기록·CLI 명칭을 검사한다.
+# IPC와 문서 가드 패키지의 시험 타깃을 직접 실행한다.
 # test-linux-x64는 기본 feature의 전체 테스트를 수동으로만 실행한다.
 # GUI 테스트에 필요한 러너 환경을 확인한 뒤 자동 실행 여부를 결정한다.
 # PR 실행은 self-hosted 러너의 다른 작업과 경합하므로 현재 등록하지 않는다.
 # 실행 조건과 범위: docs/dev-guide/ci-gates.md
 on:
   push:
-    branches: [main]
+    branches: [develop, release, main]
   workflow_dispatch:
 
 concurrency:
@@ -17,38 +17,68 @@ concurrency:
 
 jobs:
   semver-guards:
-    runs-on: [self-hosted, Linux, X64]
-    # 실측 최대 2.5분 × 3. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 10
+    runs-on: [X64-check]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    # 실측 최대 5.6분(x64 러너, arm64 러너 4.8분) × 3. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: false
+
+      # 빌드 캐시(루트 target)를 남기고 나머지 미추적·무시 파일을 지운다. 그날 첫 잡이거나 디스크 여유가 부족하면 target도 지운다.
+      # 기준: docs/dev-guide/ci-gates.md#러너의-빌드-캐시
+      - name: prepare the working tree (build cache)
+        id: prepare
+        shell: bash
+        run: bash scripts/ci-prepare-workspace.sh
 
       - name: Setup PATH
+        id: setup-path
         run: |
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          # 시험·xvfb-run의 임시 파일을 러너가 잡마다 비우는 잡 임시 폴더에 둔다. 기준: docs/dev-guide/ci-gates.md#잡-임시-폴더
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
-      # 한 테스트 바이너리가 실패해도 나머지 결과를 수집한다.
-      - name: cargo test (semver guards)
-        run: >
-          cargo test --locked --no-default-features --no-fail-fast
-          --test api_baseline_0_7
-          --test changelog_unreleased
-          --test cli_naming_count_drift
+      - name: cargo test (IPC SemVer guards)
+        run: cargo test --locked -p tasty-ipc --no-default-features --no-fail-fast --test api_baseline_0_7 --test cli_naming_count_drift
+
+      # IPC 검사가 실패해도 CHANGELOG 검사 결과를 수집한다.
+      - name: cargo test (CHANGELOG guard)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.setup-path.outcome == 'success' }}
+        run: cargo test --locked -p tasty-doc-guards --no-fail-fast --test changelog_unreleased
 
   test-linux-x64:
     # push에서는 전체 테스트를 실행하지 않는다.
     if: github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, Linux, X64]
-    # crossplatform-check check-headless 대리 실측 최대 15.7분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 80
+    # 검사 러너에서 x86_64 Linux 전체 시험을 실행한다.
+    runs-on: [X64-check]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    # crossplatform-check 분할 전 check-headless의 x64 대리 실측 최대 36.9분 × 5(명령이 다른 예외 대리). 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    timeout-minutes: 185
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: false
+
+      # 빌드 캐시(루트 target)를 남기고 나머지 미추적·무시 파일을 지운다. 그날 첫 잡이거나 디스크 여유가 부족하면 target도 지운다.
+      # 기준: docs/dev-guide/ci-gates.md#러너의-빌드-캐시
+      - name: prepare the working tree (build cache)
+        id: prepare
+        shell: bash
+        run: bash scripts/ci-prepare-workspace.sh
 
       - name: Setup PATH
         run: |
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          # 시험·xvfb-run의 임시 파일을 러너가 잡마다 비우는 잡 임시 폴더에 둔다. 기준: docs/dev-guide/ci-gates.md#잡-임시-폴더
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       # 시험 하나가 node 로 WebView 판정 스크립트를 실행한다(src/host_api/webview/same_document.rs).
       # 러너 머신에는 node 가 없다. 기준: docs/dev-guide/ci-gates.md#단위-시험의-node
@@ -59,9 +89,15 @@ jobs:
       - name: Build tests
         run: cargo test --workspace --no-run --locked
 
+      # 번들 플러그인이 필요한 통합 시험을 위해 공식 플러그인(잠금 파일의 릴리스 산출물)을
+      # target/debug/builtin-plugins에 놓는다. 기준: docs/dev-guide/ci-gates.md#번들-플러그인-준비
+      - name: Stage official plugins
+        run: bash scripts/stage-dev-plugins.sh --profile debug
+
       # 문서 검사의 design_source_* 시험은 dtcg/SOURCE 커밋의 tasty-page가 필요하다.
       - name: Run tests
         run: |
           TASTY_PAGE_DIR="$(bash scripts/fetch-design-source.sh "$RUNNER_TEMP/tasty-page")"
           export TASTY_PAGE_DIR
-          cargo test --workspace --locked --no-fail-fast
+          env -u WAYLAND_DISPLAY xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" \
+            sh -c 'TASTY_E2E_DISPLAY="$DISPLAY" cargo test --workspace --locked --no-fail-fast'

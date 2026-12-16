@@ -212,7 +212,12 @@ impl AppServicesBuilder {
             telemetry_seq: Arc::new(tasty_telemetry::TelemetrySeq::new()),
             anomaly_detector: Arc::new(tasty_telemetry::AnomalyDetector::new()),
             attach_heartbeat: Default::default(),
+            reconnect_window_secs: Arc::new(std::sync::atomic::AtomicU64::new(
+                tasty_settings::DEFAULT_RECONNECT_TIMEOUT_SECS,
+            )),
             clock: self.clock.ok_or_else(|| anyhow::anyhow!("Clock missing"))?,
+            #[cfg(feature = "gui")]
+            pending_clipboard_reads: Vec::new(),
             clipboard: self
                 .clipboard
                 .ok_or_else(|| anyhow::anyhow!("ClipboardSystem missing"))?,
@@ -231,12 +236,19 @@ impl AppServicesBuilder {
             ),
             file_writer: self.file_writer,
             file_drain_reported: false,
+            plugin_settings_notices: Default::default(),
             preset_store,
             preset_files,
             host_ipc_injector,
             journal_metrics: None,
             ports: Default::default(),
             webhooks,
+            #[cfg(not(test))]
+            queue_notices: crate::app::queue_notice_writer::QueueNoticeWriter::new(
+                crate::app::queue_notice_writer::queue_notice_home(),
+            ),
+            #[cfg(test)]
+            queue_notices: crate::app::queue_notice_writer::QueueNoticeWriter::recording().0,
             tasks,
             pressure: tasty_telemetry::PressureStats::default(),
             gate: tasty_telemetry::GateStats::default(),

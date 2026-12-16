@@ -18,6 +18,7 @@ pub(crate) fn unverified_install_warning(command: &Commands, e: &anyhow::Error) 
     let cause_key = match data.get("unverified")?.as_str()? {
         "unknown-key" => "cli.plugin.unverified_cause_unknown_key",
         "missing-pubkey" => "cli.plugin.unverified_cause_missing_pubkey",
+        "uncertified" => "plugins.artifact_uncertified",
         "unsigned" => "cli.plugin.unverified_cause_unsigned",
         _ => "cli.plugin.unverified_cause_signature_error",
     };

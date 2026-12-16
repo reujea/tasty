@@ -5,7 +5,7 @@
 #[path = "spawn_diag/mod.rs"]
 mod spawn_diag;
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -62,6 +62,16 @@ fn home_in(language: &str, plugin: bool, broken: bool) -> tempfile::TempDir {
     dir
 }
 
+/// 파이프를 끝까지 읽는 스레드. 기다리는 동안 비워야 출력이 파이프 용량보다 커도 자식이 쓰기에서 멈추지 않는다.
+/// Linux는 사용자의 파이프 페이지 합이 `pipe-user-pages-soft`를 넘으면 새 파이프를 2페이지로 만들어 도움말 한 벌도 다 담지 못한다.
+fn drain(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes).unwrap();
+        bytes
+    })
+}
+
 /// stdin을 열어 둔 채 실행한다. CLI가 stdin을 끝까지 읽으려 하면 끝나지 않으므로 상한으로 검출한다.
 fn run(home: &Path, args: &[&str]) -> Output {
     let mut cmd = Command::new(spawn_diag::instance_bin());
@@ -83,18 +93,25 @@ fn run(home: &Path, args: &[&str]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let stdout = drain(child.stdout.take().unwrap());
+    let stderr = drain(child.stderr.take().unwrap());
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(b"{\"not\":\"consumed\"}").unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() > deadline {
-            child.kill().unwrap();
-            panic!("{args:?}: 도움말이 30초 안에 끝나지 않았다(stdin 대기 또는 GUI 실행 의심)");
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    let exited =
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(20), |_| {
+            child.try_wait().unwrap().is_some()
+        });
+    if !exited {
+        child.kill().unwrap();
+        panic!("{args:?}: 도움말이 30초 안에 끝나지 않았다(stdin 대기 또는 GUI 실행 의심)");
     }
     drop(stdin);
-    child.wait_with_output().unwrap()
+    Output {
+        status: child.wait().unwrap(),
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+    }
 }
 
 /// 도움말의 명령 목록 절(Commands 또는 목적별 그룹)에 나온 명령 이름 집합.
@@ -197,6 +214,22 @@ fn unknown_paths_exit_2_with_the_nearest_parent_candidates() {
         let err = fails(home, args);
         assert!(err.contains(&format!("'{parent}'")), "{args:?}: {err}");
         assert!(err.contains(&format!("{parent} ")), "{args:?}: {err}");
+    }
+}
+
+/// 끝의 단독 `help`는 파싱 전에 `-h`로 바뀐다. 앞선 루트 옵션 값이 틀려 오류 출력으로 가도
+/// 두 형태가 같은 루트 문맥(최상위 명령 후보)을 보여야 한다.
+#[test]
+fn a_root_option_error_before_bare_help_shows_the_root_context() {
+    for plugin in [true, false] {
+        let dir = home_in("en", plugin, false);
+        let home = dir.path();
+        let bare = fails(home, &["--webhook-port=0", "help"]);
+        assert_eq!(bare, fails(home, &["--webhook-port=0", "-h"]));
+        assert!(
+            bare.contains("Available subcommands for 'tasty':"),
+            "{bare}"
+        );
     }
 }
 

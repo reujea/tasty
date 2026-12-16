@@ -1,25 +1,22 @@
-//! Layouts › Attention kinds. 시안 `layouts.jsx`의 Workspace row · Collapsed rail ·
-//! Tab title & surface border 무대를 옮긴다. 배지 묶음, 레일 점, 탭 제목 색, 테두리 순위는
+//! Layouts › Attention kinds. 시안 `layouts.jsx`의 Workspace row ·
+//! Tab title & surface border 무대를 옮긴다. 배지 묶음, 탭 제목 색, 테두리 순위는
 //! 본체와 같은 `tasty_ui_widgets` 함수로 그린다.
 
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
 use tasty_ui_widgets::{
-    Attention, RailDot, attention_edge_stroke, occupancy_edge_shows, occupancy_edge_stroke,
-    paint_rail_dot, surface_edge_attention, tab_title_color, workspace_attention_badges,
+    Attention, attention_edge_stroke, occupancy_edge_shows, occupancy_edge_stroke,
+    running_count_column, surface_edge_attention, tab_title_color, workspace_attention_badges,
 };
 
 use crate::catalog::icons::{MockGlyph, TERMINAL};
 use crate::catalog::spec::{StageVariant, TokenChip, dont, meta, note, stage};
 use crate::catalog::{Section, Spec, layouts_settled};
 
-/// 시안 `AttentionRows` 무대 값: 경우 설명 열 폭, 행 폭(펼친 사이드바).
+/// 시안 `AttentionRows` 무대 값: 경우 설명 열 폭. 행 폭은 기본 폭(medium)의 펼친 사이드바다.
 const ROW_CAPTION_W: LogicalPx = LogicalPx(190.0);
-const ROW_W: LogicalPx = LogicalPx(212.0);
 /// 시안 `AttentionRows` 경우 사이 간격(gap 6). 무대 배치 값이라 역할 토큰이 없다.
 const ROW_CASE_GAP: LogicalPx = LogicalPx(6.0);
-/// 시안 `AttentionRail` 경우 설명 칸 최소 높이(minHeight 24). 두 줄 설명이 아바타 줄을 밀지 않게 한다.
-const RAIL_CAPTION_MIN_H: LogicalPx = LogicalPx(24.0);
 /// 테두리 무대의 surface 높이(시안 무대 200 − 위아래 여백).
 const LADDER_PANE_H: LogicalPx = LogicalPx(176.0);
 
@@ -46,12 +43,6 @@ pub fn section() -> Section {
                     "trailing slot is kind-independent · needs-input leads when both · 99+ on both",
                 ),
                 draw: draw_rows,
-            },
-            Spec {
-                id: "attention-rail",
-                title: "Collapsed rail — one dot, highest rank wins",
-                when: Some("needs-input › completion › busy · no count on the rail"),
-                draw: draw_rail,
             },
             Spec {
                 id: "attention-ladder",
@@ -97,10 +88,13 @@ fn ws_row(ui: &mut egui::Ui, theme: &Theme, name: &str, busy: bool, ni: usize, d
         })
         .show(ui, |ui| {
             ui.set_width(
-                ROW_W.value() - theme.workspace_row_padding_x().value() - theme.spacing_sm.value(),
+                theme.sidebar_width_medium().value()
+                    - theme.workspace_row_padding_x().value()
+                    - theme.spacing_sm.value(),
             );
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = theme.workspace_dot_gap().value();
+                let running = usize::from(busy);
+                ui.spacing_mut().item_spacing.x = theme.workspace_running_count_gap().value();
                 let row_h = ui.fonts(|f| {
                     f.row_height(&egui::FontId::proportional(theme.font_size_body.value()))
                 });
@@ -118,6 +112,8 @@ fn ws_row(ui: &mut egui::Ui, theme: &Theme, name: &str, busy: bool, ni: usize, d
                     theme.badge_dot_size().value() * 0.5,
                     ec(dot),
                 );
+                ui.spacing_mut().item_spacing.x = theme.workspace_dot_gap().value();
+                running_count_column(ui, theme, running, row_h, theme.text_muted());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     workspace_attention_badges(ui, theme, ni, done);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -196,139 +192,6 @@ fn draw_rows(ui: &mut egui::Ui, theme: &Theme) {
         ui,
         theme,
         "Don't reserve an empty slot for the missing kind. A fixed two-slot row makes every quiet workspace look like it has holes in it; the group is inline and collapses to the count that exists.",
-    );
-}
-
-/// 경우 하나: 설명, 머리글자, NeedsInput, Completion, 실행 중, 결과.
-type RailCase = (&'static str, &'static str, bool, bool, bool, &'static str);
-
-const RAIL_CASES: &[RailCase] = &[
-    ("busy only", "B", false, false, true, "running — green"),
-    ("completion", "C", false, true, false, "finished — blue"),
-    ("needs-input", "N", true, false, false, "blocked — yellow"),
-    ("completion + busy", "C", false, true, true, "blue wins"),
-    (
-        "needs-input + completion",
-        "N",
-        true,
-        true,
-        false,
-        "yellow wins",
-    ),
-    ("all three", "A", true, true, true, "yellow wins"),
-];
-
-/// 본체 `draw_collapsed_avatar`와 같은 크기의 아바타와 머리글자. 점은 공용 함수가 그린다.
-fn rail_avatar(ui: &mut egui::Ui, theme: &Theme, letter: &str, dot: Option<RailDot>) {
-    let size = egui::vec2(
-        theme.sidebar_collapsed_slot_width.value(),
-        theme.sidebar_collapsed_workspace_height.value(),
-    );
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        letter,
-        egui::FontId::monospace(theme.font_size_body.value()),
-        ec(theme.text_muted()),
-    );
-    if let Some(dot) = dot {
-        paint_rail_dot(ui.painter(), theme, rect, dot);
-    }
-}
-
-fn draw_rail(ui: &mut egui::Ui, theme: &Theme) {
-    stage(ui, theme, StageVariant::Tight, |ui| {
-        egui::Frame::new()
-            .fill(ec(theme.bg_sidebar()))
-            .inner_margin(egui::Margin::symmetric(
-                theme.spacing_md.value() as i8,
-                theme.spacing_md.value() as i8,
-            ))
-            .show(ui, |ui| {
-                let col_w = (ui.available_width() / RAIL_CASES.len() as f32).floor();
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    for (i, (cap, letter, ni, done, busy, res)) in RAIL_CASES.iter().enumerate() {
-                        let resp = ui.allocate_ui_with_layout(
-                            egui::vec2(col_w, 0.0),
-                            egui::Layout::top_down(egui::Align::Center),
-                            |ui| {
-                                ui.set_width(col_w);
-                                ui.spacing_mut().item_spacing.y = theme.spacing_sm.value();
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(col_w, RAIL_CAPTION_MIN_H.value()),
-                                    egui::Layout::top_down(egui::Align::Center),
-                                    |ui| {
-                                        ui.set_min_height(RAIL_CAPTION_MIN_H.value());
-                                        caption(ui, theme, cap);
-                                    },
-                                );
-                                rail_avatar(ui, theme, letter, RailDot::resolve(*ni, *done, *busy));
-                                ui.label(
-                                    egui::RichText::new(*res)
-                                        .size(theme.font_size_micro.value())
-                                        .color(ec(theme.text_secondary())),
-                                );
-                            },
-                        );
-                        if i + 1 < RAIL_CASES.len() {
-                            let r = resp.response.rect;
-                            ui.painter().vline(
-                                r.max.x,
-                                r.y_range(),
-                                egui::Stroke::new(
-                                    theme.border_width.value(),
-                                    theme.separator.to_egui_premultiplied(),
-                                ),
-                            );
-                        }
-                    }
-                });
-            });
-    });
-    meta(
-        ui,
-        theme,
-        &[
-            ("slot", "1 dot, top-right of the avatar"),
-            ("size", "6 · status-dot-size-compact"),
-            (
-                "ring",
-                "1.5px status-dot-ring (→ bg-sidebar) on every dot, busy included — keeps the dot legible over any avatar",
-            ),
-            ("order", "needs-input › completion › busy"),
-            ("count", "not shown — expand the sidebar"),
-        ],
-        &[
-            TokenChip::new(
-                "status-dot-needs-input",
-                "rail dot — NeedsInput",
-                ec(theme.status_dot_needs_input()),
-            ),
-            TokenChip::new(
-                "status-dot-completion",
-                "rail dot — Completion",
-                ec(theme.status_dot_completion()),
-            ),
-            TokenChip::new(
-                "status-dot-success",
-                "rail dot — busy/running",
-                ec(theme.status_dot_success()),
-            ),
-            TokenChip::without_color("status-dot-size-compact", "6px"),
-            TokenChip::new(
-                "status-dot-ring",
-                "cut-out ring (→ bg-sidebar)",
-                ec(theme.status_dot_ring()),
-            ),
-            TokenChip::without_color("status-dot-ring-width", "1.5px — OFF-SCALE hairline"),
-        ],
-    );
-    note(
-        ui,
-        theme,
-        "Attention beats activity. Busy-green says “something is happening”, which is the normal state of this product and the least actionable thing on the rail; both attention kinds are events that want a human. The previous code already preferred highlight over busy — this makes it a rule.",
     );
 }
 

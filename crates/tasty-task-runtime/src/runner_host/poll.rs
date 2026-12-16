@@ -22,11 +22,17 @@ impl HostExecutor {
             interval_ms,
             deadline_ms,
             poll_method,
+            poll_params,
+            workspace_id,
             ..
         } = handle
         else {
             return self.poll_handle(handle);
         };
+        // 배치를 맡긴 task 는 IPC 로 묻지 않고 그 task 의 스레드가 적어 둔 상태를 읽는다.
+        if poll_method == tasty_agent::task::workflow::placed::RUN_METHOD {
+            return self.poll_network(task_id, *workspace_id, poll_params);
+        }
         let now = self.holding_clock.now_ms();
         if self.next_poll_ms.get(task_id).is_some_and(|due| now < *due) {
             // 조회 간격이 길어도 기한 처리를 미루지 않는다. due인 조회는 기존대로
@@ -173,6 +179,8 @@ impl HostExecutor {
             }
             // 외부 훅·만료 처리가 store를 종결시키면 다음 러너 tick이 handle과 점유 자원을 정리한다.
             DispatchHandle::AwaitExternal { .. } => PollOutcome::Active,
+            // 답 대기는 runner 가 task 레코드로 직접 판정한다.
+            DispatchHandle::AwaitAnswer { .. } => PollOutcome::Active,
             // 예약·확정된 후처리 handle 은 runner 가 직접 다룬다.
             DispatchHandle::PostprocessPending { .. } => PollOutcome::Active,
             DispatchHandle::PostprocessResolved(report) => {

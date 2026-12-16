@@ -7,7 +7,7 @@ use tasty_ui_widgets::tokens::{
     FH_HEADER_PAD_TOP, FH_ID_LINE_GAP, FH_LIST_FADE_HEIGHT, FH_LIST_MAX_HEIGHT, FH_LIST_PAD,
     FH_RECENT_DIM_OPACITY, FH_ROW_GAP, FH_ROW_PAD_X, STRUCT_GAP_2,
 };
-use tasty_ui_widgets::{Button, ButtonVariant, ControlSize, TagVariant, tag, tag_width};
+use tasty_ui_widgets::{Button, ButtonVariant, ControlSize, TagVariant, tag, tag_mono, tag_width};
 
 use crate::catalog::icons::{self, MockGlyph};
 use crate::catalog::widgets::dialog as kit;
@@ -483,7 +483,7 @@ fn fh_group(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = FH_GAP_SM.value();
                 let label_color = if attention {
-                    theme.accent_attention()
+                    theme.accent_attention_raised()
                 } else {
                     theme.text_secondary()
                 };
@@ -510,8 +510,28 @@ fn fh_group(
     );
 }
 
-/// 프레임 자기 헤더 — 제목 + 형식 Tag, 그 아래 mono 경로.
-fn fh_header(ui: &mut egui::Ui, theme: &Theme, state: FrameState, path: &str) {
+/// 원격 대상 머리 — 경로 줄 앞 표지와 이름 판정이 정한 형식.
+pub(super) struct RemoteHead<'a> {
+    pub mark: &'a tasty_ui_widgets::RemoteMark<'a>,
+    /// 이름으로 연 원격 경로가 확장자·파일 이름으로 정한 형식. 경로 링크는 형식을 정하지 않아 None 이다.
+    pub format: Option<&'a str>,
+}
+
+/// 프레임 자기 헤더 — 제목 + 형식 Tag, 그 아래 mono 경로. 원격 대상이면 경로 줄 맨 앞에
+/// 공용 원격 표지를 그리고 경로는 남은 상자에 그린다. 원격 대상의 Tag 는 이름 판정이 정한 형식(accent)이고,
+/// 형식이 없으면 fallback 과 같은 `format unknown`(default)이다.
+fn fh_header(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    state: FrameState,
+    path: &str,
+    remote: Option<&RemoteHead<'_>>,
+) {
+    let format = match remote {
+        Some(head) => head.format,
+        None if state == FrameState::Fallback => None,
+        None => Some("markdown"),
+    };
     kit::region(
         ui,
         egui::Margin {
@@ -525,27 +545,37 @@ fn fh_header(ui: &mut egui::Ui, theme: &Theme, state: FrameState, path: &str) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme.spacing_sm.value();
                 kit::title(ui, theme, "Open file with…");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if state == FrameState::Fallback {
-                        tag(ui, theme, "format unknown", TagVariant::Default, false);
-                    } else {
-                        tag(ui, theme, "markdown", TagVariant::Accent, false);
-                    }
-                });
+                ui.with_layout(
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| match format {
+                        Some(format) => tag_mono(ui, theme, format, TagVariant::Accent, false),
+                        None => tag(ui, theme, "format unknown", TagVariant::Default, false),
+                    },
+                );
             });
             // 파일명이 남도록 앞부분을 생략한 뒤 LTR 한 줄로 그린다.
             let path_font = egui::FontId::monospace(theme.font_size_caption.value());
             let path_h = ui.fonts(|f| f.row_height(&path_font));
-            let path_w = ui.available_width();
-            let (path_rect, _) =
-                ui.allocate_exact_size(egui::vec2(path_w, path_h), egui::Sense::hover());
+            let line_w = ui.available_width();
+            let (line_rect, _) =
+                ui.allocate_exact_size(egui::vec2(line_w, path_h), egui::Sense::hover());
+            let mut path_left = line_rect.left();
+            if let Some(head) = remote {
+                let mark_w = tasty_ui_widgets::paint_fh_remote_mark(
+                    ui,
+                    theme,
+                    egui::pos2(path_left, line_rect.center().y),
+                    head.mark,
+                );
+                path_left += (mark_w + theme.spacing_sm).value();
+            }
             paint_truncated(
                 ui,
-                path_rect.left_top(),
+                egui::pos2(path_left, line_rect.top()),
                 path,
                 path_font,
                 theme.text_muted().to_egui(),
-                path_w,
+                line_rect.right() - path_left,
             );
         },
     );
@@ -570,7 +600,7 @@ fn fh_fallback_strip(ui: &mut egui::Ui, theme: &Theme) {
                     ui,
                     icons::ALERT_TRIANGLE,
                     theme.icon_glyph_size_md,
-                    theme.accent_attention().to_egui(),
+                    theme.accent_attention_raised().to_egui(),
                 );
                 ui.add(
                     egui::Label::new(
@@ -579,13 +609,22 @@ fn fh_fallback_strip(ui: &mut egui::Ui, theme: &Theme) {
                              This screen shows again next time.",
                         )
                         .size(theme.font_size_caption.value())
-                        .color(theme.text_secondary_raised().to_egui()),
+                        .color(theme.text_secondary().to_egui()),
                     )
                     .wrap(),
                 );
             });
         });
-    kit::hsep(ui, theme);
+    // raised 띠 아래선이라 공용 hsep(separator) 대신 border-strong으로 긋는다.
+    let (rule, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), theme.border_width.value()),
+        egui::Sense::hover(),
+    );
+    ui.painter().hline(
+        rule.x_range(),
+        rule.center().y,
+        egui::Stroke::new(theme.border_width.value(), theme.border_strong().to_egui()),
+    );
 }
 
 /// 등록된 핸들러가 없을 때 설정 화면으로 안내한다.
@@ -699,6 +738,12 @@ fn fh_group_rule(ui: &mut egui::Ui, theme: &Theme) {
     );
 }
 
+/// 프레임 카드의 본문 폭. 디자인 `FileHandlerFrame` 의 420px 은 테두리를 포함하므로(헤더 줄 상자 390 =
+/// 420 − 1×2 − 14×2) 테두리를 바깥에 더하는 카드 본문은 420 − 테두리×2 다.
+pub(super) fn frame_body_width(theme: &Theme) -> tasty_type_geometry::length::LogicalPx {
+    FH_FRAME_WIDTH - theme.border_width.scaled(2.0)
+}
+
 /// 상태 하나를 프레임 하나로 — 디자인 `FileHandlerFrame`.
 pub(super) fn frame(ui: &mut egui::Ui, theme: &Theme, state: FrameState, headless: bool) {
     frame_with_path(ui, theme, state, headless, state.path());
@@ -712,36 +757,113 @@ pub(super) fn frame_with_path(
     headless: bool,
     path: &str,
 ) {
-    kit::frame_card(ui, theme, FH_FRAME_WIDTH, kit::panel_fill(theme), |ui| {
-        if !headless {
-            fh_titlebar(ui, theme);
-        }
-        fh_header(ui, theme, state, path);
-        if state == FrameState::Fallback {
-            fh_fallback_strip(ui, theme);
-        }
-        if state == FrameState::Empty {
-            fh_empty(ui, theme);
-        } else {
-            fh_list(ui, theme, state);
-        }
-        fh_footer(ui, theme, state != FrameState::Empty);
-    });
+    kit::frame_card(
+        ui,
+        theme,
+        frame_body_width(theme),
+        kit::panel_fill(theme),
+        |ui| {
+            if !headless {
+                fh_titlebar(ui, theme);
+            }
+            fh_header(ui, theme, state, path, None);
+            if state == FrameState::Fallback {
+                fh_fallback_strip(ui, theme);
+            }
+            if state == FrameState::Empty {
+                fh_empty(ui, theme);
+            } else {
+                fh_list(ui, theme, state, false);
+            }
+            fh_footer(ui, theme, state != FrameState::Empty);
+        },
+    );
 }
 
 /// 경로 생략 결과를 비교할 수 있도록 헤더만 그린다.
 pub(super) fn header_card(ui: &mut egui::Ui, theme: &Theme, path: &str) {
-    kit::frame_card(ui, theme, FH_FRAME_WIDTH, kit::panel_fill(theme), |ui| {
-        fh_header(ui, theme, FrameState::Default, path);
-    });
+    kit::frame_card(
+        ui,
+        theme,
+        frame_body_width(theme),
+        kit::panel_fill(theme),
+        |ui| {
+            fh_header(ui, theme, FrameState::Default, path, None);
+        },
+    );
 }
 
-fn fh_list(ui: &mut egui::Ui, theme: &Theme, state: FrameState) {
+/// 원격 경로 Spec 의 프레임 하나 — 디자인 `FileHandlerFrame` 에 `remote` 를 준 형태. `head` 가 없으면 로컬
+/// 경로의 전체 프레임이다. 원격이면 머리 경로 줄 앞에 원격 표지가 붙고 목록은 원격에 열 수 있는 핸들러
+/// (디자인 `FH_REMOTE`: built-in 행만, `default` Tag 없음)다. `state` 가 `Fallback` 이면 링크 메뉴의 열기
+/// 동작처럼 1 회성 띠와 `All handlers` 그룹을 그린다. 원격 picker 는 후보가 있을 때만 열려 빈 상태가 없다.
+/// 본문 폭은 다른 프레임과 같은 [`frame_body_width`] 다.
+/// 경로는 표지가 남긴 상자에 대해 본체와 같은 공용 함수로 앞을 줄인다.
+pub(super) fn remote_spec_frame(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    raw_path: &str,
+    head: Option<&RemoteHead<'_>>,
+    state: FrameState,
+) {
+    let font = egui::FontId::monospace(theme.font_size_caption.value());
+    let advance = ui.fonts(|f| {
+        f.layout_no_wrap("00".into(), font.clone(), egui::Color32::PLACEHOLDER)
+            .rect
+            .width()
+            - f.layout_no_wrap("0".into(), font.clone(), egui::Color32::PLACEHOLDER)
+                .rect
+                .width()
+    });
+    let advance = tasty_type_geometry::length::LogicalPx(advance);
+    let budget = match head {
+        Some(head) => tasty_ui_widgets::fh_remote_path_budget(
+            ui,
+            theme,
+            head.mark,
+            advance,
+            crate::i18n::current_language(),
+        ),
+        None => fh_model::target_budget_chars(advance),
+    };
+    let path = fh_model::elide_target_front(raw_path, budget);
+    kit::frame_card(
+        ui,
+        theme,
+        frame_body_width(theme),
+        kit::panel_fill(theme),
+        |ui| {
+            fh_header(ui, theme, state, &path, head);
+            if state == FrameState::Fallback {
+                fh_fallback_strip(ui, theme);
+            }
+            fh_list(ui, theme, state, head.is_some());
+            fh_footer(ui, theme, true);
+        },
+    );
+}
+
+/// 원격 대상의 목록 — 디자인 `FH_REMOTE`. 원격에 열 수 있는 행(표본은 built-in 행)만 두고 어느 행에도
+/// `default` Tag 가 없다. 앱은 원격 대상에 기본 핸들러를 두지 않는다.
+fn remote_rows(rows: &[Row]) -> Vec<Row> {
+    rows.iter()
+        .filter(|r| r.owner == Owner::Host)
+        .map(|r| Row { dflt: false, ..*r })
+        .collect()
+}
+
+fn fh_list(ui: &mut egui::Ui, theme: &Theme, state: FrameState, remote: bool) {
     let long = state == FrameState::Long;
     let suggested: Vec<Row> = match state {
+        _ if remote => remote_rows(SUGGESTED),
         FrameState::Mixed => MIXED.to_vec(),
         FrameState::Long => SUGGESTED.iter().chain(LONG_EXTRA).copied().collect(),
         _ => SUGGESTED.to_vec(),
+    };
+    let all: Vec<Row> = if remote {
+        remote_rows(ALL)
+    } else {
+        ALL.to_vec()
     };
     let draw = |ui: &mut egui::Ui| {
         kit::region(ui, egui::Margin::same(FH_LIST_PAD.value() as i8), |ui| {
@@ -751,11 +873,11 @@ fn fh_list(ui: &mut egui::Ui, theme: &Theme, state: FrameState) {
                     ui,
                     theme,
                     "All handlers",
-                    ALL.len(),
+                    all.len(),
                     Some(crate::i18n::t("file_handler.picker.fallback_caption")),
                     true,
                 );
-                for (i, r) in ALL.iter().enumerate() {
+                for (i, r) in all.iter().enumerate() {
                     fh_row(ui, theme, r, i == 0, false);
                 }
             } else {
@@ -826,6 +948,26 @@ fn paint_bottom_fade(ui: &egui::Ui, theme: &Theme, rect: egui::Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// fallback 안내 띠는 raised라 아래선이 border-strong이다.
+    #[test]
+    fn the_fallback_strip_rule_is_border_strong() {
+        for theme in [
+            tasty_themes::mocha_fallback(),
+            crate::host_shell::latte_theme(),
+        ] {
+            let strong = theme.border_strong().to_egui();
+            assert_ne!(strong, theme.separator.to_egui_premultiplied());
+            let p = crate::catalog::components::painted::paint(|ui| fh_fallback_strip(ui, &theme));
+            let rules: Vec<_> = p
+                .segments()
+                .into_iter()
+                .filter(|(a, b, _)| a.y == b.y && a.x != b.x)
+                .collect();
+            assert_eq!(rules.len(), 1, "아래선 하나: {rules:?}");
+            assert_eq!(rules[0].2, strong);
+        }
+    }
 
     #[test]
     fn the_name_falls_back_to_the_id_segment_after_the_last_slash() {

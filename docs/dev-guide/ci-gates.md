@@ -3,7 +3,7 @@
 각 검증 명령을 어디서 실행하는지와 실행 결과를 확인하는 방법을 정리한다.
 명령의 정책과 임계값은 표에서 연결한 가이드를 따른다.
 
-CI 설정 설명은 작업 트리의 `.github/workflows/`를 기준으로 한다.
+CI 설정 설명은 작업 트리의 `.github/workflows/`를 기준으로 한다. 자동 트리거의 브랜치는 `develop`·`release`·`main` 셋이다([브랜치 전략](branching.md#ci)).
 원격에 반영됐는지와 실제 실행 결과는
 [원격 설정 확인](#트리거는-어느-ref-의-것인가--작업-트리와-원격이-갈린다)을 따른다.
 선택 이유는 CI와 복잡도 검사에 있다.
@@ -16,23 +16,25 @@ DPI 수동 변환 검사는 `src/`와 `crates/`의 파일 수 하한을 각각 �
 
 | 검사 | 명령 | 채널 | 트리거 | 등급 |
 |---|---|---|---|---|
-| 포맷 | `cargo fmt --check` (+ `crates/tasty-plugin-sdk-wasm/` 매니페스트) | `format-check.yml` (ubuntu-latest) | main push · PR · 수동 | [실측] |
-| SemVer 가드 | `cargo test --locked --no-default-features --no-fail-fast --test api_baseline_0_7 --test changelog_unreleased --test cli_naming_count_drift` | `test.yml` 의 `semver-guards` (self-hosted Linux X64) | main push · 수동 | [실측] |
-| macOS 컴파일 + 단위테스트 | `cargo check --workspace --locked` · `cargo test --workspace --lib --bins --locked --no-fail-fast` | `crossplatform-check-macos.yml` 의 `check-macos` (self-hosted macOS) | main push(문서 제외) · PR · 수동 | [실측] |
-| Windows lint + 단위테스트 **+ 지목 통합** | `cargo clippy --workspace --all-targets --locked` · `cargo test --workspace --lib --bins --locked --no-fail-fast` · `cargo test -p tasty-shm -p tasty-doc-guards --locked --no-fail-fast` | `crossplatform-check.yml` (self-hosted Windows) | main push(문서 제외) · PR · 수동 | [실측] |
-| Windows ARM64 컴파일 | `cargo check --workspace --all-targets --target aarch64-pc-windows-msvc --locked` (x64 러너에서 교차 컴파일, 테스트·링크 없음, C 의존성은 MSVC ARM64 빌드 도구 필요 — [release](release.md#windows-arm64)) | `crossplatform-check.yml` 의 `check-windows-arm64` (self-hosted Windows) | main push(문서 제외) · PR · 수동 | [배선] |
-| headless 컴파일 · **전체 스위트** · lint **+ Linux gui 단위테스트** | `cargo check --workspace --no-default-features --locked` · `cargo test --workspace --no-default-features --locked --no-fail-fast` · `cargo clippy --workspace --all-targets --no-default-features --locked` · `xvfb-run … cargo test --workspace --lib --bins --locked --no-fail-fast`(스텝 `cargo test (linux, gui, unit)` — 기본 feature, Xvfb 안에서 실행, 아래 [gui 단위 단계의 Xvfb](#gui-단위-단계의-xvfb)) · **관측(비차단)** `xvfb-run … cargo test --workspace --locked --no-fail-fast --test e2e_tests -- multi_window_owner_routing --exact`(스텝 `cargo test (linux, gui, e2e — 관측용)`, `continue-on-error: true` — 헤드리스 조합에서 컴파일하지 않는 이 시험을 돌리되 실패해도 잡을 차단하지 않는다) · **관측(비차단)** `xvfb-run … cargo test -p tasty-plugin-markdown --locked --no-fail-fast -- --ignored --exact render::webview_layout_tests::address_bar_stays_on_top_in_webkitgtk`(스텝 `cargo test (linux, gui, webview layout — 관측용)`, `continue-on-error: true` — markdown 주소창 배치를 WebKitGTK 로 재는 Linux 전용 시험, 아래 [webview 레이아웃 시험](#webview-레이아웃-시험)) | `crossplatform-check.yml` 의 `check-headless` (self-hosted Linux X64) | main push(문서 제외) · PR · 수동 | [실측] |
-| **not-debug(release) 컴파일 · gui** | `cargo check --workspace --release --locked` | `crossplatform-check.yml` 의 `check-release` (self-hosted Linux X64) | main push(문서 제외) · PR · 수동 | [실측] |
-| 문서 가드 | `cargo test -p tasty-doc-guards --locked --no-fail-fast` | `doc-guards.yml` (ubuntu-latest) | main push · PR · 수동 — **경로 필터 없음**([가드 검증](guard-verification.md)) | [실측] |
-| 파일 SLOC | `bash scripts/check-file-size.sh` | `complexity-check.yml` (self-hosted Linux X64) | main push(문서 제외) · PR · 수동 | [실측] |
-| 동결 총합 래칫 | `bash scripts/check-frozen-sum-ratchet.sh` | `complexity-check.yml` (self-hosted Linux X64, 같은 잡) | main push(문서 제외) · PR · 수동 | [실측] |
-| Intent 규율 (범위와 한계는 [Intent 규율 검사](#intent-규율-검사)) | `bash scripts/check-intent-discipline.sh` — **`mask-source` 판정기를 먼저 짓는다** | `script-gates.yml` (self-hosted Linux X64) | main push(문서 제외) · PR · 수동 | [실측] |
-| 사유 없는 `#[allow]` (**상한 래칫**, 판정기 `mask-source` 선행) | `bash scripts/check-allow-reason.sh` | `script-gates.yml` (self-hosted Linux X64) | main push(문서 제외) · PR · 수동 | [실측] |
-| 공용 순회를 안 거치는 직접 `read_dir` (**상한 래칫**, 판정기 `mask-source` 선행) | `bash scripts/check-shared-walk-ratchet.sh` | `script-gates.yml` (self-hosted Linux X64) | main push(문서 제외) · PR · 수동 | [실측] |
-| 구조 mutation 지표와 지정 실행 entry (**기준 파일 래칫**, 판정기 `strip-cfg-test`·`mask-source` 선행) | `bash scripts/check-core-writer-ratchet.sh` | `script-gates.yml` (self-hosted Linux X64) | main push(문서 제외) · PR · 수동. 범위와 한계는 [구조 writer 래칫](#구조-writer-래칫) | 등급 미정 |
-| 셸 자산 정적 검사 | `bash scripts/check-shell-assets.sh` | `script-gates.yml` (self-hosted Linux X64) | main push(문서 제외) · PR · 수동. install-shellcheck.sh로 도구를 준비한다. 추적 셸 자산을 검사하며 staged 훅은 새 파일도 확인한다. warning 이상은 실패, 도구 부재는 rc 2다. | 등급 미정 |
-| plugin 버전 bump | `bash scripts/check-plugin-version-bump.sh --range <before> <after>` | `plugin-version-check.yml` (self-hosted Linux X64) | main push · PR · 수동. 문서는 제외하되 `src/`·`lang/`·`assets/` 아래 `.md`를 포함한다. path 의존성 변경도 검사하며 패턴 순서가 중요하다. 잡이 strip-cfg-test를 먼저 빌드한다. staged 검사와 push 범위 검사는 구분한다([릴리스](release.md#플러그인-버전-비교)). | [실측] |
-| 공급망 | `cargo deny check` | `supply-chain-check.yml` | main push는 `Cargo.lock`·`deny.toml` 변경 시, main 대상 PR은 경로 필터 없이 실행한다. 매주 월 09:00 UTC와 수동 실행도 지원한다. 의존성 변경은 push에서, 새 외부 권고는 주기 실행에서 확인한다. 올릴 수 없는 공지의 예외는 `deny.toml` 주석에 공지별 근거와 재검토 조건을 적고, 라이선스는 전역 `allow` 대신 크레이트별 `exceptions`를 먼저 쓴다. | [실측] |
+| 배포 후보 패키징 | macOS DMG · Windows x64 · Linux x64 | `build-check.yml` | release 브랜치 push 전부 및 수동 실행 | 태그 전 후보 검사 |
+| 포맷 | `cargo fmt --check` (+ `crates/tasty-plugin-sdk-wasm/` 매니페스트) | `format-check.yml` (ubuntu-latest) | develop·release·main push · PR · 수동 | [실측] |
+| SemVer 가드 | `cargo test --locked -p tasty-ipc --no-default-features --no-fail-fast --test api_baseline_0_7 --test cli_naming_count_drift` · `cargo test --locked -p tasty-doc-guards --no-fail-fast --test changelog_unreleased` | `test.yml` 의 `semver-guards` (Linux X64-check — [Linux 러너 배치](#linux-러너-배치)) | develop·release·main push · 수동 | [배선] |
+| macOS 컴파일(debug·release) + 단위테스트 | `cargo check --workspace --locked` · `cargo test --workspace --lib --bins --locked --no-fail-fast` · `cargo check --workspace --release --locked`(스텝 `cargo check (release)`) · `cargo check --workspace --release --no-default-features --locked`(스텝 `cargo check (headless, release)`) — 두 release 스텝은 debug_assertions가 꺼진 macOS gui·headless 코드의 컴파일을 보고 `target/release`를 써서 다른 스텝의 `target/debug`와 분리된다, [배선] | `crossplatform-check-macos.yml` 의 `check-macos` (self-hosted macOS) | develop·release·main push(문서 제외) · PR · 수동 | [실측] |
+| Windows lint(gui·headless·release·headless release) + 단위테스트 **+ 지목 통합** | `cargo clippy --workspace --all-targets --locked -- -D warnings` · `cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings`(스텝 `cargo clippy (headless)` — Windows에서만 컴파일되는 headless 코드의 lint, [실측]) · `cargo clippy --workspace --all-targets --release --locked -- -D warnings`(스텝 `cargo clippy (release)` — debug_assertions가 꺼진 Windows gui 코드의 lint, `target/release`를 써서 다른 스텝의 `target/debug`와 분리된다, [실측]) · `cargo clippy --workspace --all-targets --no-default-features --release --locked -- -D warnings`(스텝 `cargo clippy (headless, release)` — debug_assertions가 꺼진 Windows headless 코드의 lint, [배선]) · `cargo test --workspace --exclude tasty-doc-guards --lib --bins --locked --no-fail-fast` · `cargo test -p tasty-shm -p tasty-doc-guards --locked --no-fail-fast` | `crossplatform-check.yml` (self-hosted Windows) | develop·release·main push(문서 제외) · PR · 수동 | [실측] |
+| headless 컴파일 · 갤러리를 제외한 전체 스위트 · lint(debug·release) | `cargo check --workspace --exclude tasty-gallery --no-default-features --locked` · `cargo test --workspace --exclude tasty-gallery --no-default-features --locked --no-fail-fast` · `cargo clippy --workspace --exclude tasty-gallery --all-targets --no-default-features --locked -- -D warnings` · `cargo clippy --workspace --exclude tasty-gallery --all-targets --no-default-features --release --locked -- -D warnings`(스텝 `cargo clippy (headless, release)` — debug_assertions가 꺼진 headless 코드의 lint, `target/release`를 써서 다른 스텝의 `target/debug`와 분리된다, [실측]) | `crossplatform-check.yml` 의 `check-headless` (Linux, `[X64-check]`) | develop·release·main push(문서 제외) · PR · 수동 | [배선] |
+| Linux gui lint · 단위테스트 · 갤러리 · 관측용 E2E | `cargo clippy --workspace --all-targets --locked -- -D warnings`(스텝 `cargo clippy (linux, gui)` — 기본 feature, Linux에서만 컴파일되는 gui 코드의 lint) · `xvfb-run … cargo test --workspace --lib --bins --locked --no-fail-fast`(스텝 `cargo test (linux, gui, unit)` — 기본 feature, Xvfb 안에서 실행, 아래 [gui 단위 단계의 Xvfb](#gui-단위-단계의-xvfb)) · [갤러리 패키지 검사](#linux-갤러리-검사) · **관측(비차단)** `xvfb-run … cargo test --workspace --locked --no-fail-fast --test e2e_tests -- multi_window_owner_routing --exact`(스텝 `cargo test (linux, gui, e2e — 관측용)`, `continue-on-error: true` — 헤드리스 조합에서 컴파일하지 않는 이 시험을 돌리되 실패해도 잡을 차단하지 않는다) | `crossplatform-check.yml` 의 `check-linux-gui` (Linux, `[X64-check]`) | develop·release·main push(문서 제외) · PR · 수동 | [배선] |
+| **not-debug(release) 컴파일 · gui** | `cargo check --workspace --release --locked` · `cargo clippy -p tasty-cell-renderer --features gpu --all-targets --release --locked -- -D warnings`(셀 렌더러 GPU 경로, [배선]) | `crossplatform-check.yml` 의 `check-release` (Linux X64-check) | develop·release·main push(문서 제외) · PR · 수동 | [실측] |
+| Android 터미널 코어·attach 프로토콜 컴파일 | `cargo check -p tasty-terminal -p tasty-terminal-link -p tasty-attach-protocol --target aarch64-linux-android --locked` (x64 Linux 러너에서 교차 컴파일, NDK 없음, 링크·실행 없음, 세 크레이트만. `tasty-attach-protocol`은 [배선]) | `crossplatform-check.yml` 의 `check-android` (Linux X64-check) | develop·release·main push(문서 제외) · PR · 수동 | [실측] |
+| 문서·순수 소스 가드 | `cargo test -p tasty-doc-guards --locked --no-fail-fast` | `doc-guards.yml` (ubuntu-latest) | develop·release·main push · PR · 수동 — **경로 필터 없음**([가드 검증](guard-verification.md)) | [실측] |
+| 파일 SLOC | `bash scripts/check-file-size.sh` | `complexity-check.yml` (Linux X64-check) | develop·release·main push(문서 제외) · PR · 수동 | [실측] |
+| 동결 총합 래칫 | `bash scripts/check-frozen-sum-ratchet.sh` | `complexity-check.yml` (Linux X64-check, 같은 잡) | develop·release·main push(문서 제외) · PR · 수동 | [실측] |
+| Intent 규율 (범위와 한계는 [Intent 규율 검사](#intent-규율-검사)) | `bash scripts/check-intent-discipline.sh` — **`mask-source` 판정기를 먼저 짓는다** | `script-gates.yml` (Linux X64-check) | develop·release·main push(문서 제외) · PR · 수동 | [실측] |
+| 사유 없는 `#[allow]` (**상한 래칫**, 판정기 `mask-source` 선행) | `bash scripts/check-allow-reason.sh` | `script-gates.yml` (Linux X64-check) | develop·release·main push(문서 제외) · PR · 수동 | [실측] |
+| 공용 순회를 안 거치는 직접 `read_dir` (**상한 래칫**, 판정기 `mask-source` 선행) | `bash scripts/check-shared-walk-ratchet.sh` | `script-gates.yml` (Linux X64-check) | develop·release·main push(문서 제외) · PR · 수동 | [실측] |
+| 구조 mutation 지표와 지정 실행 entry (**기준 파일 래칫**, 판정기 `strip-cfg-test`·`mask-source` 선행) | `bash scripts/check-core-writer-ratchet.sh` | `script-gates.yml` (Linux X64-check) | develop·release·main push(문서 제외) · PR · 수동. 범위와 한계는 [구조 writer 래칫](#구조-writer-래칫) | [배선] |
+| 셸 자산 정적 검사 | `bash scripts/check-shell-assets.sh` | `script-gates.yml` (Linux X64-check) | develop·release·main push(문서 제외) · PR · 수동. install-shellcheck.sh로 도구를 준비한다. 추적 셸 자산을 검사하며 staged 훅은 새 파일도 확인한다. warning 이상은 실패, 도구 부재는 rc 2다. | [배선] |
+| plugin 버전 bump | `bash scripts/check-plugin-version-bump.sh --range <before> <after>` | `plugin-version-check.yml` (Linux X64-check) | develop·release·main push · PR · 수동. 매니페스트 id가 잠금 파일에 있는 공식 플러그인은 대상에서 뺀다. 문서는 제외하되 `src/`·`lang/`·`assets/` 아래 `.md`를 포함한다. path 의존성 변경도 검사하며 패턴 순서가 중요하다. 잡이 strip-cfg-test를 먼저 빌드하고 `cargo fetch --locked`로 모든 target의 의존을 받는다. staged 검사와 push 범위 검사는 구분한다([릴리스](release.md#플러그인-버전-비교)). `include_*!` 매크로와 크레이트 루트 `build.rs`의 `rerun-if-changed`로 읽는 입력이 비교 위치 밖에 있으면 문서 검사의 `plugin_build_inputs_are_judged`가 실패한다. 그 밖의 읽기와 링크 예외의 한계는 [릴리스](release.md#플러그인-버전-비교)에 있다. | [실측] |
+| 공급망 | `cargo deny --workspace check`, `cargo deny --manifest-path crates/tasty-plugin-sdk-wasm/Cargo.toml check` | `supply-chain-check.yml` (Linux X64-check) | `--workspace`가 없으면 루트 패키지의 의존성만 보고 플러그인 전용 의존성을 놓친다. workspace에서 제외된 `tasty-plugin-sdk-wasm`은 자체 `Cargo.lock`을 쓰므로 `--workspace`에 잡히지 않아 `--manifest-path`로 따로 검사한다. 같은 잡의 두 번째 단계이며 작업 트리 준비가 성공했으면 앞 단계가 실패해도 실행한다([러너의 빌드 캐시](#러너의-빌드-캐시)). 루트 `deny.toml`을 함께 쓰므로 루트 그래프에만 있는 ignore 항목은 이 단계에서 `advisory-not-detected` 경고로 나오며 실패로 보지 않는다. develop·release·main push는 `Cargo.lock`·`deny.toml`, `crates/tasty-plugin-sdk-wasm/`의 `Cargo.toml`·`Cargo.lock`, 이 워크플로 파일 변경 시, 세 브랜치 대상 PR은 경로 필터 없이 실행한다. 매주 월 09:00 UTC와 수동 실행도 지원하며, 두 실행은 GitHub 기본 브랜치인 `develop`에서 돈다. 의존성 변경은 push에서, 새 외부 권고는 주기 실행에서 확인한다. 올릴 수 없는 공지의 예외는 `deny.toml` 주석에 공지별 근거와 재검토 조건을 적고, 라이선스는 전역 `allow` 대신 크레이트별 `exceptions`를 먼저 쓴다. | [실측] |
 
 ### 로컬에서 이 게이트들을 돌리기 전에 — **판정기부터**
 
@@ -60,11 +62,14 @@ cargo build -p tasty-doc-guards --bin mask-source
 |---|---|
 | [배선] | 작업 트리의 워크플로에 해당 명령과 트리거가 설정되어 있음 |
 | [실측] | 해당 잡 또는 단계가 과거에 통과한 기록이 있음 |
-| 등급 미정 | 실행 이력과 설정만으로 아직 분류하지 못함 |
 
 [실측]의 과거 근거는 2026-09-06 확인한 Test, Format, Complexity, Script Gates,
 Plugin Version, Doc Guards와 공급망 검사다. 크로스플랫폼 네 잡은 같은 날 실행
-`34062607769`에서 모두 success였다. 이 기록은 현재 커밋의 통과를 뜻하지 않는다.
+`34062607769`에서 모두 success였다. 나중에 더한 `check-windows-arm64`(2026-11-30 제거)·`check-android` 잡은 2026-11-19~2026-11-22
+develop push 30회(44436328087~44977329827)에서 모두 success였다. check-windows의 `cargo clippy (headless)`와
+check-headless의 `cargo clippy (headless, release)` 스텝은 44975153363·44977329827에서 success였다.
+check-windows의 `cargo clippy (release)` 스텝은 develop push 64회(45614745873~48207670328)에서 모두 success였다.
+이 기록은 현재 커밋의 통과를 뜻하지 않는다.
 현재 상태는 실행 이력에서 확인하고, 실행하지 못한 검사만 '미측정'으로 보고한다.
 실패한 검사를 미측정으로 바꾸어 부르지 않는다.
 
@@ -91,6 +96,7 @@ gh run view <run-id> --json jobs
 다르므로 최종 통합 트리에서는 `--range <직전 push> HEAD`로 다시 검사한다.
 설치한 pre-push의 B.9도 Git이 전달한 원격·로컬 SHA로 이 검사를 수행한다.
 버전 선택과 여러 변경의 통합 방법은 [릴리스](release.md)를 따른다.
+공식 플러그인이 공유 크레이트의 기준 커밋을 옮기면 [공식 플러그인의 CI](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/docs/ci.md#plugin-version-check)가 이전 커밋과 새 커밋의 의존성과 외부 입력을 비교한다. 이 저장소의 B.9가 대상 0개로 끝나도 그 비교는 별도로 실행한다.
 
 빌드 캐시처럼 로컬 환경에 따라 입력이 달라지는 검사는 검사한 대상 수를 남긴다.
 CI에 해당 캐시가 없었다면 그 실행으로 캐시가 있는 환경까지 검증했다고 말할 수 없다.
@@ -102,11 +108,11 @@ CI에 해당 캐시가 없었다면 그 실행으로 캐시가 있는 환경까�
 
 | 내용 | 검사 |
 |---|---|
-| CLI 명령, CLI 예시 파싱, 릴리스 산출물 파일명, 설치 위치와 패키지 의존성, 훅 이벤트 이름, 설정 절 이름과 컨텍스트 메뉴 항목, 원격 포트 모드 값 | [tasty-page 레포의 checks](https://github.com/zilhak/tasty-page/tree/main/checks)(본체를 main 또는 릴리스 태그로 받아 대조) |
+| CLI 명령, CLI 예시 파싱, 릴리스 산출물 파일명, 설치 위치와 패키지 의존성, 훅 이벤트 이름, 설정 절 이름과 컨텍스트 메뉴 항목, 원격 포트 모드 값 | [tasty-page 레포의 checks](https://github.com/tasty-terminal/tasty-page/tree/develop/checks)(본체를 받는 ref는 그 레포 문서) |
 | 릴리스 자산 목록(개발 가이드 표와 업로드 대상) | `crates/tasty-doc-guards/tests/release_assets_match_the_guide.rs` |
 
 사용자 가이드는 tasty-page 레포에 있다. 가이드와 본체 소스의 대조는 그 레포의 CI가 실행하며
-이 레포의 검사로는 확인하지 않는다. 대조 범위와 한계는 [그 레포의 checks](https://github.com/zilhak/tasty-page/tree/main/checks)에서 확인한다.
+이 레포의 검사로는 확인하지 않는다. 대조 범위와 한계는 [그 레포의 checks](https://github.com/tasty-terminal/tasty-page/tree/develop/checks)에서 확인한다.
 
 앱 문구(`lang/*.toml`)의 용어 일관성은 `one_concept_one_word_on_the_user_facing_surface.rs`처럼
 사용자에게 보이는 문자열을 기준으로 검사할 수 있다.
@@ -115,6 +121,29 @@ CI에 해당 캐시가 없었다면 그 실행으로 캐시가 있는 환경까�
 `agent_facing_reads_of_active_state_are_classified.rs`는 관련 코드가 사유와 함께 분류됐는지
 확인한다. 이것이 사유의 타당성까지 증명하지는 않는다.
 가드가 있다는 사실만으로 보호 범위를 단정하지 말고 실제 조건식과 실패 메시지를 읽는다.
+
+#### 공식 플러그인 잠금 파일
+
+`official-plugins.lock.toml`의 완비·계약 호환·id 집합은 `crates/tasty-doc-guards/tests/official_plugins_lock.rs`가,
+읽기 도구 `official-plugins`의 동작은 `official_plugins_bin.rs`가, `sign-bundle.sh --dir`의 계약은
+`sign_bundle_dir_contract.rs`가 확인한다. 모두 문서 가드라 `doc-guards.yml`(경로 필터 없음)과 Windows 잡의
+`-p tasty-doc-guards` 지목이 실행한다. 이 시험들은 네트워크를 쓰지 않는다. 실제 릴리스를 받아 해시를 대조하고
+매니페스트를 읽는 `scripts/fetch-official-plugins.sh`는 아래 번들 플러그인 준비 단계가 실행한다. 계약 호환 가드가 버전 값만 비교한다는 한계는 [플러그인 패키징](plugin-packaging.md#계약-호환-가드)에 있다.
+
+잠금과 계약 행의 사본 트리 대조(계약 (e)축)는 `official_plugins_lock`의 ignored 시험이라 위 일반 실행에서 빠진다. `scripts/release-epaint-check.sh`가 그 시험을 이름으로 골라 정확히 한 번 통과했는지 보고, `release.yml` `create-release`가 draft 생성 전에, `doc-guards.yml`의 `Release check` 스텝이 `release`·`main` push·그 두 가지를 향한 PR·그 두 ref의 수동 실행에서 부른다([플러그인 패키징](plugin-packaging.md#계약-호환-가드)).
+
+#### 번들 플러그인 준비
+
+번들 플러그인이 필요한 통합 시험(`tests/spawn_diag/mod.rs`의 `SUITES_THAT_CALL_BUNDLED_PLUGINS`)을 돌리는 잡은
+시험 전에 `bash scripts/stage-dev-plugins.sh --profile debug`로 `target/debug/builtin-plugins/`를 준비한다.
+`crossplatform-check.yml`의 `check-headless`와 `check-linux-gui`(관측용 GUI E2E 포함),
+`test.yml`의 `test-linux-x64`(수동 실행)다. 공식 플러그인은 잠금 파일의 릴리스 산출물을 받는다. workspace에서 빌드하는 번들 플러그인은 없다.
+`check-windows`·`check-macos`는 `--lib --bins`와 지목한 패키지만 돌려 번들이 필요 없으므로 이 단계가 없다.
+
+- 픽스처 대조: `check-headless`는 `cargo test (headless)` 바로 뒤 `check official plugin fixtures` 단계(작업 트리 준비가 성공했으면 앞 단계가 실패해도 돈다)에서 `bash scripts/sync-official-plugin-fixtures.sh --check --shared-cache`를 실행한다. `stage official plugins` 단계가 받은 압축 파일을 전용 폴더로 복사해 다시 검증하고 풀어, 호스트 시험 픽스처가 잠금 산출물과 바이트로 같은지 본다. 다르면 단계가 실패한다. headless 시험 뒤에 두어 픽스처가 어긋난 변경에서도 호스트 시험 결과가 남는다([플러그인 패키징](plugin-packaging.md#호스트-시험-픽스처)).
+- 네트워크: 이 단계는 GitHub 릴리스에서 산출물을 받는다. 받기나 SHA-256 대조가 실패하면 단계가 실패하고 잡이 실패한다.
+- 캐시: `actions/cache`를 쓰지 않는다. 받은 압축 파일은 `target/official-plugins/<tag>/<platform>/`에 두고 해시가 맞으면 다시 받지 않는다. 러너가 `target`을 남긴 실행에서는 이 파일을 SHA-256 대조 뒤 재사용하고, `target`을 지운 실행에서는 다시 받는다. 받아 푼 `builtin-plugins`는 잡마다 새로 놓는다([러너의 빌드 캐시](#러너의-빌드-캐시)). 산출물은 8개 압축 파일이다.
+- 계약 차이: 받은 산출물은 공식 플러그인 레포가 기준으로 삼은 tasty 커밋의 SDK·protocol로 빌드됐다. 이 레포가 그 뒤 계약을 바꿨다면 새 계약에 기대는 통합 시험은 받은 번들로 통과하지 않는다. 그런 시험은 공식 플러그인 레포가 새 계약으로 릴리스하고 잠금 파일을 갱신한 뒤에 켠다. 로컬에서는 `just build-plugins --from-checkout <체크아웃> --with-local-tasty`로 먼저 확인할 수 있다([build.md](build.md#plugin-빌드--스테이징)).
 
 #### 간헐 실패를 조사할 때
 
@@ -130,8 +159,13 @@ CI에 해당 캐시가 없었다면 그 실행으로 캐시가 있는 환경까�
 테스트의 제한시간을 비교한다. 이 비교만으로 다른 가능한 원인을 모두 배제하지 않는다.
 
 문서만 담은 push는 크로스플랫폼 잡의 경로 필터에서 제외될 수 있다.
-문서 가드는 별도의 `doc-guards.yml`이 실행한다. 로컬에만 있는 커밋은 push 전까지
+문서와 소스만 읽는 가드는 별도의 `doc-guards.yml`이 실행한다. 순수 소스 가드는 `tasty-doc-guards`의 lib 시험으로, workspace의 GUI 단위 시험과 헤드리스 전체 시험에도 포함된다. 본체에 등록된 값이나 검증기가 필요한 가드는 `tasty`의 lib 시험으로 실행한다. 로컬에만 있는 커밋은 push 전까지
 GitHub의 자동 검사를 받지 않는다. 특정 실행을 검증 근거로 들 때는 로그까지 확인한다.
+
+Windows의 workspace 단위 시험은 `tasty-doc-guards`를 제외한다. 뒤의 패키지 전체 시험에서 소스
+가드가 들어 있는 lib, bin, 통합 시험과 doctest를 실행한다. `tasty-shm`의 lib 시험은 workspace와
+지목 실행의 Windows 의존성 feature 구성이 달라 양쪽에서 실행한다. 빌드 캐시 준비에 성공한
+잡은 앞 단위 시험이나 디자인 정본 준비에 실패해도 지목 패키지의 시험 결과를 수집한다.
 
 <a id="그런데-그-둘은-서로-다른-결함이-아니다--판정문이-같은-방향을-가리킨다"></a>
 <a id="채널의-상태는-한-run-이-아니라-창으로-적는다--그리고-그-값은-안-낡는다"></a>
@@ -187,8 +221,9 @@ GitHub 조건식의 의미나 단계 간 의존성을 증명하지 않는다.
 
 #### 경로 필터와 재실행
 
-경로 필터가 있는 워크플로는 실행 목록만으로 누락을 셀 수 없다. 경로 필터가 없는 main push
-이력을 기준으로 각 push의 변경 경로와 실제 실행 목록을 비교한다. 과거 실행을 조사할 때는
+경로 필터가 있는 워크플로는 실행 목록만으로 누락을 셀 수 없다. 경로 필터가 없는 develop push
+이력을 기준으로 각 push의 변경 경로와 실제 실행 목록을 비교한다. 같은 커밋을 `release`·`main`으로
+fast-forward한 push는 같은 변경을 다시 도는 것이므로 develop push와 따로 세지 않는다. 과거 실행을 조사할 때는
 `git show <sha>:.github/workflows/<이름>.yml`로 그 시점의 필터를 읽는다. 예측한 실행 목록과
 실제 목록이 다르면 필터 문제로 결론 내리기 전에 조사 방법부터 확인한다.
 
@@ -198,18 +233,19 @@ GitHub 조건식의 의미나 단계 간 의존성을 증명하지 않는다.
 검사하므로 단순히 모든 `.md`를 제외하면 안 된다.
 
 홈페이지·사용자 가이드·디자인 정본의 빌드, 링크·대비 검사, 가이드와 본체의 대조, 배포는
-[tasty-page](https://github.com/zilhak/tasty-page) 레포의 워크플로(`pages.yml`·`checks.yml`·`design.yml`)가
-실행한다. 범위와 트리거는 [그 레포의 워크플로](https://github.com/zilhak/tasty-page/tree/main/.github/workflows)와
-[사이트 문서](https://github.com/zilhak/tasty-page/blob/main/docs/dev/site.md)에서 확인한다.
+[tasty-page](https://github.com/tasty-terminal/tasty-page) 레포의 워크플로(`pages.yml`·`checks.yml`·`design.yml`)가
+실행한다. 범위와 트리거는 [그 레포의 워크플로](https://github.com/tasty-terminal/tasty-page/tree/develop/.github/workflows)와
+[사이트 문서](https://github.com/tasty-terminal/tasty-page/blob/develop/docs/dev/site.md)에서 확인한다.
 
 앱의 토큰·아이콘이 디자인 정본과 같은지는 `doc-guards.yml`이 확인한다. 이 워크플로는
 `crates/tasty-design-tokens/dtcg/SOURCE`에 기록한 tasty-page 커밋을 받아 `TASTY_PAGE_DIR`로 넘기고,
 `design_source_*` 시험이 그 트리와 앱을 비교한다. 경로 필터가 없으므로 SOURCE만 바꾼 push에서도 실행된다.
-CI 통과는 앱이 기록한 커밋과 같다는 뜻이며, tasty-page `main`이 그 뒤에 바뀌었는지는 확인하지 않는다.
+CI 통과는 앱이 기록한 커밋과 같다는 뜻이며, 디자인 정본인 tasty-page `develop`이 그 뒤에 바뀌었는지는 확인하지 않는다.
 
-재실행 뒤 성공만 보고 앞선 실패를 지우지 않는다. 실패한 잡만 재실행하면 나머지 잡은 이전
-결과를 사용한다. 시도별 jobs 응답의 `run_attempt`만으로 실제 재실행을 판단하지 말고
-`started_at`을 이전 시도와 비교한다.
+재실행 뒤 성공만 보고 앞선 실패를 지우지 않는다. `Re-run failed jobs`를 선택하면 실패한 잡과
+그 잡에 의존하는 잡을 다시 실행하고, 그 밖의 잡은 이전 시도의 결과를 사용한다.
+시도별 jobs 응답의 `run_attempt`만으로 실제 재실행을 판단하지 말고 `started_at`을 이전 시도와 비교한다.
+[GitHub Actions 재실행 규칙](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
 
 ```bash
 gh api "/repos/<owner>/<repo>/actions/runs/<run-id>/attempts/<n>/jobs" \
@@ -220,12 +256,53 @@ gh api "/repos/<owner>/<repo>/actions/runs/<run-id>/attempts/<n>/jobs" \
 8개를 넘거나 결과가 바뀐 run이 3개를 넘으면 수동 확인 비용을 다시 검토한다.
 서로 다른 커밋에서 간헐적으로 실패하는 시험은 이 집계로 확인할 수 없다.
 
+#### Linux 러너 배치
+
+GitHub Actions는 `runs-on`의 라벨을 모두 가진 러너에 잡을 준다. x86_64 Linux 러너 두 대가 `X64-check`를 공유한다. 한 대는 검사 전용이며 사용자 지정 라벨 `X64-check` 하나만 등록한다. 이렇게 하면 `self-hosted, Linux`를 쓰는 이전 릴리스 참조도 검사 전용 러너를 선택할 수 없다. 배포를 처리하는 러너는 기존 기본 라벨을 유지한다([릴리스 러너](release.md#러너)). 각 검사 잡은 배정된 러너의 로컬 `target`을 사용한다.
+
+`crossplatform-check.yml`은 `check-headless`·`check-linux-gui`·`check-windows`를 처음부터 독립적으로 배정할 수 있다.
+`check-release`와 `check-android`는 headless 잡이 끝나면 각각 배정할 수 있다. headless가 실패해도 두 잡을 실행하며,
+워크플로가 취소되면 실행하지 않는다. 두 Linux 러너 가운데 한 대만 온라인이면 네 Linux 잡을 남은 러너가 처리할 수 있다.
+별도 워크플로의 잡도 같은 러너를 사용하므로 실제 배정 순서와 대기 시간은 달라질 수 있다.
+GitHub Actions에서 headless 잡을 재실행하면 두 보조 잡도 다시 실행한다.
+
+| 라벨 | 잡 | 역할 |
+|---|---|---|
+| `[X64-check]` | crossplatform-check `check-headless`·`check-linux-gui`·`check-release`·`check-android`, test `semver-guards`·`test-linux-x64` | Linux x86_64 호스트에서 컴파일·시험한다. `check-android`는 모바일 타깃을 교차 검사한다. `check-release`는 release 프로필을 컴파일하며 패키징은 build-check와 release에서 한다. |
+| `[X64-check]` | script-gates `script-gates`, complexity-check `check-file-size`, supply-chain-check `cargo-deny`, plugin-version-check `version-bump` | 소스·셸 자산 및 의존성·버전을 검사한다. |
+| `[self-hosted, Linux, X64]` | release `create-release`·`publish-release`, build-check·release `build-linux-x64` | 릴리스 메타데이터를 처리하거나 x86_64 배포 패키지를 만든다. |
+| `ubuntu-24.04-arm`(GitHub 호스트 러너) | release `build-linux-arm64` | aarch64 패키지를 만든다. 빌드 도구는 잡마다 준비한다([호스트 러너의 도구](release.md#호스트-러너의-도구)). |
+
+- Linux 러너들은 파일시스템과 빌드 캐시를 각각 관리한다.
+- tasty·plugins 러너가 함께 있는 머신은 러너 작업 훅의 잠금으로 동시에 한 잡만 실행한다. GitHub 호스트 러너의 `build-linux-arm64`는 이 잠금을 쓰지 않는다.
+- 아래 시간 상한 표의 self-hosted arm64 값은 해당 잡이 예전에 `[self-hosted, Linux]`로 배정되던 때의 실측이다.
+
+#### ARM64 잡은 릴리스에서만
+
+Linux ARM64·Windows ARM64의 빌드·검사 잡은 `release.yml`에만 둔다. push·PR 워크플로와 수동 점검·릴리스 후보 패키징
+워크플로(`build-check.yml` 등)에는 ARM64 잡을 두지 않고, x64 러너에서 ARM64 타깃을 지정하는 교차 검사(`--target aarch64-*`)도
+두지 않는다. 그래서 ARM64에서만 깨지는 컴파일·패키징 회귀는 태그 release 실행(또는 release의 수동 실행)에서 처음 드러난다.
+같은 이유로 태그 실행이 Build Check 패키지를 받아 올리는 것은 x64·macOS 세 잡뿐이고 두 ARM64 잡은 늘 빌드한다
+([Build Check 패키지 재사용](release.md#build-check-패키지-재사용)).
+
+- 예외: 모바일 타깃 검사(`check-android`의 `--target aarch64-linux-android`)와 macOS arm64 플랫폼 검사(`check-macos`,
+  build-check의 `build-macos`)는 평상시 CI에 남긴다.
+- release의 ARM64 잡: `build-linux-arm64`(GitHub 호스트 러너 `ubuntu-24.04-arm`), `build-windows-arm64`(전용 러너 `win-arm64`).
+- 평상시 self-hosted Linux 검사는 x86_64 검사 러너가 공유하는 `X64-check` 라벨을 쓴다([Linux 러너 배치](#linux-러너-배치)).
+
 #### 러너 비용
 
 self-hosted 잡들은 러너를 공유하므로 실행 대기와 빌드 시간을 함께 본다.
-checkout의 정리로 `target/`이 삭제되는 구성에는 로컬 증분 빌드 시간을 적용하지 않는다.
-해당 작업 디렉터리의 산출물은 정리되지만 Cargo 캐시나 다른 경로까지 비워진다는 뜻은 아니다.
+일반 검사 잡은 러너의 `target/`을 남겨 쓰지만 그날 첫 잡, 디스크 여유가 부족한 잡, 패키징 잡은 처음부터 빌드한다([러너의 빌드 캐시](#러너의-빌드-캐시)).
+그래서 잡 시간은 캐시 상태에 따라 갈리고, 로컬 증분 빌드 시간을 러너 비용으로 쓰지 않는다.
+`target`을 지워도 `~/.cargo`의 레지스트리와 받은 소스는 남는다.
 디스크 여유는 그 실행의 최고 사용량과 비교하고, 로그의 `df`·`du` 값에 측정 시점을 남긴다.
+
+### 배포 후보 검사 범위
+
+release 브랜치의 문서 변경과 역병합도 패키징한다. 직전 태그와 트리가 같아도 서명용 입력과 외부 산출물이 바뀔 수 있고, 마지막 push가 문서 변경이면 앞선 후보 검사가 취소될 수 있다. 따라서 경로만 보고 건너뛰지 않는다. 태그 push는 release.yml이 맡는다.
+
+macOS와 Windows의 평상시 release 검사는 workspace 전체와 headless 조합을 유지한다. workspace 의존성의 feature가 합쳐지면 루트 패키지만 빌드할 때 나는 오류를 놓칠 수 있다. 실제 배포용 패키지와 feature 조합은 release 브랜치의 Build Check에서 패키징 스크립트로 검사한다. Linux·Windows ARM64 패키징은 release.yml에서만 실행한다.
 
 ### 잡 시간 상한
 
@@ -233,50 +310,96 @@ checkout의 정리로 `target/`이 삭제되는 구성에는 로컬 증분 빌�
 러너를 붙잡는다. 상한은 러너를 기다린 시간을 세지 않고 잡이 실행된 시간만 센다.
 
 상한은 성공·실패로 끝난 실행 가운데 가장 긴 시간에 배수를 곱해 5분 단위로 올리고, 10분보다
-작으면 10분으로 둔다. 배수는 3이다. 표본이 5회 미만이거나 같은 명령을 같은 러너에서 실행하는
-다른 잡의 실측을 대신 쓰는 잡은 5다. 측정한 실행은 checkout이 `target/`을 지운 뒤 처음부터
-빌드했으므로 실측값에 콜드 빌드가 이미 들어 있다. 배수는 공유 러너의 부하 차이를 흡수한다.
+작으면 10분으로 둔다. 배수는 3이다. 표본이 5회 미만이거나 같은 명령을 같은 러너(또는 같은
+호스트의 다른 러너)에서 실행하는 다른 잡의 실측을 대신 쓰는 잡은 5다. 2026-11-22에 잰 실행은 checkout이 `target/`을 지운 뒤 처음부터
+빌드했으므로 실측값에 콜드 빌드가 이미 들어 있다. 캐시를 지운 실행도 상한 안에 들어야 하므로, 다시 잴 때는
+준비 스텝 로그가 `action=wipe` 또는 `action=none`인 실행만 표본으로 쓴다([러너의 빌드 캐시](#러너의-빌드-캐시)). 배수는 공유 러너의 부하 차이를 흡수한다.
 
 - 실측: `gh run list --workflow=<파일>`로 실행을 고르고 `gh run view <run-id> --json jobs`의
   `startedAt`·`completedAt`으로 잡 시간을 잰다. 단계가 하나도 없는 취소 잡은 러너를 기다리다
   취소된 것이라 제외한다. 취소된 잡은 끝까지 실행되지 않았으므로 최대에 넣지 않는다.
-- 측정 범위: crossplatform-check·supply-chain-check·test는 2026-09-17~2026-10-08의 전체
-  실행, release는 2026-09-26의 1회, 나머지는 2026-10-07~2026-10-08의 최근 30회다.
-- build-check는 같은 기간 실행 기록이 없어 같은 빌드 스크립트를 같은 러너에서 실행하는
-  release 잡의 실측을 쓴다. Windows ARM64 빌드 잡(release·build-check)은 아직 실행 기록이 없어
-  같은 스크립트를 같은 러너에서 실행하는 x64 build-windows의 실측을 쓴다. check-windows-arm64도
-  실행 기록이 없어 같은 러너에서 더 많은 작업(clippy·테스트)을 하는 check-windows의 실측을 쓴다. test-linux-x64도 실행 기록이 없어 같은 러너에서 workspace
-  시험을 실행하는 check-headless의 실측을 쓴다.
+  2026-11-22에 다시 잰 행은 run마다 최신 시도의 잡 결과를 하나씩 세고, 분은 소수 첫째 자리 아래를 버린다.
+- 측정 범위(2026-11-22에 다시 잰 행):
+  - crossplatform-check는 develop push 완료 run 최근 30회(44436328087~44977329827, 2026-11-19~2026-11-22),
+    test는 같은 조건의 30회(44444702379~44977329851)다. crossplatform-check의 30회는 스텝 구성이 run마다 다르다.
+    check-headless의 앞 20회에는 지금은 없는 WebView 레이아웃 관측 스텝이 있었고(최대 run 44488326649·44502227024 포함),
+    `check official plugin fixtures`는 마지막 10회, `cargo clippy (linux, gui)`는 마지막 7회,
+    `cargo clippy (headless, release)`와 check-windows의 `cargo clippy (headless)`는 마지막 2회에만 있다.
+    check-windows의 `cargo clippy (release)`는 이 30회 뒤에 더해 표본에 없고, check-windows 행은 아래 2026-12-09 측정으로 다시 쟀다.
+    잡 전체 시간을 그대로 쓴다.
+  - 2026-12-16 재측정은 12월 10일에 추가한 release 단계가 모두 있는 실행에서 준비 로그가 `action=wipe`인 잡만 골랐다.
+    check-macos 4회(49298719827·49328083376·49419559345·49437333757)의 release 검사는 78~80초, headless release 검사는 14~15초였다.
+    check-windows 1회(49328083380)의 release lint는 187초, headless release lint는 85초였다. 두 잡 모두 표본이 5개 미만이므로 배수 5를 쓴다.
+    build-check는 실행 49437343498의 처음부터 빌드한 세 잡을 썼다(macOS 1157초, Windows 2150초, Linux 1197초).
+  - 이전 build-check 표본은 Windows 러너 배치 뒤의 수동 실행 2회(42752143294·42784461025, 2026-11-10)다.
+    두 run 모두 같은 호스트의 두 Windows 빌드가 겹쳐 돌았다(42784461025에서 build-windows 28.7분은
+    build-windows-arm64 36.3분 안에 들어간다).
+  - release는 태그 실행 5회(36279099619~42742216381, v0.11.0~v0.14.0)다.
+  - 이때의 build-check·release 패키징 수치는 그 뒤 바뀐 패키징 스크립트 이전 값이다. 표본 run 이후
+    `scripts/build-windows.ps1`·`scripts/build-linux.sh`가 잠금 파일의 공식 플러그인 산출물 받기, PDB 동봉,
+    RPM Requires 생성 방식 등으로 바뀌었다.
+- 이전 측정 범위(2026-12-09 check-windows): `cargo clippy (release)`를 더한 뒤의 develop push 완료 run 64회
+  (45614745873~48207670328, 2026-11-25~2026-12-09) 가운데 준비 스텝 로그가 `action=wipe`인 15회(성공 14, 실패 1)다.
+  최대는 31.4분(46105621503)이고, 그 15회의 `cargo clippy (release)` 스텝은 2.5~3.3분이었다. 표본에서 뺀 `action=keep`
+  49회는 잡 최대 20.8분(47085695909), 같은 스텝 0.0~2.7분이었다(2.7분은 `target/release`를 처음 만든 45614745873).
+- 측정 범위(옛 값을 유지한 행): supply-chain-check는 2026-09-17~2026-10-08의 전체 실행, 나머지는
+  2026-10-07~2026-10-08의 최근 30회다. 이 행들은 2026-11-22에 develop push 최근 10회로 다시 계산해도
+  상한이 바뀌지 않아 표를 그대로 두었다.
+- 대리:
+  - release build-windows는 현재 배치에서 build-windows-arm64와 같은 호스트에서 겹쳐 돈다. 태그 실행 5회는 두 Windows
+    빌드가 `tasty-win-runner` 한 러너에서 차례로 돈 옛 배치의 값(최대 25.9분)이라 쓰지 않는다. 태그 release의 현재
+    배치에서 두 Windows 빌드가 겹칠 때의 시간은 미측정이고, 두 빌드가 겹쳐 돈 build-check의 실측(42752143294·
+    42784461025 가운데 최대 29.9분)을 대리로 쓴다. 이 대리값에는 release의 자산 업로드와 측정 뒤 바뀐 패키징
+    비용이 들어 있지 않다. 현재 배치에서 첫 태그 실행이 끝나면 자기 실측으로 바꾼다.
+  - release build-windows-arm64는 현재 배치(전용 러너 `win-arm64`)의 태그 실행이 없어 같은 스크립트를 같은
+    러너에서 실행하던 build-check build-windows-arm64(2026-11-30 제거)의 실측을 쓴다. 전용 러너로 옮기기 전 x64 러너에서 잰
+    자기 실측(3회, 최대 25.8분)은 다른 배치의 값이라 쓰지 않는다. 이 대리값에는 release의 자산 업로드와
+    측정 뒤 바뀐 패키징 비용이 들어 있지 않다. 현재 배치에서 첫 태그 실행이 끝나면 자기 실측으로 바꾼다.
+  - test-linux-x64는 수동 실행 전용이고 수동 실행 기록이 없다. 이 행은 같은 명령을 실행하는 잡이라는 대리 조건의
+    예외다. 같은 x64 러너에서 headless workspace 시험과 gui 단위 시험을 함께 실행한 check-headless의 잡 전체 시간을
+    쓰며, 기본 feature 전체 시험을 실행하는 이 잡과 명령이 다르다. 대리값 36.9분을 잰 run 44488326649의
+    분할 전 check-headless는 `cargo clippy (headless)`와 WebView 레이아웃 관측 스텝을 포함했다.
+    처음 수동 실행되면 자기 실측으로 바꾼다.
+- 2026-11-30 X64 고정 전 공유 라벨이던 잡([Linux 러너 배치](#linux-러너-배치))은 두 러너 가운데 긴 쪽을 실측 최대로 쓰고, 표가 잡마다 한
+  행이므로 그 칸에 러너별 값을 함께 적는다(예: `36.9 (x64) / 35.0 (arm64)`). 한 러너에서만 돈 잡은 그 러너를 적는다.
+  check-file-size·script-gates·cargo-deny·version-bump는 표의 기존 x64 값과 측정 범위를 유지한 행이다.
+  2026-11-22 develop push 최근 10회에서는 두 러너 모두 표본이 있었고(x64/arm64 최대 32/24초, 38/36초, 30/34초,
+  25/20초), 그 값으로 계산한 상한도 지금 값과 같다.
 
-- macOS dist 빌드 잡은 배수를 쓰지 않는다. 이 러너는 업무용 맥과 함께 쓰며, 부하가 높을 때 40분 안에 끝나지 못해 180분으로 둔다.
+- Linux의 `check-headless`와 `check-linux-gui`는 분할 뒤 잡별 실행을 재기 전까지 통합 잡의 115분 상한을 사용한다.
+  이전 30회 통합 잡의 최대는 x64 36.9분, arm64 35.0분이었다.
+
+- release.yml의 macOS dist 상한은 기존 값을 유지한다. 아래 build-check의 macOS 실측은 배포 전 패키징 검사 시간이다.
+- release `create-release`의 실측 최대 0.2분은 릴리스 검사 스텝(`scripts/release-epaint-check.sh`)을 넣기 전 값이다. 그 스텝의 러너 실측이 아직 없어, 빈 target 폴더로 같은 스크립트를 빌드 머신에서 돌린 시간 8초(2026-12-10, 1회)를 대리로 더한다. 더한 값 0.34분 × 3도 10분 아래라 상한은 그대로다. 첫 태그 실행이 끝나면 자기 실측으로 바꾼다.
+- release의 `build-macos`·`build-windows`·`build-linux-x64`가 Build Check 패키지를 받아 올리는 경로([Build Check 패키지 재사용](release.md#build-check-패키지-재사용))의 잡 시간은 미측정이다. 받지 못하면 빌드하므로 상한은 빌드 경로의 값을 그대로 둔다. build-check 세 잡의 실측은 아티팩트 올리기 스텝을 넣기 전 값이다.
+- release의 Linux ARM64 패키징 잡(`build-linux-arm64`, GitHub 호스트 러너 `ubuntu-24.04-arm`)은 그 러너의 release 실행이 아직 없어, 같은 스크립트·설치 스텝을 같은 러너 라벨에서 실행한 build-check 수동 실행 1회(46363813746, 2026-11-30, 시험 브랜치, 33.3분, 설치 스텝 포함)를 대리로 쓴다. 대리값에는 release의 자산 업로드가 들어 있지 않다. 첫 태그 실행이 끝나면 자기 실측으로 바꾼다.
 
 | 워크플로 | 잡 | 성공 | 실패 | 실측 최대(분) | 배수 | timeout-minutes |
 |---|---|---|---|---|---|---|
-| build-check.yml | build-macos | 0 | 0 | 7.9 (release 대리) | 공유 러너 예외 | 180 |
-| build-check.yml | build-windows | 0 | 0 | 11.4 (release 대리) | 5 | 60 |
-| build-check.yml | build-windows-arm64 | 0 | 0 | 11.4 (release build-windows 대리) | 5 | 60 |
-| build-check.yml | build-linux-x64 | 0 | 0 | 9.3 (release 대리) | 5 | 50 |
-| build-check.yml | build-linux-arm64 | 0 | 0 | 7.2 (release 대리) | 5 | 40 |
+| build-check.yml | build-macos | 1 | 0 | 19.2 | 5 | 100 |
+| build-check.yml | build-windows | 1 | 0 | 35.8 | 5 | 180 |
+| build-check.yml | build-linux-x64 | 1 | 0 | 19.9 | 5 | 100 |
 | complexity-check.yml | check-file-size | 24 | 0 | 0.3 | 3 | 10 |
-| crossplatform-check-macos.yml | check-macos | 6 | 86 | 12.4 | 3 | 40 |
-| crossplatform-check.yml | check-windows | 5 | 81 | 13.7 | 3 | 45 |
-| crossplatform-check.yml | check-windows-arm64 | 0 | 0 | 13.7 (check-windows 대리) | 5 | 70 |
-| crossplatform-check.yml | check-headless | 26 | 38 | 15.7 | 3 | 50 |
-| crossplatform-check.yml | check-release | 93 | 3 | 1.7 | 3 | 10 |
+| crossplatform-check-macos.yml | check-macos | 4 | 0 | 17.3 | 5 | 90 |
+| crossplatform-check.yml | check-windows | 1 | 0 | 33.9 | 5 | 170 |
+| crossplatform-check.yml | check-headless | 0 | 0 | 미측정(분할 뒤 실행) | 미측정 | 115 |
+| crossplatform-check.yml | check-linux-gui | 0 | 0 | 미측정(분할 뒤 실행) | 미측정 | 115 |
+| crossplatform-check.yml | check-release | 30 | 0 | 2.9 (x64) | 3 | 10 |
+| crossplatform-check.yml | check-android | 30 | 0 | 1.7 (arm64) / 1.2 (x64) | 3 | 10 |
 | doc-guards.yml | doc-guards | 29 | 0 | 1.8 | 3 | 10 |
 | format-check.yml | fmt | 30 | 0 | 0.4 | 3 | 10 |
 | plugin-version-check.yml | version-bump | 25 | 0 | 0.4 | 3 | 10 |
-| release.yml | create-release | 1 | 0 | 0.2 | 5 | 10 |
-| release.yml | build-macos | 1 | 0 | 7.9 | 공유 러너 예외 | 180 |
-| release.yml | build-windows | 1 | 0 | 11.4 | 5 | 60 |
-| release.yml | build-windows-arm64 | 0 | 0 | 11.4 (build-windows 대리) | 5 | 60 |
-| release.yml | build-linux-x64 | 1 | 0 | 9.3 | 5 | 50 |
-| release.yml | build-linux-arm64 | 1 | 0 | 7.2 | 5 | 40 |
-| release.yml | publish-release | 1 | 0 | 0.2 | 5 | 10 |
+| release.yml | create-release | 5 | 0 | 0.2 (arm64) | 3 | 10 |
+| release.yml | build-macos | 0 | 0 | 미측정(전용 러너에서 GH 잡 실행 0회) | 미측정(전용 러너에서 GH 잡 실행 0회) | 180 |
+| release.yml | build-windows | 0 | 0 | 29.9 (build-check 대리) | 5 | 150 |
+| release.yml | build-windows-arm64 | 0 | 0 | 36.3 (build-check 대리) | 5 | 185 |
+| release.yml | build-linux-x64 | 5 | 0 | 18.1 | 3 | 55 |
+| release.yml | build-linux-arm64 | 0 | 0 | 33.3 (build-check 대리) | 5 | 170 |
+| release.yml | publish-release | 5 | 0 | 0.2 (arm64) | 3 | 10 |
 | script-gates.yml | script-gates | 22 | 0 | 1.0 | 3 | 10 |
 | supply-chain-check.yml | cargo-deny | 2 | 73 | 0.4 | 3 | 10 |
-| test.yml | semver-guards | 99 | 29 | 2.5 | 3 | 10 |
-| test.yml | test-linux-x64 | 0 | 0 | 15.7 (check-headless 대리) | 5 | 80 |
+| test.yml | semver-guards | 29 | 1 | 5.6 (x64) / 4.8 (arm64) | 3 | 20 |
+| test.yml | test-linux-x64 | 0 | 0 | 36.9 (check-headless x64 대리) | 5 | 185 |
 
 잡을 추가하거나 단계를 늘려 실행 시간이 크게 바뀌면 같은 방법으로 다시 재고 표와 워크플로를
 함께 고친다. 상한에 걸린 실행이 멈춤이 아니라 정상 실행이었다면 그 잡을 다시 잰다.
@@ -289,21 +412,25 @@ checkout의 정리로 `target/`이 삭제되는 구성에는 로컬 증분 빌�
 
 워크플로마다 `concurrency` 그룹을 ref 단위로 두고 같은 ref의 새 실행이 들어오면 이전 실행을
 취소한다. crossplatform-check만 다르다. `cancel-in-progress`가
-`${{ github.event_name == 'pull_request' }}`라서 PR에서는 이전 실행을 취소하고, main push와
+`${{ github.event_name == 'pull_request' }}`라서 PR에서는 이전 실행을 취소하고, develop·release·main push와
 수동 실행에서는 실행 중인 run을 끝까지 둔다.
 
-- 이유: Windows·headless 잡은 13~16분 걸리고 main push 간격은 그보다 짧은 경우가 많다.
+- 이유: Windows·headless 잡은 18~37분 걸리고 develop push 간격은 그보다 짧은 경우가 많다.
   모두 취소하면 끝까지 가는 run이 거의 남지 않는다.
 - 대기(GitHub Actions 문서 기준): 그룹마다 실행 중 run 하나와 대기 run 하나를 둔다. 새 push가 오면
   대기 run이 새 run으로 바뀌므로 대기열은 쌓이지 않는다. 그래서 끝난 run의 다음 실행은 그때의
   최신 커밋을 잰다. 결과는 최신 push보다 한두 커밋 늦을 수 있고, 그 사이 커밋은 따로 재지 않는다.
-- 비용: main push가 이어지는 동안 Windows·X64 러너가 계속 이 그룹의 run을 실행한다.
+- 비용: develop push가 이어지는 동안 Windows·Linux 러너가 계속 이 그룹의 run을 실행한다.
+  그룹은 ref마다 나뉘므로 같은 커밋을 `release`·`main`으로 fast-forward하면 그 커밋의 run이
+  브랜치마다 한 번씩 더 돈다([브랜치 전략](branching.md#ci)).
 - macOS 잡은 이 그룹에 없다. `crossplatform-check-macos.yml`이 같은 트리거로 따로 실행하고
   `cancel-in-progress: true`로 이전 run을 취소한다. macOS 러너가 offline이면 잡이 러너를 기다리며
   run이 끝나지 않는다. 같은 그룹에 두면 그 run이 그룹의 실행 자리를 차지해 이후 run이 모두
   대기하다 교체된다. 분리하면 Windows·Linux 잡은 macOS 러너 상태와 관계없이 끝까지 가고, macOS
   대기 run은 새 push가 취소하므로 쌓이지 않는다. 대신 macOS 잡도 실행 도중 다음 push에
   취소될 수 있다.
+- build-check는 잡이 길지만 release push와 수동 실행에서만 돈다. release에 새 push가 오면 앞선 후보의 패키징은
+  더 볼 필요가 없으므로 취소한다.
 - 다른 워크플로는 잡이 몇 분 안에 끝나 실행 도중 취소되는 일이 드물어 그대로 취소한다.
   잡이 push 간격만큼 길어지면 같은 방식을 검토한다.
 
@@ -334,14 +461,15 @@ push 범위의 모든 중간 커밋을 다시 빌드하도록 요구하지 않�
 
 | 검사 | 대상 |
 |---|---|
-| pre-commit | staged 트리. P.1의 비교 기준은 `main`과의 merge-base |
+| pre-commit | staged 트리(추가된 코드와 셸 자산) |
 | pre-push B.9 | Git이 전달한 원격 tip과 로컬 tip의 차이 |
-| pre-push B.4~B.8, B.10 | 훅이 실행되는 작업 트리 |
+| pre-push B.4, B.6~B.8, B.10~B.19 | 훅이 실행되는 작업 트리. 원격 확장이 있으면 push할 커밋을 깨끗이 체크아웃한 트리([원격 확장 위임](git-hooks.md#원격-확장-위임)) |
 | CI | push된 tip. 플러그인 버전 검사는 `before`와 tip의 차이 |
 
 검사 결과에는 커밋과 미커밋 변경 유무를 함께 적는다.
 이미 뒤 커밋에서 고친 중간 실패만을 없애려고 공유 이력을 다시 쓰지 않는다.
-병합 전 amend/fixup은 가능하지만 필수는 아니다.
+push하기 전 브랜치에서 리뷰·검사로 나온 고침은 원인 커밋에 합친다. 원인이 끝 커밋이면 `git commit --amend`, 중간 커밋이면 `git commit --fixup <원인 커밋>` 뒤 `git rebase -i --autosquash <기점>`으로 접는다. 고침 커밋을 위에 쌓지 않는다.
+이미 push한 커밋은 다시 쓰지 않고 새 fix 커밋으로 고친다.
 원인을 좁힐 때는 검증된 끝점을 비교하고, `git bisect`에서는 검증되지 않은 중간 커밋을
 필요에 따라 skip한다. 중간 커밋이 항상 빌드된다고 가정하지 않는다.
 
@@ -354,8 +482,8 @@ push 범위의 모든 중간 커밋을 다시 빌드하도록 요구하지 않�
 
 ### self-hosted 러너의 작업 트리
 
-self-hosted 러너는 작업 디렉터리를 재사용한다. checkout의 `git clean -ffdx`는 미추적 파일을
-지우지만, 줄바꿈 정책이 바뀌었다고 모든 추적 파일을 다시 쓰지는 않는다. 따라서
+self-hosted 러너는 작업 디렉터리를 재사용한다. 잡 시작 때의 정리(checkout의 `git clean -ffdx` 또는
+[러너의 빌드 캐시](#러너의-빌드-캐시)의 준비 스텝)는 미추적 파일을 지우지만, 줄바꿈 정책이 바뀌었다고 모든 추적 파일을 다시 쓰지는 않는다. 따라서
 `.gitattributes`가 LF를 요구하고 `git status`가 깨끗해도 기존 CRLF 파일이 남을 수 있다.
 
 ```bash
@@ -370,16 +498,100 @@ Windows 잡의 정규화 단계는 CRLF 파일을 먼저 지운 뒤 `git checkou
 재현할 때도 인덱스가 CRLF 크기를 기록한 상태를 만들어야 한다. 파일에 CRLF만 넣으면
 stat 차이로 Git이 다시 쓰므로 원래 문제와 다른 조건이 된다.
 
+### 잡 임시 폴더
+
+Linux 시험 잡(`test.yml`의 `semver-guards`·`test-linux-x64`, `crossplatform-check.yml`의 `check-headless`·
+`check-linux-gui`)은 `Setup PATH` 단계에서 `TMPDIR`을 러너의 잡 임시 폴더(`RUNNER_TEMP`)로 정한다. self-hosted
+러너는 머신을 이어 쓰므로, 강제 종료된 시험이나 `xvfb-run`(`mktemp -d -t`로 `TMPDIR`을 따른다)이 남긴 임시 항목이
+공용 `/tmp`에 쌓이지 않고 러너가 잡마다 비우는 폴더에 남게 한다. `runner` 문맥은 잡 수준 `env`에서 쓸 수 없어
+`GITHUB_ENV`로 이후 단계에 넘긴다. 시험은 `TMPDIR` 아래에 유닉스 소켓을 만들므로(경로 한도 108바이트) 러너를 옮기거나
+작업 폴더를 바꾸면 `RUNNER_TEMP` 경로 길이를 확인한다.
+
+### 러너의 빌드 캐시
+
+self-hosted 러너에서 도는 일반 검사 잡은 이전 실행의 `target/`을 남겨 다시 쓴다. 해당 잡은
+`actions/checkout`을 `clean: false`로 부르고 바로 다음 `prepare the working tree (build cache)`
+스텝(id `prepare`)에서 `bash scripts/ci-prepare-workspace.sh`를 실행한다.
+
+- 하는 일: 루트 `target`만 빼고 `git reset --hard`와 `git clean -ffdx`를 되살린다. `crates/` 아래에 무시
+  파일만 남은 폴더도 여기서 지워진다. `target`을 남기면 그 안에서 Cargo가 관리하지 않는 상태(번들 폴더,
+  스테이징 잠금과 임시 폴더, 시험 하네스의 번들 스냅숏, 픽스처 대조 폴더)를 지워 처음부터 빌드한 실행과
+  같게 만든다. 받기 캐시 `target/official-plugins`는 해시 대조 뒤에만 쓰므로 남긴다. 프로필 폴더나
+  교차 타깃 프로필 폴더가 심볼릭 링크면 링크 대상은 건드리지 않고 링크만 지운다.
+- Windows: `check-windows`는 `pwsh` 스텝에서 `git` 옆의 Git Bash로 같은 스크립트를 부른다. `shell: bash`는 잡의
+  PATH에서 bash를 찾으므로 WSL bash가 잡힐 수 있다.
+- `target`을 지우는 때: 그 작업 트리에서 그날(러너 머신의 지역 날짜) 처음 도는 잡, 표지가 없을 때,
+  빌드 캐시가 놓인 볼륨(`target`, 없으면 작업 트리)의 여유가 임계값 이하일 때다. 임계값은 150GB(10^9 바이트, `df -h`로는 약 140G)이고 러너 환경변수
+  `TASTY_CI_CACHE_MIN_FREE_GB`로 머신마다 바꾼다. 삭제는 표지부터 지운 뒤 한다. 표지는 `target/.ci-cache-day`이고 정확한 판정은
+  스크립트의 `decide` 함수와 `tests/ci_prepare_workspace_gate.rs`가 정본이다. 삭제가 실패하면 스텝이
+  실패한다. `target` 본체 삭제가 실패했으면 표지는 이미 지워져 다음 잡이 다시 지운다. `target`이 작업
+  트리와 다른 장치에 있거나 그 아래에 마운트 지점이 있으면 재귀 삭제가 다른 볼륨의 파일까지 지우므로, 표지와
+  파일을 건드리기 전에 스텝을 실패시킨다. 마운트 지점은 `mount` 출력에서 읽고 형식은 OS별로 다르게 본다.
+  Linux·Git Bash는 `<장치> on <경로> type <종류> (<옵션>)`이므로 ` type ` 앞까지를, macOS는 type 필드가 없는
+  `<장치> on <경로> (<옵션>)`이므로 ` (` 앞까지를 경로로 읽는다. `target`이 심볼릭 링크면 작업 트리 밖을
+  지울 수 있으므로 손대지 않고 스텝을 실패시키고, 링크인 표지는 표지로 인정하지 않는다. 종료 코드는
+  스크립트 머리말에 있다.
+- 잡이 없는 날에는 지우지 않는다. 다음 날 첫 잡이 지운다.
+- 준비 실패 뒤: 앞 실패 뒤에도 돌 수 있는(`if`에 상태 함수 `success`·`failure`·`always`·`cancelled`가 대소문자와
+  이름 뒤 공백에 상관없이 하나라도 들어간) 판정 스텝은 `steps.prepare.outcome == 'success'`를 최상위 `&&` 항으로
+  조건에 둔다. `script-gates`의 판정기를 쓰는 스텝은
+  판정기 빌드 스텝(id `judge`)의 성공도 같은 방식으로 조건에 둔다.
+  - 준비 결과와 상관없이 도는 진단 스텝은 `crossplatform-check`에 네 개다. `check-windows`의
+    `desktop session`, `check-headless`와 `check-linux-gui`의 `disk`가 하나씩, `check-linux-gui`의
+    `xvfb`가 있다. 네 단계 모두 취소되지 않은 실행에서 동작하며 단계 실패를 허용한다.
+  - 관측용 gui e2e 스텝(`cargo test (linux, gui, e2e — 관측용)`)은 `continue-on-error: true`지만 준비 성공을 조건으로 둔다.
+- 배선 가드: `crates/tasty-doc-guards/tests/ci_build_cache_prepare_is_wired.rs`가 워크플로 글자로 확인한다.
+  워크플로를 고치다 생기는 실수(조건 하나 빠뜨림, 준비 스텝 순서·조건 변경, 표기 변경)를 막는 것이 목적이다. 받는 표기를 좁게
+  고정하고 그 밖은 실패로 보낸다. 일부러 꾸민 우회 표기를 모두 막는 것은 목적이 아니다.
+  정리를 끈 checkout 바로 뒤의 준비 스텝, 준비 스텝의 꼴, 위 조건, 패키징 워크플로의 정리 유지를 본다.
+  SemVer 잡에서는 checkout·준비·PATH 뒤에 두 검사가 순서대로 실행되는지와 CHANGELOG 단계의 실행 조건도 확인한다.
+  정리를 끈 checkout에도 `if`·`continue-on-error`가 없어야 한다. 그 checkout만 건너뛰면 이전 작업 트리의 소스로 뒤 스텝이 돈다.
+  준비 스텝은 키가 `name`·`id`·`shell`·`run`뿐이다(`if`·`continue-on-error` 없음). 꼴은 잡의 OS(`runs-on` 라벨)로 고른다.
+  Linux(`X64-check` 포함)·macOS 잡은 `shell: bash`와 `run: bash scripts/ci-prepare-workspace.sh` 한 줄이다. Windows 잡은 `shell: pwsh`와
+  Git Bash를 찾아 부르고 종료 코드를 넘기는 지금 블록이고, 블록 안의 `#` 줄까지 같아야 한다.
+  그 밖의 표기는 파일:행과 함께 `지원하지 않는 표기`로 실패한다.
+  - 구조: 최상위 줄은 모두 키다. 스텝은 6칸 `- `, 스텝 키는 8칸이다. 최상위·잡 키·스텝 키·checkout의 with 키에서 같은 키를 두 번 쓰지 않는다.
+  - 판정에 쓰는 값(`uses`·`id`·`if`·`continue-on-error`·`with.clean`): 한 줄이다. 따옴표 없는 값, 작은따옴표 값,
+    이스케이프 없는 큰따옴표 값만 받는다. 블록 스칼라, 여러 줄 값, 값 뒤 주석은 받지 않는다. `if`·`continue-on-error` 표기는
+    모든 스텝에서 본다. `actions/checkout`은 소문자로만 쓴다.
+  - `runs-on`: 모든 잡에서 본다. 한 줄 값, 흐름 목록 `[a, b]`, 블록 목록(`- a`)을 받고, 각 라벨은 위 값과 같은 꼴이다.
+    식(`${{ }}`)과 매핑은 받지 않는다.
+  - 조건 식: 준비 뒤의 상태 함수가 든 판정 스텝과 `script-gates`의 판정기 사용 스텝에서는 최상위 `&&` 항으로 나눠 본다.
+    이 식에 대괄호(문자열 리터럴 안 포함)나 `&&`·`||`가 든 문자열 리터럴이 있으면 항을 믿을 수 없으므로 받지 않는다.
+  - `continue-on-error: true` 예외: 준비 뒤 판정 스텝의 준비 조건 검사에서만 빠진다. 그래서 관측용 e2e의 준비 조건은
+    고정하지 않는다. `script-gates`의 판정기 사용 스텝 검사는 `continue-on-error`와 상관없이 준비·판정기 성공 조건을 모두 요구한다.
+- 로그 줄: 준비 스텝은 `[ci-cache] action=<wipe|keep|none> reason=<…>` 한 줄에 표지 값, 삭제 전후 여유(GB, 버림.
+  삭제 뒤 값을 읽지 못하면 `unknown`), 임계값(GB), OS를 남긴다. `action=keep reason=cached`가 캐시를 쓴 실행이다. `action=none reason=target-absent`는
+  `target`이 없던 실행이다. `clean: false`여도 checkout은 원격 URL이 다르거나 기존 저장소를 준비하지 못하면
+  작업 폴더를 통째로 지우고(로그 `Deleting the contents of …`) 다시 받는다. 그때도 `Removing target/` 줄 없이
+  `target-absent`로 시작한다.
+- 처음부터 빌드하는 잡: `build-check.yml`(release push·수동 패키징)은 checkout에 `clean: true`를 적어 둔다. `release.yml`은
+  기본값(`clean: true`)으로 태그 push와 수동 실행 모두 `target`을 지운다. 태그 push의 `build-macos`·`build-windows`·`build-linux-x64`는
+  같은 커밋의 Build Check 실행이 남긴 패키지가 있으면 빌드하지 않고 그 패키지를 올린다. 그 패키지도 처음부터 빌드한 것이다
+  ([Build Check 패키지 재사용](release.md#build-check-패키지-재사용)). 패키징 스크립트가 이전 실행의 산출물을
+  고를 수 있어서다(`scripts/build-linux.sh`의 `ls -t target/debian/…`, `scripts/build-windows.ps1`의 DLL 수집).
+  Windows x64 패키징 두 잡은 `windows-package/`에 체크아웃한다. 빌드는 러너 임시 폴더의 새 Git worktree에서
+  실행해 패키징 checkout의 Cargo 설정을 적용한다. 각 실행 시도는 별도 경로를 쓰고 자기 worktree를 정리한다.
+  패키징 checkout이 비워져도 일반 검사의 루트
+  `target/`과 일일 표지는 남는다. 다음 일반 검사의 준비 단계가 `windows-package/`를 다른 미추적 파일과 함께
+  정리한다. 같은 작업 폴더를 공유하는 다른 패키징·릴리스 잡 뒤에는 일반 검사가 `no-marker`로 지우거나
+  `target-absent`로 시작할 수 있다.
+- 대상 밖: `doc-guards.yml`·`format-check.yml`은 GitHub 호스팅 러너라 작업 폴더가 남지 않는다.
+- 동시 실행: 러너 하나는 한 번에 잡 하나만 돌고 작업 트리는 러너마다 따로다. 준비 스텝은 자기 작업 트리만
+  다룬다. 같은 Windows 호스트의 두 러너도 작업 트리가 다르다.
+
 ### 트리거는 어느 ref 의 것인가 — 작업 트리와 원격이 갈린다
 
 문서에서 설명한 설정과 GitHub가 실제 읽은 설정이 같은지 확인한다.
 이벤트가 사용하는 원격 ref의 워크플로 파일 전체를 조회해 트리거와 명령을 함께 비교한다.
-갱신하지 않은 `origin/main`만으로 현재 원격 상태를 단정하지 않는다.
+push 이벤트는 push한 브랜치(`develop`·`release`·`main`)의 파일을 읽는다. `schedule`과 수동 실행의
+기본 ref는 GitHub 기본 브랜치인 `develop`이다. 갱신하지 않은 원격 추적 브랜치만으로 현재 원격 상태를
+단정하지 않는다. 아래 `<브랜치>`는 이벤트가 쓴 브랜치다(보통 `develop`).
 
 ```bash
-git fetch origin main
-git show origin/main:.github/workflows/<이름>.yml
-git diff origin/main -- .github/workflows/<이름>.yml
+git fetch origin <브랜치>
+git show origin/<브랜치>:.github/workflows/<이름>.yml
+git diff origin/<브랜치> -- .github/workflows/<이름>.yml
 gh run list --workflow=<이름>.yml --limit 20
 ```
 
@@ -447,12 +659,12 @@ gh run list --workflow=<이름>.yml --limit 20
 `cli_method_table_parity`는 문서와 CLI 코드를 함께 읽는 부분 제외 사례다. 현재는 제품의
 `METHOD_TABLE`·`DEBUG_METHODS`를 사용하므로 단순 파일 이동으로 의존성 없는 문서 가드가
 되지 않는다. 입력이 모두 필터 밖으로 바뀌면 분리하거나 텍스트 판독으로 옮길지 재검토한다.
-`changelog_unreleased`는 별도의 semver 잡이 이름을 지목해 실행하므로 해당 이름과 소유
-패키지를 확인하지 않고 이동하면 그 명령이 실패한다.
+`changelog_unreleased`는 문서 가드 전체 실행에 포함되며 `semver-guards`도
+`-p tasty-doc-guards --test changelog_unreleased`로 실행한다.
 
 필터 없는 실행 경로가 유지되는지는 `filter_free_channel_still_exists.rs`가 별도로 검사한다.
 특정 디렉터리에 있다는 이유로 면제하지 않고, 워크플로에서 타깃·패키지·전체 실행을 읽는다.
-태그 전용 push와 수동 전용 잡을 매 main push 검사로 세지 않는다. 공용 판독 결과는 다음으로
+태그 전용 push와 수동 전용 잡을 매 브랜치 push 검사로 세지 않는다. 공용 판독 결과는 다음으로
 확인한다. 실행 전 `resolve_judge`와 `--check-fresh`의 최신성 검사를 따른다.
 
 ```bash
@@ -474,17 +686,17 @@ cargo build -p tasty-doc-guards --bin workflow-channels
 ## 테스트는 **어디 있느냐**로 채널이 갈린다
 
 위 표에서 가장 자주 오해되는 줄이다. 자동 잡이 돌리는 테스트 명령은 **조합마다 다르다** —
-기본 조합은 좁혀져 있고(`--lib --bins`, 또는 `--test <이름>` 으로 이름 지목), 헤드리스
-조합만 전체 스위트를 돌린다. 그래서 **같은 주제의 두 가드라도 파일이 어디 있느냐에 따라,
+기본 조합은 단위 타깃이나 통합 타깃을 지목한다. 헤드리스 조합은 갤러리를 제외한
+워크스페이스의 전체 스위트를 실행하고, [갤러리](#linux-갤러리-검사)는 별도 단계에서 실행한다. 그래서 **같은 주제의 두 가드라도 파일이 어디 있느냐에 따라,
 그리고 같은 파일이라도 조합에 따라 채널이 갈린다.**
 
 | 테스트가 어디 있나 | 자동 **실행** | 자동 **컴파일** | 실례 |
 |---|---|---|---|
-| lib 유닛 테스트 (`src/`·`crates/*/src/` 안의 `#[cfg(test)] mod tests`) | **있다** — 두 조합 모두가 유닛 타깃을 포함한다. 기본 조합은 `crossplatform-check`·`crossplatform-check-macos` 의 **세 잡 모두**가 `--lib --bins` 로 돌린다(`check-macos` · `check-windows` · `check-headless` 의 `cargo test (linux, gui, unit)` 스텝), 헤드리스 조합은 `check-headless` 의 전체 스위트가 담는다. 한때 조합 격자에 빈 칸(Linux + gui + debug)이 있었고 지금은 그 gui 스텝이 채운다 — 아래 절 | 있다 | `ui_font_size_tokens_are_integers_at_every_zoom` |
-| 통합 테스트 (`tests/*.rs`) | **헤드리스 조합에만 있다** — `check-headless` 가 전체 스위트를 돌린다(gui feature 로 묶여 이 조합에서 컴파일하지 않는 `multi_window_owner_routing` 은 같은 잡의 관측용 gui/Xvfb 스텝이 돌리지만 `continue-on-error` 라 **차단하지 않는다**). **기본 조합에는 없다** — 그 조합의 세 잡은 `--lib --bins` 이고(예외는 Windows 잡이 지목하는 `-p tasty-shm -p tasty-doc-guards` 뿐이다) `test.yml` 의 전체 스위트는 `workflow_dispatch` 전용 그리고 `check-headless` 는 `paths-ignore: docs/** · **/*.md` 뒤에 있어 **문서만 바뀐 push 에서는 이 칸이 통째로 비는 것**에 유의한다 | **있다** — clippy `--all-targets` 가 타깃으로 잡는다 | `tests/i18n_key_parity.rs` |
+| lib 유닛 테스트 (`src/`·`crates/*/src/` 안의 `#[cfg(test)] mod tests`) | **있다** — 두 조합 모두가 유닛 타깃을 포함한다. 기본 조합은 `crossplatform-check`·`crossplatform-check-macos` 의 **세 잡 모두**가 `--lib --bins` 로 돌린다(`check-macos` · `check-windows` · `check-linux-gui` 의 `cargo test (linux, gui, unit)` 스텝), 헤드리스 조합은 `check-headless` 의 전체 스위트가 담는다. 한때 조합 격자에 빈 칸(Linux + gui + debug)이 있었고 지금은 그 gui 스텝이 채운다 — 아래 절 | 있다 | `ui_font_size_tokens_are_integers_at_every_zoom` |
+| 통합 테스트 (`tests/*.rs`) | **루트에는 헤드리스 조합만 있다** — `check-headless` 가 갤러리를 제외한 전체 스위트를 돌린다(gui feature 로 묶여 이 조합에서 컴파일하지 않는 `multi_window_owner_routing` 은 `check-linux-gui`의 관측용 gui/Xvfb 스텝이 돌리지만 `continue-on-error` 라 **차단하지 않는다**). **루트 기본 조합에는 없다** — 그 조합의 세 잡은 `--lib --bins` 이고(크레이트의 별도 단계는 Windows의 `-p tasty-shm -p tasty-doc-guards`와 [Linux 갤러리 검사](#linux-갤러리-검사)에 있다) `test.yml` 의 전체 스위트는 `workflow_dispatch` 전용 그리고 `check-headless` 는 `paths-ignore: docs/** · **/*.md` 뒤에 있어 **문서만 바뀐 push 에서는 이 칸이 통째로 비는 것**에 유의한다 | **있다** — clippy `--all-targets` 가 타깃으로 잡는다(Windows gui·Windows headless·Windows release·Linux headless·Linux gui·Linux headless release workspace clippy 스텝. gui feature로 묶인 통합 타깃은 Windows gui·Windows release·Linux gui 스텝이 컴파일한다. Windows release·Linux headless release는 `#![cfg(debug_assertions)]` 통합 타깃을 선택하지만 그 본문은 제외된다) | `tests/i18n_key_parity.rs` |
 | 문서 가드 통합 테스트 (`crates/tasty-doc-guards/tests/*.rs`) | **있다 — 두 조합과 무관하게** `doc-guards.yml` 이 `-p tasty-doc-guards` 로 돌리고, **Windows 잡도 같은 지목으로 돌린다**(그쪽은 OS 축을 연다). 이 잡에는 경로 필터가 없어 문서만 바뀐 push에서도 실행한다([가드 검증](guard-verification.md)). `check-headless` 의 전체 스위트에서도 함께 돈다 | 있다 | `crates/tasty-doc-guards/tests/no_checkbox_in_docs.rs` |
-| SemVer 가드 3종 | **있다** — `semver-guards` 가 `--test` 로 이름을 지목한다 (main push) | 있다 | `api_baseline_0_7` · `changelog_unreleased` · `cli_naming_count_drift` |
-| 포맷 | **있다** — `format-check.yml` (main push · PR) + pre-commit | — | `cargo fmt --check` |
+| SemVer 가드 3종 | **있다** — `semver-guards`가 두 패키지에서 `--test`로 이름을 지목한다 (develop·release·main push · 수동) | 있다 | `tasty-ipc`의 `api_baseline_0_7` · `cli_naming_count_drift`, `tasty-doc-guards`의 `changelog_unreleased` |
+| 포맷 | **있다** — `format-check.yml` (develop·release·main push · PR) + pre-push B.19 | — | `cargo fmt --check` |
 
 구조 저널 관련 시험도 위 표의 줄을 그대로 따른다. `tasty-core`·`tasty-event-store` 크레이트 안의 유닛 시험과
 본 바이너리의 `src/runtime/`·layout importer 유닛 시험은 lib 유닛 줄이라 기본 조합의 세 잡과 헤드리스 전체 스위트에서 돈다.
@@ -520,7 +732,7 @@ cargo build -p tasty-doc-guards --bin workflow-channels
 
 Windows 경로 구분자 문제를 Linux 실행만으로 확인했다고 보고하지 않는다.
 `source_text::repo_relative`의 실제 구분자 처리는 Windows 실행에서 확인하고,
-`src/source_guards/repo_relative_paths.rs`는 공용 정규화 사용 여부를 소스로 검사한다.
+`crates/tasty-doc-guards/src/source_guards/repo_relative_paths.rs`는 공용 정규화 사용 여부를 소스로 검사한다.
 두 검사는 다른 사실을 확인한다. `str::lines()`는 후행 CR을 제거하지만 `split('\n')`은
 그렇지 않으므로 여러 줄 문자열 비교도 플랫폼별로 확인한다.
 
@@ -546,9 +758,29 @@ cargo check -p tasty-doc-guards --all-targets --target x86_64-pc-windows-msvc
 
 `fd budget`은 soft 상한이 4096 미만이면 실패하며 상한을 변경하지는 않는다.
 실제 PTY와 자식 셸을 띄우는 시험(저널·PTY 하네스)의 fd 수요는 별도로 확인해야 한다. 공유 픽스처 `test_state()`는 PTY를 열지 않는다([유닛 테스트 격리](unit-test-isolation.md) §8).
-2026-09-06 run 33994212447에서 macOS soft 상한은 10240이었다. 당시 Linux 테스트의
-최고 fd는 기본 병렬도 966, threads=3에서 1157이었다. 이는 서로 다른 OS의 측정이며
-macOS의 실제 여유를 증명하지 않는다. 병렬도를 줄이면 fd가 반드시 감소한다는 근거도 아니다.
+2026-09-06 run 33994212447에서 macOS soft 상한은 10240이었다.
+
+Linux 루트 lib 시험(`cargo test -p tasty --lib`, 기본 feature, 기본 병렬도 16)의 최고 fd는
+2026-11-22 측정 머신(x86_64 Ubuntu, 커밋 7af61292d2, soft 8192)에서 다음과 같았다.
+무부하는 50ms 표본 20회에서 151~314, 5ms 표본 3회에서 224~840이었다.
+CPU를 모두 쓰는 바쁜 루프 16개를 함께 돌리면 50ms 표본 20회에서 1258~1618, 5ms 표본 11회에서 1376~1629였다.
+soft 8192에서 돌린 54회 모두 통과했고 `os error 24`는 없었다. 같은 부하에서 soft를 1024로 낮추면 3회 모두 EMFILE로 실패했다.
+부하 최고 시점의 fd는 매번 pipe·socket·`/dev/null` 세 종류가 대부분이었고 그 비율은 대략 4:2:1이었다
+(예: 1506개 중 pipe 854·socket 431·`/dev/null` 214, 나머지 7개는 파일·eventpoll·eventfd).
+스레드 이름은 부하 3회에서만 집계했다. 최고 시점 스레드 243·232·223개 중 221·211·198개가
+`intent::headless` 시험의 이름을 물려받은 스레드였다.
+
+해석은 다음과 같다. 이 시험 두 개(`src/intent/headless.rs`의 `repeated_hook_fires_leave_the_host_event_queue_bounded`, `without_a_drain_the_host_event_queue_grows_with_every_fire`)는 셸 명령 훅을 반복해 발화시키며, 확인하는 것은 발화이고 셸 실행이 아니다. 정확한 조건은 시험 본문에 있다. 측정 커밋 7af61292d2에서는 발화마다 셸 실행을 시도했다. 그 커밋의 셸 명령 훅(`hook_runtime::trigger`의 인라인 셸과
+셸 명령 핸들러)은 실행마다 이름 없는 스레드에서 `Command::output()`을 불렀다. IPC 시퀀스 핸들러는 이 경로를 타지 않는다.
+지금은 셸 명령 훅이 동시 32개로 제한된 공유 실행기에서 stdio를 null로 두고 실행하고, 실행기가 포화면 발화해도 실행하지 않는다([훅](../features/hooks/index.md#셸-명령-실행-상한)). 위 수치는 그 전 경로의 측정이다.
+최고 시점 구성은 `output()`의 spawn 준비 단계 fd(stdout·stderr pipe 4개, exec 통지 socket 2개, stdin `/dev/null` 1개)와 부합한다.
+부하에서 최고 표본이 커진 것은 그 준비 단계에 머무는 spawn이 많이 겹쳤기 때문으로 보이지만, spawn별 fd 수명은 재지 않았다.
+같은 날 Linux CI 잡(`tasty-gx10-arm64`·`tasty-server-x64` 러너) 안의 루트 시험 프로세스는 soft·hard 모두 524288이었다.
+Linux 잡에는 macOS의 `fd budget` 같은 점검 단계가 없다.
+
+이 값들은 표본의 최고값이라 하한으로 읽는다. 서로 다른 OS의 측정이라 macOS의 실제 여유를 증명하지 않는다.
+CI가 실행하는 headless·gui 워크스페이스 시험 전체의 최고 fd도 아니다.
+병렬도를 바꿔 잰 값이 없으므로 병렬도를 줄이면 fd가 줄어든다고 가정하지 않는다.
 
 한도 검사 실패 시 하한부터 낮추지 않는다. 해당 러너에서 실제 최고 fd와 수명을 측정한다.
 Linux는 직접 실행한 테스트 PID의 `/proc/<pid>/fd`, macOS는 `lsof -p <pid>` 등을 이용하되
@@ -558,10 +790,12 @@ Linux는 직접 실행한 테스트 PID의 `/proc/<pid>/fd`, macOS는 `lsof -p <
 
 | 조합 | debug | release |
 |---|---|---|
-| macOS + gui | check-macos: 컴파일·유닛 | — |
-| Windows + gui | check-windows: 컴파일·유닛·지목 통합 | — |
-| Linux + headless | check-headless: 컴파일·전체 스위트(skip 제외) | — |
-| Linux + gui | check-headless의 gui 유닛 단계·관측용 E2E·관측용 webview 레이아웃 | check-release: 컴파일 |
+| macOS + gui | check-macos: 컴파일·유닛 | check-macos의 `cargo check (release)` 단계: 컴파일 |
+| macOS + headless | — | check-macos의 `cargo check (headless, release)` 단계: 컴파일 |
+| Windows + gui | check-windows: 컴파일·lint(`-D warnings`)·유닛·지목 통합 | check-windows의 release lint 단계(`-D warnings`) |
+| Windows + headless | check-windows의 headless lint 단계(`-D warnings`) | check-windows의 headless release lint 단계(`-D warnings`) |
+| Linux + headless | check-headless: 컴파일·lint(`-D warnings`)·전체 스위트, workspace 선택에서 `tasty-gallery` 제외 | check-headless의 release lint 단계(`-D warnings`, 갤러리 제외) |
+| Linux + gui | check-linux-gui의 gui lint 단계(`-D warnings`)·gui 유닛 단계(셀 렌더러 GPU 시험 포함)·관측용 E2E 및 [갤러리 패키지 검사](#linux-갤러리-검사) | check-release: 컴파일·셀 렌더러 GPU lint(`-D warnings`) 및 check-linux-gui의 갤러리 패키지 lint |
 
 잡 성공만으로 표의 모든 단계를 실행했다고 판단하지 않는다. 단계별 conclusion을 읽는다.
 GUI feature 또는 OS 전용 모듈 안의 테스트는 다른 조합에서 컴파일 대상에서 사라질 수 있다.
@@ -592,44 +826,27 @@ ASCII 중심 `strings`는 한글 이름을 놓친다. 로그에서 ignored와 �
 | 검사 | 명령 | 실행 시점 |
 |---|---|---|
 | 기본 feature 전체 스위트 | `cargo test --workspace --locked` | 병합 후 최종 트리. test.yml의 전체 실행 잡은 수동 전용 |
-| Linux 기본 feature clippy | `cargo clippy --workspace --all-targets --locked` | 해당 작업의 최종 검증. 패키지만 지정한 결과로 대신하지 않음 |
-| headless clippy | `cargo clippy --workspace --all-targets --no-default-features --locked` (`check-headless` 의 `cargo clippy (headless)` 스텝과 같은 명령) | headless 경로나 `cfg(not(feature = "gui"))` 코드를 바꿨을 때. 그 코드는 위 기본 feature clippy 에 보이지 않는다. `check-headless` 도 같은 명령을 돌리지만 경고만으로는 실패하지 않으므로 출력의 `warning` 줄을 직접 읽는다. `let_underscore_must_use` 경고는 막지 않는 명부다([error-handling](error-handling.md)의 「`clippy::let_underscore_must_use` 는 무엇을 세는가」) |
-| dist 빌드 | `bash scripts/build-macos-dmg.sh` · `./scripts/build-windows.ps1` · `bash scripts/build-linux.sh` | build-check.yml 수동 실행 |
+| Linux 기본 feature clippy | `cargo clippy --workspace --all-targets --locked -- -D warnings` (`check-linux-gui` 의 `cargo clippy (linux, gui)` 스텝과 같은 명령) | 해당 작업의 최종 검증. 패키지만 지정한 결과로 대신하지 않음 |
+| headless clippy | `cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings` (`check-windows`와 같은 선택 범위, Linux CI는 `--exclude tasty-gallery` 추가) | headless 경로나 `cfg(not(feature = "gui"))` 코드를 바꿨을 때. 그 코드는 위 기본 feature clippy 에 보이지 않는다. `-D warnings` 라 workspace 멤버의 rustc·Clippy lint 경고는 하나라도 실패다. Cargo 자체 메시지(future-incompat 보고, build script 의 `cargo:warning`)는 실패로 바뀌지 않는다. `let_underscore_must_use` 도 같다 — 사유를 주석으로만 남기면 lint 가 발동할 수 있고, 충족된 문장 단위 `expect` 는 그 진단을 억제한다([error-handling](error-handling.md)의 「`clippy::let_underscore_must_use` 는 무엇을 세는가」) |
+| headless release clippy | `cargo clippy --workspace --all-targets --no-default-features --release --locked -- -D warnings` (Linux CI는 `--exclude tasty-gallery` 추가) | debug 핸들러만 쓰는 정의나 `cfg(debug_assertions)` 경계를 바꿨을 때. 그 정의의 미사용 진단은 debug 조합의 clippy 에 보이지 않는다([headless 빌드 경계](headless-build-boundaries.md)). 판정 기준은 위 headless clippy 행과 같다 |
+| dist 빌드 | `bash scripts/build-macos-dmg.sh` · `./scripts/build-windows.ps1` · `bash scripts/build-linux.sh` | build-check.yml: release 브랜치 push(머리 커밋과 관계없이)와 수동 실행. 태그 push는 부르지 않는다. develop push·PR에서는 돌지 않는다([릴리스 단계](release.md#릴리스-단계)). 세 잡은 만든 패키지를 아티팩트로 7일 동안 남기고 같은 커밋의 태그 실행이 받아 올린다([Build Check 패키지 재사용](release.md#build-check-패키지-재사용)) |
 
 ### 크레이트를 지목한 clippy 는 push 와 다른 feature 집합을 잰다
 
 위 표의 "기본 조합 clippy" 행은 워크스페이스 **전체**를 말한다. lane 이 시간을 아끼려고
 `cargo clippy -p <크레이트>` 로 좁히면 다른 물음에 답하게 된다 — cargo 는 `--workspace` 일
 때 워크스페이스 전체의 feature 를 통합하고, `-p` 일 때는 그 크레이트의 의존 폐포 안에서만
-통합한다. **그 차이가 판정을 가르는 자리가 실제로 있고, 패키지 검사에서는 통과한 함수가 push 검사에서
-실패할 수 있다.**
+통합한다. **그 차이가 판정을 가르면 패키지 검사에서는 통과한 함수가 push 검사에서 실패할 수 있다.**
 
 - **기제.** 인지복잡도 lint(`cognitive_complexity = "deny"`, 문턱은 [complexity-gate](complexity-gate.md))는
   매크로 전개 뒤를 센다. `tracing` 의 `log` feature 가 켜지면 `tracing::info!`·`warn!` 한
-  자리가 log 통합 분기까지 전개돼 훨씬 크게 세어진다. 그래서 같은 함수가 `-p` 에서는 문턱
-  아래, `--workspace` 에서는 문턱 위가 된다.
-- **누가 켜나.** Linux 에서 `tracing/log` 를 켜는 것은 `calloop` 다(← `calloop-wayland-source`
-  ← `smithay-client-toolkit` ← `smithay-clipboard` ← `egui-winit`). 번들 plugin 크레이트는
-  이 사슬 밖이라 `-p` 트리에는 `"log"` 가 없다. 헤드리스 조합(`--no-default-features`)의
-  워크스페이스 트리에도 있다.
-- **플랫폼마다 답이 다르다.** `cargo tree --workspace --target <triple> -e features -i tracing`
-  에서 `tracing feature "log"` 가 나오는 것은 Linux 뿐이다 — `x86_64-pc-windows-msvc` ·
-  `aarch64-apple-darwin` 트리에는 없다. 그래서 기본 조합 clippy 를 배선한 유일한 자동 잡인
-  `check-windows` 는 **이 갈림을 못 본다** — 그 트리의 `tracing` feature 집합이 `-p` 쪽과
-  같다. 이 문턱을 넘는 자리를 잡는 채널은 Linux 쪽 둘이다: pre-push `B.4`(훅을 깐
-  체크아웃만)와 `check-headless` 의 clippy. 뒤쪽은 `--no-default-features` 라 `gui` 뒤에
-  있는 코드는 안 본다 — 그 자리에서는 `B.4` 하나만 남는다.
-
-실측 2026-09-23 — `tasty-plugin-claude` 에 `if` 셋과 `tracing` 매크로 넷을 가진 함수 하나를
-심고(변이) 잰 뒤 원복했다. 변이 없는 트리에서는 앞 두 명령이 모두 rc=0 이었다.
-
-| 명령 | rc | 판정 |
-|---|---|---|
-| `cargo clippy -p tasty-plugin-claude --all-targets -- -D clippy::correctness` | 0 | 문턱 안 넘음 |
-| 같은 명령 + `--features tracing/log` | 101 | 인지복잡도 32 로 문턱 초과 |
-| `cargo clippy --workspace --all-targets -- -D clippy::correctness` (pre-push `B.4` 와 같은 명령) | 101 | 같은 자리 32 로 문턱 초과 |
-| `cargo clippy --workspace --all-targets --no-default-features --locked` (`check-headless` 와 같은 명령) | 101 | 같은 자리 32 로 문턱 초과 |
-| `cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc` (`check-windows` 의 대리) | **미측정** | 이 머신에서는 `libsqlite3-sys` · `mlua-sys` 빌드 스크립트에서 멈춘다. 위 "못 본다" 는 clippy 실측이 아니라 cargo tree 의 feature 집합에서 나온 추론이다 |
+  자리가 log 통합 분기까지 전개돼 훨씬 크게 세어진다. 그래서 워크스페이스의 어느 의존이
+  `tracing/log` 를 켜면 같은 함수가 `-p` 에서는 문턱 아래, `--workspace` 에서는 문턱 위가 된다.
+  `cargo clippy -p <크레이트> --features tracing/log` 로 그 갈래를 재현할 수 있다.
+- **지금은 켜는 의존이 없다.** egui-winit 을 smithay-clipboard 없이 빌드한 뒤로
+  `cargo tree --workspace -e features -i tracing` 에 `tracing feature "log"` 가 나오지 않는다.
+  Linux 의 기본 조합과 `--no-default-features` 조합 모두 같다(2026-11-12 측정). 의존을 더하거나
+  feature 를 바꾸면 이 사슬이 다시 생길 수 있으므로 판정 전에 아래 첫 명령으로 확인한다.
 
 패키지만 지정한 통과 결과로 워크스페이스 검사를 대신하지 않는다. 비교 명령은 다음과 같다:
 
@@ -639,7 +856,7 @@ cargo tree --workspace -e features -i tracing \
 cargo clippy -p <크레이트> --all-targets --features tracing/log \
   -- -D clippy::correctness                 # 싼 쪽 — 이 한 갈래만 닫는다
 cargo clippy --workspace --all-targets \
-  -- -D clippy::correctness                 # push(B.4)와 같은 범위
+  -- -D warnings                            # push(B.4)와 같은 범위
 ```
 
 가운데 명령은 그 크레이트가 `tracing` 을 의존으로 가질 때만 받아들여지고, `tracing/log` 라는
@@ -667,20 +884,64 @@ cargo clippy --workspace --all-targets \
 <a id="채택한-형태의-경계--그리고-앞-회차의-이-자리가-틀렸다"></a>
 <a id="script-gatesyml--배선한-날의-상태"></a>
 
+### Linux 갤러리 검사
+
+`check-linux-gui` 잡에서 `tasty-gallery`를 지목한다. [갤러리의 의존성](headless-build-boundaries.md#linux-ci의-패키지-경계) 때문에 Linux 헤드리스 workspace의 check·test·Clippy 두 조합은 이 패키지를 제외한다.
+
+| 단계 | 명령 |
+|---|---|
+| 컴파일 | `cargo check -p tasty-gallery --no-default-features --locked` |
+| 전체 시험 | `cargo test -p tasty-gallery --no-default-features --locked --no-fail-fast` |
+| debug lint | `cargo clippy -p tasty-gallery --all-targets --no-default-features --locked -- -D warnings` |
+| release lint | `cargo clippy -p tasty-gallery --all-targets --no-default-features --release --locked -- -D warnings` |
+
+전체 시험은 lib·bin·통합 타깃과 lib doctest를 대상으로 한다. 실패하면 잡도 실패하며, 한 타깃이 실패해도 나머지 시험을 실행한다. 네 갤러리 단계는 체크아웃과 작업 트리 준비가 성공한 뒤 앞선 검사 결과에 관계없이 실행한다. GUI workspace의 기본 feature Clippy와 lib·bin 단위 시험도 갤러리를 포함한다.
+
 ### gui 단위 단계의 Xvfb
 
-`check-headless`의 `cargo test (linux, gui, unit)` 단계는 `env -u WAYLAND_DISPLAY xvfb-run -a
---server-args="-screen 0 1920x1080x24"` 안에서 `cargo test --workspace --lib --bins --locked --no-fail-fast`를
-실행한다. gui 조합의 단위 시험 중 `app::shutdown_machine`의 `capture_file_tests`·`settings_export_tests`·
-`plugin_file_shutdown_tests`는 winit `EventLoop`를 X11로 만들고, 뒤의 두 시험은 같은 시험 바이너리를
-자식 프로세스로 다시 실행한다. 디스플레이가 없으면 `XOpenDisplayFailed`로 실패한다. 러너에 `xvfb-run`이
-없으면 단계가 먼저 실패한다. 이 단계는 `continue-on-error`가 없는 차단 단계다.
+`check-linux-gui`의 `run cargo GUI checks (Linux)` 단계는 `env -u WAYLAND_DISPLAY xvfb-run -a
+-e "$RUNNER_TEMP/xvfb-gui-unit.log" --server-args="-screen 0 1920x1080x24 -noreset"` 안에서
+`cargo test --workspace --lib --bins --locked --no-fail-fast`를 실행한다. Cargo가 첫 단위 시험
+실행을 알리면 같은 캐시에서 workspace Clippy를 시작한다. 그 알림 전에 단위 명령이 끝나면
+종료를 확인한 뒤 Clippy를 실행한다. 한 단계가 두 프로세스 그룹을 소유한다. Linux 조정기가
+부모를 잃은 하위 프로세스를 상속받아 회수하며, 다른 그룹이나 세션으로 나온 자식은 직접
+상속받은 것이 확인된 경우에만 pidfd로 종료한다. 상속받은 자식이 스스로 종료하면 검사 중에도
+회수한다.
+뒤의 `cargo clippy (linux, gui)`와 `cargo test (linux, gui, unit)` 단계에 각 명령의
+원본 출력과 종료 상태를 따로 표시한다. 이 두 결과 단계의 Jobs API 시간은 로그를 표시한 구간이다.
+명령 소요는 `run cargo GUI checks (Linux)` 로그에서 `[ci-gui] start=<명령>`부터
+`[ci-gui] end=<명령> rc=<코드>`까지의 `monotonic` 차로 읽는다. `clippy_ready=unit_execution`의
+시각부터 단위 명령 종료까지와 Clippy 구간의 교집합이 시험 실행과 Clippy의 중첩이다.
+`clippy_ready=unit_exit`이면 중첩은 0이다. 조정기는 회수를 마친 뒤 이 시각을 출력한다.
+gui 조합의 단위 시험 중
+`src/x11_test_loop.rs`의 `x11_event_loop()`로 winit `EventLoop`를 X11로 만드는 시험이 디스플레이를 쓴다.
+`app::auto_attach`(`test_rig`를 쓰는 `row_use`·`row_connect`·`reconnect_window` 시험),
+`app::attach_client`의 `pending_failure_tests`, `app::journal::commands`의 `font_notice`,
+`app::shutdown_machine`의 `capture_file_tests`·`settings_export_tests`·`plugin_file_shutdown_tests`다.
+`capture_file_tests`를 뺀 나머지는 같은 시험 바이너리를 자식 프로세스로 다시 실행하고 자식에서만 연결한다.
+디스플레이가 없으면 `XOpenDisplayFailed`로 실패한다. 러너에 `xvfb-run`이
+없으면 단위 명령이 실패한다. Clippy와 단위 시험은 각각 차단 검사다.
+
+- `-noreset`: 이 단계에서 시험 자식의 `XOpenDisplayFailed`가 간헐적으로 관측됐고 원인은 확정되지 않았다.
+  자식 시험이 연결을 열고 닫아 클라이언트 수가 0이 되면 Xvfb는 기본값으로 서버를 리셋한다. 이 리셋을
+  원인 후보에서 지우려고 서버를 실행 내내 한 번만 초기화한다.
+- `-e`: Xvfb 출력(xauth 오류 포함)을 파일에 남긴다. 바로 뒤의 `xvfb (diagnostic)` 단계
+  (`continue-on-error: true`)가 `xvfb-run`·`xvfb` 판과 그 파일 전체를 출력하고, 파일이 없거나 비면
+  "Xvfb 로그 없음"을 출력한다.
+- 연결에 실패하면 `x11_event_loop()`가 재시도하지 않고 `DISPLAY`·`XAUTHORITY`와 인증 파일 상태(쿠키 제외),
+  디스플레이 소켓·lock과 lock pid의 생존, 열린 fd 수, `RLIMIT_NOFILE`, 실패 시각을 panic 메시지에 싣는다.
+  winit은 실패한 연결을 프로세스 전역에 보관하므로 같은 프로세스에서는 다시 연결할 수 없다. 서버 쪽 사정
+  (리셋·클라이언트 상한)은 이 메시지와 위 Xvfb 로그를 함께 읽어 가른다.
+- 같은 잡의 e2e 관측 단계의 `xvfb-run`에는 `-noreset`·`-e`를 넣지 않는다. 이 단계는
+  `continue-on-error: true`라 잡을 막지 않고, 그 단계에서 `XOpenDisplayFailed`를 관측한 기록이 없다.
+  근거 없이 서버 인자를 바꾸면 관측하는 조건이 달라진다.
 
 `#[ignore]` 시험은 디스플레이가 있어도 이 단계에서 실행되지 않는다. 디스플레이가 생겨 동작이 달라지는
 다른 시험이 있는지는 로컬 전체 실행으로 비교한다.
 
 ```bash
-env -u DISPLAY -u WAYLAND_DISPLAY xvfb-run -a --server-args="-screen 0 1920x1080x24" \
+env -u DISPLAY -u WAYLAND_DISPLAY xvfb-run -a -e xvfb-gui-unit.log \
+  --server-args="-screen 0 1920x1080x24 -noreset" \
   cargo test --workspace --lib --bins --locked --no-fail-fast > gui-unit.log 2>&1; echo rc=$?
 grep -E '^test result:' gui-unit.log | grep -vc ' ok\.'
 ```
@@ -689,51 +950,17 @@ grep -E '^test result:' gui-unit.log | grep -vc ' ok\.'
 
 ### 단위 시험의 node
 
-`host_api::webview::same_document`의 `href_script_reports_only_fragment_moves_within_one_document`는 WebView 판정 스크립트를 node로 실제 실행한다. Linux에서만 컴파일하며 node가 없으면 건너뛰지 않고 실패한다. Linux 러너 머신에는 node가 없으므로 이 시험을 돌리는 `crossplatform-check.yml`의 `check-headless`와 `test.yml`의 `test-linux-x64`가 시험 단계 앞에서 `actions/setup-node`로 node를 준비한다. 다른 잡에 Linux `--lib` 시험을 추가하면 같은 단계를 넣는다.
+`host_api::webview::same_document`의 `href_script_reports_only_fragment_moves_within_one_document`는 WebView 판정 스크립트를 node로 실제 실행한다. Linux의 `gui` 조합에서 컴파일하며 node가 없으면 실패한다. `crossplatform-check.yml`의 `check-linux-gui`와 `test.yml`의 `test-linux-x64`는 시험 전에 `actions/setup-node`로 node를 준비한다. 다른 잡에 Linux GUI 단위 시험을 추가하면 같은 단계를 넣는다.
 
-로컬 Linux 개발 환경에서도 `cargo test --lib`에 node가 PATH에 있어야 한다. 없으면 이 시험 하나가 설치를 안내하는 메시지로 실패한다. Windows·macOS 잡은 이 시험을 컴파일하지 않는다.
+`check-headless`도 `actions/setup-node`를 실행한다. `typed_int64_outputs_survive_javascript_through_ipc_and_cli` 통합 시험에서 실제 JavaScript JSON 왕복을 사용한다. 로컬 Linux에서 기본 기능으로 `cargo test --lib`를 실행할 때도 node가 PATH에 있어야 한다.
 
 ### GUI 테스트를 실행하고 해석하는 조건
 
 `multi_window_owner_routing`은 `gui` feature 조합에서만 컴파일된다. 헤드리스에서
 `window.create`와 `window.list`를 지원하지 않기 때문이다. 그래서 헤드리스 전체 실행에는
-이 시험이 들어가지 않고 이름 제외도 필요 없다. 같은 잡의 관측용 GUI/Xvfb 단계가 실행하지만
+이 시험이 들어가지 않고 이름 제외도 필요 없다. `check-linux-gui`의 관측용 GUI/Xvfb 단계가 실행하지만
 `continue-on-error: true`이므로 실패가 잡을 차단하지 않는다. 차단 검사로 승격할 때는
-러너의 Xvfb 가용성과 연속 성공 기록을 확인한다. 필요한 연속 횟수 N은 아직 정하지 않았다.
-
-### webview 레이아웃 시험
-
-`crates/tasty-plugin-markdown/src/render/webview_layout_tests.rs` 는 `render_document` 의 HTML 을
-화면 밖 WebKitGTK 창에 띄우고 `getBoundingClientRect()` 로 주소창 배치를 잰다. 긴 문서 끝과 앵커
-이동 뒤에 주소창 `top` 이 0 인지, 짧은 문서의 `body` 가 뷰포트 높이를 채우는지를 본다. 콜아웃 라벨이 찾기와 선택 문자열에 잡히는지도 실제 찾기 스크립트와 `Selection.toString()` 으로 본다. 생성 CSS
-문자열 시험은 선언만 보므로, 문자열 시험이 보지 않는 선언이 배치를 깨는 경우는 이 시험만 실패한다.
-하네스는 같은 HTML 을 같은 엔진의 기본 설정으로 배치한다. 호스트가 WebView 에 주는 zoom·JS 게이트·콘텐츠
-필터는 재현하지 않는다.
-
-- **Linux 전용이다.** 모듈이 `#[cfg(all(test, target_os = "linux"))]` 이고 dev 의존성(webkit2gtk·gtk·
-  javascriptcore)도 Linux 대상에만 있다. macOS(WKWebView)·Windows(WebView2)의 배치는 이 시험이 재지 않는다.
-- **Linux 에서 플러그인 시험을 빌드하려면 GTK3·WebKitGTK 개발 패키지가 필요하다.** dev 의존성은 feature 와
-  무관하므로 `cargo test -p tasty-plugin-markdown`·`cargo test --workspace`·`cargo clippy --all-targets` 가
-  `--no-default-features` 조합에서도 그 -sys 크레이트를 빌드한다. 라이브러리가 없으면 레이아웃 시험만 빠지는
-  것이 아니라 플러그인 시험 전체가 컴파일 단계에서 실패한다. 설치 패키지는 [빌드 가이드](build.md#linux-시험-빌드의-시스템-라이브러리)에 있다.
-- **디스플레이가 필요해 `#[ignore]` 다.** 그래서 `check-headless` 의 gui 유닛 단계(`--lib --bins`)는
-  Xvfb 안에서 돌지만 이 시험은 ignored 로만 세고 실행하지 않는다. 실행은 같은 잡의 `cargo test (linux, gui, webview layout — 관측용)`
-  단계가 xvfb-run 안에서 이름으로 지목해서 한다. `DISPLAY` 가 없으면 조용히 통과하지 않고 실패한다.
-- 지목 실행은 이름이 어긋나면 `0 passed` 로 통과하므로, 문서 가드
-  `the_webview_layout_step_names_the_one_layout_test`(`ci_channel_claims_match_workflows.rs`)가 그 파일의
-  `#[ignore]` 시험이 하나뿐인지와, 자동 잡의 호출이 `-p tasty-plugin-markdown … -- --ignored --exact
-  render::webview_layout_tests::<그 이름>` 으로 고르는지를 함께 본다. e2e 단계의
-  `the_gui_layer_a_display_revives_is_exactly_the_one_named_test` 와 같은 형태다.
-- **관측용이다.** e2e 단계와 같이 `continue-on-error: true` 라 실패해도 잡을 차단하지 않으므로, 결과는
-  단계 conclusion 으로 확인한다. 차단으로 승격하는 기준(연속 통과 횟수)은 e2e 와 함께 아직 정하지 않았다. X64 러너에서 이 단계의 실행 결과는
-  아직 관측 기록이 없다. 러너에 xvfb-run 이 있고 같은 잡의 e2e 단계가 Xvfb 안에서 gui 바이너리를 띄운다는 것만 확인했다.
-- 로컬 실행:
-
-```bash
-env -u WAYLAND_DISPLAY -u DISPLAY xvfb-run -a --server-args="-screen 0 1920x1080x24" \
-  cargo test -p tasty-plugin-markdown --locked --no-fail-fast -- --ignored --exact \
-  render::webview_layout_tests::address_bar_stays_on_top_in_webkitgtk
-```
+러너의 Xvfb 가용성과 연속 성공 기록을 확인한다.
 
 `gui_tests` 에 자동 채널이 없다. 각 시험이 `#[ignore]`이므로 디스플레이만 제공해서는
 실행되지 않는다. 수동 실행은 `--ignored`가 필요하며, 전용 디스플레이와 격리된 TASTY_HOME을
@@ -760,7 +987,8 @@ env -u DISPLAY -u WAYLAND_DISPLAY TASTY_HOME="$VERIFY_HOME" \
 
 Linux의 WM 없는 Xvfb에서는 직접 창 포커스를 설정해야 한다. enigo는 현재 OS 포커스에
 입력하므로 창 존재만으로 입력 도착을 보장할 수 없다. `popups.has_focused()` 등
-`keyboard_overlay_open`의 조건도 확인한다. 입력은 도착했지만 팝업이 단축키 처리를 막을 수 있다.
+포커스 노드와 `keyboard_overlay_open`의 조건도 확인한다. 입력은 도착했지만 포커스된 팝업이 그 키를 쓰거나 덮인 범위의
+단축키를 걸러 단축키가 돌지 않을 수 있다([입력 계층의 키 입력 경로](../architecture/input-layer.md#키-입력-경로)).
 각 조건을 참/거짓으로 기록해 미보고와 false를 구분한다. 시험이 남긴 데이터뿐 아니라
 팝업·포커스 상태도 정리하고, 정리용 단축키가 그 상태에 막히지 않는지 확인한다.
 
@@ -812,7 +1040,7 @@ spawn 시도 1회와 나머지 호출의 래치 진단을 확인한다. 정상 �
 `check-intent-discipline.sh`는 popup·preset·surface·tab·pane·workspace의 등록된 변경 메서드를
 직접 부르는 곳을 찾는다. 대상 메서드와 허용 표지 규칙은 [action-dispatch](../design/flows/action-dispatch.md#intent-discipline-강제)에 있다.
 호출 탐지는 `scripts/lib/intent_discipline_scan.py`가 `mask-source`로 주석·문자열을 가린 사본에서 한다.
-정규식이 공백과 줄바꿈을 허용해 rustfmt가 `state` / `.popups` / `.open_at_top_of_scope(`로 나눈 체인과
+정규식이 공백과 줄바꿈을 허용해 rustfmt가 `state` / `.popups` / `.open_request(`로 나눈 체인과
 `.delete(` 다음 줄의 `PresetKind`도 잡는다. `intent-exempt` 표지는 원문에서 읽는다.
 여러 줄 호출은 수신자 체인의 첫 줄부터 메서드 줄까지와 그 위·아래 한 줄에서 표지를 인정한다.
 `[결과사용]`·`[부재 …]` 태그 대조는 셸 부분이 맡는다.
@@ -888,6 +1116,10 @@ writer가 옮겨졌을 뿐인지 확인한 뒤 `--write-baseline`으로 기준�
 git diff --name-only <base>..HEAD
 scripts/what-sees-this-change.sh [<base>]
 ```
+
+`<base>`를 생략하면 로컬 `develop`, 없으면 `origin/develop`을 쓴다. 고른 ref가 없거나 HEAD와
+공통 조상이 없으면(공통 이력이 없는 clone, 공통 조상까지 받지 않은 shallow clone) 종료 코드 2로
+멈춘다. HEAD로 대신 비교하지 않으므로 그때는 `<base>`를 직접 준다.
 
 파일 이름, 디렉터리, 확장자·shebang으로 전체를 훑는 검사, 문서에 추가한 인용 검사를 각각
 확인한다. 첫 둘의 문자열 검색만으로 뒤 둘을 찾을 수 없다. 주석에 이름만 언급한 곳과 실제
@@ -979,17 +1211,17 @@ allow 검사에는 cfg_attr 안의 allow와 한글 `이유:` 표지도 포함한
 
 | 훅 | 검사 | CI 에도 있는가 |
 |---|---|---|
-| pre-commit | `cargo fmt --check` | ✅ `format-check.yml` |
 | pre-commit | mod/use 선언 순서 · `egui::Window` 직접 사용 · `println!`/`dbg!` | ❌ 훅에만 있다 |
-| pre-commit | plugin 산출물이 바뀌었는데 매니페스트 `version` 이 그대로 (P.1) | ✅ `plugin-version-check.yml` — **같은 스크립트를 부른다**. 훅은 index 를 `main` 과의 merge-base 와 비교하고(amend·rebase 에 안 흔들리게), CI 는 밀어넣은 범위의 두 끝점을 비교한다. `tasty.pluginBump=deferred` lane 작업 트리의 훅은 검사하지 않는다. `main`에 반영된 커밋마다의 증가는 병합 단계(`plugin-bump-fixup.sh` 와 그 뒤 커밋별 `--range c^ c` 검사)가 보장하고, B.9·CI 는 범위 끝점 두 개만 비교한다([git-hooks](git-hooks.md#lane-작업-트리의-p1-보류)) |
-| pre-commit | 주석 없는 `let _ =` (C.6) | 부분 — 전수판 `crates/tasty-doc-guards/tests/let_underscore_documented.rs` 가 훅의 상위집합이고, 그 전수판을 `doc-guards.yml`(경로 필터 없음) · `check-windows` · `check-headless` 가 자동 실행한다. 자동 잡의 clippy는 `let_underscore_must_use`(warn)로 `let _ = <Result>`를 알린다. 주석의 사유는 검사하지 않아 사유가 있는 코드에도 경고하며, `-D warnings`가 없어 이 경고만으로 빌드를 막지는 않는다([error-handling](error-handling.md)) |
-| pre-commit | 로컬 티켓 인용(T.1) | ✅ doc-guards.yml과 pre-push B.7도 no_todo_file_citation을 실행한다. 이 검사는 staged diff가 아닌 전체 작업 트리를 읽는다. |
-| pre-push | 플러그인 버전 `--range <원격 tip> <로컬 tip>`(B.9) | ✅ plugin-version-check.yml과 같은 스크립트다. Git이 전달한 두 tip을 사용하며 비교 범위를 알 수 없으면 실패한다. staged 변경을 보는 P.1과 구분한다. |
-| pre-push | `cargo clippy --workspace --all-targets -- -D clippy::correctness` | 부분 — Windows 잡의 clippy 는 `--locked` 를 쓰고 correctness deny 를 걸지 않는다. 그리고 이 훅은 Linux 트리의 feature 집합(`tracing/log` 가 켜진 쪽)으로 lint 를 센다 — Windows 잡은 그 갈림을 못 본다([크레이트를 지목한 clippy](#크레이트를-지목한-clippy-는-push-와-다른-feature-집합을-잰다)) |
-| pre-push | `cargo check --no-default-features` | ✅ `crossplatform-check.yml` |
-| pre-push | `cargo test -p tasty-doc-guards` | ✅ `doc-guards.yml` — **같은 크레이트를 부른다**. 훅은 push 하는 머신에서만 돌아 worker 머신엔 이 채널이 없다 |
+| pre-commit | 주석 없는 `let _ =` (C.6) | 부분 — 전수판 `crates/tasty-doc-guards/tests/let_underscore_documented.rs` 는 판정기 사본이 있을 때 사유 주석으로 인정하는 위치가 훅을 포함한다(사본 없이 정규식으로 판정한 파일·줄에서는 여러 줄 문자열 안 `//`를 훅만 사유로 받을 수 있다). 탐지 대상은 서로 다르다 — 훅은 staged diff 의 추가 줄을 테스트 코드까지, 전수판은 저장소 전체의 제품 코드를 본다. 그 전수판을 `doc-guards.yml`(경로 필터 없음) · `check-windows` · `check-headless` 가 자동 실행한다. 자동 잡의 clippy는 `let_underscore_must_use`(warn)로 `Result` 등 must-use 값이나 `#[must_use]` 함수·메서드의 호출 결과를 버리는 `let _ =`를 알릴 수 있다([발동 기준](error-handling.md#의도적-무시)). 주석의 사유는 검사하지 않아 사유를 주석으로만 남기면 lint가 발동할 수 있고, 충족된 문장 단위 `expect`는 그 진단을 억제한다. 자동 잡은 `-D warnings`로 돌므로 lint가 발동하고 유효한 `expect`·`allow`로 억제되지 않은 제품 `let _ =` 문장은 clippy 스텝을 실패시킨다([error-handling](error-handling.md)) |
+| pre-push | 플러그인 버전 `--range <원격 tip> <로컬 tip>`(B.9) | ✅ plugin-version-check.yml과 같은 스크립트다. Git이 전달한 두 tip을 사용하며 비교 범위를 알 수 없으면 실패한다. 커밋 훅에는 플러그인 버전 검사가 없다([커밋 시점에서 push 시점으로 옮긴 검사](git-hooks.md#커밋-시점에서-push-시점으로-옮긴-검사)). |
+| pre-push | `cargo clippy --workspace --all-targets -- -D warnings` | 부분 — 훅은 실행하는 호스트의 기본 feature·기본 타깃으로 잰다. Linux 호스트에서 타깃·Cargo 설정이 같으면 `check-linux-gui` 의 `cargo clippy (linux, gui)` 스텝과 같은 조합이고 차이는 `--locked` 뿐이다. Windows 잡과는 OS·타깃에 따라 컴파일되는 코드가 다르다. 둘 다 `--workspace` 라 feature 를 워크스페이스 전체로 통합하지만, `tracing/log` 같은 갈래를 켜는 의존이 생기면 Windows 잡이 그 갈래를 보는지는 그 타깃의 의존 그래프에 달린다. 지금은 켜는 의존이 없다([크레이트를 지목한 clippy](#크레이트를-지목한-clippy-는-push-와-다른-feature-집합을-잰다)) |
+| pre-push | `cargo check --no-default-features` | 부분 — `check-headless` 의 `cargo check (headless)` 는 `cargo check --workspace --exclude tasty-gallery --no-default-features --locked` 다. 훅(B.6)은 루트에서 `--workspace` 없이 돌고 루트 `Cargo.toml` 에 `default-members` 가 없어 루트 패키지 `tasty` 와 그 의존만 컴파일하며 `--locked` 가 없다. 두 명령 모두 루트의 기본 `gui`를 끈다. CI는 갤러리를 제외한 나머지 workspace 멤버를 함께 선택하고, 훅은 루트의 일반·빌드 의존성만 선택한다. CI는 갤러리 lib·bin을 [별도 단계](#linux-갤러리-검사)에서 컴파일한다 |
+| pre-push | `cargo test -p tasty-doc-guards` | ✅ `doc-guards.yml` — **같은 크레이트를 부른다**. 훅은 push 하는 머신(원격 확장이 있으면 확장이 고른 빌드 머신)에서만 돌아 worker 머신엔 이 채널이 없다. 로컬 티켓 인용 시험(`no_todo_file_citation`)도 이 크레이트에 있다 |
 | pre-push | `cargo check --workspace --release --locked` | ✅ crossplatform-check.yml의 check-release와 같은 명령이다. debug 검사와 별도로 실행하며 bin 하나로 좁히지 않는다. |
-| pre-push | `cargo test --lib --locked --no-fail-fast -- source_guards`(B.10) | ✅ `crossplatform-check.yml`·`crossplatform-check-macos.yml`의 `cargo test --workspace --lib --bins`가 이 모듈을 포함한다. 훅은 Linux·Windows·macOS 중 push하는 머신에서만 돌고 소스 가드만 실행한다. |
+| pre-push | 파일 SLOC·동결 총합 래칫(B.12·B.13) | ✅ `complexity-check.yml`과 같은 스크립트다. 판정기는 B.11이 먼저 빌드한다. |
+| pre-push | Intent 규율·allow 사유·공용 순회·구조 writer 래칫·셸 자산(B.14~B.18) | ✅ `script-gates.yml`과 같은 스크립트다. 셸 자산은 추적 파일 전체를 보며, CI와 달리 shellcheck를 받지 않아 도구가 없으면 실패한다. |
+| pre-push | 작업 트리 전체 `cargo fmt --check`(B.19, workspace 제외 크레이트 포함) | ✅ `format-check.yml`과 같은 두 명령이다. 커밋 훅에는 형식 검사가 없다. |
+| pre-push | `cargo test -p tasty --lib --locked --no-fail-fast -- source_guards::`(B.10) | ✅ `crossplatform-check.yml`·`crossplatform-check-macos.yml`의 `cargo test --workspace --lib --bins`가 이 모듈을 포함한다. 훅은 Linux·Windows·macOS 중 push하는 머신(원격 확장이 있으면 확장이 고른 빌드 머신)에서만 돌고 소스 가드만 실행한다. |
 
 pre-push의 기본 feature 개발 빌드·테스트 코드 컴파일 검사는 위 Clippy 명령에 통합한다.
 동일한 타깃의 일반 `cargo check`를 다시 실행하지 않으며, release와 headless 검사는 유지한다.
@@ -997,7 +1229,7 @@ pre-push의 기본 feature 개발 빌드·테스트 코드 컴파일 검사는 �
 <a id="창의-양-끝원하는-두-커밋-훅의-면제-경로를-그대로-적용한다"></a>
 <a id="훅이-어느-os-에서-도는가--위-표에-없는-축"></a>
 
-훅은 설치된 개발 머신에서 실행된다. Linux의 `--all-targets`는 lib·bin·test 등 타깃 종류를
+훅은 설치된 개발 머신에서 실행된다(pre-push는 원격 확장이 있으면 확장이 고른 머신에서 돈다). Linux의 `--all-targets`는 lib·bin·test 등 타깃 종류를
 넓힐 뿐 Windows 코드를 검사하는 옵션이 아니다. 소스 문자열 검사도 체크아웃의 CRLF에
 영향받을 수 있다. 따라서 훅과 CI의 명령이 같아도 플랫폼까지 같은 검증은 아니다.
 
@@ -1027,9 +1259,9 @@ cargo check --workspace --all-targets --target x86_64-pc-windows-gnu --locked
   돌리지 않으면 그것을 강제 장치로 서술한 자리를 전부 짚는다. 문서가 인용하는
   `cargo test --workspace` 는 기본 조합의 명령이라, 헤드리스 잡이 전체 스위트를 돌리는
   것과 섞어 보면 이 축이 통째로 잠잠해진다.
-- **명령을 적지 않는 형태** — 자동 잡이 `--test` 로 **이름을 지목한** 통합 테스트 목록을
-  워크플로에서 읽어, 그 밖의 `tests/*.rs` 를 집행 장치로 부르는 서술을 짚는다. 좁히지
-  않은 자동 잡이 하나라도 있으면 이 축은 스스로 잠잠해진다.
+- **명령을 적지 않는 형태** — 자동 잡이 선택한 통합 타깃을 워크플로에서 읽어, 실행되지
+  않는 `tests/*.rs`를 집행 장치로 부르는 서술을 짚는다. 개별 타깃, 패키지 선택과
+  workspace 제외가 범위에 영향을 준다. 선택을 좁히지 않은 workspace 호출이 있으면 이 목록 검사를 생략한다.
 - **반대 방향** — 자동 잡이 lib 유닛 테스트를 돌리는 동안, `src/` 안의 유닛 테스트를 두고
   부재를 적은 서술을 짚는다(사실보다 약하다). 이 전제도 상수가 아니라 워크플로에서 읽는다.
 - **조합** — 통합 테스트를 지목하면서 자동 채널의 부재를 적었는데 그 테스트가 실제로는

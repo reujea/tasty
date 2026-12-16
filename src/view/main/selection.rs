@@ -1,7 +1,9 @@
 use crate::app::command::{DomainIntent, SendPayload};
 use crate::model::PhysicalRect;
 use crate::runtime::engine_read::EngineRead;
-use crate::selection::{self, SelectionMode, SelectionPoint, TextSelection};
+#[cfg(test)]
+use crate::selection::SelectionMode;
+use crate::selection::{self, SelectionPoint, TextSelection};
 use crate::view::ui::View;
 
 use super::MainView;
@@ -18,23 +20,7 @@ impl MainView {
     ) {
         if let Some((point, surface_id)) = self.mouse_to_grid(&engine.as_ref(), x, y, terminal_rect)
         {
-            if let Some(sel) = &mut self.text_selection {
-                // Existing selection: keep anchor, move cursor
-                if sel.surface_id == surface_id && sel.anchor.epoch == point.epoch {
-                    sel.cursor = point;
-                    sel.mode = SelectionMode::Normal;
-                    sel.dragging = true;
-                }
-            } else if let Some(anchor) = self.last_click_pos.filter(|p| p.epoch == point.epoch) {
-                // No selection but have a previous click position: use it as anchor
-                self.text_selection = Some(TextSelection {
-                    anchor,
-                    cursor: point,
-                    mode: SelectionMode::Normal,
-                    surface_id,
-                    dragging: true,
-                });
-            }
+            self.presentation.selection.extend(surface_id, point);
             self.mark_dirty();
         }
     }
@@ -50,137 +36,19 @@ impl MainView {
         if let Some((point, surface_id, word_bounds, cols)) =
             self.mouse_selection_context(&engine.as_ref(), x, y, terminal_rect)
         {
-            // Detect multi-click
-            let now = std::time::Instant::now();
-            let same_pos = self
-                .last_click_pos
-                .is_some_and(|previous| previous == point);
-            let within_time = self
-                .last_click_time
-                .is_some_and(|t| now.duration_since(t).as_millis() < 400);
-            if same_pos && within_time {
-                self.click_count = (self.click_count + 1).min(3);
-            } else {
-                self.click_count = 1;
-            }
-            self.last_click_time = Some(now);
-            self.last_click_pos = Some(point);
-
-            let (mode, dragging) = match self.click_count {
-                2 => (SelectionMode::Word, false),
-                3 => {
-                    self.click_count = 0; // Reset after triple
-                    (SelectionMode::Line, false)
-                }
-                _ => (SelectionMode::Normal, true),
-            };
-
-            // For word/line mode, expand anchor/cursor
-            let (anchor, cursor) = match mode {
-                SelectionMode::Word => {
-                    let (start_col, end_col) = word_bounds;
-                    (
-                        SelectionPoint {
-                            col: start_col,
-                            ..point
-                        },
-                        SelectionPoint {
-                            col: end_col,
-                            ..point
-                        },
-                    )
-                }
-                SelectionMode::Line => (
-                    SelectionPoint { col: 0, ..point },
-                    SelectionPoint {
-                        col: cols.saturating_sub(1),
-                        ..point
-                    },
-                ),
-                SelectionMode::Normal | SelectionMode::Block => {
-                    // Clear any existing selection on single click. Block mode
-                    // is never produced by mouse click — defensive default.
-                    (point, point)
-                }
-            };
-
-            self.text_selection = Some(TextSelection {
-                anchor,
-                cursor,
-                mode,
+            self.presentation.selection.start(
                 surface_id,
-                dragging,
-            });
+                point,
+                word_bounds,
+                cols,
+                std::time::Instant::now(),
+            );
             self.mark_dirty();
         } else {
             // Clicked outside terminal — clear selection
 
-            self.text_selection = None;
+            self.presentation.selection.mouse = None;
         }
-    }
-
-    /// Find word boundaries around the given column in the given absolute row.
-    fn find_word_bounds(
-        view: &tasty_terminal::TerminalReadView<'_>,
-        point: SelectionPoint,
-    ) -> (usize, usize) {
-        let col = point.col;
-        let absolute_row = point.absolute_row;
-        let row_text: Vec<(String, usize)> = if absolute_row < view.screen_start() {
-            let Some(line) = view.scrollback_line_full(absolute_row) else {
-                return (col, col);
-            };
-            let mut result = Vec::new();
-            let mut c = 0;
-            for (text, _) in line.cells() {
-                result.push((text.to_string(), c));
-                c += tasty_cell_width::unicode_width(text.chars().next().unwrap_or(' '));
-            }
-            result
-        } else {
-            let lines = view.surface().screen_lines();
-            let Some(line) = lines.get(absolute_row - view.screen_start()) else {
-                return (col, col);
-            };
-            line.visible_cells()
-                .map(|cell| (cell.str().to_string(), cell.cell_index()))
-                .collect()
-        };
-
-        // Find which cell the col is in
-        let is_word_char = |s: &str| -> bool {
-            s.chars()
-                .next()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_')
-        };
-
-        // Find the cell at col
-        let target_idx = row_text
-            .iter()
-            .position(|(_, c)| *c >= col)
-            .unwrap_or(row_text.len().saturating_sub(1));
-        if row_text.is_empty() {
-            return (col, col);
-        }
-        let target_idx = target_idx.min(row_text.len() - 1);
-        let word = is_word_char(&row_text[target_idx].0);
-
-        // Expand left
-        let mut start = target_idx;
-        while start > 0 && is_word_char(&row_text[start - 1].0) == word {
-            start -= 1;
-        }
-        // Expand right
-        let mut end = target_idx;
-        while end + 1 < row_text.len() && is_word_char(&row_text[end + 1].0) == word {
-            end += 1;
-        }
-
-        let start_col = row_text[start].1;
-        let end_text = &row_text[end].0;
-        let end_ch = end_text.chars().next().unwrap_or(' ');
-        let end_col = row_text[end].1 + tasty_cell_width::unicode_width(end_ch) - 1;
-        (start_col, end_col)
     }
 
     /// Move the terminal cursor to the clicked position using the click_cursor module.
@@ -201,7 +69,7 @@ impl MainView {
         let is_shell = self
             .state
             .focused_surface_id(engine)
-            .and_then(|sid| engine.terminals.foreground_process_name(sid))
+            .and_then(|sid| engine.foreground_process_name_now(sid))
             .map(|name| crate::click_cursor::is_shell_process(&name))
             .unwrap_or(false);
         if !is_shell {
@@ -215,7 +83,7 @@ impl MainView {
 
         // Commit any in-progress IME composition before moving cursor.
         // preedit text 도 Intent 큐로 — Intent FIFO 라 arrow 보다 먼저 처리.
-        if self.ime_preedit.is_some() {
+        if self.presentation.ime_preedit.is_some() {
             super::ime::flush_preedit(self, engine);
         }
 
@@ -306,13 +174,30 @@ impl MainView {
         y: f32,
         terminal_rect: &PhysicalRect,
     ) -> Option<(SelectionPoint, u32, (usize, usize), usize)> {
-        let surface_id = self.state.focused_surface_id(engine)?;
+        self.selection_context_for_surface(
+            engine,
+            self.state.focused_surface_id(engine)?,
+            x,
+            y,
+            terminal_rect,
+        )
+    }
+
+    pub(super) fn selection_context_for_surface(
+        &self,
+        engine: &EngineRead<'_>,
+        surface_id: u32,
+        x: f32,
+        y: f32,
+        terminal_rect: &PhysicalRect,
+    ) -> Option<(SelectionPoint, u32, (usize, usize), usize)> {
         // hard 점유(readonly)면 mirror, 아니면 live — 실제 렌더되는 것과 동일 대상을
         // 참조해야 좌표 변환이 화면과 일치한다(docs/dev-guide/attach-behavior.md).
         let terminal = engine.visible_terminal(surface_id)?;
         // Use the actual content rect (after tab bar) instead of the raw pane rect
-        let surface_rect = self.state.focused_surface_rect(
+        let surface_rect = self.state.surface_rect_by_id(
             engine,
+            surface_id,
             *terminal_rect,
             self.base.gpu.scale_factor(),
         )?;
@@ -328,14 +213,14 @@ impl MainView {
             Some((
                 point,
                 surface_id,
-                Self::find_word_bounds(&view, point),
+                tasty_view::selection::word_bounds(&view, point),
                 view.cols(),
             ))
         })
     }
 
     /// 현재 선택을 복사하고 선택 범위는 유지한다. 우클릭 복사는 포커스와 무관하다.
-    /// Ctrl+C의 포커스 일치 검사는 호출자인 handle_copy_shortcut에서 한다.
+    /// Ctrl+C의 포커스 일치 검사는 호출자인 `run_copy_on`에서 한다. 실제로 복사했을 때만 true다.
     pub fn copy_selection_to_clipboard(&mut self, engine: &EngineRead<'_>) -> bool {
         self.copy_selection_with_hint(engine, Vec::new())
     }
@@ -343,12 +228,12 @@ impl MainView {
     /// [`Self::copy_selection_to_clipboard`]와 같고 토스트에 `hint` 키캡을 붙인다.
     /// 우클릭 메뉴처럼 키보드가 아닌 경로에서 부른다.
     pub fn copy_selection_with_hint(&mut self, engine: &EngineRead<'_>, hint: Vec<String>) -> bool {
-        let selection = self.text_selection.clone();
+        let selection = self.presentation.selection.mouse.clone();
         copy_selection(engine, selection.as_ref(), false, |text, sid| {
             self.copy_text(
                 text,
                 false,
-                "toast.copied",
+                crate::clipboard::copy::CopyToast::Copied,
                 hint,
                 crate::adapters::ui::ToastScope::Surface(sid),
             )
@@ -357,12 +242,12 @@ impl MainView {
 
     /// Copy with hard newlines replaced by spaces, retaining the selection.
     pub fn copy_selection_no_newline(&mut self, engine: &EngineRead<'_>) -> bool {
-        let selection = self.text_selection.clone();
+        let selection = self.presentation.selection.mouse.clone();
         copy_selection(engine, selection.as_ref(), true, |text, sid| {
             self.copy_text(
                 text,
                 false,
-                "toast.copied",
+                crate::clipboard::copy::CopyToast::Copied,
                 Vec::new(),
                 crate::adapters::ui::ToastScope::Surface(sid),
             )
@@ -370,7 +255,8 @@ impl MainView {
     }
 }
 
-/// A selected Copy consumes input even when the clipboard write fails: false would send SIGINT.
+/// Copies the selection. True only when its text was non-empty and the write succeeded: a Copy
+/// that copied nothing lets its key pass on (a failed write still shows its failure toast).
 fn copy_selection(
     engine: &EngineRead<'_>,
     selection: Option<&TextSelection>,
@@ -384,16 +270,15 @@ fn copy_selection(
         return false;
     };
     let text = selection::extract_selected_text(terminal, sel);
-    if !text.is_empty() {
-        let text = if no_newline {
-            text.replace('\n', " ")
-        } else {
-            text
-        };
-        // Write success affects feedback, never input routing.
-        write(&text, sel.surface_id);
+    if text.is_empty() {
+        return false;
     }
-    true
+    let text = if no_newline {
+        text.replace('\n', " ")
+    } else {
+        text
+    };
+    write(&text, sel.surface_id)
 }
 
 /// 선택한 surface와 포커스가 같은지 확인한다. Ctrl+C에만 적용하며 우클릭 복사는 제외한다.
@@ -415,8 +300,11 @@ pub(crate) fn should_copy_via_focused_selection(
 mod tests {
     use super::{selection_matches_focus, should_copy_via_focused_selection};
 
+    /// Given a terminal selection whose clipboard write fails, When Copy runs, Then the failure
+    /// toast shows, the selection stays, and the copy reports that nothing was copied so the key
+    /// passes on.
     #[test]
-    fn clipboard_failure_consumes_copy_and_keeps_selection() {
+    fn clipboard_failure_passes_copy_and_keeps_selection() {
         use super::*;
         let (mut state, mut session) = crate::state::tests::test_state();
         let sid = session.read().workspace_at(0).unwrap().all_surface_ids()[0];
@@ -445,11 +333,11 @@ mod tests {
             mode: SelectionMode::Normal,
             dragging: false,
         };
-        let mut clipboard = crate::clipboard::ClipboardContext::unavailable(
+        let mut clipboard = crate::clipboard::terminal::TerminalClipboard::unavailable(
             crate::clipboard::error::ClipboardError::BackendUnavailable("fixture".into()),
         );
         let mut writes = 0;
-        assert!(copy_selection(
+        assert!(!copy_selection(
             &engine,
             Some(&selection),
             false,
@@ -457,9 +345,12 @@ mod tests {
                 writes += 1;
                 assert_eq!(target, sid);
                 assert_eq!(text, "fixture");
-                state.clipboard_copy_feedback(
-                    clipboard.set_text(text),
-                    "toast.copied",
+                crate::clipboard::copy::copy_text(
+                    &mut clipboard,
+                    &mut state.toasts,
+                    text,
+                    false,
+                    crate::clipboard::copy::CopyToast::Copied,
                     Vec::new(),
                     crate::adapters::ui::ToastScope::Surface(sid),
                 )
@@ -474,6 +365,79 @@ mod tests {
         assert!(!copy_selection(&engine, None, false, |_, _| panic!(
             "no selection"
         )));
+    }
+
+    /// Given a selection whose text is empty (its content cut is gone), When Copy runs, Then
+    /// nothing is written and the copy reports that nothing was copied.
+    #[test]
+    fn an_empty_selection_text_passes_copy_without_writing() {
+        use super::*;
+        let (_state, mut session) = crate::state::tests::test_state();
+        let sid = session.read().workspace_at(0).unwrap().all_surface_ids()[0];
+        let stale = session
+            .read()
+            .visible_terminal(sid)
+            .unwrap()
+            .with_content(|v| v.cut().epoch);
+        // Entering the alternate screen retires the epoch the selection was made in.
+        session
+            .borrow_mut()
+            .find_terminal_by_id_mut(sid)
+            .unwrap()
+            .feed_bytes(b"fixture\x1b[?1049h");
+        let engine = session.read();
+        let point = |col| SelectionPoint {
+            epoch: stale,
+            col,
+            absolute_row: 0,
+        };
+        let selection = TextSelection {
+            surface_id: sid,
+            anchor: point(0),
+            cursor: point(6),
+            mode: SelectionMode::Normal,
+            dragging: false,
+        };
+        assert!(!copy_selection(&engine, Some(&selection), false, |_, _| {
+            panic!("an empty selection text is not written")
+        }));
+    }
+
+    /// Given a selection with text and a working clipboard, When Copy runs, Then it reports the
+    /// copy.
+    #[test]
+    fn a_written_selection_reports_the_copy() {
+        use super::*;
+        let (_state, mut session) = crate::state::tests::test_state();
+        let sid = session.read().workspace_at(0).unwrap().all_surface_ids()[0];
+        session
+            .borrow_mut()
+            .find_terminal_by_id_mut(sid)
+            .unwrap()
+            .feed_bytes(b"fixture");
+        let engine = session.read();
+        let epoch = engine
+            .visible_terminal(sid)
+            .unwrap()
+            .with_content(|v| v.cut().epoch);
+        let point = |col| SelectionPoint {
+            epoch,
+            col,
+            absolute_row: 0,
+        };
+        let selection = TextSelection {
+            surface_id: sid,
+            anchor: point(0),
+            cursor: point(6),
+            mode: SelectionMode::Normal,
+            dragging: false,
+        };
+        assert!(copy_selection(
+            &engine,
+            Some(&selection),
+            false,
+            |text, _| { text == "fixture" }
+        ));
     }
 
     #[test]

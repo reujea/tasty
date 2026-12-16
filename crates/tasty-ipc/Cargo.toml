@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 description = "Tasty IPC wire framing, session, caller-context and method registry"
-repository = "https://github.com/zilhak/tasty"
+repository = "https://github.com/tasty-terminal/tasty"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -19,10 +19,28 @@ tasty-plugin-manifest = { path = "../tasty-plugin-manifest" }
 tasty-utils = { path = "../tasty-utils" }
 tasty-memory = { path = "../tasty-memory" }
 tasty-telemetry = { path = "../tasty-telemetry" }
+tasty-agent = { path = "../tasty-agent" }
+tasty-attach-protocol = { path = "../tasty-attach-protocol" }
+# tasty-network v0.3.1(p2p 기본 꺼짐). tasty-network 크레이트는 모두 같은 rev로 고정한다.
+tasty-net-frame = { git = "https://github.com/tasty-terminal/tasty-network.git", rev = "cf4cf0ba338dee1089d6fd16592c40ca633b6cd1" }
+tasty-net-identity = { git = "https://github.com/tasty-terminal/tasty-network.git", rev = "cf4cf0ba338dee1089d6fd16592c40ca633b6cd1" }
+# handshake v2·링크·채널. SSH 터널은 tasty-ssh가 맡으므로 SSH transport는 켜지 않는다.
+tasty-net-transport = { git = "https://github.com/tasty-terminal/tasty-network.git", rev = "cf4cf0ba338dee1089d6fd16592c40ca633b6cd1", default-features = false }
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+# 연결 레코드를 읽을 때 링크를 따르지 않고 열어 소유자(유효 uid)와 권한을 본다.
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+
+[features]
+# 시험 빌드의 기기 키를 실제 데이터 루트가 아닌 임시 폴더에 둔다. 다른 크레이트의 시험이 켠다.
+test-support = []
 
 [dev-dependencies]
 tempfile = "3"
 tasty-type-appearance = { path = "../tasty-type-appearance" }
+# 의존 크레이트에는 호출자의 cfg(test)가 적용되지 않아 시험 도우미 기능을 명시한다.
+tasty-utils = { path = "../tasty-utils", features = ["test-support"] }
 
 [lints]
 workspace = true

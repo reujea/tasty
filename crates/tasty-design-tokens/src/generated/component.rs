@@ -5,14 +5,93 @@
 //! 위젯의 치수는 Theme 필드나 접근자로 읽어 UI 배율 정책을 따른다.
 //! 색 접근자는 tasty-type-appearance에 생성한다.
 
+pub mod account {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.account-footer-pad-y` → `{semantic.space-sm}` = 8px
+    pub const FOOTER_PAD_Y: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.account-gap` → `{semantic.space-sm}` = 8px
+    pub const GAP: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.account-header-pad-y` → `{semantic.space-md}` = 12px
+    pub const HEADER_PAD_Y: LogicalPx = crate::generated::semantic::SPACE_MD;
+
+    /// `component.account-pad-x` → `{semantic.space-md}` = 12px
+    pub const PAD_X: LogicalPx = crate::generated::semantic::SPACE_MD;
+
+    /// `component.account-popup-width` → `{primitive.size-440}` = 440px
+    pub const POPUP_WIDTH: LogicalPx = crate::generated::primitive::SIZE_440;
+
+    /// `component.account-row-pad-y` → `{semantic.space-sm}` = 8px
+    pub const ROW_PAD_Y: LogicalPx = crate::generated::semantic::SPACE_SM;
+}
+
+pub mod android {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.android-popup-font-size` → `{semantic.font-size-max}` = 14px
+    pub const POPUP_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_MAX;
+
+    /// `component.android-popup-lane-glyph` → `{semantic.icon-size-md}` = 16px
+    pub const POPUP_LANE_GLYPH: LogicalPx = crate::generated::semantic::ICON_SIZE_MD;
+
+    /// `component.android-popup-lane-width` → `{primitive.size-24}` = 24px
+    pub const POPUP_LANE_WIDTH: LogicalPx = crate::generated::primitive::SIZE_24;
+
+    /// `component.android-popup-margin` → `{semantic.space-lg}` = 16px
+    pub const POPUP_MARGIN: LogicalPx = crate::generated::semantic::SPACE_LG;
+
+    /// `component.android-popup-max-width` → `{primitive.size-320}` = 320px
+    pub const POPUP_MAX_WIDTH: LogicalPx = crate::generated::primitive::SIZE_320;
+
+    /// `component.android-popup-padding-x` → `{semantic.space-lg}` = 16px
+    pub const POPUP_PADDING_X: LogicalPx = crate::generated::semantic::SPACE_LG;
+
+    /// `component.android-popup-row-height` → `{primitive.size-48}` = 48px
+    pub const POPUP_ROW_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_48;
+
+    /// `component.android-popup-thumb-width` → `{semantic.space-xs}` = 4px
+    pub const POPUP_THUMB_WIDTH: LogicalPx = crate::generated::semantic::SPACE_XS;
+
+    /// `component.android-popup-title-height` → `{primitive.size-48}` = 48px
+    pub const POPUP_TITLE_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_48;
+
+    /// `component.android-tab-button-reach` → `{semantic.space-sm}` = 8px
+    pub const TAB_BUTTON_REACH: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.android-tab-button-width` → `{primitive.size-40}` = 40px
+    pub const TAB_BUTTON_WIDTH: LogicalPx = crate::generated::primitive::SIZE_40;
+
+    /// `component.android-tab-height` → `{primitive.size-32}` = 32px
+    pub const TAB_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_32;
+
+    /// `component.android-tab-logo-size` → `{primitive.size-20}` = 20px
+    pub const TAB_LOGO_SIZE: LogicalPx = crate::generated::primitive::SIZE_20;
+
+    /// `component.android-tab-max-width` → `{primitive.size-240}` = 240px
+    pub const TAB_MAX_WIDTH: LogicalPx = crate::generated::primitive::SIZE_240;
+
+    /// `component.android-tab-min-width` → `{primitive.size-96}` = 96px
+    pub const TAB_MIN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_96;
+}
+
+pub mod approval {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.approval-width` → `{primitive.size-480}` = 480px
+    pub const WIDTH: LogicalPx = crate::generated::primitive::SIZE_480;
+}
+
 pub mod attach {
     use tasty_type_geometry::length::LogicalPx;
 
-    /// `component.attach-refusal-chip-glyph-size` → `{component.move-source-chip-glyph-size}` = 8px
-    pub const REFUSAL_CHIP_GLYPH_SIZE: LogicalPx = super::move_source::CHIP_GLYPH_SIZE;
+    /// `component.attach-refusal-chip-glyph-size` → `{semantic.avatar-chip-glyph-size}` = 8px
+    pub const REFUSAL_CHIP_GLYPH_SIZE: LogicalPx =
+        crate::generated::semantic::AVATAR_CHIP_GLYPH_SIZE;
 
-    /// `component.attach-refusal-chip-size` → `{component.move-source-chip-size}` = 12px
-    pub const REFUSAL_CHIP_SIZE: LogicalPx = super::move_source::CHIP_SIZE;
+    /// `component.attach-refusal-chip-size` → `{semantic.avatar-chip-size}` = 12px
+    pub const REFUSAL_CHIP_SIZE: LogicalPx = crate::generated::semantic::AVATAR_CHIP_SIZE;
 
     /// `component.attach-sync-name-max-width` → `{primitive.size-160}` = 160px
     pub const SYNC_NAME_MAX_WIDTH: LogicalPx = crate::generated::primitive::SIZE_160;
@@ -30,8 +109,8 @@ pub mod autocomplete {
     /// `component.autocomplete-match-underline-width` → `{semantic.border-width}` = 1px
     pub const MATCH_UNDERLINE_WIDTH: LogicalPx = crate::generated::semantic::BORDER_WIDTH;
 
-    /// `component.autocomplete-max-height` → `{primitive.size-220}` = 220px
-    pub const MAX_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_220;
+    /// `component.autocomplete-max-height` → `{semantic.dropdown-max-height}` = 220px
+    pub const MAX_HEIGHT: LogicalPx = crate::generated::semantic::DROPDOWN_MAX_HEIGHT;
 
     /// `component.autocomplete-menu-radius` → `{component.menu-radius}` = 4px
     pub const MENU_RADIUS: LogicalPx = super::menu::RADIUS;
@@ -66,6 +145,19 @@ pub mod badge {
 
     /// `component.badge-size` → `{primitive.size-16}` = 16px
     pub const SIZE: LogicalPx = crate::generated::primitive::SIZE_16;
+}
+
+pub mod band {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.band-height` → `{primitive.size-32}` = 32px
+    pub const HEIGHT: LogicalPx = crate::generated::primitive::SIZE_32;
+
+    /// `component.band-pad-x` → `{semantic.space-sm}` = 8px
+    pub const PAD_X: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.band-separator-inset` → `{semantic.space-sm}` = 8px
+    pub const SEPARATOR_INSET: LogicalPx = crate::generated::semantic::SPACE_SM;
 }
 
 pub mod banner {
@@ -128,14 +220,67 @@ pub mod banner {
     /// `component.banner-radius` → `{semantic.radius}` = 4px
     pub const RADIUS: LogicalPx = crate::generated::semantic::RADIUS;
 
-    /// `component.banner-recessed-opacity` → `{primitive.opacity-recessed}` = 0.4
-    pub const RECESSED_OPACITY: f32 = crate::generated::primitive::OPACITY_RECESSED;
+    /// `component.banner-recessed-opacity` → `{semantic.state-recessed-opacity}` = 0.4
+    pub const RECESSED_OPACITY: f32 = crate::generated::semantic::STATE_RECESSED_OPACITY;
 
     /// `component.banner-text-gap` → `{semantic.label-detail-gap}` = 2px
     pub const TEXT_GAP: LogicalPx = crate::generated::semantic::LABEL_DETAIL_GAP;
 
     /// `component.banner-title-font-size` → `{semantic.font-size-body}` = 13px
     pub const TITLE_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_BODY;
+}
+
+pub mod bar {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.bar-reopen-depth` → `{primitive.size-16}` = 16px
+    pub const REOPEN_DEPTH: LogicalPx = crate::generated::primitive::SIZE_16;
+
+    /// `component.bar-reopen-edge-inset` → `{semantic.space-xs}` = 4px
+    pub const REOPEN_EDGE_INSET: LogicalPx = crate::generated::semantic::SPACE_XS;
+
+    /// `component.bar-reopen-icon-size` → `{semantic.icon-size-xs}` = 12px
+    pub const REOPEN_ICON_SIZE: LogicalPx = crate::generated::semantic::ICON_SIZE_XS;
+
+    /// `component.bar-reopen-length` → `{primitive.size-24}` = 24px
+    pub const REOPEN_LENGTH: LogicalPx = crate::generated::primitive::SIZE_24;
+
+    /// `component.bar-reopen-radius` → `{semantic.radius}` = 4px
+    pub const REOPEN_RADIUS: LogicalPx = crate::generated::semantic::RADIUS;
+
+    /// `component.bar-widget-divider-inset` → `{primitive.size-32}` = 32px
+    pub const WIDGET_DIVIDER_INSET: LogicalPx = crate::generated::primitive::SIZE_32;
+}
+
+pub mod bars {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.bars-picture-band` → `{primitive.size-28}` = 28px
+    pub const PICTURE_BAND: LogicalPx = crate::generated::primitive::SIZE_28;
+
+    /// `component.bars-picture-chip-height` → `{primitive.size-20}` = 20px
+    pub const PICTURE_CHIP_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_20;
+
+    /// `component.bars-picture-height` → `{primitive.size-240}` = 240px
+    pub const PICTURE_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_240;
+
+    /// `component.bars-picture-off` → `{primitive.size-20}` = 20px
+    pub const PICTURE_OFF: LogicalPx = crate::generated::primitive::SIZE_20;
+
+    /// `component.bars-picture-sidebar-medium` → `{primitive.size-108}` = 108px
+    pub const PICTURE_SIDEBAR_MEDIUM: LogicalPx = crate::generated::primitive::SIZE_108;
+
+    /// `component.bars-picture-sidebar-narrow` → `{primitive.size-88}` = 88px
+    pub const PICTURE_SIDEBAR_NARROW: LogicalPx = crate::generated::primitive::SIZE_88;
+
+    /// `component.bars-picture-sidebar-wide` → `{primitive.size-132}` = 132px
+    pub const PICTURE_SIDEBAR_WIDE: LogicalPx = crate::generated::primitive::SIZE_132;
+
+    /// `component.bars-picture-titlebar-height` → `{primitive.size-12}` = 12px
+    pub const PICTURE_TITLEBAR_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_12;
+
+    /// `component.bars-toolbar-preview-min-width` → `{primitive.size-200}` = 200px
+    pub const TOOLBAR_PREVIEW_MIN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_200;
 }
 
 pub mod boot {
@@ -173,6 +318,60 @@ pub mod button {
     pub const RADIUS: LogicalPx = crate::generated::semantic::RADIUS;
 }
 
+pub mod capq {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.capq-drop-mark-width` → `{semantic.selection-edge-width}` = 2px
+    pub const DROP_MARK_WIDTH: LogicalPx = crate::generated::semantic::SELECTION_EDGE_WIDTH;
+
+    /// `component.capq-gap` → `{semantic.space-sm}` = 8px
+    pub const GAP: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.capq-pad` → `{semantic.space-md}` = 12px
+    pub const PAD: LogicalPx = crate::generated::semantic::SPACE_MD;
+
+    /// `component.capq-popup-width` → `{primitive.size-440}` = 440px
+    pub const POPUP_WIDTH: LogicalPx = crate::generated::primitive::SIZE_440;
+
+    /// `component.capq-thumb-height` → `{primitive.size-64}` = 64px
+    pub const THUMB_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_64;
+
+    /// `component.capq-thumb-width` → `{primitive.size-96}` = 96px
+    pub const THUMB_WIDTH: LogicalPx = crate::generated::primitive::SIZE_96;
+
+    /// `component.capq-tile-caption-height` → `{primitive.size-14}` = 14px
+    pub const TILE_CAPTION_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_14;
+
+    /// `component.capq-tile-pad` → `{semantic.space-xs}` = 4px
+    pub const TILE_PAD: LogicalPx = crate::generated::semantic::SPACE_XS;
+
+    /// `component.capq-viewer-width` → `{primitive.size-440}` = 440px
+    pub const VIEWER_WIDTH: LogicalPx = crate::generated::primitive::SIZE_440;
+}
+
+pub mod capture {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.capture-band-height` → `{semantic.toolbar-height}` = 32px
+    pub const BAND_HEIGHT: LogicalPx = crate::generated::semantic::TOOLBAR_HEIGHT;
+
+    /// `component.capture-edge-width` → `{semantic.border-width}` = 1px
+    pub const EDGE_WIDTH: LogicalPx = crate::generated::semantic::BORDER_WIDTH;
+
+    /// `component.capture-min-drag` → `{semantic.space-xs}` = 4px
+    pub const MIN_DRAG: LogicalPx = crate::generated::semantic::SPACE_XS;
+
+    /// `component.capture-stage-inset` → `{semantic.space-sm}` = 8px
+    pub const STAGE_INSET: LogicalPx = crate::generated::semantic::SPACE_SM;
+}
+
+pub mod caret {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.caret-specimen-field-width` → `{semantic.field-width-lg}` = 200px
+    pub const SPECIMEN_FIELD_WIDTH: LogicalPx = crate::generated::semantic::FIELD_WIDTH_LG;
+}
+
 pub mod center {
     use tasty_type_geometry::length::LogicalPx;
 
@@ -202,6 +401,13 @@ pub mod checkbox {
     pub const SIZE: LogicalPx = crate::generated::primitive::SIZE_16;
 }
 
+pub mod clipboard {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.clipboard-specimen-width` → `{primitive.size-460}` = 460px
+    pub const SPECIMEN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_460;
+}
+
 pub mod codearea {
     use tasty_type_geometry::length::LogicalPx;
 
@@ -224,6 +430,22 @@ pub mod codearea {
     pub const PADDING_Y: LogicalPx = crate::generated::semantic::SPACE_XS;
 }
 
+pub mod collapsed {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.collapsed-popup-specimen-flow-max-width` → `{primitive.size-560}` = 560px
+    pub const POPUP_SPECIMEN_FLOW_MAX_WIDTH: LogicalPx = crate::generated::primitive::SIZE_560;
+
+    /// `component.collapsed-popup-specimen-frame-width` → `{primitive.size-288}` = 288px
+    pub const POPUP_SPECIMEN_FRAME_WIDTH: LogicalPx = crate::generated::primitive::SIZE_288;
+
+    /// `component.collapsed-popup-specimen-tooltip-room` → `{primitive.size-96}` = 96px
+    pub const POPUP_SPECIMEN_TOOLTIP_ROOM: LogicalPx = crate::generated::primitive::SIZE_96;
+
+    /// `component.collapsed-popup-specimen-width` → `{primitive.size-440}` = 440px
+    pub const POPUP_SPECIMEN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_440;
+}
+
 pub mod convert {
     use tasty_type_geometry::length::LogicalPx;
 
@@ -235,136 +457,6 @@ pub mod cut {
 
     /// `component.cut-pending-opacity` → `{semantic.state-dim-opacity}` = 0.5
     pub const PENDING_OPACITY: f32 = crate::generated::semantic::STATE_DIM_OPACITY;
-}
-
-pub mod dag {
-    use tasty_type_geometry::length::LogicalPx;
-
-    /// `component.dag-canvas-dot-gap` → `{primitive.size-16}` = 16px
-    pub const CANVAS_DOT_GAP: LogicalPx = crate::generated::primitive::SIZE_16;
-
-    /// `component.dag-canvas-dot-size` → `{primitive.size-1}` = 1px
-    pub const CANVAS_DOT_SIZE: LogicalPx = crate::generated::primitive::SIZE_1;
-
-    /// `component.dag-canvas-padding` → `{semantic.space-lg}` = 16px
-    pub const CANVAS_PADDING: LogicalPx = crate::generated::semantic::SPACE_LG;
-
-    /// `component.dag-chrome-height` → `{semantic.control-height}` = 28px
-    pub const CHROME_HEIGHT: LogicalPx = crate::generated::semantic::CONTROL_HEIGHT;
-
-    /// `component.dag-chrome-inset` → `{semantic.space-sm}` = 8px
-    pub const CHROME_INSET: LogicalPx = crate::generated::semantic::SPACE_SM;
-
-    /// `component.dag-cycle-height` → `{semantic.control-height}` = 28px
-    pub const CYCLE_HEIGHT: LogicalPx = crate::generated::semantic::CONTROL_HEIGHT;
-
-    /// `component.dag-detail-log-max-height` → `{primitive.size-160}` = 160px
-    pub const DETAIL_LOG_MAX_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_160;
-
-    /// `component.dag-detail-out-max-height` → `{primitive.size-112}` = 112px
-    pub const DETAIL_OUT_MAX_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_112;
-
-    /// `component.dag-detail-padding` → `{semantic.space-md}` = 12px
-    pub const DETAIL_PADDING: LogicalPx = crate::generated::semantic::SPACE_MD;
-
-    /// `component.dag-detail-sheet-height` → `{primitive.size-220}` = 220px
-    pub const DETAIL_SHEET_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_220;
-
-    /// `component.dag-detail-width` → `{primitive.size-288}` = 288px
-    pub const DETAIL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_288;
-
-    /// `component.dag-edge-arrow-size` → `{primitive.size-8}` = 8px
-    pub const EDGE_ARROW_SIZE: LogicalPx = crate::generated::primitive::SIZE_8;
-
-    /// `component.dag-edge-corner-radius` → `{semantic.radius}` = 4px
-    pub const EDGE_CORNER_RADIUS: LogicalPx = crate::generated::semantic::RADIUS;
-
-    /// `component.dag-edge-dim-opacity` → `{primitive.opacity-recessed}` = 0.4
-    pub const EDGE_DIM_OPACITY: f32 = crate::generated::primitive::OPACITY_RECESSED;
-
-    /// `component.dag-edge-selected-width` → `{semantic.focus-ring-width}` = 2px
-    pub const EDGE_SELECTED_WIDTH: LogicalPx = crate::generated::semantic::FOCUS_RING_WIDTH;
-
-    /// `component.dag-edge-width` → `{primitive.size-1}` = 1px
-    pub const EDGE_WIDTH: LogicalPx = crate::generated::primitive::SIZE_1;
-
-    /// `component.dag-layer-gap` → `{primitive.size-32}` = 32px
-    pub const LAYER_GAP: LogicalPx = crate::generated::primitive::SIZE_32;
-
-    /// `component.dag-minimap-height` → `{primitive.size-112}` = 112px
-    pub const MINIMAP_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_112;
-
-    /// `component.dag-minimap-min-surface` → `{primitive.size-560}` = 560px
-    pub const MINIMAP_MIN_SURFACE: LogicalPx = crate::generated::primitive::SIZE_560;
-
-    /// `component.dag-minimap-width` → `{primitive.size-160}` = 160px
-    pub const MINIMAP_WIDTH: LogicalPx = crate::generated::primitive::SIZE_160;
-
-    /// `component.dag-node-bar-width` → `{primitive.size-3}` = 3px
-    pub const NODE_BAR_WIDTH: LogicalPx = crate::generated::primitive::SIZE_3;
-
-    /// `component.dag-node-dim-opacity` → `{semantic.node-dim-opacity}` = 0.75
-    pub const NODE_DIM_OPACITY: f32 = crate::generated::semantic::NODE_DIM_OPACITY;
-
-    /// `component.dag-node-gap` → `{semantic.space-sm}` = 8px
-    pub const NODE_GAP: LogicalPx = crate::generated::semantic::SPACE_SM;
-
-    /// `component.dag-node-height` → `{primitive.size-48}` = 48px
-    pub const NODE_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_48;
-
-    /// `component.dag-node-meta-font-size` → `{semantic.font-size-micro}` = 10px
-    pub const NODE_META_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_MICRO;
-
-    /// `component.dag-node-name-font-size` → `{semantic.font-size-body}` = 13px
-    pub const NODE_NAME_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_BODY;
-
-    /// `component.dag-node-padding-x` → `{semantic.space-sm}` = 8px
-    pub const NODE_PADDING_X: LogicalPx = crate::generated::semantic::SPACE_SM;
-
-    /// `component.dag-node-padding-y` → `{semantic.space-xs}` = 4px
-    pub const NODE_PADDING_Y: LogicalPx = crate::generated::semantic::SPACE_XS;
-
-    /// `component.dag-node-radius` → `{semantic.radius}` = 4px
-    pub const NODE_RADIUS: LogicalPx = crate::generated::semantic::RADIUS;
-
-    /// `component.dag-node-row-gap` → `{semantic.space-xs}` = 4px
-    pub const NODE_ROW_GAP: LogicalPx = crate::generated::semantic::SPACE_XS;
-
-    /// `component.dag-node-selected-ring-width` → `{semantic.focus-ring-width}` = 2px
-    pub const NODE_SELECTED_RING_WIDTH: LogicalPx = crate::generated::semantic::FOCUS_RING_WIDTH;
-
-    /// `component.dag-node-width` → `{primitive.size-168}` = 168px
-    pub const NODE_WIDTH: LogicalPx = crate::generated::primitive::SIZE_168;
-
-    /// `component.dag-popup-height` → `{primitive.size-460}` = 460px
-    pub const POPUP_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_460;
-
-    /// `component.dag-popup-width` → `{primitive.size-560}` = 560px
-    pub const POPUP_WIDTH: LogicalPx = crate::generated::primitive::SIZE_560;
-
-    /// `component.dag-row-count-font-size` → `{semantic.font-size-caption}` = 11px
-    pub const ROW_COUNT_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_CAPTION;
-
-    /// `component.dag-row-height` → `{component.listctrl-row-min-height}` = 36px
-    pub const ROW_HEIGHT: LogicalPx = super::listctrl::ROW_MIN_HEIGHT;
-
-    /// `component.dag-row-summary-gap` → `{semantic.space-sm}` = 8px
-    pub const ROW_SUMMARY_GAP: LogicalPx = crate::generated::semantic::SPACE_SM;
-
-    /// `component.dag-runner-gap` → `{semantic.space-sm}` = 8px
-    pub const RUNNER_GAP: LogicalPx = crate::generated::semantic::SPACE_SM;
-
-    /// `component.dag-runner-height` → `{semantic.control-height-tree}` = 22px
-    pub const RUNNER_HEIGHT: LogicalPx = crate::generated::semantic::CONTROL_HEIGHT_TREE;
-
-    /// `component.dag-runner-padding-x` → `{semantic.space-sm}` = 8px
-    pub const RUNNER_PADDING_X: LogicalPx = crate::generated::semantic::SPACE_SM;
-
-    /// `component.dag-runner-radius` → `{semantic.radius-sm}` = 2px
-    pub const RUNNER_RADIUS: LogicalPx = crate::generated::semantic::RADIUS_SM;
-
-    /// `component.dag-sibling-gap` → `{primitive.size-24}` = 24px
-    pub const SIBLING_GAP: LogicalPx = crate::generated::primitive::SIZE_24;
 }
 
 pub mod drilldown {
@@ -389,11 +481,24 @@ pub mod drilldown {
     pub const TITLE_FONT_WEIGHT: u16 = crate::generated::semantic::FONT_WEIGHT_SEMIBOLD;
 }
 
+pub mod empty {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.empty-surface-padding` → `{semantic.space-lg}` = 16px
+    pub const SURFACE_PADDING: LogicalPx = crate::generated::semantic::SPACE_LG;
+
+    /// `component.empty-surface-reason-gap` → `{semantic.space-md}` = 12px
+    pub const SURFACE_REASON_GAP: LogicalPx = crate::generated::semantic::SPACE_MD;
+
+    /// `component.empty-surface-reason-max-width` → `{semantic.measure-sm}` = 300px
+    pub const SURFACE_REASON_MAX_WIDTH: LogicalPx = crate::generated::semantic::MEASURE_SM;
+}
+
 pub mod explorer {
     use tasty_type_geometry::length::LogicalPx;
 
-    /// `component.explorer-address-pending-delay` → `{semantic.motion-ui-fade}` = 200ms (ms)
-    pub const ADDRESS_PENDING_DELAY: f32 = crate::generated::semantic::MOTION_UI_FADE;
+    /// `component.explorer-address-pending-delay` → `{semantic.motion-busy-delay}` = 200ms (ms)
+    pub const ADDRESS_PENDING_DELAY: f32 = crate::generated::semantic::MOTION_BUSY_DELAY;
 
     /// `component.explorer-address-pending-size` → `{semantic.icon-size-sm}` = 14px
     pub const ADDRESS_PENDING_SIZE: LogicalPx = crate::generated::semantic::ICON_SIZE_SM;
@@ -416,6 +521,21 @@ pub mod explorer {
     /// `component.explorer-delete-list-max-height` → `{primitive.size-160}` = 160px
     pub const DELETE_LIST_MAX_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_160;
 
+    /// `component.explorer-detail-date-col-width` → `{primitive.size-132}` = 132px
+    pub const DETAIL_DATE_COL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_132;
+
+    /// `component.explorer-detail-name-col-min-width` → `{primitive.size-140}` = 140px
+    pub const DETAIL_NAME_COL_MIN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_140;
+
+    /// `component.explorer-detail-padding-x` → `{semantic.space-sm}` = 8px
+    pub const DETAIL_PADDING_X: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.explorer-detail-size-col-width` → `{primitive.size-80}` = 80px
+    pub const DETAIL_SIZE_COL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_80;
+
+    /// `component.explorer-detail-type-col-width` → `{primitive.size-92}` = 92px
+    pub const DETAIL_TYPE_COL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_92;
+
     /// `component.explorer-drag-chip-max-width` → `{primitive.size-240}` = 240px
     pub const DRAG_CHIP_MAX_WIDTH: LogicalPx = crate::generated::primitive::SIZE_240;
 
@@ -437,6 +557,15 @@ pub mod explorer {
     /// `component.explorer-favorites-pin-threshold` → `{primitive.size-600}` = 600px
     pub const FAVORITES_PIN_THRESHOLD: LogicalPx = crate::generated::primitive::SIZE_600;
 
+    /// `component.explorer-full-specimen-width` → `{primitive.size-760}` = 760px
+    pub const FULL_SPECIMEN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_760;
+
+    /// `component.explorer-grid-cell-width` → `{primitive.size-80}` = 80px
+    pub const GRID_CELL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_80;
+
+    /// `component.explorer-grid-label-line-height` → `{primitive.size-14}` = 14px
+    pub const GRID_LABEL_LINE_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_14;
+
     /// `component.explorer-grid-thumb-size` → `{primitive.size-40}` = 40px
     pub const GRID_THUMB_SIZE: LogicalPx = crate::generated::primitive::SIZE_40;
 
@@ -451,6 +580,12 @@ pub mod explorer {
 
     /// `component.explorer-name-error-max-width` → `{primitive.size-240}` = 240px
     pub const NAME_ERROR_MAX_WIDTH: LogicalPx = crate::generated::primitive::SIZE_240;
+
+    /// `component.explorer-name-error-specimen-row-room` → `{primitive.size-56}` = 56px
+    pub const NAME_ERROR_SPECIMEN_ROW_ROOM: LogicalPx = crate::generated::primitive::SIZE_56;
+
+    /// `component.explorer-name-error-specimen-width` → `{primitive.size-560}` = 560px
+    pub const NAME_ERROR_SPECIMEN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_560;
 
     /// `component.explorer-preview-body-min-height` → `{primitive.size-120}` = 120px
     pub const PREVIEW_BODY_MIN_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_120;
@@ -509,15 +644,37 @@ pub mod explorer {
     /// `component.explorer-state-compact-below` → `{primitive.size-120}` = 120px
     pub const STATE_COMPACT_BELOW: LogicalPx = crate::generated::primitive::SIZE_120;
 
+    /// `component.explorer-state-specimen-row-width` → `{primitive.size-700}` = 700px
+    pub const STATE_SPECIMEN_ROW_WIDTH: LogicalPx = crate::generated::primitive::SIZE_700;
+
     /// `component.explorer-toolbar-compact-below` → `{primitive.size-440}` = 440px
     pub const TOOLBAR_COMPACT_BELOW: LogicalPx = crate::generated::primitive::SIZE_440;
+}
+
+pub mod fallback {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.fallback-menu-edge-margin` → `{semantic.space-sm}` = 8px
+    pub const MENU_EDGE_MARGIN: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.fallback-menu-max-width` → `{primitive.size-320}` = 320px
+    pub const MENU_MAX_WIDTH: LogicalPx = crate::generated::primitive::SIZE_320;
+
+    /// `component.fallback-menu-min-width` → `{primitive.size-160}` = 160px
+    pub const MENU_MIN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_160;
 }
 
 pub mod fh {
     use tasty_type_geometry::length::LogicalPx;
 
-    /// `component.fh-when-width` → `{primitive.size-56}` = 56px
-    pub const WHEN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_56;
+    /// `component.fh-remote-gap` → `{semantic.space-xs}` = 4px
+    pub const REMOTE_GAP: LogicalPx = crate::generated::semantic::SPACE_XS;
+
+    /// `component.fh-remote-max-width` → `{primitive.size-160}` = 160px
+    pub const REMOTE_MAX_WIDTH: LogicalPx = crate::generated::primitive::SIZE_160;
+
+    /// `component.fh-when-width` → `{primitive.size-64}` = 64px
+    pub const WHEN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_64;
 }
 
 pub mod file {
@@ -573,6 +730,9 @@ pub mod fp {
     /// `component.fp-crumb-current-min-width` → `{primitive.size-96}` = 96px
     pub const CRUMB_CURRENT_MIN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_96;
 
+    /// `component.fp-crumb-glyph-size` → `{primitive.size-13}` = 13px
+    pub const CRUMB_GLYPH_SIZE: LogicalPx = crate::generated::primitive::SIZE_13;
+
     /// `component.fp-crumb-max-width` → `{primitive.size-180}` = 180px
     pub const CRUMB_MAX_WIDTH: LogicalPx = crate::generated::primitive::SIZE_180;
 
@@ -594,11 +754,29 @@ pub mod fp {
     /// `component.fp-footer-label-width` → `{primitive.size-64}` = 64px
     pub const FOOTER_LABEL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_64;
 
+    /// `component.fp-footer-line-glyph-size` → `{component.fp-crumb-glyph-size}` = 13px
+    pub const FOOTER_LINE_GLYPH_SIZE: LogicalPx = super::fp::CRUMB_GLYPH_SIZE;
+
     /// `component.fp-footer-pad-y` → `{semantic.space-sm}` = 8px
     pub const FOOTER_PAD_Y: LogicalPx = crate::generated::semantic::SPACE_SM;
 
     /// `component.fp-header-pad-y` → `{semantic.space-sm}` = 8px
     pub const HEADER_PAD_Y: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.fp-host-badge-font-size` → `{semantic.font-size-caption}` = 11px
+    pub const HOST_BADGE_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_CAPTION;
+
+    /// `component.fp-host-badge-gap` → `{semantic.space-xs}` = 4px
+    pub const HOST_BADGE_GAP: LogicalPx = crate::generated::semantic::SPACE_XS;
+
+    /// `component.fp-host-badge-height` → `{semantic.chip-height}` = 22px
+    pub const HOST_BADGE_HEIGHT: LogicalPx = crate::generated::semantic::CHIP_HEIGHT;
+
+    /// `component.fp-host-badge-icon-size` → `{semantic.icon-size-xs}` = 12px
+    pub const HOST_BADGE_ICON_SIZE: LogicalPx = crate::generated::semantic::ICON_SIZE_XS;
+
+    /// `component.fp-host-badge-padding-x` → `{semantic.space-sm}` = 8px
+    pub const HOST_BADGE_PADDING_X: LogicalPx = crate::generated::semantic::SPACE_SM;
 
     /// `component.fp-inset-end` → `{semantic.space-sm}` = 8px
     pub const INSET_END: LogicalPx = crate::generated::semantic::SPACE_SM;
@@ -609,17 +787,38 @@ pub mod fp {
     /// `component.fp-list-head-pad-y` → `{semantic.space-xs}` = 4px
     pub const LIST_HEAD_PAD_Y: LogicalPx = crate::generated::semantic::SPACE_XS;
 
+    /// `component.fp-modified-col-width` → `{primitive.size-108}` = 108px
+    pub const MODIFIED_COL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_108;
+
     /// `component.fp-path-pad-y` → `{semantic.space-xs}` = 4px
     pub const PATH_PAD_Y: LogicalPx = crate::generated::semantic::SPACE_XS;
 
     /// `component.fp-popup-min-width` → `{primitive.size-320}` = 320px
     pub const POPUP_MIN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_320;
 
+    /// `component.fp-remote-strip-height` → `{semantic.selection-edge-width}` = 2px
+    pub const REMOTE_STRIP_HEIGHT: LogicalPx = crate::generated::semantic::SELECTION_EDGE_WIDTH;
+
+    /// `component.fp-row-focus-ring-width` → `{semantic.border-width}` = 1px
+    pub const ROW_FOCUS_RING_WIDTH: LogicalPx = crate::generated::semantic::BORDER_WIDTH;
+
     /// `component.fp-row-pad-y` → `{semantic.space-xs}` = 4px
     pub const ROW_PAD_Y: LogicalPx = crate::generated::semantic::SPACE_XS;
 
     /// `component.fp-section-gap` → `{semantic.space-sm}` = 8px
     pub const SECTION_GAP: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.fp-size-col-width` → `{primitive.size-68}` = 68px
+    pub const SIZE_COL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_68;
+
+    /// `component.fp-specimen-row-tooltip-left` → `{primitive.size-96}` = 96px
+    pub const SPECIMEN_ROW_TOOLTIP_LEFT: LogicalPx = crate::generated::primitive::SIZE_96;
+
+    /// `component.fp-specimen-view-height` → `{primitive.size-300}` = 300px
+    pub const SPECIMEN_VIEW_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_300;
+
+    /// `component.fp-specimen-view-width` → `{primitive.size-400}` = 400px
+    pub const SPECIMEN_VIEW_WIDTH: LogicalPx = crate::generated::primitive::SIZE_400;
 }
 
 pub mod git {
@@ -627,6 +826,55 @@ pub mod git {
 
     /// `component.git-toolbar-height` → `{semantic.toolbar-height}` = 32px
     pub const TOOLBAR_HEIGHT: LogicalPx = crate::generated::semantic::TOOLBAR_HEIGHT;
+
+    /// `component.git-viewer-specimen-width` → `{primitive.size-640}` = 640px
+    pub const VIEWER_SPECIMEN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_640;
+}
+
+pub mod graph {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.graph-base-chip-gap` → `{semantic.space-xs}` = 4px
+    pub const BASE_CHIP_GAP: LogicalPx = crate::generated::semantic::SPACE_XS;
+
+    /// `component.graph-base-chip-height` → `{primitive.size-16}` = 16px
+    pub const BASE_CHIP_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_16;
+
+    /// `component.graph-base-chip-padding-x` → `{semantic.space-xs}` = 4px
+    pub const BASE_CHIP_PADDING_X: LogicalPx = crate::generated::semantic::SPACE_XS;
+
+    /// `component.graph-base-picker-height` → `{primitive.size-400}` = 400px
+    pub const BASE_PICKER_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_400;
+
+    /// `component.graph-base-picker-width` → `{primitive.size-360}` = 360px
+    pub const BASE_PICKER_WIDTH: LogicalPx = crate::generated::primitive::SIZE_360;
+
+    /// `component.graph-child-popup-height` → `{component.workflow-popup-height}` = 460px
+    pub const CHILD_POPUP_HEIGHT: LogicalPx = super::workflow::POPUP_HEIGHT;
+
+    /// `component.graph-child-popup-width` → `{primitive.size-600}` = 600px
+    pub const CHILD_POPUP_WIDTH: LogicalPx = crate::generated::primitive::SIZE_600;
+
+    /// `component.graph-drawer-cover-below` → `{primitive.size-480}` = 480px
+    pub const DRAWER_COVER_BELOW: LogicalPx = crate::generated::primitive::SIZE_480;
+
+    /// `component.graph-drawer-head-height` → `{component.graph-toolbar-height}` = 36px
+    pub const DRAWER_HEAD_HEIGHT: LogicalPx = super::graph::TOOLBAR_HEIGHT;
+
+    /// `component.graph-drawer-motion` → `{semantic.motion-ui}` = 120ms (ms)
+    pub const DRAWER_MOTION: f32 = crate::generated::semantic::MOTION_UI;
+
+    /// `component.graph-drawer-width` → `{component.workflow-detail-width}` = 288px
+    pub const DRAWER_WIDTH: LogicalPx = super::workflow::DETAIL_WIDTH;
+
+    /// `component.graph-push-motion` → `{semantic.motion-ui}` = 120ms (ms)
+    pub const PUSH_MOTION: f32 = crate::generated::semantic::MOTION_UI;
+
+    /// `component.graph-reveal-margin` → `{semantic.space-lg}` = 16px
+    pub const REVEAL_MARGIN: LogicalPx = crate::generated::semantic::SPACE_LG;
+
+    /// `component.graph-toolbar-height` → `{component.drilldown-backbar-height}` = 36px
+    pub const TOOLBAR_HEIGHT: LogicalPx = super::drilldown::BACKBAR_HEIGHT;
 }
 
 pub mod help_hint {
@@ -671,6 +919,9 @@ pub mod html {
 
     /// `component.html-script-marker-size` → `{semantic.icon-size-xs}` = 12px
     pub const SCRIPT_MARKER_SIZE: LogicalPx = crate::generated::semantic::ICON_SIZE_XS;
+
+    /// `component.html-surface-specimen-min-width` → `{primitive.size-288}` = 288px
+    pub const SURFACE_SPECIMEN_MIN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_288;
 }
 
 pub mod icon_button {
@@ -718,6 +969,9 @@ pub mod image {
 
     /// `component.image-size-input-width` → `{primitive.size-64}` = 64px
     pub const SIZE_INPUT_WIDTH: LogicalPx = crate::generated::primitive::SIZE_64;
+
+    /// `component.image-state-specimen-grid-width` → `{primitive.size-760}` = 760px
+    pub const STATE_SPECIMEN_GRID_WIDTH: LogicalPx = crate::generated::primitive::SIZE_760;
 
     /// `component.image-zoom-font-size` → `{semantic.font-size-caption}` = 11px
     pub const ZOOM_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_CAPTION;
@@ -856,6 +1110,16 @@ pub mod kbd {
     pub const SIZE: LogicalPx = crate::generated::primitive::SIZE_16;
 }
 
+pub mod link {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.link-remote-gap` → `{semantic.space-xs}` = 4px
+    pub const REMOTE_GAP: LogicalPx = crate::generated::semantic::SPACE_XS;
+
+    /// `component.link-remote-specimen-tooltip-room` → `{primitive.size-56}` = 56px
+    pub const REMOTE_SPECIMEN_TOOLTIP_ROOM: LogicalPx = crate::generated::primitive::SIZE_56;
+}
+
 pub mod listctrl {
     use tasty_type_geometry::length::LogicalPx;
 
@@ -887,11 +1151,14 @@ pub mod listctrl {
 pub mod loading {
     use tasty_type_geometry::length::LogicalPx;
 
-    /// `component.loading-lockup-tracking` → `{primitive.letter-spacing-n1px}` = -1px
-    pub const LOCKUP_TRACKING: LogicalPx = crate::generated::primitive::LETTER_SPACING_N1PX;
+    /// `component.loading-lockup-font-size` → `{semantic.font-size-brand-lockup}` = 38px
+    pub const LOCKUP_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_BRAND_LOCKUP;
 
-    /// `component.loading-overlay-delay` → `{semantic.motion-ui-fade}` = 200ms (ms)
-    pub const OVERLAY_DELAY: f32 = crate::generated::semantic::MOTION_UI_FADE;
+    /// `component.loading-lockup-tracking` → `{semantic.letter-spacing-brand-lockup}` = -1px
+    pub const LOCKUP_TRACKING: LogicalPx = crate::generated::semantic::LETTER_SPACING_BRAND_LOCKUP;
+
+    /// `component.loading-overlay-delay` → `{semantic.motion-busy-delay}` = 200ms (ms)
+    pub const OVERLAY_DELAY: f32 = crate::generated::semantic::MOTION_BUSY_DELAY;
 
     /// `component.loading-overlay-lnb-size` → `{semantic.icon-size-sm}` = 14px
     pub const OVERLAY_LNB_SIZE: LogicalPx = crate::generated::semantic::ICON_SIZE_SM;
@@ -1029,11 +1296,11 @@ pub mod modhint {
 pub mod move_source {
     use tasty_type_geometry::length::LogicalPx;
 
-    /// `component.move-source-chip-glyph-size` → `{primitive.size-8}` = 8px
-    pub const CHIP_GLYPH_SIZE: LogicalPx = crate::generated::primitive::SIZE_8;
+    /// `component.move-source-chip-glyph-size` → `{semantic.avatar-chip-glyph-size}` = 8px
+    pub const CHIP_GLYPH_SIZE: LogicalPx = crate::generated::semantic::AVATAR_CHIP_GLYPH_SIZE;
 
-    /// `component.move-source-chip-size` → `{primitive.size-12}` = 12px
-    pub const CHIP_SIZE: LogicalPx = crate::generated::primitive::SIZE_12;
+    /// `component.move-source-chip-size` → `{semantic.avatar-chip-size}` = 12px
+    pub const CHIP_SIZE: LogicalPx = crate::generated::semantic::AVATAR_CHIP_SIZE;
 
     /// `component.move-source-dash` → `{primitive.size-4}` = 4px
     pub const DASH: LogicalPx = crate::generated::primitive::SIZE_4;
@@ -1066,8 +1333,8 @@ pub mod multiselect {
     /// `component.multiselect-menu-gap` → `{semantic.space-xs}` = 4px
     pub const MENU_GAP: LogicalPx = crate::generated::semantic::SPACE_XS;
 
-    /// `component.multiselect-menu-max-height` → `{component.autocomplete-max-height}` = 220px
-    pub const MENU_MAX_HEIGHT: LogicalPx = super::autocomplete::MAX_HEIGHT;
+    /// `component.multiselect-menu-max-height` → `{semantic.dropdown-max-height}` = 220px
+    pub const MENU_MAX_HEIGHT: LogicalPx = crate::generated::semantic::DROPDOWN_MAX_HEIGHT;
 
     /// `component.multiselect-menu-max-width` → `{primitive.size-320}` = 320px
     pub const MENU_MAX_WIDTH: LogicalPx = crate::generated::primitive::SIZE_320;
@@ -1094,6 +1361,13 @@ pub mod multiselect {
     pub const ROW_PADDING_X: LogicalPx = super::menu::ITEM_PADDING_X;
 }
 
+pub mod narrow {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.narrow-window-specimen-width` → `{primitive.size-400}` = 400px
+    pub const WINDOW_SPECIMEN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_400;
+}
+
 pub mod notice {
     use tasty_type_geometry::length::LogicalPx;
 
@@ -1105,6 +1379,15 @@ pub mod notice {
 
     /// `component.notice-column-width` → `{primitive.size-360}` = 360px
     pub const COLUMN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_360;
+
+    /// `component.notice-search-specimen-height` → `{primitive.size-32}` = 32px
+    pub const SEARCH_SPECIMEN_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_32;
+
+    /// `component.notice-search-specimen-width` → `{primitive.size-240}` = 240px
+    pub const SEARCH_SPECIMEN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_240;
+
+    /// `component.notice-split-specimen-width` → `{primitive.size-760}` = 760px
+    pub const SPLIT_SPECIMEN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_760;
 }
 
 pub mod notification {
@@ -1119,8 +1402,8 @@ pub mod notification {
     /// `component.notification-badge-group-gap` → `{semantic.space-xs}` = 4px
     pub const BADGE_GROUP_GAP: LogicalPx = crate::generated::semantic::SPACE_XS;
 
-    /// `component.notification-badge-max` = 99
-    pub const BADGE_MAX: f32 = 99.0;
+    /// `component.notification-badge-max` → `{semantic.count-display-max}` = 99
+    pub const BADGE_MAX: f32 = crate::generated::semantic::COUNT_DISPLAY_MAX;
 
     /// `component.notification-badge-stack-gap` → `{primitive.size-2}` = 2px
     pub const BADGE_STACK_GAP: LogicalPx = crate::generated::primitive::SIZE_2;
@@ -1137,8 +1420,8 @@ pub mod notification {
     /// `component.notification-item-glyph-size` → `{semantic.icon-size-sm}` = 14px
     pub const ITEM_GLYPH_SIZE: LogicalPx = crate::generated::semantic::ICON_SIZE_SM;
 
-    /// `component.notification-item-line-gap` → `{primitive.size-2}` = 2px
-    pub const ITEM_LINE_GAP: LogicalPx = crate::generated::primitive::SIZE_2;
+    /// `component.notification-item-line-gap` → `{semantic.label-detail-gap}` = 2px
+    pub const ITEM_LINE_GAP: LogicalPx = crate::generated::semantic::LABEL_DETAIL_GAP;
 
     /// `component.notification-item-pad-x` → `{semantic.space-md}` = 12px
     pub const ITEM_PAD_X: LogicalPx = crate::generated::semantic::SPACE_MD;
@@ -1197,8 +1480,14 @@ pub mod number {
 pub mod palette {
     use tasty_type_geometry::length::LogicalPx;
 
+    /// `component.palette-hint-gap` → `{primitive.size-14}` = 14px
+    pub const HINT_GAP: LogicalPx = crate::generated::primitive::SIZE_14;
+
     /// `component.palette-list-max-height` → `{primitive.size-320}` = 320px
     pub const LIST_MAX_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_320;
+
+    /// `component.palette-unavailable-specimen-height` → `{primitive.size-300}` = 300px
+    pub const UNAVAILABLE_SPECIMEN_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_300;
 
     /// `component.palette-width` → `{primitive.size-540}` = 540px
     pub const WIDTH: LogicalPx = crate::generated::primitive::SIZE_540;
@@ -1210,8 +1499,8 @@ pub mod pending {
     /// `component.pending-indicator-compact-below` → `{primitive.size-200}` = 200px
     pub const INDICATOR_COMPACT_BELOW: LogicalPx = crate::generated::primitive::SIZE_200;
 
-    /// `component.pending-indicator-delay` → `{component.loading-overlay-delay}` = 200ms (ms)
-    pub const INDICATOR_DELAY: f32 = super::loading::OVERLAY_DELAY;
+    /// `component.pending-indicator-delay` → `{semantic.motion-busy-delay}` = 200ms (ms)
+    pub const INDICATOR_DELAY: f32 = crate::generated::semantic::MOTION_BUSY_DELAY;
 
     /// `component.pending-indicator-gap` → `{semantic.space-sm}` = 8px
     pub const INDICATOR_GAP: LogicalPx = crate::generated::semantic::SPACE_SM;
@@ -1262,13 +1551,59 @@ pub mod plugin {
 
     /// `component.plugin-avatar-size-sm` → `{primitive.size-32}` = 32px
     pub const AVATAR_SIZE_SM: LogicalPx = crate::generated::primitive::SIZE_32;
+
+    /// `component.plugin-trust-attn-empty-height` → `{primitive.size-240}` = 240px
+    pub const TRUST_ATTN_EMPTY_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_240;
+
+    /// `component.plugin-trust-specimen-width` → `{primitive.size-560}` = 560px
+    pub const TRUST_SPECIMEN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_560;
+
+    /// `component.plugin-trust-specimen-width-narrow` → `{primitive.size-320}` = 320px
+    pub const TRUST_SPECIMEN_WIDTH_NARROW: LogicalPx = crate::generated::primitive::SIZE_320;
+
+    /// `component.plugin-trust-specimen-width-sm` → `{primitive.size-440}` = 440px
+    pub const TRUST_SPECIMEN_WIDTH_SM: LogicalPx = crate::generated::primitive::SIZE_440;
+}
+
+pub mod plugins {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.plugins-add-pad-bottom` → `{primitive.size-22}` = 22px
+    pub const ADD_PAD_BOTTOM: LogicalPx = crate::generated::primitive::SIZE_22;
+
+    /// `component.plugins-attention-list-width` → `{primitive.size-240}` = 240px
+    pub const ATTENTION_LIST_WIDTH: LogicalPx = crate::generated::primitive::SIZE_240;
+
+    /// `component.plugins-header-divider-height` → `{primitive.size-20}` = 20px
+    pub const HEADER_DIVIDER_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_20;
+
+    /// `component.plugins-header-height` → `{primitive.size-48}` = 48px
+    pub const HEADER_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_48;
+
+    /// `component.plugins-inset` → `{primitive.size-14}` = 14px
+    pub const INSET: LogicalPx = crate::generated::primitive::SIZE_14;
+
+    /// `component.plugins-link-underline-offset` → `{primitive.size-2}` = 2px
+    pub const LINK_UNDERLINE_OFFSET: LogicalPx = crate::generated::primitive::SIZE_2;
+
+    /// `component.plugins-manifest-meta-gap` → `{primitive.size-3}` = 3px
+    pub const MANIFEST_META_GAP: LogicalPx = crate::generated::primitive::SIZE_3;
+
+    /// `component.plugins-tab-height` → `{primitive.size-26}` = 26px
+    pub const TAB_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_26;
+
+    /// `component.plugins-window-height` → `{primitive.size-560}` = 560px
+    pub const WINDOW_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_560;
+
+    /// `component.plugins-window-width` → `{primitive.size-880}` = 880px
+    pub const WINDOW_WIDTH: LogicalPx = crate::generated::primitive::SIZE_880;
 }
 
 pub mod plugins_list {
     use tasty_type_geometry::length::LogicalPx;
 
-    /// `component.plugins-list-width` → `{primitive.size-288}` = 288px
-    pub const WIDTH: LogicalPx = crate::generated::primitive::SIZE_288;
+    /// `component.plugins-list-width` → `{primitive.size-240}` = 240px
+    pub const WIDTH: LogicalPx = crate::generated::primitive::SIZE_240;
 }
 
 pub mod popup {
@@ -1276,6 +1611,9 @@ pub mod popup {
 
     /// `component.popup-content-margin` → `{semantic.space-xs}` = 4px
     pub const CONTENT_MARGIN: LogicalPx = crate::generated::semantic::SPACE_XS;
+
+    /// `component.popup-focus-edge-width` → `{semantic.selection-edge-width}` = 2px
+    pub const FOCUS_EDGE_WIDTH: LogicalPx = crate::generated::semantic::SELECTION_EDGE_WIDTH;
 
     /// `component.popup-title-btn-gap` → `{semantic.space-xs}` = 4px
     pub const TITLE_BTN_GAP: LogicalPx = crate::generated::semantic::SPACE_XS;
@@ -1296,17 +1634,63 @@ pub mod port {
     /// `component.port-addr-col-min-width` → `{primitive.size-140}` = 140px
     pub const ADDR_COL_MIN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_140;
 
+    /// `component.port-columns-menu-min-width` → `{primitive.size-180}` = 180px
+    pub const COLUMNS_MENU_MIN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_180;
+
     /// `component.port-favorites-max-height` → `{primitive.size-112}` = 112px
     pub const FAVORITES_MAX_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_112;
 
     /// `component.port-favorites-row-height` → `{semantic.control-height-tree}` = 22px
     pub const FAVORITES_ROW_HEIGHT: LogicalPx = crate::generated::semantic::CONTROL_HEIGHT_TREE;
 
+    /// `component.port-favorites-state-min-width` → `{primitive.size-112}` = 112px
+    pub const FAVORITES_STATE_MIN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_112;
+
+    /// `component.port-port-col-width` → `{primitive.size-84}` = 84px
+    pub const PORT_COL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_84;
+
     /// `component.port-process-col-min-width` → `{primitive.size-200}` = 200px
     pub const PROCESS_COL_MIN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_200;
 
+    /// `component.port-process-specimen-width` → `{primitive.size-960}` = 960px
+    pub const PROCESS_SPECIMEN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_960;
+
+    /// `component.port-proto-col-width` → `{primitive.size-76}` = 76px
+    pub const PROTO_COL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_76;
+
     /// `component.port-star-col-width` → `{primitive.size-28}` = 28px
     pub const STAR_COL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_28;
+
+    /// `component.port-state-col-width` → `{primitive.size-140}` = 140px
+    pub const STATE_COL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_140;
+
+    /// `component.port-tab-col-width` → `{primitive.size-80}` = 80px
+    pub const TAB_COL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_80;
+
+    /// `component.port-workspace-col-width` → `{primitive.size-120}` = 120px
+    pub const WORKSPACE_COL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_120;
+}
+
+pub mod ports {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.ports-columns-menu-specimen-height` → `{primitive.size-300}` = 300px
+    pub const COLUMNS_MENU_SPECIMEN_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_300;
+
+    /// `component.ports-columns-menu-specimen-side` → `{primitive.size-80}` = 80px
+    pub const COLUMNS_MENU_SPECIMEN_SIDE: LogicalPx = crate::generated::primitive::SIZE_80;
+
+    /// `component.ports-narrow-window-specimen-height` → `{primitive.size-120}` = 120px
+    pub const NARROW_WINDOW_SPECIMEN_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_120;
+
+    /// `component.ports-pad-x` → `{primitive.size-14}` = 14px
+    pub const PAD_X: LogicalPx = crate::generated::primitive::SIZE_14;
+
+    /// `component.ports-window-height` → `{primitive.size-520}` = 520px
+    pub const WINDOW_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_520;
+
+    /// `component.ports-window-width` → `{primitive.size-660}` = 660px
+    pub const WINDOW_WIDTH: LogicalPx = crate::generated::primitive::SIZE_660;
 }
 
 pub mod preset {
@@ -1345,8 +1729,17 @@ pub mod preset {
     /// `component.preset-leaf-value-font-size` → `{semantic.font-size-caption}` = 11px
     pub const LEAF_VALUE_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_CAPTION;
 
+    /// `component.preset-rename-text-width` → `{primitive.size-150}` = 150px
+    pub const RENAME_TEXT_WIDTH: LogicalPx = crate::generated::primitive::SIZE_150;
+
     /// `component.preset-split-divider-width` → `{semantic.selection-edge-width}` = 2px
     pub const SPLIT_DIVIDER_WIDTH: LogicalPx = crate::generated::semantic::SELECTION_EDGE_WIDTH;
+
+    /// `component.preset-window-height` → `{primitive.size-640}` = 640px
+    pub const WINDOW_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_640;
+
+    /// `component.preset-window-width` → `{primitive.size-960}` = 960px
+    pub const WINDOW_WIDTH: LogicalPx = crate::generated::primitive::SIZE_960;
 }
 
 pub mod progress {
@@ -1357,6 +1750,13 @@ pub mod progress {
 
     /// `component.progress-radius` → `{semantic.radius-sm}` = 2px
     pub const RADIUS: LogicalPx = crate::generated::semantic::RADIUS_SM;
+}
+
+pub mod r#mod {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.mod-hint-specimen-width` → `{primitive.size-560}` = 560px
+    pub const HINT_SPECIMEN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_560;
 }
 
 pub mod rail {
@@ -1375,14 +1775,83 @@ pub mod rail {
 pub mod remote {
     use tasty_type_geometry::length::LogicalPx;
 
+    /// `component.remote-content-pad-top` → `{primitive.size-10}` = 10px
+    pub const CONTENT_PAD_TOP: LogicalPx = crate::generated::primitive::SIZE_10;
+
+    /// `component.remote-detect-spinner-size` → `{semantic.font-size-caption}` = 11px
+    pub const DETECT_SPINNER_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_CAPTION;
+
     /// `component.remote-filter-dropdown-width` → `{primitive.size-240}` = 240px
     pub const FILTER_DROPDOWN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_240;
+
+    /// `component.remote-filter-list-max-height` → `{primitive.size-168}` = 168px
+    pub const FILTER_LIST_MAX_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_168;
 
     /// `component.remote-filter-menu-width` → `{primitive.size-240}` = 240px
     pub const FILTER_MENU_WIDTH: LogicalPx = crate::generated::primitive::SIZE_240;
 
+    /// `component.remote-form-specimen-height` → `{component.remote-window-height}` = 460px
+    pub const FORM_SPECIMEN_HEIGHT: LogicalPx = super::remote::WINDOW_HEIGHT;
+
+    /// `component.remote-form-specimen-width` → `{primitive.size-460}` = 460px
+    pub const FORM_SPECIMEN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_460;
+
     /// `component.remote-label-col` → `{primitive.size-112}` = 112px
     pub const LABEL_COL: LogicalPx = crate::generated::primitive::SIZE_112;
+
+    /// `component.remote-pad-x` → `{primitive.size-14}` = 14px
+    pub const PAD_X: LogicalPx = crate::generated::primitive::SIZE_14;
+
+    /// `component.remote-picker-height` → `{primitive.size-460}` = 460px
+    pub const PICKER_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_460;
+
+    /// `component.remote-picker-width` → `{primitive.size-680}` = 680px
+    pub const PICKER_WIDTH: LogicalPx = crate::generated::primitive::SIZE_680;
+
+    /// `component.remote-port-field-width` → `{primitive.size-96}` = 96px
+    pub const PORT_FIELD_WIDTH: LogicalPx = crate::generated::primitive::SIZE_96;
+
+    /// `component.remote-reveal-inset` → `{primitive.size-6}` = 6px
+    pub const REVEAL_INSET: LogicalPx = crate::generated::primitive::SIZE_6;
+
+    /// `component.remote-row-action-gap` → `{primitive.size-1}` = 1px
+    pub const ROW_ACTION_GAP: LogicalPx = crate::generated::primitive::SIZE_1;
+
+    /// `component.remote-row-line-gap` → `{primitive.size-2}` = 2px
+    pub const ROW_LINE_GAP: LogicalPx = crate::generated::primitive::SIZE_2;
+
+    /// `component.remote-row-popup-width` → `{primitive.size-360}` = 360px
+    pub const ROW_POPUP_WIDTH: LogicalPx = crate::generated::primitive::SIZE_360;
+
+    /// `component.remote-row-specimen-height` → `{primitive.size-288}` = 288px
+    pub const ROW_SPECIMEN_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_288;
+
+    /// `component.remote-row-specimen-narrow-width` → `{primitive.size-320}` = 320px
+    pub const ROW_SPECIMEN_NARROW_WIDTH: LogicalPx = crate::generated::primitive::SIZE_320;
+
+    /// `component.remote-row-specimen-rail-width` → `{primitive.size-288}` = 288px
+    pub const ROW_SPECIMEN_RAIL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_288;
+
+    /// `component.remote-row-specimen-width` → `{primitive.size-480}` = 480px
+    pub const ROW_SPECIMEN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_480;
+
+    /// `component.remote-ssh-line-pad-top` → `{primitive.size-2}` = 2px
+    pub const SSH_LINE_PAD_TOP: LogicalPx = crate::generated::primitive::SIZE_2;
+
+    /// `component.remote-tab-gap` → `{primitive.size-2}` = 2px
+    pub const TAB_GAP: LogicalPx = crate::generated::primitive::SIZE_2;
+
+    /// `component.remote-tab-height` → `{primitive.size-35}` = 35px
+    pub const TAB_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_35;
+
+    /// `component.remote-type-suggest-width` → `{primitive.size-64}` = 64px
+    pub const TYPE_SUGGEST_WIDTH: LogicalPx = crate::generated::primitive::SIZE_64;
+
+    /// `component.remote-window-height` → `{primitive.size-460}` = 460px
+    pub const WINDOW_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_460;
+
+    /// `component.remote-window-width` → `{primitive.size-520}` = 520px
+    pub const WINDOW_WIDTH: LogicalPx = crate::generated::primitive::SIZE_520;
 }
 
 pub mod restore {
@@ -1396,6 +1865,29 @@ pub mod restore {
 
     /// `component.restore-notice-width` → `{component.notice-column-width}` = 360px
     pub const NOTICE_WIDTH: LogicalPx = super::notice::COLUMN_WIDTH;
+}
+
+pub mod search {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.search-bar-counter-font-size` → `{semantic.font-size-counter}` = 12px
+    pub const BAR_COUNTER_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_COUNTER;
+
+    /// `component.search-bar-counter-width` → `{primitive.size-40}` = 40px
+    pub const BAR_COUNTER_WIDTH: LogicalPx = crate::generated::primitive::SIZE_40;
+
+    /// `component.search-bar-divider-height` → `{primitive.size-16}` = 16px
+    pub const BAR_DIVIDER_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_16;
+
+    /// `component.search-bar-toggle-font-size` → `{semantic.font-size-caption}` = 11px
+    pub const BAR_TOGGLE_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_CAPTION;
+}
+
+pub mod segmented {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.segmented-gap` → `{primitive.size-6}` = 6px
+    pub const GAP: LogicalPx = crate::generated::primitive::SIZE_6;
 }
 
 pub mod select {
@@ -1450,6 +1942,9 @@ pub mod settings {
     /// `component.settings-content-max-width` → `{primitive.size-620}` = 620px
     pub const CONTENT_MAX_WIDTH: LogicalPx = crate::generated::primitive::SIZE_620;
 
+    /// `component.settings-l1-height` → `{primitive.size-44}` = 44px
+    pub const L1_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_44;
+
     /// `component.settings-label-gap` → `{semantic.space-lg}` = 16px
     pub const LABEL_GAP: LogicalPx = crate::generated::semantic::SPACE_LG;
 
@@ -1482,6 +1977,35 @@ pub mod settings {
 
     /// `component.settings-window-width` → `{primitive.size-1100}` = 1100px
     pub const WINDOW_WIDTH: LogicalPx = crate::generated::primitive::SIZE_1100;
+}
+
+pub mod setup {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.setup-footer-pad-y` → `{semantic.space-md}` = 12px
+    pub const FOOTER_PAD_Y: LogicalPx = crate::generated::semantic::SPACE_MD;
+
+    /// `component.setup-gap` → `{semantic.space-sm}` = 8px
+    pub const GAP: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.setup-pad` → `{semantic.space-lg}` = 16px
+    pub const PAD: LogicalPx = crate::generated::semantic::SPACE_LG;
+
+    /// `component.setup-rail-width` → `{primitive.size-160}` = 160px
+    pub const RAIL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_160;
+
+    /// `component.setup-wizard-height` → `{primitive.size-440}` = 440px
+    pub const WIZARD_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_440;
+
+    /// `component.setup-wizard-width` → `{primitive.size-600}` = 600px
+    pub const WIZARD_WIDTH: LogicalPx = crate::generated::primitive::SIZE_600;
+}
+
+pub mod short {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.short-screen-specimen-height` → `{primitive.size-240}` = 240px
+    pub const SCREEN_SPECIMEN_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_240;
 }
 
 pub mod sidebar {
@@ -1520,6 +2044,15 @@ pub mod sidebar {
 
     /// `component.sidebar-section-heading-font-size` → `{semantic.font-size-micro}` = 10px
     pub const SECTION_HEADING_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_MICRO;
+
+    /// `component.sidebar-width-medium` → `{primitive.size-212}` = 212px
+    pub const WIDTH_MEDIUM: LogicalPx = crate::generated::primitive::SIZE_212;
+
+    /// `component.sidebar-width-narrow` → `{primitive.size-176}` = 176px
+    pub const WIDTH_NARROW: LogicalPx = crate::generated::primitive::SIZE_176;
+
+    /// `component.sidebar-width-wide` → `{primitive.size-256}` = 256px
+    pub const WIDTH_WIDE: LogicalPx = crate::generated::primitive::SIZE_256;
 
     /// `component.sidebar-wordmark-font-size` → `{semantic.font-size-brand-wordmark}` = 17px
     pub const WORDMARK_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_BRAND_WORDMARK;
@@ -1570,11 +2103,26 @@ pub mod status_dot {
 pub mod statusbar {
     use tasty_type_geometry::length::LogicalPx;
 
+    /// `component.statusbar-branch-max-width` → `{primitive.size-160}` = 160px
+    pub const BRANCH_MAX_WIDTH: LogicalPx = crate::generated::primitive::SIZE_160;
+
     /// `component.statusbar-dot-size` → `{component.status-dot-size-compact}` = 6px
     pub const DOT_SIZE: LogicalPx = super::status_dot::SIZE_COMPACT;
 
+    /// `component.statusbar-gap` → `{primitive.size-10}` = 10px
+    pub const GAP: LogicalPx = crate::generated::primitive::SIZE_10;
+
     /// `component.statusbar-glyph-size` → `{semantic.icon-size-xs}` = 12px
     pub const GLYPH_SIZE: LogicalPx = crate::generated::semantic::ICON_SIZE_XS;
+
+    /// `component.statusbar-pad-x` → `{primitive.size-10}` = 10px
+    pub const PAD_X: LogicalPx = crate::generated::primitive::SIZE_10;
+
+    /// `component.statusbar-remote-gap` → `{semantic.space-xs}` = 4px
+    pub const REMOTE_GAP: LogicalPx = crate::generated::semantic::SPACE_XS;
+
+    /// `component.statusbar-remote-max-width` → `{primitive.size-160}` = 160px
+    pub const REMOTE_MAX_WIDTH: LogicalPx = crate::generated::primitive::SIZE_160;
 }
 
 pub mod surface {
@@ -1591,6 +2139,12 @@ pub mod surface {
 
     /// `component.surface-occupied-border-width` → `{semantic.border-width}` = 1px
     pub const OCCUPIED_BORDER_WIDTH: LogicalPx = crate::generated::semantic::BORDER_WIDTH;
+
+    /// `component.surface-state-card-padding` → `{semantic.space-md}` = 12px
+    pub const STATE_CARD_PADDING: LogicalPx = crate::generated::semantic::SPACE_MD;
+
+    /// `component.surface-state-line-width` → `{primitive.size-200}` = 200px
+    pub const STATE_LINE_WIDTH: LogicalPx = crate::generated::primitive::SIZE_200;
 }
 
 pub mod swatch {
@@ -1656,8 +2210,14 @@ pub mod tab {
     /// `component.tab-height` → `{semantic.control-height-tab}` = 24px
     pub const HEIGHT: LogicalPx = crate::generated::semantic::CONTROL_HEIGHT_TAB;
 
+    /// `component.tab-icon-gap` → `{primitive.size-6}` = 6px
+    pub const ICON_GAP: LogicalPx = crate::generated::primitive::SIZE_6;
+
     /// `component.tab-icon-size` → `{semantic.icon-size-sm}` = 14px
     pub const ICON_SIZE: LogicalPx = crate::generated::semantic::ICON_SIZE_SM;
+
+    /// `component.tab-indicator-dot-size` → `{primitive.size-4}` = 4px
+    pub const INDICATOR_DOT_SIZE: LogicalPx = crate::generated::primitive::SIZE_4;
 
     /// `component.tab-indicator-width` → `{semantic.selection-edge-width}` = 2px
     pub const INDICATOR_WIDTH: LogicalPx = crate::generated::semantic::SELECTION_EDGE_WIDTH;
@@ -1673,6 +2233,9 @@ pub mod tab {
 
     /// `component.tab-status-gap` → `{semantic.space-xs}` = 4px
     pub const STATUS_GAP: LogicalPx = crate::generated::semantic::SPACE_XS;
+
+    /// `component.tab-strip-action-gap` → `{primitive.size-2}` = 2px
+    pub const STRIP_ACTION_GAP: LogicalPx = crate::generated::primitive::SIZE_2;
 
     /// `component.tab-strip-width` → `{semantic.tab-width}` = 150px
     pub const STRIP_WIDTH: LogicalPx = crate::generated::semantic::TAB_WIDTH;
@@ -1725,6 +2288,9 @@ pub mod tag {
 pub mod titlebar {
     use tasty_type_geometry::length::LogicalPx;
 
+    /// `component.titlebar-caption-glyph-size` → `{semantic.icon-size-window-caption}` = 10px
+    pub const CAPTION_GLYPH_SIZE: LogicalPx = crate::generated::semantic::ICON_SIZE_WINDOW_CAPTION;
+
     /// `component.titlebar-caption-width` → `{primitive.size-46}` = 46px
     pub const CAPTION_WIDTH: LogicalPx = crate::generated::primitive::SIZE_46;
 
@@ -1773,6 +2339,19 @@ pub mod toast {
 
     /// `component.toast-stack-offset-bottom-settings` → `{primitive.size-64}` = 64px
     pub const STACK_OFFSET_BOTTOM_SETTINGS: LogicalPx = crate::generated::primitive::SIZE_64;
+}
+
+pub mod toolbar {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.toolbar-dropdown-glyph-size` → `{semantic.icon-size-xs}` = 12px
+    pub const DROPDOWN_GLYPH_SIZE: LogicalPx = crate::generated::semantic::ICON_SIZE_XS;
+
+    /// `component.toolbar-item-gap` → `{primitive.size-2}` = 2px
+    pub const ITEM_GAP: LogicalPx = crate::generated::primitive::SIZE_2;
+
+    /// `component.toolbar-item-gap-inline` → `{semantic.space-xs}` = 4px
+    pub const ITEM_GAP_INLINE: LogicalPx = crate::generated::semantic::SPACE_XS;
 }
 
 pub mod tools {
@@ -1860,11 +2439,21 @@ pub mod tree_row {
 pub mod trigger {
     use tasty_type_geometry::length::LogicalPx;
 
-    /// `component.trigger-menu-max-height` → `{component.autocomplete-max-height}` = 220px
-    pub const MENU_MAX_HEIGHT: LogicalPx = super::autocomplete::MAX_HEIGHT;
+    /// `component.trigger-menu-max-height` → `{semantic.dropdown-max-height}` = 220px
+    pub const MENU_MAX_HEIGHT: LogicalPx = crate::generated::semantic::DROPDOWN_MAX_HEIGHT;
 
     /// `component.trigger-menu-min-width` → `{semantic.field-width-lg}` = 200px
     pub const MENU_MIN_WIDTH: LogicalPx = crate::generated::semantic::FIELD_WIDTH_LG;
+}
+
+pub mod tutorial {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.tutorial-marker-specimen-min-width` → `{primitive.size-320}` = 320px
+    pub const MARKER_SPECIMEN_MIN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_320;
+
+    /// `component.tutorial-step-specimen-min-width` → `{primitive.size-440}` = 440px
+    pub const STEP_SPECIMEN_MIN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_440;
 }
 
 pub mod ui {
@@ -1882,6 +2471,160 @@ pub mod webview {
 
     /// `component.webview-opaque-radius` → `{semantic.radius-none}` = 0px
     pub const OPAQUE_RADIUS: LogicalPx = crate::generated::semantic::RADIUS_NONE;
+}
+
+pub mod workflow {
+    use tasty_type_geometry::length::LogicalPx;
+
+    /// `component.workflow-canvas-dot-gap` → `{primitive.size-16}` = 16px
+    pub const CANVAS_DOT_GAP: LogicalPx = crate::generated::primitive::SIZE_16;
+
+    /// `component.workflow-canvas-dot-size` → `{primitive.size-1}` = 1px
+    pub const CANVAS_DOT_SIZE: LogicalPx = crate::generated::primitive::SIZE_1;
+
+    /// `component.workflow-canvas-padding` → `{semantic.space-lg}` = 16px
+    pub const CANVAS_PADDING: LogicalPx = crate::generated::semantic::SPACE_LG;
+
+    /// `component.workflow-chrome-height` → `{semantic.control-height}` = 28px
+    pub const CHROME_HEIGHT: LogicalPx = crate::generated::semantic::CONTROL_HEIGHT;
+
+    /// `component.workflow-chrome-inset` → `{semantic.space-sm}` = 8px
+    pub const CHROME_INSET: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.workflow-cycle-height` → `{semantic.control-height}` = 28px
+    pub const CYCLE_HEIGHT: LogicalPx = crate::generated::semantic::CONTROL_HEIGHT;
+
+    /// `component.workflow-detail-log-max-height` → `{primitive.size-160}` = 160px
+    pub const DETAIL_LOG_MAX_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_160;
+
+    /// `component.workflow-detail-out-max-height` → `{primitive.size-112}` = 112px
+    pub const DETAIL_OUT_MAX_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_112;
+
+    /// `component.workflow-detail-padding` → `{semantic.space-md}` = 12px
+    pub const DETAIL_PADDING: LogicalPx = crate::generated::semantic::SPACE_MD;
+
+    /// `component.workflow-detail-sheet-height` → `{primitive.size-220}` = 220px
+    pub const DETAIL_SHEET_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_220;
+
+    /// `component.workflow-detail-width` → `{primitive.size-288}` = 288px
+    pub const DETAIL_WIDTH: LogicalPx = crate::generated::primitive::SIZE_288;
+
+    /// `component.workflow-edge-arrow-size` → `{primitive.size-8}` = 8px
+    pub const EDGE_ARROW_SIZE: LogicalPx = crate::generated::primitive::SIZE_8;
+
+    /// `component.workflow-edge-corner-radius` → `{semantic.radius}` = 4px
+    pub const EDGE_CORNER_RADIUS: LogicalPx = crate::generated::semantic::RADIUS;
+
+    /// `component.workflow-edge-dim-opacity` → `{semantic.state-recessed-opacity}` = 0.4
+    pub const EDGE_DIM_OPACITY: f32 = crate::generated::semantic::STATE_RECESSED_OPACITY;
+
+    /// `component.workflow-edge-frame-gap` → `{semantic.space-sm}` = 8px
+    pub const EDGE_FRAME_GAP: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.workflow-edge-lane-from-job` → `{primitive.size-20}` = 20px
+    pub const EDGE_LANE_FROM_JOB: LogicalPx = crate::generated::primitive::SIZE_20;
+
+    /// `component.workflow-edge-lane-needs` → `{semantic.space-md}` = 12px
+    pub const EDGE_LANE_NEEDS: LogicalPx = crate::generated::semantic::SPACE_MD;
+
+    /// `component.workflow-edge-lane-step` → `{semantic.space-sm}` = 8px
+    pub const EDGE_LANE_STEP: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.workflow-edge-port-gap` → `{semantic.space-sm}` = 8px
+    pub const EDGE_PORT_GAP: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.workflow-edge-selected-width` → `{semantic.focus-ring-width}` = 2px
+    pub const EDGE_SELECTED_WIDTH: LogicalPx = crate::generated::semantic::FOCUS_RING_WIDTH;
+
+    /// `component.workflow-edge-width` → `{primitive.size-1}` = 1px
+    pub const EDGE_WIDTH: LogicalPx = crate::generated::primitive::SIZE_1;
+
+    /// `component.workflow-job-head-height` → `{primitive.size-24}` = 24px
+    pub const JOB_HEAD_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_24;
+
+    /// `component.workflow-job-padding` → `{semantic.space-md}` = 12px
+    pub const JOB_PADDING: LogicalPx = crate::generated::semantic::SPACE_MD;
+
+    /// `component.workflow-layer-gap` → `{primitive.size-32}` = 32px
+    pub const LAYER_GAP: LogicalPx = crate::generated::primitive::SIZE_32;
+
+    /// `component.workflow-minimap-height` → `{primitive.size-112}` = 112px
+    pub const MINIMAP_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_112;
+
+    /// `component.workflow-minimap-min-surface` → `{primitive.size-560}` = 560px
+    pub const MINIMAP_MIN_SURFACE: LogicalPx = crate::generated::primitive::SIZE_560;
+
+    /// `component.workflow-minimap-width` → `{primitive.size-160}` = 160px
+    pub const MINIMAP_WIDTH: LogicalPx = crate::generated::primitive::SIZE_160;
+
+    /// `component.workflow-node-bar-width` → `{primitive.size-3}` = 3px
+    pub const NODE_BAR_WIDTH: LogicalPx = crate::generated::primitive::SIZE_3;
+
+    /// `component.workflow-node-dim-opacity` → `{semantic.node-dim-opacity}` = 0.75
+    pub const NODE_DIM_OPACITY: f32 = crate::generated::semantic::NODE_DIM_OPACITY;
+
+    /// `component.workflow-node-gap` → `{semantic.space-sm}` = 8px
+    pub const NODE_GAP: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.workflow-node-height` → `{primitive.size-48}` = 48px
+    pub const NODE_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_48;
+
+    /// `component.workflow-node-meta-font-size` → `{semantic.font-size-micro}` = 10px
+    pub const NODE_META_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_MICRO;
+
+    /// `component.workflow-node-name-font-size` → `{semantic.font-size-body}` = 13px
+    pub const NODE_NAME_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_BODY;
+
+    /// `component.workflow-node-padding-x` → `{semantic.space-sm}` = 8px
+    pub const NODE_PADDING_X: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.workflow-node-padding-y` → `{semantic.space-xs}` = 4px
+    pub const NODE_PADDING_Y: LogicalPx = crate::generated::semantic::SPACE_XS;
+
+    /// `component.workflow-node-radius` → `{semantic.radius}` = 4px
+    pub const NODE_RADIUS: LogicalPx = crate::generated::semantic::RADIUS;
+
+    /// `component.workflow-node-row-gap` → `{semantic.space-xs}` = 4px
+    pub const NODE_ROW_GAP: LogicalPx = crate::generated::semantic::SPACE_XS;
+
+    /// `component.workflow-node-selected-ring-offset` → `{semantic.border-width}` = 1px
+    pub const NODE_SELECTED_RING_OFFSET: LogicalPx = crate::generated::semantic::BORDER_WIDTH;
+
+    /// `component.workflow-node-selected-ring-width` → `{semantic.focus-ring-width}` = 2px
+    pub const NODE_SELECTED_RING_WIDTH: LogicalPx = crate::generated::semantic::FOCUS_RING_WIDTH;
+
+    /// `component.workflow-node-width` → `{primitive.size-168}` = 168px
+    pub const NODE_WIDTH: LogicalPx = crate::generated::primitive::SIZE_168;
+
+    /// `component.workflow-popup-height` → `{primitive.size-460}` = 460px
+    pub const POPUP_HEIGHT: LogicalPx = crate::generated::primitive::SIZE_460;
+
+    /// `component.workflow-popup-width` → `{primitive.size-560}` = 560px
+    pub const POPUP_WIDTH: LogicalPx = crate::generated::primitive::SIZE_560;
+
+    /// `component.workflow-row-count-font-size` → `{semantic.font-size-caption}` = 11px
+    pub const ROW_COUNT_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_CAPTION;
+
+    /// `component.workflow-row-height` → `{component.listctrl-row-min-height}` = 36px
+    pub const ROW_HEIGHT: LogicalPx = super::listctrl::ROW_MIN_HEIGHT;
+
+    /// `component.workflow-row-summary-gap` → `{semantic.space-sm}` = 8px
+    pub const ROW_SUMMARY_GAP: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.workflow-runner-gap` → `{semantic.space-sm}` = 8px
+    pub const RUNNER_GAP: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.workflow-runner-height` → `{semantic.control-height-tree}` = 22px
+    pub const RUNNER_HEIGHT: LogicalPx = crate::generated::semantic::CONTROL_HEIGHT_TREE;
+
+    /// `component.workflow-runner-padding-x` → `{semantic.space-sm}` = 8px
+    pub const RUNNER_PADDING_X: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.workflow-runner-radius` → `{semantic.radius-sm}` = 2px
+    pub const RUNNER_RADIUS: LogicalPx = crate::generated::semantic::RADIUS_SM;
+
+    /// `component.workflow-sibling-gap` → `{primitive.size-24}` = 24px
+    pub const SIBLING_GAP: LogicalPx = crate::generated::primitive::SIZE_24;
 }
 
 pub mod workspace {
@@ -1907,4 +2650,16 @@ pub mod workspace {
 
     /// `component.workspace-row-padding-x` → `{semantic.space-sm}` = 8px
     pub const ROW_PADDING_X: LogicalPx = crate::generated::semantic::SPACE_SM;
+
+    /// `component.workspace-running-count-font-size` → `{semantic.font-size-micro}` = 10px
+    pub const RUNNING_COUNT_FONT_SIZE: LogicalPx = crate::generated::semantic::FONT_SIZE_MICRO;
+
+    /// `component.workspace-running-count-gap` → `{primitive.size-2}` = 2px
+    pub const RUNNING_COUNT_GAP: LogicalPx = crate::generated::primitive::SIZE_2;
+
+    /// `component.workspace-running-count-max` → `{semantic.count-display-max}` = 99
+    pub const RUNNING_COUNT_MAX: f32 = crate::generated::semantic::COUNT_DISPLAY_MAX;
+
+    /// `component.workspace-running-count-min-width` → `{primitive.size-10}` = 10px
+    pub const RUNNING_COUNT_MIN_WIDTH: LogicalPx = crate::generated::primitive::SIZE_10;
 }

@@ -62,14 +62,14 @@ fn a_filter_free_job_runs_this_package_whole() {
     let root = repo_root();
     let coverage = filter_free_coverage(&root.join(".github/workflows")).unwrap_or_else(|bad| {
         panic!(
-            "`on:` 을 못 읽은 워크플로가 있다 — 판정 불가는 통과가 아니다. 인라인 \
-                 표기(`on: [push]`)면 블록 표기로 바꾸거나 판독기를 넓혀라: {bad:?}"
+            "판독하지 못한 워크플로가 있다 — 판정 불가는 통과가 아니다. 인라인 표기(`on: [push]`)나 \
+                 지원하지 않는 잡·스텝 표기면 지원하는 표기로 바꾼다: {bad:?}"
         )
     });
 
     // 개별 타깃 선택 없이 패키지 전체만 실행하는 구성도 허용하므로 합친 결과가 비었는지 확인한다.
     assert!(
-        !coverage.named.is_empty() || !coverage.packages.is_empty() || coverage.whole_workspace,
+        !coverage.is_empty(),
         "필터 없는 채널을 하나도 못 읽었다 — 판독이 깨졌거나 채널이 전부 사라졌다"
     );
 
@@ -124,13 +124,8 @@ fn the_move_target_and_the_guarded_channel_are_the_same_directory() {
 /// 수집 누락과 잘못된 분류를 구별하도록 읽기·프로세스 실행 표지 조합을 따로 확인한다.
 #[test]
 fn the_guarded_floor_sees_a_collapsed_collection() {
-    let root = std::env::temp_dir().join(format!(
-        "tasty-guardedfloor-{}-{}",
-        std::process::id(),
-        line!()
-    ));
-    // 앞선 실행의 잔여를 치운다 — 없는 것이 정상이라 실패가 정보가 아니다.
-    let _ = std::fs::remove_dir_all(&root);
+    let scratch = tasty_doc_guards::temp_scratch::Scratch::new("guardedfloor");
+    let root = scratch.path().to_path_buf();
     let dir = root.join(GUARD_DIR);
     std::fs::create_dir_all(&dir).expect("임시 디렉토리를 못 만들었다");
 
@@ -168,8 +163,4 @@ fn the_guarded_floor_sees_a_collapsed_collection() {
         1,
         "파일 읽기 표지만 있는 소스를 검사 대상으로 분류하지 못했다"
     );
-
-    // 뒷정리 실패는 무시한다 — 임시 디렉토리라 남아도 다음 실행이 먼저 지우고, 여기서
-    // 죽으면 위 단정의 결과가 정리 오류에 가린다.
-    let _ = std::fs::remove_dir_all(&root);
 }

@@ -186,6 +186,18 @@ pub enum TaskCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timeout_ms: Option<u64>,
     },
+    /// 사람(또는 다른 agent)의 답을 기다린다. v2 계약으로만 만든다. 프로세스를 띄우지 않고
+    /// 회차의 입력 대기가 열리며, `agent.task_answer` 의 답이 그 회차의 출력이 된다.
+    HumanInput {
+        /// 답하는 쪽에 보일 내용.
+        prompt: String,
+        /// 있으면 답은 이 중 하나이고 출력은 `{"choice", "comment"?}` 로 고정된다.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choices: Option<Vec<input_wait::InputChoice>>,
+        /// 답을 받는 기한(ms). 지나면 `input_timeout` 으로 실패한다. 없으면 기한이 없다.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_ms: Option<u64>,
+    },
 }
 
 /// dispatch 후 state_field가 terminal_states에 도달할 때까지 poll_method를 호출한다.
@@ -327,6 +339,10 @@ pub struct Task {
     /// v2 task 가 실행 없이 Skipped 로 끝난 이유.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip: Option<SkipReason>,
+    /// 이 task 를 만든 surface. 생성 요청의 `caller_surface_id` 이며 인증된 신원이 아니다.
+    /// 값이 없던 요청과 필드가 생기기 전의 레코드는 `None` 이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by_surface: Option<u32>,
 }
 
 impl Task {
@@ -348,14 +364,19 @@ impl Task {
         self.contract.is_some()
     }
 
-    /// Running 인 v2 task 의 세부 단계. 후처리(`postprocessing`·`retry_wait`), agent 입력 대기
-    /// (`awaiting_input`), 그 밖의 실행(`executing`)이다. v1 task 와 Running 이 아닌 task 는 없다.
+    /// Running 인 v2 task 의 세부 단계. 후처리(`postprocessing`·`retry_wait`), 입력 대기
+    /// (`awaiting_input`: 열린 대기 필드 또는 agent 세션의 입력 대기), 그 밖의 실행(`executing`)이다. v1 task 와 Running 이 아닌 task 는 없다.
     pub fn phase(&self) -> Option<&'static str> {
         if !self.is_typed() || !matches!(self.state, TaskState::Running) {
             return None;
         }
+        let waiting = self
+            .attempt
+            .as_ref()
+            .is_some_and(|a| a.input_wait.is_some());
         Some(
             self.postprocess_phase()
+                .or(waiting.then_some("awaiting_input"))
                 .or_else(|| agent::phase(self))
                 .unwrap_or("executing"),
         )
@@ -433,9 +454,10 @@ pub mod agent;
 pub mod attempt;
 pub mod binding;
 pub mod contract;
-pub mod dag;
 mod graph;
+pub mod input_wait;
 pub mod postprocess;
+pub mod preprocess;
 mod record;
 pub mod record_limit;
 pub mod report;
@@ -443,15 +465,19 @@ pub mod route;
 mod store;
 pub mod terminal;
 pub mod types;
+pub mod workflow;
 
 pub use agent::{AgentLink, AgentSession};
 pub use attempt::{Completion, CompletionOutcome, CompletionReceipt, TaskAttempt};
 pub use binding::{InputBinding, InputMapping, InputSnapshot};
 pub use contract::{FailureCode, TaskContract, TypedResult};
-pub use dag::{DagStateCounts, DagSummary, group_tasks_into_dags};
 pub use graph::*;
 pub use route::{RouteDecision, SkipReason, Transitions};
 pub use store::*;
+pub use workflow::{
+    WorkflowStateCounts, WorkflowSummary, group_tasks_into_workflows,
+    group_tasks_into_workflows_named, workflows_created_by,
+};
 
 #[cfg(test)]
 #[path = "task/tests.rs"]
@@ -482,9 +508,33 @@ mod postprocess_too_large_tests;
 mod route_tests;
 
 #[cfg(test)]
-#[path = "task/dag_store_tests.rs"]
-mod dag_store_tests;
+#[path = "task/workflow_store_tests.rs"]
+mod workflow_store_tests;
 
 #[cfg(test)]
 #[path = "task/agent_tests.rs"]
 mod agent_tests;
+
+#[cfg(test)]
+#[path = "task/input_wait_tests.rs"]
+mod input_wait_tests;
+
+#[cfg(test)]
+#[path = "task/creator_tests.rs"]
+mod creator_tests;
+
+#[cfg(test)]
+#[path = "task/workflow_run_tests.rs"]
+mod workflow_run_tests;
+
+#[cfg(test)]
+#[path = "task/workflow_judge_tests.rs"]
+mod workflow_judge_tests;
+
+#[cfg(test)]
+#[path = "task/workflow_own_tests.rs"]
+mod workflow_own_tests;
+
+#[cfg(test)]
+#[path = "task/workflow_result_tests.rs"]
+mod workflow_result_tests;

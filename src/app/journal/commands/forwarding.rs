@@ -2,7 +2,7 @@
 use super::*;
 use tasty_ipc::stream::{SplitAxis, StructuralOp};
 
-fn local_op(
+pub(super) fn local_op(
     request: &JsonRpcRequest,
     session: &crate::runtime::engine_access::EngineRef<'_>,
     view: &crate::runtime::journal_product::CompletionView,
@@ -72,12 +72,23 @@ fn local_op(
             from_index: request.params["from_index"].as_u64()?.try_into().ok()?,
             to_index: request.params["to_index"].as_u64()?.try_into().ok()?,
         }),
-        "tab.create" | "split" | "intent.create" | "image.open" => {
+        "tab.create" | "split" | "intent.create" | "surface.file.open" => {
             let spec = if request.method == "intent.create" {
                 serde_json::from_value::<super::create_spec::Spec>(request.params.clone()).ok()?
             } else {
-                super::create_spec::Spec::from_public(request, session, view).ok()?
+                super::create_spec::Spec::from_public(
+                    request,
+                    session,
+                    view,
+                    super::create_spec::CwdSource::View,
+                )
+                .ok()?
             };
+            // 원격 서버의 View 선택은 이 client의 선택과 다르다. client View 선택과 client 설정으로 원본을 싣는다.
+            let inherit = session.runtime.settings.general.inherit_cwd;
+            let source = |surface| tasty_ipc::stream::InheritCwd::of_client(inherit, surface);
+            let selected =
+                |pane: u32| source(super::create_spec::selected_in_view(core, view, pane));
             let axis = |direction| match direction {
                 crate::model::SplitDirection::Horizontal => SplitAxis::Horizontal,
                 crate::model::SplitDirection::Vertical => SplitAxis::Vertical,
@@ -87,6 +98,7 @@ fn local_op(
                     anchor_surface_id: pane_anchor(pane)?,
                     surface_kind: spec.kind,
                     params: spec.params,
+                    inherit_cwd: selected(pane),
                 }),
                 super::create_spec::Destination::Pane { target, direction } => {
                     Some(StructuralOp::SplitPane {
@@ -94,6 +106,7 @@ fn local_op(
                         direction: axis(direction),
                         surface_kind: spec.kind,
                         params: spec.params,
+                        inherit_cwd: selected(target),
                     })
                 }
                 super::create_spec::Destination::Surface { target, direction } => {
@@ -102,6 +115,7 @@ fn local_op(
                         direction: axis(direction),
                         surface_kind: spec.kind,
                         params: spec.params,
+                        inherit_cwd: source(Some(target)),
                     })
                 }
                 super::create_spec::Destination::Convert {
@@ -112,6 +126,7 @@ fn local_op(
                     surface_kind: spec.kind,
                     params: spec.params,
                     cwd: spec.cwd.map(|path| path.to_string_lossy().into_owned()),
+                    inherit_cwd: source(Some(surface)),
                 }),
                 _ => None,
             }
@@ -172,48 +187,30 @@ impl JournalApplication {
     }
 }
 impl crate::app::App {
-    pub(crate) fn try_resolve_mirror_request(
+    pub(crate) fn resolve_mirror_request(
         &mut self,
         ticket: u64,
         engine: EngineId,
         request: &JsonRpcRequest,
-    ) -> bool {
-        let Some(session) = self.engines.get(engine) else {
-            return false;
-        };
-        let view = self
-            .journal
-            .completion_views
-            .get(&engine)
-            .cloned()
-            .unwrap_or_default();
-        let Some(op) = local_op(request, &session, &view) else {
-            return false;
-        };
-        let mirrored = session
-            .core
-            .find_workspace_index_for_surface(op.anchor_surface_id())
-            .and_then(|(index, _)| session.core.workspace_at(index))
-            .is_some_and(|workspace| workspace.mirror);
-        if !mirrored {
-            return false;
-        }
-        let mut protected = request.clone();
-        if request.method == "terminal.kill" {
-            protected.method = "surface.close".into();
-            protected.params["surface_id"] = serde_json::json!(op.anchor_surface_id());
-        }
-        if let Some(response) = super::close::caller_refusal(&protected, session.core) {
-            self.journal.reject_resolved_request(ticket, response);
-            return true;
-        }
+        op: StructuralOp,
+    ) {
         let user = self.journal.commands.pending.get(&ticket).is_some_and(
             |pending| matches!(&pending.reply,Reply::Intent {origin,..} if origin.is_user()),
         );
+        // 원격 닫기 확인을 거쳐 다시 보낸 요청이다. Domain 닫기와 화면의 mirror 요청 모두 이 출처로 온다.
+        let confirmed = self
+            .journal
+            .commands
+            .pending
+            .get(&ticket)
+            .is_some_and(|pending| {
+                matches!(&pending.reply, Reply::Intent { origin, .. }
+                if crate::adapters::ui::popup::confirm_close_remote::is_confirmed(origin))
+            });
         let candidates =
             serde_json::from_value::<Vec<u32>>(request.params["close_focus_candidates"].clone())
                 .unwrap_or_default();
-        match self.prepare_journal_forward(engine, &op, user, &candidates) {
+        match self.prepare_journal_forward(engine, &op, user, confirmed, &candidates) {
             Ok(mut draft) => {
                 if let Some(pending) = self.journal.commands.pending.get(&ticket)
                     && let Reply::Intent {
@@ -244,7 +241,6 @@ impl crate::app::App {
                 JsonRpcResponse::internal_error(serde_json::Value::Null, error.to_string()),
             ),
         }
-        true
     }
 }
 

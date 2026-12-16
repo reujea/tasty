@@ -16,7 +16,13 @@ impl ExecutionContext {
     pub fn capture(name: &str) -> io::Result<Self> {
         let path = std::env::var_os("PATH")
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "PATH is not set"))?;
-        Self::resolve(name, &path, &std::env::current_dir()?)
+        let base = match crate::path_resolve::launch_dir() {
+            crate::path_resolve::LaunchDir::Known(base) => base,
+            crate::path_resolve::LaunchDir::Unavailable(reason) => {
+                return Err(io::Error::new(io::ErrorKind::NotFound, reason));
+            }
+        };
+        Self::resolve(name, &path, &base)
     }
 
     /// 상대 PATH 항목은 원래 cwd 기준으로 고정한다. symlink는 유지하여 설치 관리자의 경로를 쓴다.

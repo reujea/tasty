@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::view::ui::View as _;
 
 impl App {
-    /// Busy tick에서 상태를 갱신하고 busy·attention·cwd 변경을 점유 클라이언트에 전송한다.
+    /// Busy tick에서 상태를 갱신하고 busy·attention·cwd·전경 이름 변경을 점유 클라이언트에 전송한다.
     /// 전송 지연이나 실패가 있을 수 있어 원격 반영 시각은 보장하지 않는다.
     pub(crate) fn poll_busy_states(&mut self) {
         let hub = self.stream_hub.clone();
@@ -18,6 +18,7 @@ impl App {
             engine.forward_busy_activity(&hub);
             engine.forward_attention(&hub);
             engine.forward_surface_cwd(&hub);
+            engine.forward_surface_foreground(&hub);
             close_stale_mouse_capture_banners(&mut main.state, &engine.read());
             if changed {
                 main.mark_dirty();
@@ -29,6 +30,7 @@ impl App {
             engine.forward_busy_activity(&hub);
             engine.forward_attention(&hub);
             engine.forward_surface_cwd(&hub);
+            engine.forward_surface_foreground(&hub);
         }
         let engines = self.engines();
         let engines: Vec<_> = engines.windowed_and_parked().collect();
@@ -77,19 +79,26 @@ fn close_mouse_capture_menu_for(
     let BannerScope::Surface(sid) = scope else {
         return;
     };
-    if state.dialogs.mouse_capture_banner_menu_target != Some(*sid) {
+    let Some(menu) = state.popups.instance_for(
+        MOUSE_CAPTURE_BANNER_MENU_POPUP_ID,
+        &crate::model::popup_kind::PopupScope::Surface(*sid),
+    ) else {
         return;
-    }
+    };
     // intent-exempt: 닫힌 배너에 딸린 메뉴의 수명 정리. 포커스·선택은 바꾸지 않는다.
-    state.popups.close(MOUSE_CAPTURE_BANNER_MENU_POPUP_ID);
-    state.dialogs.mouse_capture_banner_menu_target = None;
+    state.popups.close_instance(
+        menu,
+        crate::adapters::ui::popup::PopupCloseReason::TargetGone,
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::close_stale_mouse_capture_banners;
     use crate::adapters::ui::banner::defs::BANNER_MOUSE_CAPTURE;
-    use crate::adapters::ui::mouse_capture_menu::MOUSE_CAPTURE_BANNER_MENU_POPUP_ID;
+    use crate::adapters::ui::mouse_capture_menu::{
+        MOUSE_CAPTURE_BANNER_MENU_POPUP_ID, open_targets,
+    };
     use crate::adapters::ui::{BannerScope, BannerState};
 
     /// surface `sid` 에 foreground 세대 `generation` 의 캡처 배너를 띄우고 그 배너의 메뉴를 연다.
@@ -98,8 +107,25 @@ mod tests {
             BannerState::persistent(BANNER_MOUSE_CAPTURE, BannerScope::Surface(sid))
                 .with_origin_generation(generation),
         );
-        state.dialogs.mouse_capture_banner_menu_target = Some(sid);
-        state.popups.open(MOUSE_CAPTURE_BANNER_MENU_POPUP_ID);
+        let menu = crate::adapters::ui::mouse_capture_menu::MenuPayload {
+            surface_id: sid,
+            trigger_rect: egui::Rect::NOTHING,
+            unknown: false,
+            size: (
+                tasty_type_geometry::length::LogicalPx(100.0),
+                tasty_type_geometry::length::LogicalPx(50.0),
+            ),
+        };
+        crate::intent::popup::reopen_for_test(
+            state,
+            &crate::intent::OpenRequest::new(
+                MOUSE_CAPTURE_BANNER_MENU_POPUP_ID,
+                crate::model::popup_kind::PopupScope::Surface(sid),
+            )
+            .with_payload(crate::adapters::ui::popup::PopupPayload::MouseCaptureMenu(
+                menu,
+            )),
+        );
     }
 
     fn menu_open(state: &crate::state::MainViewState) -> bool {
@@ -123,7 +149,7 @@ mod tests {
         e.live.foreground_generation.insert(42, 2);
         close_stale_mouse_capture_banners(&mut state, &e.read());
         assert!(!menu_open(&state));
-        assert_eq!(state.dialogs.mouse_capture_banner_menu_target, None);
+        assert_eq!(open_targets(&state).count(), 0);
     }
 
     /// 이름을 더 관측하지 못하면 세대 항목이 사라져 0으로 읽힌다.
@@ -139,7 +165,7 @@ mod tests {
         e.live.foreground_generation.remove(&42);
         close_stale_mouse_capture_banners(&mut state, &e.read());
         assert!(!menu_open(&state));
-        assert_eq!(state.dialogs.mouse_capture_banner_menu_target, None);
+        assert_eq!(open_targets(&state).count(), 0);
     }
 
     #[test]
@@ -157,7 +183,7 @@ mod tests {
         e.live.foreground_generation.insert(43, 2);
         close_stale_mouse_capture_banners(&mut state, &e.read());
         assert!(menu_open(&state));
-        assert_eq!(state.dialogs.mouse_capture_banner_menu_target, Some(42));
+        assert_eq!(open_targets(&state).collect::<Vec<_>>(), vec![42]);
         assert!(
             state
                 .banners

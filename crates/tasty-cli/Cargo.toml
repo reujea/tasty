@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 description = "Tasty CLI — commands/request/run wiring for the `tasty` binary"
-repository = "https://github.com/zilhak/zilhak/tasty"
+repository = "https://github.com/tasty-terminal/tasty"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -25,6 +25,7 @@ tasty-approval = { path = "../tasty-approval" }
 tasty-utils = { path = "../tasty-utils" }
 tasty-settings = { path = "../tasty-settings" }
 tasty-i18n = { path = "../tasty-i18n" }
+tasty-machines = { path = "../tasty-machines" }
 tasty-remote = { path = "../tasty-remote" }
 tasty-remote-profiles = { path = "../tasty-remote-profiles" }
 tasty-ssh = { path = "../tasty-ssh" }
@@ -38,6 +39,10 @@ tempfile = "3"
 # dev 전용이라 산출물·의존 폐포에 안 들어간다(plugin version gate 와 층 가드는
 # 둘 다 `[dev-dependencies]` 를 보지 않는다). 그 크레이트 자신은 의존 0 이다.
 tasty-doc-guards = { path = "../tasty-doc-guards" }
+# 번들 플러그인 매니페스트(공식 플러그인 픽스처 포함)를 시험에서 읽는다.
+tasty-test-support = { path = "../tasty-test-support" }
+# 경로 유틸의 실행 폴더·홈을 시험 스레드에서 바꾼다.
+tasty-utils = { path = "../tasty-utils", features = ["test-support"] }
 
 [lints]
 workspace = true

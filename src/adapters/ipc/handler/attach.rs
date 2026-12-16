@@ -80,6 +80,59 @@ pub(crate) fn handle_release(
     }
 }
 
+/// `attach.force_detach` { surface_id } → 점유 테두리의 강제 끊기 버튼과 같은 `force_detach`로 hard
+/// 점유를 풀고 holder에게 `force_detached`를 보낸다. 대상이 workspace 점유의 멤버면 그 workspace 점유
+/// 전체를 풀고 응답에 `workspace_id`를 싣는다. soft 점유는 건드리지 않는다. 점유가 없으면
+/// `force_detached: false`다.
+pub(crate) fn handle_force_detach(
+    engine: &mut EngineMut<'_>,
+    id: serde_json::Value,
+    params: &serde_json::Value,
+) -> JsonRpcResponse {
+    let surface_id = match require_surface_id(params, &id) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let detached = engine.force_detach(surface_id);
+    let mut result = forced_detach_result(detached);
+    result["surface_id"] = json!(surface_id);
+    if let Some(workspace_id) = detached.and_then(|d| d.workspace_id) {
+        result["workspace_id"] = json!(workspace_id);
+    }
+    JsonRpcResponse::success(id, result)
+}
+
+/// `attach.force_detach_workspace` { workspace_id } → 사이드바 확인 팝업과 같은 엔진 경로로
+/// workspace 점유와 멤버 제한을 풀고 holder에게 `force_detached`를 보낸다.
+pub(crate) fn handle_force_detach_workspace(
+    engine: &mut EngineMut<'_>,
+    id: serde_json::Value,
+    params: &serde_json::Value,
+) -> JsonRpcResponse {
+    let workspace_id = match super::params::require_u32(params, "workspace_id", &id) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let mut result = forced_detach_result(engine.force_detach_workspace(workspace_id));
+    result["workspace_id"] = json!(workspace_id);
+    JsonRpcResponse::success(id, result)
+}
+
+/// 두 메서드의 공통 응답. `notified`는 `force_detached` 통지를 holder 연결의 송신 큐에 넣었는지다.
+/// 전달 보장은 아니다. 앞선 쓰기가 실패하거나 기한에 걸리면 통지는 쓰이지 않는다. 점유 해제는
+/// 되돌리지 않으므로 오류가 아니라 이 필드로 알린다. 점유가 없거나(닫을 연결도 없다) 연결이 이미
+/// 없거나 큐가 차면 false다. 큐가 찬 연결은 서버가 닫고, holder는 통지 없이 끊김만 보므로 연결
+/// 끊김으로 보고 다시 붙을 수 있다.
+fn forced_detach_result(
+    detached: Option<crate::runtime::engine_access::ForcedDetach>,
+) -> serde_json::Value {
+    json!({
+        "force_detached": detached.is_some(),
+        "holder": detached.map(|d| d.holder),
+        "notified": detached.is_some_and(|d| d.notified),
+    })
+}
+
 /// attach 대상 포트가 이 인스턴스의 IPC 포트면 처리를 시작하기 전에 거절 응답을 만든다.
 /// 자기 자신을 mirror하면 그 mirror가 원본 workspace를 점유해 로컬 입력이 막힌다.
 /// 연결 직전의 `connect_unless_self` 검사는 비동기로 해석한 엔드포인트에 계속 적용한다.
@@ -123,6 +176,29 @@ pub(crate) fn into_gui_target(
     Ok((port, workspace))
 }
 
+/// `attach.into_gui`의 선택 인자 `record`: 대상 포트의 연결 레코드 파일. 생략하면 연결할 때 같은
+/// 사용자의 알려진 Tasty 홈에서 그 포트의 레코드를 찾는다. 값은 경로 유틸(`path_resolve::resolve_path`)로
+/// 푼다. CLI는 절대 경로를 보내므로 그대로이고, 다른 IPC 호출자의 상대 경로는 이 호스트의 실행 폴더 기준이다.
+/// 경로로 풀 수 없는 값(URL·NUL 등)은 빈 값과 같이 거절한다.
+#[cfg(feature = "gui")]
+pub(crate) fn into_gui_record(
+    id: &serde_json::Value,
+    params: &serde_json::Value,
+) -> Result<Option<std::path::PathBuf>, JsonRpcResponse> {
+    let resolved = match params.get(tasty_ipc::attach_record::PARAM) {
+        None | Some(serde_json::Value::Null) => return Ok(None),
+        Some(serde_json::Value::String(path)) => tasty_utils::path_resolve::resolve_path(path).ok(),
+        Some(_) => None,
+    };
+    match resolved {
+        Some(path) => Ok(Some(path)),
+        None => Err(JsonRpcResponse::invalid_params(
+            id.clone(),
+            "'record' must be a non-empty path string",
+        )),
+    }
+}
+
 /// `attach.into_gui`의 접수 응답.
 #[cfg(feature = "gui")]
 pub(crate) fn into_gui_queued(id: serde_json::Value, port: u16, workspace: u32) -> JsonRpcResponse {
@@ -161,4 +237,34 @@ pub(crate) fn handle_list(engine: &EngineRead<'_>, id: serde_json::Value) -> Jso
         })
         .collect();
     JsonRpcResponse::success(id, json!({ "attached": arr, "workspaces": workspaces }))
+}
+
+#[cfg(all(test, feature = "gui"))]
+mod record_param_tests {
+    use super::into_gui_record;
+    use tasty_utils::path_resolve::{LaunchDir, pop_launch_dir_override, push_launch_dir_override};
+
+    /// Given 이 호스트의 실행 폴더 `D`, When `record`가 상대 경로·절대 경로·URL이면, Then 상대는 `D` 기준,
+    /// 절대는 그대로이고 URL은 빈 값과 같이 거절한다(경로 유틸로 푼다).
+    #[test]
+    fn the_record_argument_is_resolved_through_the_path_utility() {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = dir.path().join("launch");
+        push_launch_dir_override(LaunchDir::Known(launch.clone()));
+        let id = serde_json::json!(1);
+        let relative = into_gui_record(&id, &serde_json::json!({ "record": "sub/r.json" }));
+        let absolute_path = launch.join("abs.json");
+        let absolute = into_gui_record(
+            &id,
+            &serde_json::json!({ "record": absolute_path.to_str().unwrap() }),
+        );
+        let url = into_gui_record(&id, &serde_json::json!({ "record": "file:///r.json" }));
+        pop_launch_dir_override();
+        assert_eq!(
+            relative.ok().flatten(),
+            Some(launch.join("sub").join("r.json"))
+        );
+        assert_eq!(absolute.ok().flatten(), Some(absolute_path));
+        assert!(url.is_err());
+    }
 }

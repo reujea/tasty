@@ -115,17 +115,9 @@ pub(super) fn write(files: &OsFiles) -> Result<(), ClipboardError> {
 }
 
 /// 경로 텍스트와 PNG 를 한 소유자의 형식으로 함께 올린다. 다른 앱은 같은 선택에서 글자와 그림을
-/// 각각 읽는다. PNG 가 X11 요청 하나에 담기지 않으면 소유하지 않고 실패한다(응답을 INCR 로 나눠
-/// 보내지 않는다). 그때는 호출자가 텍스트만 다시 쓴다.
+/// 각각 읽는다. 큰 응답은 다른 요청을 막지 않도록 INCR로 나눠 보낸다.
 pub(crate) fn write_text_and_png(text: &str, png: &[u8]) -> Result<(), ClipboardError> {
     let s = open(EventMask::NO_EVENT)?;
-    let limit = offer_limit(&s);
-    if png.len() > limit {
-        return Err(ClipboardError::TransferFailed(format!(
-            "X11: image of {} bytes is larger than one X11 request ({limit} bytes)",
-            png.len()
-        )));
-    }
     let a = &s.atoms;
     let offers = vec![
         (a.PNG, png.to_vec()),
@@ -163,15 +155,66 @@ fn own(s: Session, offers: Vec<(u32, Vec<u8>)>, thread: &str) -> Result<(), Clip
     Ok(())
 }
 
+/// Each receiver drives its own stream by deleting its reply property. The owner never
+/// waits for a receiver and retains only a slice of the immutable offer.
+struct Stream<'a> {
+    window: u32,
+    property: u32,
+    target: u32,
+    remaining: &'a [u8],
+    last: Instant,
+}
+
+fn stop_watching(s: &Session, streams: &[Stream<'_>], window: u32) {
+    if !streams.iter().any(|x| x.window == window) {
+        let mask = x11rb::protocol::xproto::ChangeWindowAttributesAux::new()
+            .event_mask(EventMask::NO_EVENT);
+        if let Err(e) = s.conn.change_window_attributes(window, &mask) {
+            tracing::debug!("clipboard receiver disappeared: {e}");
+        }
+    }
+}
+
+fn send_chunk(s: &Session, streams: &mut Vec<Stream<'_>>, window: u32, property: u32) {
+    let Some(i) = streams
+        .iter()
+        .position(|x| (x.window, x.property) == (window, property))
+    else {
+        return;
+    };
+    let stream = &mut streams[i];
+    let n = stream.remaining.len().min(offer_limit(s));
+    let (chunk, rest) = stream.remaining.split_at(n);
+    let result = s
+        .conn
+        .change_property8(PropMode::REPLACE, window, property, stream.target, chunk);
+    // A final empty property terminates INCR, even for an exact multiple of the chunk size.
+    if result.is_err() || chunk.is_empty() {
+        streams.swap_remove(i);
+        stop_watching(s, streams, window);
+    } else {
+        stream.remaining = rest;
+        stream.last = Instant::now();
+    }
+    if let Err(e) = s.conn.flush() {
+        tracing::debug!("clipboard chunk flush failed: {e}");
+    }
+}
+
 /// 선택을 잃을 때까지 요청에 답한다.
 fn serve(s: &Session, offers: &[(u32, Vec<u8>)]) {
+    let mut streams = Vec::new();
     loop {
         match s.conn.wait_for_event() {
             Ok(Event::SelectionRequest(req)) => {
-                if let Err(e) = answer(s, offers, &req) {
+                if let Err(e) = answer(s, offers, &req, &mut streams) {
                     tracing::warn!("file clipboard request failed: {e}");
                 }
             }
+            Ok(Event::PropertyNotify(ev)) if ev.state == Property::DELETE => {
+                send_chunk(s, &mut streams, ev.window, ev.atom);
+            }
+            Ok(Event::DestroyNotify(ev)) => streams.retain(|x| x.window != ev.window),
             Ok(Event::SelectionClear(ev)) if ev.selection == s.atoms.CLIPBOARD => return,
             Ok(_) => {}
             Err(e) => {
@@ -182,10 +225,11 @@ fn serve(s: &Session, offers: &[(u32, Vec<u8>)]) {
     }
 }
 
-fn answer(
+fn answer<'a>(
     s: &Session,
-    offers: &[(u32, Vec<u8>)],
+    offers: &'a [(u32, Vec<u8>)],
     req: &SelectionRequestEvent,
+    streams: &mut Vec<Stream<'a>>,
 ) -> Result<(), ClipboardError> {
     let a = &s.atoms;
     // 옛 클라이언트는 property 없이 묻는다. 그때는 target 이름으로 답한다(ICCCM 2.2).
@@ -194,7 +238,16 @@ fn answer(
     } else {
         req.property
     };
-    // 한 요청에 담을 수 있는 크기를 넘으면 거절한다(INCR 로 나눠 보내지 않는다).
+    // Reclaim stalled requests on the next conversion, without a timer or a thread per reader.
+    for i in (0..streams.len()).rev() {
+        let x = &streams[i];
+        if x.last.elapsed() >= Duration::from_secs(30)
+            || (x.window, x.property) == (req.requestor, property)
+        {
+            let old = streams.swap_remove(i);
+            stop_watching(s, streams, old.window);
+        }
+    }
     let limit = offer_limit(s);
     let answered = if req.selection != a.CLIPBOARD {
         false
@@ -213,11 +266,32 @@ fn answer(
         true
     } else if let Some((target, bytes)) = offers.iter().find(|(t, _)| *t == req.target) {
         if bytes.len() > limit {
-            tracing::warn!(
-                "file clipboard offer of {} bytes is larger than one X11 request",
-                bytes.len()
-            );
-            false
+            if streams.len() >= 32 || limit == 0 {
+                false
+            } else {
+                let mask = x11rb::protocol::xproto::ChangeWindowAttributesAux::new()
+                    .event_mask(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY);
+                s.conn
+                    .change_window_attributes(req.requestor, &mask)
+                    .map_err(|e| ClipboardError::TransferFailed(e.to_string()))?;
+                s.conn
+                    .change_property32(
+                        PropMode::REPLACE,
+                        req.requestor,
+                        property,
+                        a.INCR,
+                        &[u32::try_from(bytes.len()).unwrap_or(u32::MAX)],
+                    )
+                    .map_err(|e| ClipboardError::TransferFailed(e.to_string()))?;
+                streams.push(Stream {
+                    window: req.requestor,
+                    property,
+                    target: *target,
+                    remaining: bytes,
+                    last: Instant::now(),
+                });
+                true
+            }
         } else {
             s.conn
                 .change_property8(PropMode::REPLACE, req.requestor, property, *target, bytes)
@@ -395,6 +469,57 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    #[ignore = "takes the CLIPBOARD selection; run on an isolated display"]
+    fn large_offers_do_not_block_another_reader_or_owner() {
+        let _clipboard = super::super::os_clipboard_test_lock();
+        let s = open(EventMask::NO_EVENT).unwrap();
+        let size = offer_limit(&s) + 127;
+        let bytes: Vec<_> = (0..size).map(|i| i as u8).collect();
+        let owner = open(EventMask::NO_EVENT).unwrap();
+        own(
+            owner,
+            vec![
+                (s.atoms.PNG, bytes.clone()),
+                (s.atoms.UTF8_STRING, b"small".to_vec()),
+            ],
+            "incr-test",
+        )
+        .unwrap();
+        let stalled = open(EventMask::PROPERTY_CHANGE).unwrap();
+        let a = &s.atoms;
+        stalled
+            .conn
+            .convert_selection(
+                stalled.win,
+                a.CLIPBOARD,
+                a.PNG,
+                a.TASTY_FILES_REPLY,
+                CURRENT_TIME,
+            )
+            .unwrap();
+        stalled.conn.sync().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !matches!(
+            stalled.conn.poll_for_event().unwrap(),
+            Some(Event::SelectionNotify(_))
+        ) {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let reader = open(EventMask::PROPERTY_CHANGE).unwrap();
+        assert_eq!(
+            convert(&reader, a.UTF8_STRING, deadline).unwrap().unwrap(),
+            b"small"
+        );
+        assert!(convert(&reader, a.PNG, deadline).unwrap().unwrap() == bytes);
+        drop(stalled);
+        let replacement = open(EventMask::NO_EVENT).unwrap();
+        own(replacement, vec![(a.PNG, b"next".to_vec())], "replacement").unwrap();
+        assert_eq!(convert(&reader, a.PNG, deadline).unwrap().unwrap(), b"next");
+        clear().unwrap();
+    }
 
     /// `text/uri-list` 를 INCR 로, 조각마다 `gap` 을 쉬며 `chunks` 개 보내는 시험용 소유자.
     /// 선택을 잡은 뒤 돌아오고, 소유자는 다른 스레드에서 돈다.

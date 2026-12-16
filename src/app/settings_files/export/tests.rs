@@ -21,13 +21,12 @@ fn request(path: PathBuf, text: &str) -> SettingsFileRequest {
 }
 fn collect(pending: &PendingExport) -> SettingsFileResult {
     let end = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Some(result) = pending.poll() {
-            return result;
-        }
-        assert!(Instant::now() < end);
-        std::thread::yield_now();
-    }
+    let mut result = None;
+    assert!(tasty_utils::test_wait::holds_by(end, || {
+        result = pending.poll();
+        result.is_some()
+    }));
+    result.expect("the wait held")
 }
 fn success(result: SettingsFileResult) {
     assert!(matches!(
@@ -167,6 +166,7 @@ fn actual_atomic_replace_failure_keeps_original_and_records_no_success() {
     let path = root.path().join("bundle.toml");
     std::fs::write(&path, "original").unwrap();
     drop(tasty_utils::file_replace::lock(&path).unwrap());
+    let _restore = tasty_test_support::DirModeRestore::of([root.path()]);
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
     let result = write(&path, "replacement");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -185,17 +185,15 @@ fn completed_unconsumed_receipt_still_accounts_for_owned_output_path() {
         .ok()
         .unwrap();
     let end = Instant::now() + Duration::from_secs(5);
-    while parts.writer.stats().completed_ok == 0 {
-        assert!(Instant::now() < end);
-        std::thread::yield_now();
-    }
+    assert!(tasty_utils::test_wait::holds_by(end, || {
+        parts.writer.stats().completed_ok != 0
+    }));
     assert_eq!(parts.writer.stats().held_items, 1);
     assert!(parts.writer.stats().held_bytes >= capacity);
     success(collect(&pending));
     assert_eq!(parts.writer.stats().held_items, 0);
     parts.writer.begin_shutdown();
-    while parts.writer.poll_shutdown() != 0 {
-        assert!(Instant::now() < end);
-        std::thread::yield_now();
-    }
+    assert!(tasty_utils::test_wait::holds_by(end, || {
+        parts.writer.poll_shutdown() == 0
+    }));
 }

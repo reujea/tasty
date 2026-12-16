@@ -22,9 +22,8 @@ pub struct Discovered {
     /// trust gate를 통과해 등록할 plugin. ID순이며 같은 ID는 첫 항목만 남는다.
     /// 설치 목록(`PluginManager::packages`)은 lifecycle이 이 값으로 갱신한다.
     pub trusted: Vec<PluginPackage>,
-    /// trust gate 에서 거부된 plugin(서명 미신뢰 / 검증 실패 / 권한 변경). UI 의 "확인 필요"
-    /// 목록과 사이드바 경고 배지가 소비한다. debug 빌드는 trust gate 를 우회하므로
-    /// (`trust_outcome` 가 항상 Trusted) 항상 비어 있다.
+    /// trust gate 에서 거부된 plugin(서명 미신뢰 / 검증 실패). UI 의 "확인 필요"
+    /// 목록과 사이드바 경고 배지가 소비한다. 개발 빌드도 일치하지 않는 증명은 거절한다.
     pub rejected: Vec<RejectedPlugin>,
     /// 공식 목록에 없는 `com.tasty.*` 폴더. 모든 빌드에서 등록하지 않는다.
     pub reserved: Vec<ReservedIdBlocked>,
@@ -74,7 +73,8 @@ fn classify_discovery_entry(dir: PathBuf, found: &mut Discovered) {
     // 보일 내용을 읽기 전에 digest 를 잡는다. 확인 필요 탭의 선택은 이 내용에만 적용된다.
     let manifest_sha256 = crate::trust_verdict::manifest_sha256(&dir).unwrap_or_default();
     // 여기서는 매니페스트 스키마를 확인한다. detector/handler 등록 검증은 호스트가 처리한다.
-    let manifest = match Manifest::load(&dir) {
+    // 최소 Tasty 버전은 여기서 비교한다. 번들 버전 읽기 등 읽기만 하는 경로는 비교하지 않는다.
+    let manifest = match Manifest::load_for_host(&dir) {
         Ok(manifest) => manifest,
         Err(e) => {
             tracing::warn!("plugin '{}' rejected: {}", dir.display(), e);
@@ -142,12 +142,8 @@ pub struct RejectedPlugin {
     /// builtin(번들) plugin 이면 true — UI 가 "built-in" 태그를 붙인다.
     pub builtin: bool,
     pub reason: RejectionReason,
-    /// 서명 키 지문 (UnknownKey/PermissionsChanged 일 때). 표시용.
+    /// 서명 키 지문 (UnknownKey 일 때). 표시용.
     pub fingerprint: Option<String>,
-    /// PermissionsChanged 일 때 신뢰 시점 대비 새로 요구된 권한.
-    pub permissions_added: Vec<String>,
-    /// PermissionsChanged 일 때 더 이상 쓰지 않는 권한.
-    pub permissions_removed: Vec<String>,
     /// SignatureInvalid 일 때 서명 검증이 실패한 원인(`UnverifiedCause::describe`).
     pub cause: Option<String>,
     /// 서명 사유일 때 미인증 원인 이름(`UnverifiedCause::token`).
@@ -164,12 +160,9 @@ pub enum RejectionReason {
     UnknownKey,
     /// 서명 누락/손상/검증 실패. 사용자가 고르기 전까지 등록하지 않는다.
     SignatureInvalid,
-    /// 한 번 신뢰했으나 매니페스트 권한이 바뀜 → 재승인 필요.
-    PermissionsChanged,
+    ApprovalRequired(crate::install_approval::record::Problem),
 }
 
-// 이유: debug는 서명·신뢰 검사를 우회하므로 Rejected를 만들지 않는다.
-#[cfg_attr(debug_assertions, allow(dead_code))]
 enum TrustOutcome {
     Trusted,
     // 거부 기록은 매니페스트 글을 실어 크므로 상자에 담아 Trusted 와 크기를 맞춘다.
@@ -177,12 +170,11 @@ enum TrustOutcome {
 }
 
 /// [`crate::trust_verdict::judge`] 로 이 디렉토리 plugin 을 자동 로드해도 되는지 정한다.
-/// debug 빌드는 항상 Trusted다. 작업 공간의 번들 plugin 이 서명 없이 빌드되기 때문이다.
+/// debug 빌드에서는 서명 없이 개발할 수 있지만 위조·손상된 증명은 거절한다.
 /// 설치·등록 경로는 debug 에서도 같은 판정을 쓴다.
 ///
 /// release 빌드:
 /// - `Trusted`, 사용자가 고른 `AcceptedUnverified` → 통과
-/// - `PermissionsChanged` → 재승인 사유로 Rejected
 /// - 모르는 키(공개 키 파일 유무 무관) → UnknownKey Rejected
 /// - 서명 없음·검증 오류·공개 키 불일치 → SignatureInvalid Rejected
 fn trust_outcome(
@@ -190,82 +182,68 @@ fn trust_outcome(
     manifest: &Manifest,
     manifest_sha256: String,
 ) -> TrustOutcome {
-    #[cfg(debug_assertions)]
-    {
-        let _ = (dir, manifest, manifest_sha256); // debug 빌드 sig-skip — 인자는 release 분기 전용.
-        TrustOutcome::Trusted
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        use crate::trust_verdict::{TrustVerdict, UnverifiedCause, judge};
-        let mk = |reason,
-                  fingerprint,
-                  added: Vec<String>,
-                  removed: Vec<String>,
-                  cause,
-                  unverified: Option<&'static str>| {
-            TrustOutcome::Rejected(Box::new(RejectedPlugin {
-                id: manifest.id.clone(),
-                dir: dir.to_path_buf(),
-                name: manifest.name.clone(),
-                version: manifest.version.clone(),
-                authors: manifest.authors.clone(),
-                description: manifest.description.clone(),
-                homepage: manifest.homepage.clone(),
-                builtin: crate::builtin::is_builtin_plugin(&manifest.id),
-                reason,
-                fingerprint,
-                permissions_added: added,
-                permissions_removed: removed,
-                cause,
-                unverified,
-                manifest_sha256: manifest_sha256.clone(),
-            }))
-        };
-        match judge(dir) {
-            TrustVerdict::Trusted | TrustVerdict::AcceptedUnverified => TrustOutcome::Trusted,
-            TrustVerdict::PermissionsChanged {
-                fingerprint,
-                manifest_permissions,
-            } => {
-                let (added, removed) = perm_diff(&manifest.id, &manifest_permissions);
-                mk(
-                    RejectionReason::PermissionsChanged,
-                    Some(fingerprint),
-                    added,
-                    removed,
-                    None,
-                    None,
-                )
-            }
-            TrustVerdict::Unverified(
-                ref cause @ (UnverifiedCause::UnknownKey {
-                    ref fingerprint, ..
-                }
-                | UnverifiedCause::MissingPubkey { ref fingerprint }),
-            ) => mk(
-                RejectionReason::UnknownKey,
-                Some(fingerprint.clone()),
-                vec![],
-                vec![],
+    use crate::trust_verdict::{TrustVerdict, UnverifiedCause, judge};
+    let mk = |reason, fingerprint, cause, unverified: Option<&'static str>| {
+        TrustOutcome::Rejected(Box::new(RejectedPlugin {
+            id: manifest.id.clone(),
+            dir: dir.to_path_buf(),
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            authors: manifest.authors.clone(),
+            description: manifest.description.clone(),
+            homepage: manifest.homepage.clone(),
+            builtin: crate::builtin::is_builtin_plugin(&manifest.id),
+            reason,
+            fingerprint,
+            cause,
+            unverified,
+            manifest_sha256: manifest_sha256.clone(),
+        }))
+    };
+    let verdict = judge(dir);
+    if !cfg!(debug_assertions) && !matches!(verdict, TrustVerdict::Mismatch(_)) {
+        return match crate::install_approval::record::require_current(dir, &manifest.id) {
+            Ok(()) => TrustOutcome::Trusted,
+            Err(reason) => mk(
+                RejectionReason::ApprovalRequired(reason),
                 None,
-                Some(cause.token()),
+                Some(reason.to_string()),
+                (!dir.join("tasty-artifact.json").is_file()).then_some("uncertified"),
             ),
-            TrustVerdict::Unverified(cause) => {
-                tracing::warn!(
-                    "plugin '{}' signature check failed: {}",
-                    manifest.id,
-                    cause.describe()
-                );
-                mk(
-                    RejectionReason::SignatureInvalid,
-                    None,
-                    vec![],
-                    vec![],
-                    Some(cause.describe()),
-                    Some(cause.token()),
-                )
+        };
+    }
+    match verdict {
+        TrustVerdict::Unverified(_) if cfg!(debug_assertions) => TrustOutcome::Trusted,
+        TrustVerdict::Trusted | TrustVerdict::AcceptedUnverified => TrustOutcome::Trusted,
+        TrustVerdict::Unverified(
+            ref cause @ (UnverifiedCause::UnknownKey {
+                ref fingerprint, ..
             }
+            | UnverifiedCause::MissingPubkey { ref fingerprint }),
+        ) => mk(
+            RejectionReason::UnknownKey,
+            Some(fingerprint.clone()),
+            None,
+            Some(cause.token()),
+        ),
+        TrustVerdict::Mismatch(reason) => mk(
+            RejectionReason::SignatureInvalid,
+            None,
+            Some(reason),
+            Some("signature-error"),
+        ),
+        TrustVerdict::Unverified(cause) => {
+            tracing::warn!(
+                "plugin '{}' signature check failed: {}",
+                manifest.id,
+                cause.describe()
+            );
+            mk(
+                RejectionReason::SignatureInvalid,
+                None,
+                Some(cause.describe()),
+                Some(cause.token()),
+            )
         }
     }
 }
@@ -273,23 +251,3 @@ fn trust_outcome(
 #[cfg(test)]
 #[path = "discovery_reserved_tests.rs"]
 mod reserved_tests;
-
-/// 신뢰 시점(known-plugins.toml)의 권한 대비 새 매니페스트 권한의 added/removed.
-#[cfg(not(debug_assertions))]
-fn perm_diff(plugin_id: &str, new_perms: &[String]) -> (Vec<String>, Vec<String>) {
-    let old: Vec<String> = crate::known_plugins::KnownPlugins::load()
-        .ok()
-        .and_then(|k| k.lookup(plugin_id).map(|e| e.permissions.clone()))
-        .unwrap_or_default();
-    let added = new_perms
-        .iter()
-        .filter(|p| !old.contains(p))
-        .cloned()
-        .collect();
-    let removed = old
-        .iter()
-        .filter(|p| !new_perms.contains(p))
-        .cloned()
-        .collect();
-    (added, removed)
-}

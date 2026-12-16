@@ -4,7 +4,7 @@ version = "0.1.4"
 edition = "2024"
 license = "MIT"
 description = "Tasty plugin manager — host-side process lifecycle, IPC routing, manifest registry"
-repository = "https://github.com/zilhak/tasty"
+repository = "https://github.com/tasty-terminal/tasty"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -15,7 +15,11 @@ tracing = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "io-util"] }
 tasty-ipc = { path = "../tasty-ipc" }
 tasty-plugin-manifest = { path = "../tasty-plugin-manifest" }
+# 매니페스트 거절 사유를 현재 언어로 보인다(manifest_error).
+tasty-i18n = { path = "../tasty-i18n" }
 tasty-plugin-protocol = { path = "../tasty-plugin-protocol" }
+# plugin 팝업 인스턴스가 받는 노드 키(OwnedNodeKey·NodeKey).
+tasty-model = { path = "../tasty-model" }
 tasty-shm = { path = "../tasty-shm" }
 tasty-utils = { path = "../tasty-utils" }
 tasty-terminal = { path = "../tasty-terminal" }
@@ -32,7 +36,7 @@ rand = "0.9"
 hex = "0.4"
 toml = "0.8"
 toml_edit = "0.20.2"
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 sha2 = "0.10"
 base64 = "0.22"
 # 플러그인 프로세스의 RSS를 호스트에서 조회한다.
@@ -48,7 +52,6 @@ wasm-poc = []
 test-support = []
 
 [dev-dependencies]
-tasty-i18n = { path = "../tasty-i18n" }
 tasty-plugin-sdk = { path = "../tasty-plugin-sdk" }
 tempfile = "3"
 # 번들 동기화 로그의 레벨을 검사한다.
@@ -63,7 +66,7 @@ tasty-test-support = { path = "../tasty-test-support" }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_IO"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell"] }
 tasty-reaper = { path = "../tasty-reaper" }
 
 [lints]

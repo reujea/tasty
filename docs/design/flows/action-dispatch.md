@@ -49,6 +49,8 @@ Intent::PresetApplyCancelled → handler: …pending_preset_apply = None;
 
 `Intent`는 `Ui(UiIntent)`, `Domain(DomainIntent)`와 프리셋·탭 등 개별 작업 변종을 가진다. 정의는 `src/intent.rs`, 도메인 핸들러는 `src/intent/<domain>.rs`에 있다. 큐에 넣을 때 요청 출처를 함께 전달한다.
 
+분할·새 탭·닫은 항목 복원·새 workspace 같은 구조 intent는 입력 때 정한 대상(pane·surface id와 cwd 원본 surface)을 싣는다. 해석(`src/app/creation_intent.rs`의 `resolve`)은 그 id만 쓰고 포커스를 읽지 않으며, 대상이 사라졌으면 버린다([포커스 정책](../policies/focus.md#사용자-입력-명령의-대상-결속)).
+
 이름 변경 팝업은 workspace 이름·부제목과 탭 이름을 `Intent::DirectRename`으로 넣는다. App의 journal 명령 경로가 commit·projection 뒤 `user_direct`를 담은 완료 통지를 만든다. Domain 큐의 후속 처리는 이 표시를 싣지 않는다.
 
 ```rust
@@ -88,9 +90,9 @@ Domain 처리는 App 전체를 대여하므로 state별 처리 뒤로 분리한�
 | prepare_render_inputs 뒤 | `FramePhase::Inputs` | `InputEffect`: `FocusObserved`, `LocalMesh`, `RemoteMesh` | mesh 중계와 draw 전에 포커스 관측과 mesh context를 전달한다 |
 | render_if_dirty 뒤, finish_redraw와 native webview 동기화 전 | `FramePhase::Draw` | `DrawEffect`: `Html`, `PluginDisplay`, `RemoteMeshFull` | 이번 프레임의 HTML 배너 결정이 native reload·동기화 전에 gate에 반영된다 |
 
-세 지점 모두 private 함수 `apply_frame_effects`에 도달한 단계를 넘긴다. 이 함수는 단계가 도달한 단계 이하인 `Intent::Frame`만 그 자리에서 원 요청의 `IntentOrigin`과 함께 적용한다. 일반 명령과 아직 오지 않은 단계의 효과는 출처 봉투를 그대로 둔 채 원래 순서로 큐에 되돌린다. 뒤 단계 효과는 같은 프레임의 해당 drain이, 일반 명령은 다음 일반 처리(`about_to_wait` 또는 다음 프레임 시작)가 처리한다. 그래서 draw 중 egui가 낸 탐색기 변경·원격 목록 조회·즐겨찾기·이미지 업로드 같은 일반 명령은 finish_redraw 전에 실행되지 않는다. 이 지점은 `classify_intent`와 debug intent 관측을 거치지 않는다. 단계 순서는 호출 위치와 넘기는 단계가 함께 정하며 `src/source_guards/frame_phase_order.rs`가 소스 순서를 검사한다.
+세 지점 모두 private 함수 `apply_frame_effects`에 도달한 단계를 넘긴다. 이 함수는 단계가 도달한 단계 이하인 `Intent::Frame`만 그 자리에서 원 요청의 `IntentOrigin`과 함께 적용한다. 일반 명령과 아직 오지 않은 단계의 효과는 출처 봉투를 그대로 둔 채 원래 순서로 큐에 되돌린다. 뒤 단계 효과는 같은 프레임의 해당 drain이, 일반 명령은 다음 일반 처리(`about_to_wait` 또는 다음 프레임 시작)가 처리한다. 그래서 draw 중 egui가 낸 탐색기 변경·원격 목록 조회·즐겨찾기·이미지 업로드 같은 일반 명령은 finish_redraw 전에 실행되지 않는다. 이 지점은 `classify_intent`와 debug intent 관측을 거치지 않는다. 단계 순서는 호출 위치와 넘기는 단계가 함께 정하며 `crates/tasty-doc-guards/src/source_guards/frame_phase_order.rs`가 소스 순서를 검사한다.
 
-일반 처리의 `dispatch_one_intent`는 일반 명령과 함께 프레임 밖에서 만든 효과도 적용한다. 창 resize 이벤트·단축키·분할선 드래그가 내는 grid·resize 효과가 여기에 해당한다. 프레임 사이에는 모든 단계가 이미 지났기 때문이다. 화면 프레임 밖의 IPC 핸들러(`file_picker.trigger`)가 내는 원격 목록 조회도 일반 명령이므로 일반 처리가 실행한다. 대상 binding이 오래된 효과·명령은 조용히 버리며 사용자 오류 토스트를 만들지 않는다. 배너가 만든 HTML 스크립트 허용 요청은 사용자 출처일 때만 적용하고, 사용자 출처가 아닌 요청은 거절하고 로그만 남긴다. 에이전트의 허용은 이 요청을 거치지 않고 release IPC `surface.html_script_allow`가 처리한다.
+일반 처리의 `dispatch_one_intent`는 일반 명령과 함께 프레임 밖에서 만든 효과도 적용한다. 창 resize 이벤트·단축키·분할선 드래그가 내는 grid·resize 효과가 여기에 해당한다. 프레임 사이에는 모든 단계가 이미 지났기 때문이다. 화면 프레임 밖의 IPC 핸들러(`file_picker.trigger`)가 내는 원격 목록 조회도 일반 명령이므로 일반 처리가 실행한다. 대상 binding이 오래된 효과·명령은 조용히 버리며 사용자 오류 토스트를 만들지 않는다. 배너가 만든 HTML 스크립트 허용 요청은 사용자 출처일 때만 적용하고, 사용자 출처가 아닌 요청은 거절하고 로그만 남긴다. 에이전트의 허용은 이 요청을 거치지 않고 release IPC `surface.script_gate_allow`가 처리한다.
 
 헤드리스는 `crate::intent::headless::drain_pending_intents`로 engine 하나의 큐를 다음 시점에 처리한다.
 
@@ -121,7 +123,7 @@ attention·notification 적재, terminal mark, 설정 적용·저장처럼 engin
 
 | 동작 | User | Agent |
 |------|------|-------|
-| UI Intent로 팝업 열기 | 허용 | 금지. debug 사용자 입력 재현 IPC는 예외. 사용자 입력을 증명하지 못한 plugin 중계 파일 열기(`FileDispatchOrigin::PluginUnverified`)의 무매칭 fallback picker·원격 picker도 예외다(외부 IPC 요청에는 열지 않는다). 확정해도 선택은 유지한다 |
+| UI Intent로 팝업 열기 | 허용 | 금지. debug 사용자 입력 재현 IPC는 예외. |
 | 닫은 항목 복원 기록 추가·OS 창 포커스·workspace 활성화 | 허용 | 금지 |
 
 에이전트의 새 창 생성은 별도 `window.create` 경로로 허용하며 기존 사용자 포커스를 유지한다. [포커스 정책](../policies/focus.md)을 따른다.
@@ -130,9 +132,9 @@ Core는 `UiIntent`를 모르므로 release의 Domain 처리에서 UI Intent를 �
 
 ## intent-discipline 강제
 
-`scripts/check-intent-discipline.sh`는 popup·preset·surface·tab·pane·workspace의 직접 변경 API 호출을 검사한다. `script-gates.yml`의 main push와 PR에서 실행하도록 설정돼 있다.
+`scripts/check-intent-discipline.sh`는 popup·preset·surface·tab·pane·workspace의 직접 변경 API 호출을 검사한다. `script-gates.yml`의 develop·release·main push와 PR에서 실행하도록 설정돼 있다.
 
-검사 대상은 `open`·`open_centered`·`open_centered_focused`·`open_with_scope`·`open_at_top_of_scope`·`open_at_focused`·`close`·`toggle*`다. 조회 함수인 `is_open`·`get_mut`·`open_geometry`는 포함하지 않는다.
+검사 대상은 `open`·`open_request`·`open_centered`·`open_centered_focused`·`open_at_top_of_scope`·`open_at_focused`·`close`·`close_with`·`close_instance`·`toggle*`다. 조회 함수인 `is_open`·`get_mut`·`open_geometry`는 포함하지 않는다.
 
 다음 내용은 제외한다.
 

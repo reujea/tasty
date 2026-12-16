@@ -159,21 +159,21 @@ mod tests {
     #[test]
     fn os_reserved_combos_from_the_bundle_become_one_line() {
         let kb = KeybindingSettings {
-            new_tab: vec!["option+l".into(), "ctrl+t".into()],
+            new_tab: vec!["extra+l".into(), "ctrl+t".into()],
             ..Default::default()
         };
         let mut overrides = PluginShortcutOverrides::new();
         overrides.entry("p".into()).or_default().insert(
             "c".into(),
             ShortcutOverride::Key {
-                value: vec!["Option+L".into(), "option+tab".into()],
+                value: vec!["Extra+L".into(), "extra+tab".into()],
             },
         );
         assert_eq!(
             os_reserved_notice(&kb, &overrides, Some(ReservedOs::Windows)),
             Some(BundleNotice::OsReserved {
                 os: ReservedOs::Windows,
-                combos: vec!["option+l".into(), "option+tab".into()],
+                combos: vec!["extra+l".into(), "extra+tab".into()],
             })
         );
         assert_eq!(

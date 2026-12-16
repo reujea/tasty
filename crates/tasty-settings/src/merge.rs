@@ -96,6 +96,24 @@ fn carry_unserialized(edited: &Settings, merged: &mut Settings) {
         .clone_from(&edited.appearance.explorer_font);
 }
 
+/// 병합에서 같은 값인가. toml 값 비교와 같되 NaN 실수 둘은 같은 값이다(그렇지 않으면 편집하지 않은 NaN 이
+/// 충돌로 분류돼 창의 옛 값이 지금 값을 덮는다).
+fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (Some(Value::Float(x)), Some(Value::Float(y))) => x == y || (x.is_nan() && y.is_nan()),
+        _ => a == b,
+    }
+}
+
+/// 안으로 내려가지 않고 한 값으로 병합하는 표. 세 동등성 가드를 지난 뒤에는 창의 값 전체를 쓰고 충돌 하나를 보고한다.
+const WHOLE_TABLES: &[&[&str]] = &[&["bars"]];
+
+fn whole_value(path: &[String]) -> bool {
+    WHOLE_TABLES
+        .iter()
+        .any(|table| table.len() == path.len() && table.iter().zip(path).all(|(a, b)| a == b))
+}
+
 /// 값 하나를 병합한다. `None` 은 그 필드가 없다는 뜻이다.
 fn merge_value(
     o: Option<&Value>,
@@ -104,10 +122,15 @@ fn merge_value(
     path: &mut Vec<String>,
     conflicts: &mut Vec<String>,
 ) -> Option<Value> {
-    if e == o || e == c {
+    if same(e, o) || same(e, c) {
         return c.cloned();
     }
-    if c == o {
+    if same(c, o) {
+        return e.cloned();
+    }
+    if whole_value(path) {
+        // 서로를 참조하는 값(한 번만 놓는 위젯, 도구 모음 번호 ↔ 항목 목록)이 섞이지 않게 창의 값 전체를 쓴다.
+        conflicts.push(render(path));
         return e.cloned();
     }
     match (e, c) {
@@ -280,6 +303,113 @@ mod tests {
             crate::SettingsOrigin::Unparsable,
             "the save policy is kept"
         );
+    }
+
+    /// 설정 창이 `[bars]`를 고치지 않았으면 창을 연 뒤 바뀐 바 설정은 저장에서 현재 값을 지킨다.
+    #[test]
+    fn bars_the_window_did_not_touch_keep_their_current_values() {
+        let opened = Settings::default();
+        let mut current = opened.clone();
+        current.bars.right.on = true;
+        current.bars.left.width = "wide".into();
+        current.bars.right.width = "narrow".into();
+        // 상·하 바와 모서리도 기본이 아닌 값으로 둔다(이 하위 표가 병합에서 빠지면 기본값으로 돌아간다).
+        current.bars.top.on = true;
+        current.bars.top.widgets = vec![crate::BarWidgetSettings::toolbar(
+            2,
+            crate::WidgetLength::Px(180),
+        )];
+        current.bars.bottom.on = true;
+        current.bars.corners.top_left = "top".into();
+        current.bars.corners.bottom_right = "bottom".into();
+        assert_ne!(current.bars.top, opened.bars.top);
+        assert_ne!(current.bars.corners, opened.bars.corners);
+        let mut edited = opened.clone();
+        edited.general.shell = "/bin/window-shell".into();
+
+        let out = merge(&opened, &edited, &current);
+        assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
+        assert_eq!(out.settings.bars, current.bars);
+        assert_eq!(out.settings.general.shell, "/bin/window-shell");
+    }
+
+    fn with_plugin_value(base: &Settings, value: crate::PluginSettingValue) -> Settings {
+        let mut s = base.clone();
+        s.plugin_settings
+            .entry("com.example.p".into())
+            .or_default()
+            .insert("n".into(), value);
+        s
+    }
+
+    fn plugin_value(s: &Settings) -> &crate::PluginSettingValue {
+        &s.plugin_settings["com.example.p"]["n"]
+    }
+
+    /// 창이 열린 동안 본체가 맞춘 플러그인 값은 창이 그 키를 건드리지 않았으면 Save 병합 뒤에 남는다. 창을 열 때와
+    /// 창의 값이 둘 다 NaN 이어도 편집하지 않은 값으로 본다.
+    #[test]
+    fn a_value_conformed_while_the_window_was_open_survives_an_untouched_save() {
+        use crate::PluginSettingValue::{Integer, Number};
+        for old in [Number(150.0), Number(f64::NAN)] {
+            let opened = with_plugin_value(&Settings::default(), old.clone());
+            let current = with_plugin_value(&opened, Integer(10));
+            let mut edited = opened.clone();
+            edited.general.shell = "/bin/window-shell".into();
+
+            let out = merge(&opened, &edited, &current);
+            assert!(out.conflicts.is_empty(), "{old:?}: {:?}", out.conflicts);
+            assert_eq!(plugin_value(&out.settings), &Integer(10), "{old:?}");
+            assert_eq!(out.settings.general.shell, "/bin/window-shell");
+        }
+    }
+
+    /// 사용자가 창에서 그 키를 고쳤으면 창 값이 이긴다(NaN 에서 고친 경우 포함).
+    #[test]
+    fn a_window_edit_of_the_conformed_key_still_wins() {
+        use crate::PluginSettingValue::{Integer, Number};
+        for old in [Number(150.0), Number(f64::NAN)] {
+            let opened = with_plugin_value(&Settings::default(), old.clone());
+            let current = with_plugin_value(&opened, Integer(10));
+            let edited = with_plugin_value(&opened, Integer(7));
+            let out = merge(&opened, &edited, &current);
+            assert_eq!(plugin_value(&out.settings), &Integer(7), "{old:?}");
+        }
+        // 같은 NaN 을 셋 다 가지면 그대로 NaN 이다.
+        let nan = with_plugin_value(&Settings::default(), Number(f64::NAN));
+        let out = merge(&nan, &nan.clone(), &nan.clone());
+        assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
+        assert!(matches!(plugin_value(&out.settings), Number(v) if v.is_nan()));
+    }
+
+    /// 창과 현재가 `[bars]`를 서로 다르게 바꾸면 하위 키마다 섞지 않고 창의 `[bars]` 전체를 쓰며 충돌 `bars` 하나를
+    /// 보고한다. 창은 로고를 왼쪽에서 위로, 현재는 왼쪽에서 오른쪽으로 옮겼다: 키마다 섞으면 로고가 위와 오른쪽에
+    /// 둘 남는다.
+    #[test]
+    fn bars_changed_on_both_sides_take_the_windows_whole_table() {
+        let opened = Settings::default();
+        let logo = opened.bars.left.widgets[0].clone();
+        let mut edited = opened.clone();
+        edited.bars.left.widgets.remove(0);
+        edited.bars.top.on = true;
+        edited.bars.top.widgets = vec![crate::BarWidgetSettings::new(
+            crate::WidgetKind::Logo,
+            crate::WidgetLength::Px(100),
+        )];
+        let mut current = opened.clone();
+        current.bars.left.widgets.remove(0);
+        current.bars.right.on = true;
+        current.bars.right.widgets = vec![logo];
+
+        let out = merge(&opened, &edited, &current);
+        assert_eq!(out.conflicts, vec!["bars".to_string()]);
+        assert_eq!(out.settings.bars, edited.bars);
+        assert!(out.settings.bars.right.widgets.is_empty());
+
+        // 양쪽이 같은 결과로 바꿨으면 충돌이 없다.
+        let out = merge(&opened, &edited, &edited);
+        assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
+        assert_eq!(out.settings.bars, edited.bars);
     }
 
     /// 양쪽이 같은 필드를 다르게 바꾸면 창 값을 쓰고 그 경로를 충돌로 보고한다.
@@ -509,5 +639,28 @@ mod tests {
         assert!(out.conflicts.is_empty());
         assert_eq!(rules(&out.settings), rules(&current));
         assert_eq!(out.settings.general.shell, "/bin/agent");
+    }
+
+    /// 정수 변형 플러그인 설정은 toml 값 왕복을 거친 병합 뒤에도 정수 변형이다. 창이 바꾼 키는 창 값,
+    /// 바꾸지 않은 키는 저장 시점 값이다(2^53 밖·i64 끝 포함).
+    #[test]
+    fn integer_plugin_settings_stay_integers_through_the_merge() {
+        use crate::PluginSettingValue::{Integer, Number};
+        let set = |s: &mut Settings, key: &str, v| s.set_plugin_setting("com.example.p", key, v);
+        let get = |s: &Settings, key: &str| s.plugin_setting("com.example.p", key).cloned();
+        let mut opened = Settings::default();
+        set(&mut opened, "edited", Integer(1));
+        set(&mut opened, "kept", Number(2.0));
+        let mut edited = opened.clone();
+        set(&mut edited, "edited", Integer(9_007_199_254_740_993));
+        let mut current = opened.clone();
+        set(&mut current, "kept", Integer(i64::MIN));
+        let out = merge(&opened, &edited, &current);
+        assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
+        assert_eq!(
+            get(&out.settings, "edited"),
+            Some(Integer(9_007_199_254_740_993))
+        );
+        assert_eq!(get(&out.settings, "kept"), Some(Integer(i64::MIN)));
     }
 }

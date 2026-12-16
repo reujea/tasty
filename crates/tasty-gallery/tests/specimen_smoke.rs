@@ -5,7 +5,7 @@
 #![allow(clippy::let_underscore_must_use)]
 
 use tasty_gallery::catalog::chrome_loading;
-use tasty_gallery::catalog::components::{dag, prim_drilldown, prim_listctrl};
+use tasty_gallery::catalog::components::{prim_drilldown, prim_listctrl, workflow};
 use tasty_ui_widgets::{Button, ButtonVariant, ControlSize, DrillDown, DrillDownView};
 
 fn run_frames(mut body: impl FnMut(&mut egui::Ui)) {
@@ -133,52 +133,58 @@ fn drilldown_detail_뷰는_backbar_와_본문을_렌더된다() {
 // 중첩 ScrollArea와 절대좌표 그리기가 함께 실행될 때의 패닉을 확인한다.
 
 #[test]
-fn dag_canvas_specimen_은_헤드리스로_렌더된다() {
+fn workflow_canvas_specimen_은_헤드리스로_렌더된다() {
     let theme = tasty_themes::mocha_fallback();
-    run_frames(|ui| dag::canvas::draw(ui, &theme));
+    run_frames(|ui| workflow::canvas::draw(ui, &theme));
 }
 
 #[test]
-fn dag_node_specimen_3종은_헤드리스로_렌더된다() {
+fn workflow_node_specimen_3종은_헤드리스로_렌더된다() {
     let theme = tasty_themes::mocha_fallback();
-    run_frames(|ui| dag::node::draw_states(ui, &theme));
-    run_frames(|ui| dag::node::draw_kinds(ui, &theme));
-    run_frames(|ui| dag::node::draw_lod(ui, &theme));
+    run_frames(|ui| workflow::node::draw_states(ui, &theme));
+    run_frames(|ui| workflow::node::draw_kinds(ui, &theme));
+    run_frames(|ui| workflow::node::draw_lod(ui, &theme));
 }
 
 #[test]
-fn dag_edges_specimen_은_헤드리스로_렌더된다() {
+fn workflow_edges_specimen_은_헤드리스로_렌더된다() {
     let theme = tasty_themes::mocha_fallback();
-    run_frames(|ui| dag::edges::draw(ui, &theme));
-    run_frames(|ui| dag::routes::draw(ui, &theme));
+    run_frames(|ui| workflow::edges::draw(ui, &theme));
+    run_frames(|ui| workflow::routes::draw(ui, &theme));
 }
 
 #[test]
-fn dag_chrome_와_runner_specimen_은_헤드리스로_렌더된다() {
+fn workflow_chrome_와_runner_specimen_은_헤드리스로_렌더된다() {
     let theme = tasty_themes::mocha_fallback();
-    run_frames(|ui| dag::chrome::draw(ui, &theme));
-    run_frames(|ui| dag::runner::draw(ui, &theme));
+    run_frames(|ui| workflow::chrome::draw(ui, &theme));
+    run_frames(|ui| workflow::runner::draw(ui, &theme));
 }
 
 #[test]
-fn dag_detail_와_states_specimen_은_헤드리스로_렌더된다() {
+fn workflow_detail_와_states_specimen_은_헤드리스로_렌더된다() {
     let theme = tasty_themes::mocha_fallback();
-    run_frames(|ui| dag::detail::draw(ui, &theme));
-    run_frames(|ui| dag::states::draw(ui, &theme));
+    run_frames(|ui| workflow::detail::draw(ui, &theme));
+    run_frames(|ui| workflow::states::draw(ui, &theme));
 }
 
 #[test]
-fn dag_surface_specimen_은_헤드리스로_렌더된다() {
+fn workflow_surface_specimen_은_헤드리스로_렌더된다() {
     let theme = tasty_themes::mocha_fallback();
-    run_frames(|ui| dag::surface::draw(ui, &theme));
+    run_frames(|ui| workflow::surface::draw(ui, &theme));
 }
 
 #[test]
-fn dag_rows_와_window_specimen_은_헤드리스로_렌더된다() {
+fn 공통_그래프_뷰_상태_specimen_은_헤드리스로_렌더된다() {
     let theme = tasty_themes::mocha_fallback();
-    run_frames(|ui| dag::rows::draw(ui, &theme));
-    run_frames(|ui| dag::window::draw(ui, &theme));
-    run_frames(|ui| dag::window::draw_detail(ui, &theme));
+    run_frames(|ui| workflow::canvas::draw_states(ui, &theme));
+}
+
+#[test]
+fn workflow_rows_와_window_specimen_은_헤드리스로_렌더된다() {
+    let theme = tasty_themes::mocha_fallback();
+    run_frames(|ui| workflow::rows::draw(ui, &theme));
+    run_frames(|ui| workflow::window::draw(ui, &theme));
+    run_frames(|ui| workflow::window::draw_detail(ui, &theme));
 }
 
 /// 부팅·종료 예제가 공유하는 그리기 경로를 여러 상태로 실행한다.
@@ -194,19 +200,19 @@ fn loading_specimen_은_헤드리스로_렌더된다() {
 }
 
 #[test]
-fn dag_레이아웃은_task_상태에_영향받지_않는다() {
+fn workflow_레이아웃은_task_상태에_영향받지_않는다() {
     let theme = tasty_themes::mocha_fallback();
-    let before = dag::layout(
-        &dag::build_dag(),
+    let before = workflow::layout(
+        &workflow::build_workflow(),
         &theme,
         tasty_dag_layout::Orientation::TopDown,
     );
-    let mut mutated = dag::build_dag();
+    let mut mutated = workflow::build_workflow();
     for n in &mut mutated.nodes {
-        n.status = dag::Status::Succeeded;
+        n.status = workflow::Status::Succeeded;
         n.dur = Some("999s".into());
     }
-    let after = dag::layout(&mutated, &theme, tasty_dag_layout::Orientation::TopDown);
+    let after = workflow::layout(&mutated, &theme, tasty_dag_layout::Orientation::TopDown);
     assert_eq!(
         before.nodes, after.nodes,
         "task 상태가 DAG 레이아웃 좌표를 바꿨다"
@@ -252,12 +258,12 @@ type SpecFn = fn(&mut egui::Ui, &tasty_type_appearance::theme::Theme);
 
 #[test]
 fn 시안에서_옮긴_결정_specimen_은_id_충돌_없이_렌더된다() {
-    use tasty_gallery::catalog::components::{dag, file_picker, remote};
+    use tasty_gallery::catalog::components::{file_picker, remote, workflow};
     use tasty_gallery::catalog::{
         components_settled, foundations_settled, layouts_settled, overlays_settled, plugins_settled,
     };
     let theme = tasty_themes::mocha_fallback();
-    let specs: [(&str, SpecFn); 22] = [
+    let specs: [(&str, SpecFn); 23] = [
         ("shadows", foundations_settled::draw_shadows),
         ("half-pixel", foundations_settled::draw_half_pixel),
         ("tint", foundations_settled::draw_tint),
@@ -270,12 +276,13 @@ fn 시안에서_옮긴_결정_specimen_은_id_충돌_없이_렌더된다() {
         ("profile-form", remote::draw_profile_form),
         ("generic-passkey", remote::draw_generic_passkey_forms),
         ("path-fit", file_picker::draw_path_fit),
+        ("row-focus", file_picker::draw_row_focus),
         ("plugin-identity", overlays_settled::draw_plugin_identity),
         ("diff-toolbar", overlays_settled::draw_diff_toolbar),
         ("drag-handles", overlays_settled::draw_drag_handles),
         ("spinner-hero", chrome_loading::draw_spinner_hero),
-        ("dag-window", dag::window::draw),
-        ("dag-window-detail", dag::window::draw_detail),
+        ("workflow-window", workflow::window::draw),
+        ("workflow-window-detail", workflow::window::draw_detail),
         ("doc-background", plugins_settled::draw_doc_background),
         (
             "quote-find",
@@ -298,4 +305,60 @@ fn folder_picker_specimens_have_no_duplicate_ids() {
     assert_no_id_clash("filepicker-folder-mode", |ui| {
         tasty_gallery::catalog::components::file_picker::draw_folder_mode(ui, &theme)
     });
+}
+
+/// rename 팝업 바탕 표본은 평소·대기 두 카드를 한 줄에 그린다. 카드의 이름 칸 ID 가 겹치면 debug 빌드에
+/// 'First/Second use of widget ID' 경고가 그려진다.
+#[test]
+fn explorer_rename_popup_ground_specimen_은_id_충돌_없이_렌더된다() {
+    let theme = tasty_themes::mocha_fallback();
+    let draw = tasty_gallery::catalog::pages()
+        .into_iter()
+        .flat_map(|page| page.sections)
+        .flat_map(|section| section.specs)
+        .find(|spec| spec.id == "explorer-rename-popup-ground")
+        .expect("explorer-rename-popup-ground spec")
+        .draw;
+    assert_no_id_clash("explorer-rename-popup-ground", |ui| draw(ui, &theme));
+}
+
+/// 연결 실패 토스트 표본은 테마마다 같은 카드 라벨의 모서리를 그린다. 테마 틀이 ID 를 가르지 않으면
+/// 모서리의 `push_id(label)`이 두 열에서 겹친다.
+#[test]
+fn remote_connect_failed_toast_specimen_has_no_duplicate_ids() {
+    let theme = tasty_themes::mocha_fallback();
+    let draw = tasty_gallery::catalog::pages()
+        .into_iter()
+        .flat_map(|page| page.sections)
+        .flat_map(|section| section.specs)
+        .find(|spec| spec.id == "remote-connect-failed-toast")
+        .expect("remote-connect-failed-toast spec")
+        .draw;
+    assert_no_id_clash("remote-connect-failed-toast", |ui| draw(ui, &theme));
+}
+
+/// Bars and widgets 절의 표본은 같은 공용 바 뷰를 여러 번 그리고, 내용 길이를 재려고 보이지 않는 UI에도 그린다.
+/// 표본마다 ID 를 가르지 않으면 같은 자리의 위젯 ID 가 겹친다.
+#[test]
+fn bars_and_widgets_specimens_have_no_duplicate_ids() {
+    let theme = tasty_themes::mocha_fallback();
+    for id in [
+        "sidebar-width-steps-and-the-right-edge",
+        "main-window-bars-on-four-edges",
+        "top-and-bottom-bars-one-row",
+        "bar-widgets-logo-notifications-toolbar",
+        "notifications-popup-from-a-top-or-bottom-bar",
+        "bar-toggle-commands",
+        "bar-and-widget-overflow",
+        "bar-reopen",
+    ] {
+        let draw = tasty_gallery::catalog::pages()
+            .into_iter()
+            .flat_map(|page| page.sections)
+            .flat_map(|section| section.specs)
+            .find(|spec| spec.id == id)
+            .unwrap_or_else(|| panic!("{id} spec"))
+            .draw;
+        assert_no_id_clash(id, |ui| draw(ui, &theme));
+    }
 }

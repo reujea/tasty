@@ -49,22 +49,41 @@ const MODAL_SAMPLE: &str = "Reset the permission with `tccutil reset`, then sign
 const CENTRED_SAMPLE: &str = "Create one with: `tasty agent task-create --workspace 1 ...`";
 
 /// `spec::spec`와 같은 제목·설명 배치. 설명 문장의 CLI 조각도 code run 으로 그린다.
+/// 제목과 설명 글자는 `spec::spec`처럼 prose family로 그리고, code run 은 mono 그대로 둔다.
 fn heading(ui: &mut egui::Ui, theme: &Theme, title: &str, when: &str) {
+    let prose = crate::fonts::prose_family(ui.ctx());
     ui.add_space(theme.spacing_xl.value());
     ui.label(
         egui::RichText::new(title)
+            .family(prose.clone())
             .size(theme.font_size_term_lg.value())
             .strong()
             .color(egui::Color32::from(theme.text_primary())),
     );
     ui.add_space(theme.spacing_xs.value());
-    ui_copy(
-        ui,
+    let mut job = ui_copy_job(
         theme,
         when,
         theme.font_size_body,
         egui::Color32::from(theme.text_secondary()),
+        ui.available_width(),
     );
+    for section in &mut job.sections {
+        if section.format.font_id.family == egui::FontFamily::Proportional {
+            section.format.font_id.family = prose.clone();
+        }
+    }
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let (rect, _) = ui.allocate_exact_size(ui_copy_size(theme, &galley), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        paint_ui_copy(
+            ui.painter(),
+            theme,
+            UiCodeContainer::Panel,
+            rect.min,
+            galley,
+        );
+    }
     ui.add_space(theme.spacing_md.value());
 }
 
@@ -122,7 +141,7 @@ fn raised_card(ui: &mut egui::Ui, theme: &Theme) {
         .fill(theme.toast_bg().to_egui())
         .stroke(egui::Stroke::new(
             theme.border_width.value(),
-            theme.border_default().to_egui(),
+            theme.toast_border().to_egui(),
         ))
         .corner_radius(theme.corner_radius.value())
         .inner_margin(tasty_ui_widgets::margin_sym(
@@ -141,7 +160,7 @@ fn raised_card(ui: &mut egui::Ui, theme: &Theme) {
         });
 }
 
-/// DAG 빈 화면 안내처럼 measure-sm 폭에서 줄을 바꾸고 줄마다 가운데에 맞춘 caption.
+/// workflow 빈 화면 안내처럼 measure-sm 폭에서 줄을 바꾸고 줄마다 가운데에 맞춘 caption.
 fn centred_hint(ui: &mut egui::Ui, theme: &Theme) {
     let job = ui_copy_job(
         theme,
@@ -205,4 +224,30 @@ pub fn draw_followups(ui: &mut egui::Ui, theme: &Theme) {
             TokenChip::new("ui-code-bg", "→ surface-raised", UiCodeTokens::of(theme).bg),
         ],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::components::painted::paint;
+
+    /// 토스트 코드 예시 틀은 토스트 카드와 같은 toast-bg 채움과 toast-border 테두리다.
+    #[test]
+    fn the_toast_sample_card_edges_with_toast_border() {
+        for theme in [
+            tasty_themes::mocha_fallback(),
+            crate::host_shell::latte_theme(),
+        ] {
+            let edge = theme.toast_border().to_egui();
+            assert_ne!(edge, theme.border_default().to_egui());
+            let p = paint(|ui| raised_card(ui, &theme));
+            let cards: Vec<_> = p
+                .stroked_rects()
+                .into_iter()
+                .filter(|(_, fill, _)| *fill == theme.toast_bg().to_egui())
+                .collect();
+            assert_eq!(cards.len(), 1, "틀 하나: {cards:?}");
+            assert_eq!(cards[0].2, edge);
+        }
+    }
 }

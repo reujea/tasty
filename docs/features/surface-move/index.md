@@ -14,13 +14,13 @@
 
 ### 사용자 트리거 (두 단계)
 
-- 어떤 surface 든 "빈 공간"(특정 대상이 없는 영역)을 우클릭하면 `[surface 전용 항목] + 구분선 + [서피스 이동] + [서피스를 이곳으로 이동]` OS 메뉴가 뜬다. `서피스를 이곳으로 이동` 은 **대기 슬롯에 surface 가 있을 때만** 나타난다. 대기 중인 것이 없거나 다른 종류면 숨긴다.
+- 어떤 surface 든 "빈 공간"(특정 대상이 없는 영역)을 우클릭하면 `[surface 전용 항목] + 구분선 + [서피스 이동] + [서피스를 이곳으로 이동]` OS 메뉴가 뜬다. `서피스를 이곳으로 이동` 은 늘 있고 옮길 서피스가 대기 중일 때만 켜지며, 그 밖에는 꺼진 채 보인다([지금 할 수 없는 액션](../../design/policies/unavailable-actions.md)). 자기 자신이 대기 중이어도 켜지고 고르면 슬롯만 비운다(아래 가드). 켜는 조건의 정본은 `push_surface_move_items`(`src/view/main/move_menu.rs`)와 그 시험이다. 이 메뉴는 `TerminalSurface`·`Surface` 두 메뉴다. explorer 는 아래처럼 위치별 전용 메뉴를 띄운다.
 - **서피스 이동**: 그 surface 의 id 를 단일 대기 슬롯 `pending_move` 에 `PendingMove::Surface(id)` 로 넣고, 그 surface 영역(`ToastScope::Surface`)에 "서피스를 잘라냈습니다…" Info 토스트(`toast.surface_cut`)를 띄운다. 도메인 변경이 아니라 UI 핸들러에서 슬롯만 설정 — 사용자 조작이므로 release 경로다.
-- **대기 슬롯**: 종류(`PendingMove::Surface`/`Tab`/`Pane`)와 ID 를 함께 담는 슬롯 하나뿐이다. 새로 이동을 지정하면 종류와 관계없이 이전 대기를 덮어쓴다. 저장하지 않으며, 이동 요청을 실행하면(성공 여부와 무관) 비운다. 대상이 닫혀 어느 워크스페이스에서도 찾을 수 없으면 다음 GUI 프레임에서 비운다(`move_source::clear_if_target_closed`) — 닫힌 대상의 표시와 "이곳으로 이동" 항목이 남지 않는다. 대기 해제 조작은 없다. `CoreState` 가 윈도우마다 있으므로 슬롯도 윈도우별이며, 윈도우를 넘는 이동은 지원하지 않는다.
+- **대기 슬롯**: 종류(`PendingMove::Surface`/`Tab`/`Pane`)와 ID 를 함께 담는 슬롯 하나뿐이다. 새로 이동을 지정하면 종류와 관계없이 이전 대기를 덮어쓴다. 저장하지 않으며, 이동 요청을 실행하면(성공 여부와 무관) 비운다. 대상이 닫혀 어느 워크스페이스에서도 찾을 수 없으면 다음 GUI 프레임에서 비운다(`move_source::clear_if_target_closed`) — 닫힌 대상의 표시가 남지 않고 "이곳으로 이동" 항목은 꺼진다. 대기 해제 조작은 없다. `CoreState` 가 윈도우마다 있으므로 슬롯도 윈도우별이며, 윈도우를 넘는 이동은 지원하지 않는다.
 - **서피스를 이곳으로 이동**: 슬롯의 source(A) 를 우클릭한 위치의 target(B) 로 이동시키는 `DomainIntent::MoveSurface { source_surface_id, target_surface_id }` 를 `from_user_context_menu` origin 으로 발행한다.
 - surface 종류에 따라 두 생산 경로가 있다 — 타입은 `PendingNativeMenu::TerminalSurface`(terminal, selection-copy 항목이 있어 별도 variant) / `Surface`(비-terminal)로 나뉘지만, "서피스 이동"/"서피스를 이곳으로 이동" 두 항목은 두 variant 모두에 동일하게 뜬다:
   - **terminal**(winit, `src/view/main/mouse.rs`) — winit 경로는 **terminal 전용**이다. mouse-tracking 위임(docs/surfaces/terminal/index.md) 미해당 시 terminal surface 메뉴를 낸다. 비-terminal 은 winit 이 메뉴를 만들지 않고 egui 프레임에 위임(`return`)한다.
-  - **비-terminal surface**(explorer/empty/markdown/image/mesh/webview chrome/remote) — **egui 패널 단일 경로**(`emit_surface_menu_fallback`, `src/adapters/ui/egui_panels.rs`)가 release 시점 `secondary_clicked()` 를 패널 논리 rect 와 대조해 surface 를 식별하고 메뉴를 낸다. explorer 는 예외적으로 `apply_explorer_action` 이 위치별 `Explorer`/`ExplorerFavorite` 를 먼저 슬롯에 선점하며, fallback 은 `is_none()` 가드로 이를 존중한다(한 프레임 한 메뉴, 중복 메뉴 없음).
+  - **비-terminal surface**(explorer/empty/markdown/image/mesh/webview chrome/remote) — **egui 패널 단일 경로**(`emit_surface_menu_fallback`, `src/adapters/ui/egui_panels.rs`)가 release 시점 `secondary_clicked()` 를 패널 논리 rect 와 대조해 surface 를 식별하고 메뉴를 낸다. explorer 는 예외적으로 `apply_explorer_action` 이 위치별 `Explorer`/`ExplorerFavorite` 를 먼저 슬롯에 선점하며, fallback 은 `is_none()` 가드로 이를 존중한다(한 프레임 한 메뉴, 중복 메뉴 없음). explorer 위에서 슬롯이 비었으면 fallback 은 `Surface` 대신 빈 영역 `Explorer` 메뉴를 세우거나, 빈 영역 메뉴를 열지 않는 폴더면 메뉴를 세우지 않는다([context-menu](../../dev-guide/context-menu.md)).
 
 ### replace 시맨틱과 cascade
 
@@ -33,13 +33,13 @@
 
 ### 불변식 / 가드
 
-- **PTY 보존(R1)**: 이동 경로는 source 에 대해 `TerminalStore::remove`/`cleanup_surface` 를 절대 호출하지 않는다. surface_id 가 불변이라 store 가 자동 추종한다. 구조 이동은 `crates/tasty-core/src/replacement.rs`와 runtime collection의 같은 ID를 사용한다. 실제 자원 보존은 별도의 runtime 시험으로 확인한다.
+- **PTY 보존(R1)**: 이동 경로는 source 에 대해 `TerminalStore::remove`/`cleanup_surface` 를 절대 호출하지 않는다. surface_id 가 불변이라 store 가 자동 추종한다. 구조 이동은 `crates/tasty-core/src/replacement.rs`가 leaf 를 통째로 옮겨 객체 칸이 따라가고, PTY 는 `TerminalStore`가 같은 ID 로 추종한다. 실제 자원 보존은 별도의 runtime 시험으로 확인한다.
 - **포커스 독립성**: 모든 조회는 surface_id 기준(focused_* 미사용). 슬롯·이동은 사용자 우클릭 조작이라 포커스 부수효과는 사용자 맥락 안에서만 발생. release 에 포커스 변경 API 없음.
 - **가드**: self-ref(source==target)·source 무효(이미 닫힘)·target 무효 → no-op(대기 슬롯만 비움). 구조 증명상 B 는 A detach 후에도 항상 생존하므로 missing-B 분기는 방어적 로깅(`tracing::error!`)만 둔다.
 
 ## 탭 이동
 
-탭 헤더 우클릭 메뉴 끝에 구분선과 `탭 이동` 이 항상 붙는다. `탭을 이곳으로 이동` 은 대기 슬롯이 `PendingMove::Tab(id)` 이고 그 id 가 우클릭한 탭이 아닐 때만 붙는다. 메뉴를 여는 순간 우클릭한 탭의 `Tab::id` 를 잡아 두고, 메뉴가 닫힌 뒤에도 인덱스가 아니라 이 ID 로 대상을 찾는다. 그 사이 탭이 닫혔으면 아무것도 하지 않는다.
+탭 헤더 우클릭 메뉴 끝에 구분선과 `탭 이동` 이 항상 붙는다. `탭을 이곳으로 이동` 도 그 뒤에 늘 붙고, 다른 탭이 대기 중일 때만 켜지며 그 밖에는 꺼진 채 보인다(켜는 조건은 `push_tab_move_items`). 메뉴를 여는 순간 우클릭한 탭의 `Tab::id` 를 잡아 두고, 메뉴가 닫힌 뒤에도 인덱스가 아니라 이 ID 로 대상을 찾는다. 그 사이 탭이 닫혔으면 아무것도 하지 않는다.
 
 - **탭 이동**: 슬롯에 `PendingMove::Tab(tab_id)` 를 넣고 그 탭의 페인 영역(`ToastScope::Pane`)에 "탭을 잘라냈습니다…" Info 토스트(`toast.tab_cut`)를 띄운다.
 - **탭을 이곳으로 이동**: 슬롯을 비우고 `DomainIntent::ReplaceTabWithTab { source_tab_id, target_tab_id }` 를 `from_user_context_menu` origin 으로 발행한다.
@@ -55,7 +55,7 @@ source 또는 target 워크스페이스가 mirror 면 로컬 실행을 막는다
 
 ## 페인 이동
 
-탭 헤더 우클릭 메뉴의 탭 이동 항목 뒤에 구분선과 `페인 이동` 이 붙는다. 대상은 우클릭한 탭이 지금 속한 페인이다(메뉴를 열 때 잡은 `Tab::id` 로 찾는다). `페인을 이곳으로 이동` 은 대기 슬롯이 `PendingMove::Pane(id)` 이고 그 id 가 우클릭한 탭의 페인이 아닐 때만 붙는다. 페인 이동 메뉴는 탭 헤더에서만 연다.
+탭 헤더 우클릭 메뉴의 탭 이동 항목 뒤에 구분선과 `페인 이동` 이 붙는다. 대상은 우클릭한 탭이 지금 속한 페인이다(메뉴를 열 때 잡은 `Tab::id` 로 찾는다). `페인을 이곳으로 이동` 도 그 뒤에 늘 붙고, 다른 페인이 대기 중일 때만 켜지며 그 밖에는 꺼진 채 보인다(켜는 조건은 `push_tab_move_items`). 페인 이동 메뉴는 탭 헤더에서만 연다.
 
 - **페인 이동**: 슬롯에 `PendingMove::Pane(pane_id)` 를 넣고 그 페인 영역에 "페인을 잘라냈습니다…" Info 토스트(`toast.pane_cut`)를 띄운다.
 - **페인을 이곳으로 이동**: 슬롯을 비우고 `DomainIntent::ReplacePaneWithPane { source_pane_id, target_pane_id }` 를 `from_user_context_menu` origin 으로 발행한다.
@@ -77,7 +77,7 @@ source 또는 target 워크스페이스가 mirror 면 로컬 실행을 막는다
 - **rect**: 서피스는 서피스 영역, 탭은 탭 칸(오른쪽 구분선 포함), 페인은 탭 바와 콘텐츠를 합친 페인 rect다. 페인 링은 탭 바를 감싸고 서피스 링은 감싸지 않아 세 종류가 구별된다. 탭 링은 활성·비활성·hover 상태와 관계없이 칸 위에 그린다.
 - **보이지 않는 대상**: 대상에서 위로 올라가 처음 보이는 컨테이너 하나에만 move 글리프(`move_source_glyph()`, 12px `move_source_glyph_size`)를 둔다. 텍스트는 없다.
   - 대상 서피스가 활성 워크스페이스의 비활성 탭 안에 있으면 그 탭 칸 오른쪽 상태 묶음의 move 칸(html 스크립트 표지와 busy 점 사이). 제목이 먼저 줄어든다([탭 칸 구성](../workspace-tabs/index.md#ui-요소-인벤토리)).
-  - 대상(종류 무관)이 다른 워크스페이스에 있으면 사이드바의 그 워크스페이스 행(이름 뒤, 배지 묶음 앞). 접힌 레일에서는 아바타 왼쪽 아래 12px 칩(`move_source_chip_size`, 글리프 8px `move_source_chip_glyph_size`, 바탕 `bg_sidebar`). 오른쪽 위는 알림 점, 오른쪽 아래는 mirror 칩이 쓴다.
+  - 대상(종류 무관)이 다른 워크스페이스에 있으면 사이드바의 그 워크스페이스 행(이름 뒤, 배지 묶음 앞).
   - 탭 링이나 탭 칸 글리프를 둘 대상 탭 칸이 탭 바 스크롤에 가려지면, 가려진 쪽 스크롤 화살표가 `tab_scroll_arrow_move_fg()`(= `move_source_glyph()`) 잉크로 바뀐다. 칸이 viewport 안에 완전히 들어와야 보이는 것으로 치며, 일부만 보여도 화살표가 표시를 유지한다. 그쪽 화살표는 disabled가 되지 않고, 클릭은 평소의 한 칸 스크롤이다(대상으로 건너뛰지 않는다). 스크롤은 여전히 활성 탭만 따라간다. 판정은 `tab_bar/view.rs::hidden_move_side`다. 대상 서피스가 활성 탭 안에 있으면 탭 칸 표시가 아니라 서피스 링이 콘텐츠 영역에 보이므로, 그 탭 칸이 스크롤에 가려져도 화살표 표시는 하지 않는다.
   - 그 밖에 활성 워크스페이스에 있지만 보이지 않는 대상에는 대체 표시가 없다.
     - rect의 폭이나 높이가 링 두께보다 작으면 링을 그리지 않는다.

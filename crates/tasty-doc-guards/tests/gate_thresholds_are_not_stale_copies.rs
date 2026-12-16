@@ -129,6 +129,16 @@ enum Kind {
 /// 검색 결과 중 현재 값 설명이 아닌 파일과 제외 근거.
 const EXCLUDED: &[(&str, Kind, &str)] = &[
     (
+        "crates/tasty-doc-guards/tests/official_plugins_lock.rs",
+        Kind::OtherMeaning,
+        "crates 바로 아래 디렉터리 실측 수 54이며 공용 순회 래칫 상한이 아니다",
+    ),
+    (
+        "crates/tasty-doc-guards/tests/automation_runners_do_not_reach_inbound_adapters.rs",
+        Kind::OtherMeaning,
+        "수집 누락을 찾는 하한의 2026-09-30 실측 21개이며 doc 주석 계측 편향이 아니다",
+    ),
+    (
         "src/app/anomaly_settings.rs",
         Kind::OtherMeaning,
         "SlowLoop 기본 반복 건수 20을 검증하는 시험이며 코드 복잡도 기준이 아니다",
@@ -159,7 +169,7 @@ const EXCLUDED: &[(&str, Kind, &str)] = &[
         "task 그래프 하나의 task 수 상한 1000 이며 파일 SLOC 임계값이 아니다",
     ),
     (
-        "CHANGELOG.md",
+        "docs/changelog/0.10.md",
         Kind::Dated,
         "릴리스 시점의 서술 — 파일 전체가 \"그때 무엇이 바뀌었나\" 라서 현재 상태 주장이 아니다. 그래서 파일 단위로 뺀다",
     ),
@@ -192,16 +202,6 @@ const EXCLUDED: &[(&str, Kind, &str)] = &[
         "crates/tasty-memory/src/tests.rs",
         Kind::OtherMeaning,
         "테스트 픽스처의 행 수",
-    ),
-    (
-        "tests/refusals_are_told_apart_by_their_own_words.rs",
-        Kind::OtherMeaning,
-        "scripts 아래 셸 스크립트 수를 잰 측정값 27 이며 doc 주석 편향이 아니다",
-    ),
-    (
-        "crates/tasty-plugin-agent-stream/src/handlers.rs",
-        Kind::OtherMeaning,
-        "POLL_MAX_LIMIT = 1000",
     ),
     (
         "crates/tasty-plugin-manifest/src/types.rs",
@@ -312,12 +312,38 @@ fn tracked_text_files() -> Vec<String> {
         "`git ls-files` 가 실패했다: {}",
         String::from_utf8_lossy(&out.stderr).trim()
     );
+    text_files_of(String::from_utf8_lossy(&out.stdout).lines())
+}
+
+/// 추적 파일 목록에서 훑을 텍스트를 고른다. 공식 플러그인 픽스처는 공식 플러그인 레포의 원문이라
+/// 그 수치가 tasty 게이트의 사본이 아니다.
+fn text_files_of<'a>(tracked: impl Iterator<Item = &'a str>) -> Vec<String> {
     let exts = [".md", ".rs", ".toml", ".sh", ".yml", ".yaml"];
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
+    tracked
         .filter(|f| exts.iter().any(|e| f.ends_with(e)))
+        .filter(|f| !tasty_doc_guards::is_official_plugin_fixture(f))
         .map(str::to_string)
         .collect()
+}
+
+#[test]
+fn official_plugin_fixtures_are_not_scanned() {
+    let fixture = format!(
+        "{}/com.tasty.probe/tasty-plugin.toml",
+        tasty_doc_guards::OFFICIAL_PLUGIN_FIXTURES_DIR
+    );
+    let [new, previous] = ["new", "previous"].map(|side| {
+        format!(
+            "crates/tasty-test-support/fixtures/{}probe/{side}/com.tasty.probe/tasty-plugin.toml",
+            tasty_doc_guards::OFFICIAL_PLUGIN_FIXTURES_SYNC_PREFIX
+        )
+    });
+    let kept = "crates/tasty-plugin-probe/tasty-plugin.toml";
+    assert_eq!(
+        text_files_of([fixture.as_str(), new.as_str(), previous.as_str(), kept].into_iter()),
+        vec![kept.to_string()],
+        "픽스처를 골랐거나 일반 매니페스트를 놓쳤다"
+    );
 }
 
 /// 어휘창을 통과한 파일 전체(과포함 스캔).

@@ -4,13 +4,13 @@
 
 [플러그인 경계](../principles/plugins.md)에 따라 특정 제품에 대한 실행 규칙은 해당 플러그인이 소유한다. 공용 child_env가 지우는 제품 세션 변수는 설치·활성 플러그인의 매니페스트 선언에서 온다. 일반 task·후처리·재시도 계약 자체를 특정 제품 기능으로 보지는 않는다.
 
-workspace마다 스레드 하나가 준비된 task를 실행하고 완료 여부를 확인해 DAG를 진행한다.
+workspace마다 스레드 하나가 준비된 task를 실행하고 완료 여부를 확인해 workflow를 진행한다.
 상태 전이·영속 저장·custom reducer의 기본 셸 runner(`run_custom_shell`)는
 [`tasty-agent`](../../crates/tasty-agent/)가 맡고 실제 task 실행은 host가 맡는다.
 IPC/CLI 명세는 [API의 agent namespace](../reference/api.md)를 따른다.
 
 Codex 부모가 `tasty codex spawn`으로 만든 Codex 자식의 턴 결과는
-[Codex 부모에게 결과 반환](../plugins/codex/index.md#codex-부모에게-결과-반환)으로 자동으로 돌아간다.
+[Codex 부모에게 결과 반환](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/docs/plugins/codex/index.md#codex-부모에게-결과-반환)으로 자동으로 돌아간다.
 runner의 성공 판정과 부모 대기열 수락은 서로 다른 증거다.
 
 ## 구성
@@ -22,11 +22,11 @@ runner의 성공 판정과 부모 대기열 수락은 서로 다른 증거다.
 | `crates/tasty-task-runtime/src/runner_host.rs` | `HostExecutor` — `TaskExecutor` host 구현 + `RunnerContext`(memory + agent_seq + host_ipc injector). 점유 획득·반환은 `runner_host/acquire.rs`, command 종류별 dispatch 는 `runner_host/dispatch.rs`, handle 완료 확인은 `runner_host/poll.rs` |
 | `crates/tasty-task-runtime/src/runner_thread.rs` | `RunnerRegistry` — workspace 별 thread start/stop/status + 재시작 후 정리 |
 | `crates/tasty-task-runtime/src/service.rs` | `TaskService` — `AppServices.tasks` 로 조립되는 작업 실행 서비스. `RunnerRegistry`·`HookTaskWaits` 를 소유하고 `RunnerContext` 를 만든다. engine별 자원(task ID 순번·완료 대기 허브·사건 큐)은 `EngineSession.task_scope` 의 `TaskScope` 로 받는다. `TaskAwaiter` 는 대기자 등록 → 저장소 조회 → 대기 순서의 완료 대기 계약이다 |
-| `crates/tasty-task-runtime/src/task.rs` | `TaskService` 의 작업 API(생성·조회·취소·재시도·상태/결과 기록·reducer 입력 수집·삭제·정리, DAG 목록·조회, 훅 완료 반영 `resolve_hook_task_wait`). 서비스를 받지 않는 DAG 화면용 목록 함수 `task_list_in`·`dag_list_in` 은 writer 요청 본문 안에서 저장소를 받아 서비스와 같은 구현으로 읽는다. 연산 본문은 `task_tx.rs` 의 `TaskTx` 가 writer 복합 연산 하나 안에서 실행하고, 대기자 깨우기·정리 시작 같은 효과는 `TaskEffects` 로 모으며, `terminal_recovery.rs` 가 commit 후 또는 결과 불명 뒤의 확인 읽기로 종결 의무를 전달한다 |
+| `crates/tasty-task-runtime/src/task.rs` | `TaskService` 의 작업 API(생성·조회·취소·재시도·상태/결과 기록·reducer 입력 수집·삭제·정리, workflow 목록·조회, 훅 완료 반영 `resolve_hook_task_wait`). 서비스를 받지 않는 workflow 화면용 목록 함수 `task_list_in`·`workflow_list_in` 은 writer 요청 본문 안에서 저장소를 받아 서비스와 같은 구현으로 읽는다. 연산 본문은 `task_tx.rs` 의 `TaskTx` 가 writer 복합 연산 하나 안에서 실행하고, 대기자 깨우기·정리 시작 같은 효과는 `TaskEffects` 로 모으며, `terminal_recovery.rs` 가 commit 후 또는 결과 불명 뒤의 확인 읽기로 종결 의무를 전달한다 |
 | `crates/tasty-ipc/src/host_call.rs` | `HostIpcInjector` — runner thread 가 plugin IPC 를 동기 호출하는 통로 |
 | `src/adapters/ipc/handler/agent/` | `task`/`barrier`/`semaphore`/`lease`/`ratelimit` IPC 핸들러 |
 
-App의 `task_completion` adapter는 현재 등록된 완료 전략을 실행 크레이트의 `CompletionResolver`에 제공한다. runtime은 전역 App registry나 Core/View를 조회하지 않는다. DAG 대상 workspace 목록도 App이 명시 값으로 전달한다.
+App의 `task_completion` adapter는 현재 등록된 완료 전략을 실행 크레이트의 `CompletionResolver`에 제공한다. runtime은 전역 App registry나 Core/View를 조회하지 않는다. workflow 대상 workspace 목록도 App이 명시 값으로 전달한다.
 
 ## 모델
 
@@ -55,11 +55,13 @@ state 전이는 `tasty-agent` 의 `is_valid_transition` 표를 따른다. `Ready
 
 v1 task 는 회차 id 가 없어 상태만 본다. 시작 뒤 handle 저장이 확정되지 않아도 executor 는 그 task 를 지켜보는 것으로 기록한다. 결과를 모르던 저장이 실제로 확정된 경우 남은 handle 정리(`settle_unwatched_handles`)가 실행 중인 프로세스를 끝내지 않게 하기 위해서다.
 
-2단계는 `Ready` 인지만 보고 그 task 가 "어떤 main 의 아직 만들어지지 않은 fallback 참조 대상" 인지는 알 방법이 없다 — `fallback{task}` 는 참조 대상(fallback)이 참조자(main)보다 먼저 존재해야 하는 2단계 `task_create` 흐름이라, 그 사이에 tick 이 끼면 아직 아무도 참조하지 않는 fallback 후보가 정상적으로 `Ready` 로 dispatch 돼버릴 수 있다(TOCTOU). `task_create(..., reserved_for_fallback: true)`(`TaskStore::create_reserved_for_fallback`)로 만든 task 는 `TaskGraph::dormant_as_pending_fallback` 이 이 필드를 최우선으로 존중해 `Ready` 로 노출하지 않으므로, 애초에 이 2단계 dispatch 루프의 대상이 되지 않는다 — 상세는 [features/agent-collaboration §Task DAG](../features/agent-collaboration/index.md).
+2단계는 `Ready` 인지만 보고 그 task 가 "어떤 main 의 아직 만들어지지 않은 fallback 참조 대상" 인지는 알 방법이 없다 — `fallback{task}` 는 참조 대상(fallback)이 참조자(main)보다 먼저 존재해야 하는 2단계 `task_create` 흐름이라, 그 사이에 tick 이 끼면 아직 아무도 참조하지 않는 fallback 후보가 정상적으로 `Ready` 로 dispatch 돼버릴 수 있다(TOCTOU). `task_create(..., reserved_for_fallback: true)`(`TaskStore::create_reserved_for_fallback`)로 만든 task 는 `TaskGraph::dormant_as_pending_fallback` 이 이 필드를 최우선으로 존중해 `Ready` 로 노출하지 않으므로, 애초에 이 2단계 dispatch 루프의 대상이 되지 않는다 — 상세는 [features/agent-collaboration §Task workflow](../features/agent-collaboration/index.md).
 
 ### DispatchHandle
 
 `PolledDispatch { workspace_id, poll_method, poll_params, state_field, terminal_states, failure_states, interval_ms, deadline_ms }`(범용 폴링 — dispatch 시점에 완성된 `poll_params` 로 terminal 상태 도달까지 `poll_method` 반복 호출; `failure_states` 적중은 성공이 아니라 실패로 종결) · `ShellProcess { pid }`(`Run` task 자식; `Child` 객체는 Clone 불가라 executor 의 `shell_children` map 에 별도 보관) · `BarrierPoll { workspace_id, name }` · `ReduceImmediate`/`CustomImmediate`/`ImmediateFail`(dispatch 시점 즉시 결정) · `AwaitDispatchAnswer { workspace_id, task_id, ipc_method }`(응답을 기다리는 실행 요청 — 시작한 Custom 요청이 응답 대기 상한을 넘겨 늦은 응답을 기다리는 중, agent task 새 세션의 `<provider>.spawn` 응답을 기다리는 동안 러너가 드는 handle, agent task 의 `<provider>.tell` 이 늦은 응답을 기다리는 동안의 저장 handle(러너는 `AgentTurn` 을 든다). 아래 "호스트 응답 지연") · `AwaitExternal { wait_key, deadline_ms }`(push-kind 완료 전략, 아래 참조 — `poll` 은 계약대로 **항상 Active**, 종결은 외부에서 store 를 직접 전이시킨다). `deadline_ms` 는 dispatch 시점 `now + timeout_ms` — handle 자체에 실려 영속되므로, 이 handle 을 만든 `hook_task_waits` 매핑(비영속)이 재시작으로 사라져도 재시작 후 reload 가 독자적으로 만료 판정을 할 수 있다(아래 "호스트 재시작 후 정리 + 핸들 영속" 참조). 이 필드 도입 이전에 영속된 구 포맷은 `#[serde(default)]` 로 `0`(=즉시 만료)이 된다.
+
+`AwaitAnswer { wait_id, deadline_ms? }` 는 `human_input` task 의 답 대기다. 프로세스가 없고 executor 의 poll 을 부르지 않는다. 러너 루프가 task 레코드의 대기 필드로 기한을 판정한다(§입력 대기).
 
 ### 조회 간격과 기한
 
@@ -127,13 +129,13 @@ v1 task 는 회차 id 가 없어 상태만 본다. 시작 뒤 handle 저장이 �
 > ```
 > `params.surface_id` 는 **부모** surface(자식을 매달 대상)이고, spawn 응답의 `child_surface_id` 가 `map_from_response` 로 poll 호출의 파라미터가 된다. `codex.spawn` 도 같은 모양이며, 두 plugin 의 전략 값 차이(poll 파라미터 키 이름 · 상태 목록)는 [features/agent-collaboration §자식 에이전트를 DAG 노드로](../features/agent-collaboration/index.md#자식-에이전트를-dag-노드로) 참조. 해당 plugin 이 비활성이면 전략이 레지스트리에 없으므로 `poll` 생략은 `CustomImmediate`(= dispatch 성공 즉시 Succeeded)로 떨어진다.
 >
-> 이어서 지시를 주는 노드도 같은 모양이다 — `tell` 에도 기본 전략(`tell-wait`)이 있어 자식이 그 지시를 마칠 때까지 러너가 기다린다. Claude 자식이 백그라운드 작업을 남기고 응답을 끝낸 경우는 마친 것으로 보지 않는다([features/agent-collaboration](../features/agent-collaboration/index.md#이어서-지시-주기-tell)). 여기서는 대상이 **자식** surface 다(spawn 노드의 `surface_id` 는 부모였다):
+> 이어서 지시를 주는 노드도 같은 모양이다 — `tell` 에도 기본 전략(`tell-wait`)이 있어 자식이 그 지시를 마칠 때까지 러너가 기다린다. Claude 자식이 백그라운드 작업을 남기고 응답을 끝낸 경우는 마친 것으로 보지 않는다. 단 남은 작업이 Monitor뿐이면 마친 것으로 보므로 Monitor가 남은 채 다음 노드가 시작될 수 있다([features/agent-collaboration](../features/agent-collaboration/index.md#이어서-지시-주기-tell)). 여기서는 대상이 **자식** surface 다(spawn 노드의 `surface_id` 는 부모였다):
 > ```json
 > {"kind":"custom","ipc_method":"claude.tell",
 >  "params":{"surface_id":561,"message":"방금 고친 테스트를 다시 돌려라"}}
 > ```
 >
-> **현재 되는 것.** 자식을 띄우고(spawn) 이어서 지시를 주고(tell) 각각의 완료를 기다리는 것까지 위 그대로 동작하고, 자식이 죽으면 그 노드는 실패한다. spawn→tell 을 한 DAG 로 이을 때 tell 노드의 `surface_id` 는 아래 `${task.<id>.output<pointer>}` 로 넘긴다.
+> **현재 되는 것.** 자식을 띄우고(spawn) 이어서 지시를 주고(tell) 각각의 완료를 기다리는 것까지 위 그대로 동작하고, 자식이 죽으면 그 노드는 실패한다. spawn→tell 을 한 workflow 로 이을 때 tell 노드의 `surface_id` 는 아래 `${task.<id>.output<pointer>}` 로 넘긴다.
 
 ### `Run` 출력 캡처
 
@@ -151,7 +153,7 @@ v1 task 는 회차 id 가 없어 상태만 본다. 시작 뒤 handle 저장이 �
 - 지우는 것 1 — 바깥 제품 세션의 표지·비밀. 남기면 자식이 부르는 에이전트가 자신을 바깥 세션의 자식으로 오인하고 세션 비밀이 무관한 프로세스로 샌다. 터미널 셸에서도 지우는 판정(`tasty_utils::process::is_stripped_inherited_env`)이다: 본체가 정하는 `CMUX_*`, 설치·활성 플러그인이 매니페스트 `contributes.strip_inherited_env` 로 선언한 변수(번들 Claude 플러그인의 `CLAUDECODE`·`CLAUDE_CODE_SESSION_ID`·`CLAUDE_PLUGIN_OPTION_*`·Claude 값의 `AI_AGENT` 등, 번들 Codex 플러그인의 `CODEX_THREAD_ID`). 플러그인을 비활성화·제거하면 그 선언은 적용되지 않는다([플러그인 제작 가이드](plugin-development.md#상속-환경변수-제거-contributesstrip_inherited_env)).
 - 지우는 것 2 — 바깥 Tasty 인스턴스의 신원: `TASTY_SESSION_TOKEN`·`TASTY_SURFACE_ID`·`TASTY_PARENT_HOME`·`TASTY_AGENT_ID`. 이 Tasty 를 다른 Tasty 의 터미널에서 띄웠으면 이 값들은 그 인스턴스의 surface·세션 토큰·완료 알림 경로를 가리킨다. 터미널 셸은 `TASTY_SURFACE_ID`·`TASTY_PARENT_HOME` 을 자기 값으로 덮어쓰지만 runner 의 자식에는 덮어쓸 surface 가 없어 지운다. 그래서 자식이 부른 `tasty` 는 다른 인스턴스의 신원으로 요청하지 않는다. 목록은 터미널 셸·훅과 같은 `tasty_utils::process::OUTER_IDENTITY_ENV` 이고, 판정은 훅 실행과 같은 `is_child_stripped_env` 다.
 - 그대로 넘기는 것: 그 밖의 `TASTY_*`(예: `TASTY_HOME`, 부팅 때 정한 `TASTY_LOCALE`)와 `CLAUDE_CODE_OAUTH_TOKEN`·`ANTHROPIC_API_KEY` 같은 사용자 설정·인증. `TASTY_HOME` 이 남으므로 자식이 부른 `tasty` 는 이 인스턴스에 닿는다.
-- Tasty 가 더하는 task 별 변수는 v2 task 의 report 주소 `TASTY_TASK_REPORT` 하나다(아래 §DAG report). v1 task 와 `agent.task_reduce` 의 custom 셸에는 넣지 않는다. task 에는 자기 surface 가 없다. 터미널 셸과 달리 `TASTY_PARENT_HOME` 도 이 인스턴스의 값으로 넣지 않는다: 작업의 자식은 터미널 surface 가 아니고, 자식이 띄운 에이전트의 완료 알림은 그 알림을 기다리는 호출자의 것이다.
+- Tasty 가 더하는 task 별 변수는 v2 task 의 report 주소 `TASTY_TASK_REPORT`(아래 §workflow report)와 v2 `run` task 의 입력 대기 주소 `TASTY_TASK_INPUT`(아래 §입력 대기) 둘이다. v1 task 와 `agent.task_reduce` 의 custom 셸에는 넣지 않는다. task 에는 자기 surface 가 없다. 터미널 셸과 달리 `TASTY_PARENT_HOME` 도 이 인스턴스의 값으로 넣지 않는다: 작업의 자식은 터미널 surface 가 아니고, 자식이 띄운 에이전트의 완료 알림은 그 알림을 기다리는 호출자의 것이다.
 
 ### `Run` 결과를 reduce 하기 — `--extract-path`
 
@@ -167,7 +169,7 @@ tasty agent task-reduce --workspace 1 --inputs t-a,t-b \
 
 - 생략 시 기존 동작(전체 `output` 그대로) 유지 — 하위 호환.
 - 지정된 경로가 없는 input(예: `Run` 이 아닌 다른 kind 의 결과)은 reduce 전체를 실패시키지 않는다 — 그 input 만 `output: null` 로 취급하고 나머지는 정상 진행하되, 응답의 `warnings` 배열에 `input #<i>(task <id>)에 경로 '<path>'가 없어 null로 처리했습니다` 를 남긴다.
-- DAG 안의 `TaskCommand::Reduce`(위 `HostExecutor 매핑` 표) 는 이 옵션이 없다 — `--extract-path` 는 독립 호출 `agent.task_reduce`/`task-reduce` CLI 전용이다.
+- workflow 안의 `TaskCommand::Reduce`(위 `HostExecutor 매핑` 표) 는 이 옵션이 없다 — `--extract-path` 는 독립 호출 `agent.task_reduce`/`task-reduce` CLI 전용이다.
 
 ### 선행 task 출력을 파라미터로 넘기기 — `${task.<id>.output<pointer>}`
 
@@ -210,7 +212,7 @@ tasty agent task-create --workspace 1 --name tell-child --depends-on "$T_A" \
 - **참조하려면 `depends_on` 에 넣어야 한다.** 없으면 `task_create` 가 `invalid_params`
   로 거부한다 — 안 그러면 upstream 이 끝나기 전에 dispatch 돼 값이 없는 채로 실패하는
   race 가 된다. 인정 출처는 `depends_on` ∪ `Reduce.inputs`. 자동으로 엣지를 추가하는
-  대안은 택하지 않았다(선언하지 않은 의존성이 `task_graph` 렌더와 DAG 그룹핑에 조용히
+  대안은 택하지 않았다(선언하지 않은 의존성이 `task_graph` 렌더와 workflow 그룹핑에 조용히
   나타난다).
 - **해석 실패는 dispatch 실패**(`PermanentFail`)다 — 참조 task 없음 / `result` 없음 /
   포인터 미스 전부. 조용한 `null` 은 downstream 에서 원인과 먼 자리에서 터진다.
@@ -286,7 +288,7 @@ user → plugin → host 순, ID 순으로 고른다. 선택되지 않은 전략
 실패로 본다. Claude의 `needs_input`은 성공으로 남긴다. 사용자 승인을 받아 계속할 수
 있는 상태이며, spawn/tell 완료 알림도 이 상태를 `idle`처럼 처리한다.
 
-이 성공·실패 구분은 **DAG 러너 전용**이다. CLI auto_wait로 변환하는
+이 성공·실패 구분은 **workflow 러너 전용**이다. CLI auto_wait로 변환하는
 `CompletionStrategyDecl::to_polling_decl`은 `failure_states`를 넘기지 않는다.
 CLI 폴링은 `terminal_states`에 도달하면 대기를 끝내며 자식의 상태로 CLI 종료 코드를
 정하지 않는다. 따라서 자식이 끝났다는 이유만으로 `tasty claude spawn`을 0이 아닌
@@ -300,22 +302,22 @@ IPC/CLI: `completion_strategy.list`(전 범위 조회, 비활성 포함) / `tast
 
 `RunnerContext` 는 `TaskService` 안에서만 다룬다. `RunnerRegistry` 는 `TaskService` 가 소유하고 engine 생성 때 `TaskScope` 에 같은 `Arc` 를 넘기는 것 외에는 서비스 밖으로 나가지 않는다. 바깥 코드는 서비스(`AppServices.tasks`)와 engine 의 `TaskScope` 를 통해 다음 API 만 부른다.
 
-- IPC 핸들러(`src/adapters/ipc/handler/agent/task.rs`): 구성 표의 작업 API, runner 제어 `runner_start`/`runner_stop_scoped`/`runner_status`, `AwaitExternal` 대기 정보를 읽는 `dispatch_handle`.
+- IPC 핸들러(`src/adapters/ipc/handler/agent/task.rs`): 구성 표의 작업 API, runner 제어 `runner_start`/`request_stop_workspace`/`runner_status`, `AwaitExternal` 대기 정보를 읽는 `dispatch_handle`.
 - `agent.task_await` dispatch(GUI `src/app/ipc/app_methods/task_await.rs`, headless `src/boot/headless_dispatch.rs`): 소유 engine 범위의 `awaiter` 를 받아 워커로 넘긴다.
 - 부팅(`src/boot.rs`, `src/app/boot_machine.rs`): `purge_stale_agent_state_on_boot`.
 - engine 생성(`src/boot.rs`, `src/app/window_lifecycle.rs`): `TaskScope` 생성자는 registry `Arc` 를 필수 인자로 받는다. 첫 창·추가 창·headless engine 모두 `TaskService::runner_registry` 의 같은 `Arc` 를 넘긴다.
 - workspace 삭제와 Engine 해제: `TaskScope::request_stop_workspace` 또는 `TaskService::request_stop_scope`로 원 범위의 runner에 중지만 요청한다. `RunnerStopReceipt`와 `poll_runner_stops`는 끝난 worker만 join하며 UI에서 blocking stop을 호출하지 않는다.
 - 호스트 이벤트 소비(`src/app/dispatch/host_events.rs`, `src/intent/headless.rs`): `resolve_hook_task_wait`.
-- DAG 화면: 서비스를 받지 않으므로 runner 상태는 `TaskScope::runner_liveness`, 목록은 `dag-read` worker 가 writer 요청 하나 안에서 `task_list_in`·`dag_list_in` 으로 읽는다.
+- workflow 화면: 서비스를 받지 않으므로 runner 상태는 `TaskScope::runner_liveness`, 목록은 `workflow-read` worker 가 writer 요청 하나 안에서 `task_list_in`·`workflow_list_in` 으로 읽는다.
 
 ## RunnerRegistry
 
 `TaskService` 의 비공개 필드다. 시작·정지·조회는 위 `runner_*` API 로만 하고, 화면은 `TaskScope::runner_liveness` 로 실행·crash 여부만 읽는다. workspace 1개당 thread 1개:
 
 - `start(ctx, ws) -> bool` — 이미 실행 중이면 false(idempotent). crashed 면 정리 후 재시작 허용.
-- 명시 IPC stop은 `runner_stop_scoped(scope, ws)`로 원 범위를 고정하고 기존 동기 stop·join 응답 의미를 유지한다.
+- 명시 IPC stop(`agent.task_run` stop)도 `request_stop_workspace(scope, ws)`로 원 범위의 runner에 정지만 요청하고 바로 응답한다. 메인 스레드에서 join하지 않는다. runner tick의 Custom dispatch는 메인 스레드의 host 응답을 기다리므로, 메인이 join하면 둘이 서로를 기다리고 dispatch마다 5초 상한까지 메인 루프가 멈춘다. 정지 요청 뒤 runner는 아직 보내지 않은 Ready dispatch를 보내지 않는다. 이미 진행 중인 dispatch, Running task의 poll, 후처리 정리 대기가 끝날 때까지는 worker가 살아 있을 수 있어 종료 시간의 상한을 약속하지 않는다. worker가 끝나기 전까지 응답과 `status`의 `state`는 `stopping`이며, 이 동안 `start`는 새 runner를 띄우지 않는다. 기준은 회수가 아니라 worker 종료다. 핸들러는 receipt를 비차단으로 한 번 확인해(끝난 worker만 join) 이미 끝난 worker(crash 포함)를 그 자리에서 회수하고 `stopped`로 답한다. 나머지는 메인 루프의 `poll_runner_stops`(`App::runner_stop_poll_deadline`, headless 루프)가 회수한다. 정지 완료는 `status`로 확인한다. 동기 `stop`·`join_blocking`은 시험 전용(`cfg(test)`)이다.
 - 수명 종료의 stop 요청은 원 hub와 실행 control을 고정한 receipt를 반환한다. `Waiting`은 미회수, `Joined`는 정상 join, `WorkerFailed`는 실패한 worker의 실제 join이다. 옛 receipt가 같은 숫자 workspace ID의 새 owner를 지우지 않는다.
-- `status(ctx, ws)` — `running`/`crashed`/`ready_count`/`running_count`/`store_error`/`list_failures`. 두 카운트는 `Option` 이다 — store 를 못 읽으면 `None`(응답에선 `null`)이고 `store_error` 가 이유를 싣는다. `list_failures` 는 러너 스레드의 연속 조회 실패 횟수(러너가 없으면 0).
+- `status(ctx, ws)` — `running`/`crashed`/`stopping`/`ready_count`/`running_count`/`store_error`/`list_failures`. `stopping`은 정지를 요청했지만 worker가 아직 끝나지 않은 상태다. IPC 응답은 이를 `state`(`running`·`stopping`·`stopped`·`crashed`, crash가 가장 앞선다)로 함께 싣는다. 두 카운트는 `Option` 이다 — store 를 못 읽으면 `None`(응답에선 `null`)이고 `store_error` 가 이유를 싣는다. `list_failures` 는 러너 스레드의 연속 조회 실패 횟수(러너가 없으면 0).
 
 TaskScope의 Drop은 task 취소가 아니다. runner stop도 task 상태를 바꾸지 않고 Run의 OS 자식을 끝내지 않는다. 예외로 진행 중인 후처리 실행은 그룹을 끝내고 `cancelled` 보고를 저장한다(아래 §후처리 CLI, 이 문서). workspace가 확정 구조에서 사라졌을 때만 해당 runner를 중지하며 같은 Engine 안의 순서 변경은 유지한다. Engine 해제는 scope의 모든 runner와 물리 자원 receipt를 기다린다. 앱 종료 대기 상한을 넘기면 남은 worker를 미회수로 기록하며 join 완료로 간주하지 않는다.
 
@@ -323,16 +325,18 @@ scope 전체 stop 뒤에는 같은 scope의 늦은 runner 시작을 거절한다
 
 thread 본문은 `RunnerLoop::tick` + 500ms `recv_timeout`. tick 안 memory lock 은 *짧은 구간* 만(list → release → dispatch/poll(lock 밖) → re-lock for set_state) — 사용자 CLI 동시 호출과 락 경합 최소화.
 
-tick 머리의 `TaskStore::list` 가 실패하면 **빈 목록으로 흡수하지 않고 로그를 남긴다.** `tick` 은 넘겨받은 task 슬라이스만 순회하므로(terminal 흡수 · Running poll · Ready dispatch 전부) 빈 목록으로 진행하는 것과 이번 tick 을 건너뛰는 것의 동작은 같다 — permit 회수도 snapshot 에서 terminal 로 바뀐 task 를 봤을 때만 일어난다. 그래서 흐름은 종전대로 빈 snapshot 으로 돌리고(다음 tick 에 회복되면 밀린 전이를 한꺼번에 흡수한다) 관측 가능성만 더한다: 첫 실패는 `warn`, 연속 6회(약 3초)째부터는 `error` 로 올리고 그 뒤로는 약 60초 주기로만 반복한다. 조회가 회복되면 `info` 로 연속 실패 횟수와 함께 남긴다. `error` 인 이유는 이 상태가 지속되면 task DAG 는 정지해 있는데 `task_list` 응답의 `ready_count`/`running_count` 는 여전히 진행 중으로 보이기 때문이다.
+정지 신호는 tick 앞과 tick 뒤의 `recv_timeout` 에서 받고, tick 안에서는 Ready task 를 하나 dispatch 하기 전마다 `TaskExecutor::stop_requested` 로 다시 확인한다. 참이면 남은 Ready task 를 보내지 않고 tick 을 끝낸다. Custom dispatch 하나는 메인 스레드의 응답을 최대 5초(`HOST_DISPATCH_TIMEOUT`) 기다리므로, tick 끝에서만 정지를 보면 정지가 Ready task 수 × 5초만큼 늦어진다. `HostExecutor` 는 `RunnerControl` 의 정지 표시와 scope 정지 표시를 읽는다. 이미 시작한 dispatch 하나는 그 상한 안에 끝난다.
 
-`agent.task_run`(start/stop/status)은 `METHOD_TABLE` 에 `plugin(&[AgentManage])` 로 등록돼 있다 — 호스트가 재시작 시 runner 를 자동으로 켜지 않으므로(아래 "재시작 계약"), plugin 이 자기 workspace 의 runner 를 스스로 되살릴 수단이 필요하기 때문이다. `task_set_result` 는 `local_only()` 로 등재돼 있다 — 러너가 Custom task 의 생명주기를 단독 소유하므로 plugin 이 같은 task 를 별도로 전이시키면 쓰기 주체가 둘이 되어 러너의 완료 판정과 경합한다. plugin 은 완료 판정 전략 선언(아래 "완료 판정 전략 레지스트리")으로 우회한다.
+tick 머리의 `TaskStore::list` 가 실패하면 **빈 목록으로 흡수하지 않고 로그를 남긴다.** `tick` 은 넘겨받은 task 슬라이스만 순회하므로(terminal 흡수 · Running poll · Ready dispatch 전부) 빈 목록으로 진행하는 것과 이번 tick 을 건너뛰는 것의 동작은 같다 — permit 회수도 snapshot 에서 terminal 로 바뀐 task 를 봤을 때만 일어난다. 그래서 흐름은 종전대로 빈 snapshot 으로 돌리고(다음 tick 에 회복되면 밀린 전이를 한꺼번에 흡수한다) 관측 가능성만 더한다: 첫 실패는 `warn`, 연속 6회(약 3초)째부터는 `error` 로 올리고 그 뒤로는 약 60초 주기로만 반복한다. 조회가 회복되면 `info` 로 연속 실패 횟수와 함께 남긴다. `error` 인 이유는 이 상태가 지속되면 workflow 는 정지해 있는데 `task_list` 응답의 `ready_count`/`running_count` 는 여전히 진행 중으로 보이기 때문이다.
+
+`agent.task_run`(start/stop/status)은 `METHOD_TABLE` 에서 plugin 이 토큰 없이 부를 수 있게 열려 있다(Agent 는 `AgentManage` 권한) — 호스트가 재시작 시 runner 를 자동으로 켜지 않으므로(아래 "재시작 계약"), plugin 이 자기 workspace 의 runner 를 스스로 되살릴 수단이 필요하기 때문이다. `task_set_result` 는 `local_only()` 로 등재돼 있다 — 러너가 Custom task 의 생명주기를 단독 소유하므로 plugin 이 같은 task 를 별도로 전이시키면 쓰기 주체가 둘이 되어 러너의 완료 판정과 경합한다. plugin 은 완료 판정 전략 선언(아래 "완료 판정 전략 레지스트리")으로 우회한다.
 
 ## 재시작 계약
 
 **자동 시작은 하지 않는다.** 호스트 재시작 후 어떤 workspace 의 runner thread 도 자동으로 켜지지 않는다 — `agent.task_run --action start` 로 수동(또는 plugin) 재개해야 한다. 대신 다음 두 가지를 보장한다:
 
 1. **재시작 후 정리는 부팅 시 1회, runner 없이도 수행한다.** `purge_stale_agent_state_on_boot`(`TaskService`, `crates/tasty-task-runtime/src/service.rs`)가 headless(`src/boot.rs`, host IPC injector 등록 + `CoreState` 확보 직후)와 GUI(`src/app/boot_machine.rs::finish_boot`, 첫 윈도우 등록 직전) 양쪽 부팅 경로에서 호출된다. 라이브 `CoreState::workspaces()` 합성 조회의 모든 workspace에 대해 아래 "호스트 재시작 후 정리 + 핸들 영속" 절의 3종 세트(`purge_stale_semaphore_holders`/`purge_stale_lease_holders`/`reload_persistent_handles`)를 수행한 뒤 Waiting task 전체의 readiness 를 다시 평가하고(`TaskStore::resettle_waiting` — 완료 쓰기 뒤 하류 반영 전에 멈췄거나 그래프 레코드를 쓴 뒤 readiness 반영 전에 멈춘 task 를 마무리한다. 이미 맞는 상태면 바꾸지 않는다), `reload_persistent_handles` 가 되살린 handle 목록은 버린다(이 시점엔 그걸 넘겨받아 poll 할 runner 가 없다 — 다음 수동 start 가 다시 reload 한다). task 가 없는 workspace 는 각 정화 함수가 candidates 없음으로 조기 반환하므로 실질적으로 no-op — "라이브 workspace ∩ task 보유 workspace" 교집합과 동치. 여러 번 호출해도 안전(idempotent): `alive` 분류는 부수효과가 없고, `dead`/`stale`/`precise` 분류는 이미 정리된 뒤엔 대상이 남지 않는다.
-2. **정지 상태는 조회로 드러난다.** `task_run --action status` 뿐 아니라 `task_list`/`task_graph` 응답에도 `runner: { running, crashed, ready_count, running_count, store_error, list_failures }` 를 동반한다 — runner 가 꺼져 있어도(`running: false`) `ready_count`/`running_count` 는 store 를 직접 조회한 실제 값이라, "비-terminal task 는 있는데 아무도 안 돌리고 있다"가 이 응답만으로 드러난다. **그 조회 자체가 실패하면 두 카운트는 `null`** 이고 `store_error` 가 이유를 싣는다 — 0 을 돌려주면 "task 가 없다" 와 값이 같아져 이 계약이 거짓이 된다. 러너는 살아 있는데 계속 못 읽는 상태는 `list_failures`(연속 실패 횟수)로 드러난다: `running: true` 이면서 이 값이 크면 DAG 는 정지 상태다. `task_get` 응답은 task 가 `AwaitExternal` handle 로 외부 신호를 기다리는 중이면 `awaiting_external: { wait_key, deadline_ms }` 를 함께 실어 "그냥 running" 과 구분한다(`AwaitExternal` 의 poll 은 계약상 항상 Active 라 state 만으로는 대기 이유를 알 수 없다). CLI(`tasty agent task-{list,get,run}`)는 이 값들을 사람이 바로 읽는 텍스트로 렌더한다(`crates/tasty-cli/src/format.rs`) — runner 가 멈춰 있고 대기 중인 task 가 있으면 재개 커맨드까지 안내 문구로 보여준다.
+2. **정지 상태는 조회로 드러난다.** `task_run --action status` 뿐 아니라 `task_list`/`task_graph` 응답에도 `runner: { running, crashed, ready_count, running_count, store_error, list_failures }` 를 동반한다 — runner 가 꺼져 있어도(`running: false`) `ready_count`/`running_count` 는 store 를 직접 조회한 실제 값이라, "비-terminal task 는 있는데 아무도 안 돌리고 있다"가 이 응답만으로 드러난다. **그 조회 자체가 실패하면 두 카운트는 `null`** 이고 `store_error` 가 이유를 싣는다 — 0 을 돌려주면 "task 가 없다" 와 값이 같아져 이 계약이 거짓이 된다. 러너는 살아 있는데 계속 못 읽는 상태는 `list_failures`(연속 실패 횟수)로 드러난다: `running: true` 이면서 이 값이 크면 workflow 는 정지 상태다. `task_get` 응답은 task 가 `AwaitExternal` handle 로 외부 신호를 기다리는 중이면 `awaiting_external: { wait_key, deadline_ms }` 를 함께 실어 "그냥 running" 과 구분한다(`AwaitExternal` 의 poll 은 계약상 항상 Active 라 state 만으로는 대기 이유를 알 수 없다). CLI(`tasty agent task-{list,get,run}`)는 이 값들을 사람이 바로 읽는 텍스트로 렌더한다(`crates/tasty-cli/src/format.rs`) — runner 가 멈춰 있고 대기 중인 task 가 있으면 재개 커맨드까지 안내 문구로 보여준다.
 
 `hook_task_waits`(hook_id → task_id 매핑)는 **비영속**(프로세스 메모리 전용)이다 — 재시작하면 사라진다. hook ID 는 재시작 뒤 다시 발급될 수 있으므로 재시작 후 `AwaitExternal` task 는 **훅으로는 깨어나지 않고**, 그 handle 에 실린 `deadline_ms`(위 참조)로 마감된다.
 
@@ -349,6 +353,7 @@ tick 머리의 `TaskStore::list` 가 실패하면 **빈 목록으로 흡수하�
 - **임계값**: `AGENT_TASK_GC_MIN_AGE_MS`(`runner_thread.rs`, 잠정 7일) — 상태와 무관하게 `now - 기준시각 >= 임계값` 인 task 가 후보. 기준시각은 terminal task 는 `finished_at`, 그 외(`waiting`/`ready`)는 `created_at`. 값 자체는 provisional — 실사용 데이터가 쌓이면 재검토 대상.
 - **상태를 terminal 로 제한하지 않는 이유**: 방치된 `waiting` task(예: 입력이 끝나지 않는 `Reduce`)를 terminal-only 로 제약하면 영원히 못 지우고, 그게 참조로 자기 입력들을 붙잡아 그 입력들도 영영 GC 대상에서 빠진다. `running` 은 `plan_sweep` 이 항상 후보에서 제외하므로 별도 처리가 필요 없다. handle 이 남은 task(종료 확인 중)도 `keep` 으로 넘겨 제외한다.
 - **`PutOpts.expires_at` 류의 memory 자체 TTL 은 쓰지 않는다** — TTL 만료는 참조 무결성·상태 검사를 완전히 우회한 채 그냥 지워버려, dangling 참조·자원 누수를 다시 끌어들이기 때문이다. 항상 `plan_sweep`(순수 함수, 후보 선정) → `apply_sweep_plan`(실제 삭제) 을 거치고, 실제로 지워진 task 마다 `tasty.agent.handle.<id>`/`tasty.agent.run_result.<id>` side-key 도 `evict_task_side_keys` 로 정리한다.
+- workflow 실행의 task 는 실행 단위로만 지운다. 실행이 끝났고 그 task 가 모두 임계값을 넘었고 정리 중이 아니며 실행 밖에서 참조하지 않을 때 task·job 기록·실행 기록을 함께 지우고, 아니면 실행 전체를 남긴다([workflow 실행](#workflow-실행)).
 - `plan_sweep` 은 fixed-point 로 "후보 집합 밖에서 참조되는 task"만 반복 제외한다 — 즉 서로를 참조하는 방치 task 끼리는(예: `waiting` `Reduce`(X)가 그 input(Y)을 참조) 후보 집합 안에서 함께 드레인되고, 후보 밖의 살아있는 task 가 참조하는 대상만 보존(`retained`)된다.
 
 ## host→plugin 동기 IPC (`HostIpcInjector`)
@@ -363,8 +368,9 @@ runner thread 는 off-main 이라 `PluginManager`(App main thread 단독 소유)
 |-----------|----------|------|
 | `Semaphore` | RunnerLoop dispatch | `task.metadata.semaphore = { name, holder?, ttl_ms? }`. `ttl_ms` 는 러너가 갱신(아래 dispatch 게이트) |
 | `Lease` | RunnerLoop dispatch | `task.metadata.lease = { resource, holder?, ttl_ms?, mode? }` 또는 pool 모드(`candidates`/`elastic` — 아래 "자원 풀 배정"). `ttl_ms` 는 러너가 갱신(아래 dispatch 게이트) |
-| `Barrier` | dispatch/poll | `WaitBarrier { name }` task(DAG 안 명시 gate) |
+| `Barrier` | dispatch/poll | `WaitBarrier { name }` task(workflow 안 명시 gate) |
 | `RateLimit` | IPC dispatcher 미들웨어 | `(agent, "ipc_calls")` 호출당 1 차감 |
+| 장비 예산 | RunnerLoop dispatch | `task.metadata.resources = { cpu?, memory? }`. lease·semaphore 뒤 마지막 게이트(아래 "장비 예산") |
 
 ### dispatch 게이트 (lease → semaphore)
 
@@ -396,8 +402,13 @@ Run 의 끝과 취소 때 끝내는 범위는 다르다.
 
 - 스스로 새 세션·그룹으로 옮긴 프로세스는 끝내는 대상에 들지 않는다. 그런 프로세스가 출력을 쥐고
   그룹이 비면 그룹 id 가 다시 쓰일 수 있는데(PID 가 한 바퀴 돈 뒤), 그 경우는 막지 않는다.
-- Windows 는 Tasty 가 다시 시작하면 job 을 다시 열 수 없어 직접 자식만 끝내고 리더의 종료만
-  확인한다. 손자 프로세스는 남을 수 있다. job 에 넣기 전에 만든 프로세스도 대상에 들지 않는다.
+- Windows 는 시작 시각을 아는 Run 의 job 에 PID·시작 시각에서 정한 이름을 붙이고 job 핸들을 리더
+  프로세스에도 넣어 둔다. 그래서 리더가 살아 있으면 Tasty 가 다시 시작한 뒤에도 그 job 을 열어
+  끝내고, job 이 빈 것을 확인한 뒤에 반환한다. 끝내려고 연 프로세스의 시작 시각이 저장값과 다르면
+  (리더가 끝나고 PID 가 다시 쓰였다) 아무것도 끝내지 않는다. job 을 열지 못하거나(이름을 붙이지 못한
+  job) 그 이름의 job 에 저장한 프로세스가 없으면 그 job 은 건드리지 않고 직접 자식만 끝내며 리더의
+  종료만 확인한다. 그때 손자 프로세스는 남을 수 있다. 시작 시각이 없는 레코드는 아래처럼 신호를
+  보내지 않는다. job 에 넣기 전에 자식이 만든 프로세스는 어느 경우에도 대상에 들지 않는다.
 
 끝낼 프로세스는 저장한 PID 와 프로세스 시작 시각으로 같은 프로세스임을 확인한 뒤에만 정한다
 (`tasty_agent::platform::process_start`). Run·후처리 handle 레코드는 시작 시각을 `started_at` 키에
@@ -641,6 +652,39 @@ tasty agent lease-list --workspace 1  # 3개 원본 + wt-3-overflow-1/-2 총 5�
 
 `ReduceImmediate`/`CustomImmediate`/`ImmediateFail` 은 영속 안 함(다음 tick 즉시 흡수 + reload 시 재dispatch side-effect 위험).
 
+### 장비 예산
+
+한 Tasty 인스턴스가 이 장비의 CPU·메모리 예산을 대기열 요청에 나눠 준다. 대기열 요청은 요구량을 선언한 runner task 의 dispatch 와 `agent.budget_reserve`(CLI `tasty agent budget-reserve`)로 스스로 줄을 서는 외부 예약 둘뿐이다. 그 밖의 경로(직접 띄운 세션, 새 탭·분할·셸, 예약 없는 다른 프로그램)는 막지도 기다리게 하지도 않는다. 그 가운데 provider 플러그인이 띄운 세션은 장부에 사용량으로만 잡혀 대기열 요청의 남은 몫 계산에 들어간다(아래 바로 뜬 세션). 장부 규칙은 `crates/tasty-agent/src/budget.rs`·`budget/judge.rs`·`budget/direct.rs`, runner 쪽은 `crates/tasty-task-runtime/src/budget.rs`·`budget/sessions.rs`·`runner_host/budget_gate.rs`, 본체의 세션 알림은 `src/app/session_budget.rs` 다.
+
+**예산 설정.** 설정 `[agent]` 의 `budget_cpu_millicores`(밀리코어 정수)·`budget_memory_mib`(MiB 정수)다. 축마다 없으면 그 축은 제한이 없고, 둘 다 없으면(기본) 모든 대기열 요청을 바로 승인하며 대기 사유도 압박 보류도 없다. CPU 상한은 1,000,000(1,000 코어)이다. `tasty agent budget-set --cpu 8 --memory 32Gi` 가 설정 창과 같은 설정 변경 경계로 저장하고, `--clear-cpu`·`--clear-memory`·`--clear` 가 축을 비운다. 값은 예산 쪽이라 밀리코어·MiB 로 내림하며, 0 이 아닌 값이 0 으로 내려가면 응답 `warnings` 에 알리고 그대로 저장한다. 예산을 바꿔도 이미 승인된 예약은 그대로다.
+
+**바로 뜬 세션.** provider namespace 를 소유한 플러그인이 `terminal.spawn` 으로 만든 surface 와 `terminal.respawn` 으로 PTY 를 바꾼 surface 가 세션이다. `tasty claude spawn`·`tasty codex spawn` 과 runner agent task 의 새 세션이 모두 이 경로다. 누가 띄웠는지는 가리지 않고, 화면의 새 탭·분할·일반 셸은 세션이 아니다. 세션은 예산이 모자라거나 넘어도 기다리지 않고 바로 뜬다. 장부에는 승인 판정 없이 늘 잡힌 항목(`kind: "direct"`, `surface_id`·`generation`·`session_kind`)으로 서고, 그 양만큼 대기열 요청의 남은 몫이 준다. 장부는 provider 기동 성공이 아니라 surface 의 존재를 센다.
+
+- 양: 설정 `[agent.budget_sessions.<종류>]` 의 `cpu_millicores`·`memory_mib`(종류는 provider namespace, 예 `claude`·`codex`)다. `tasty agent budget-set --session claude --cpu 0.5 --memory 1Gi` 가 저장하고(사용량이라 올림, 비운 축은 0, 두 축이 0 이면 그 종류를 지운다) 응답 `sessions` 에 종류별 값을 싣는다. 적지 않은 종류는 0 이라 장부에는 개수만 보인다. 값을 바꾸면 그 뒤 뜬 세션부터 적용하고 이미 뜬 세션의 항목은 뜰 때 값 그대로다.
+- 키와 반환: 항목의 키는 (surface id, 세대 표지)다. 세대 표지는 `<런타임 epoch>:<PTY 세대>` 이고 본체가 생성·교체를 확정하며 `terminal.spawn`·`terminal.respawn` 의 성공 응답에 `child_generation` 으로 싣는다(공식 플러그인은 본체 응답을 그대로 돌려준다). respawn 은 옛 세대 항목을 지우고 새 세대 항목을 넣는다. 항목은 그 surface 가 닫힐 때(사용자 닫기, IPC 닫기, PTY 종료 뒤 정리 모두 같은 닫힘 통지) 빠지고, 풀린 몫으로 기다리던 요청을 판정한다.
+- 쓰기: 메인 루프는 세션이 열리고 닫힌 것만 알리고 저장을 기다리지 않는다. 알림은 순서대로 쌓이고, 장부를 쓰는 쪽(runner tick, runner 예산 게이트, spawn 귀속, `agent.budget_list`)이 자기 쓰기 안에서 쌓인 알림을 처음부터 반영한 뒤 저장이 확정되면 지운다. 같은 알림을 다시 반영해도 결과가 같다. 그래서 runner 가 돌지 않는 장비에서는 `budget-list` 를 부를 때 반영된다. 저장되기 전에 프로세스가 죽으면 그 알림은 잃는다.
+- runner agent task 의 새 세션: 세션 몫은 위 종류별 값 U 이고 surface 항목으로 산다. 턴 몫은 task 가 선언한 요구량 T(`metadata.resources`)이고 회차 예약으로 산다. dispatch 게이트는 T + U 를 잡고(요구량 선언이 없어도 U 가 있으면 게이트를 지난다), spawn 응답이 오면 응답의 `child_surface_id`·`child_generation` 과 같은 항목을 그 task 의 것으로 표시(`owner`)하며 예약에서 U 를 돌려준다. 그 사이에는 U 가 두 번 잡힌다(모자라게 잡히는 순간은 없다). 응답에 표지가 없거나 그 항목이 이미 닫혔거나 세대가 바뀌었으면 아무것도 옮기지 않고 U 만 돌려준다. 회차가 끝나면 T 만 반환하고 세션 항목은 surface 가 닫힐 때 빠진다. spawn 이 surface 없이 실패하면 회차 종결이 T + U 를 함께 반환한다. 기존 세션을 쓰는 task(`existing`·`from_task`)는 T 만 잡는다. task 가 포기한 뒤 늦게 뜬 세션을 닫을 때는 `surface.close` 에 `expected_generation` 을 함께 보내, 그 사이 PTY 가 바뀐 surface 는 닫지 않는다(`-32602`, `error.data.code: "generation_mismatch"`).
+- v1 `custom` 명령으로 `<provider>.spawn` 을 부르는 task 는 runner 가 응답을 해석하지 않아 귀속하지 않는다. 그 세션은 직접 항목으로 남고, task 가 요구량을 선언했으면 회차 동안 둘 다 잡힌다. 세션을 예산에 정확히 넣으려면 agent task 를 쓴다.
+- 재시작: 장부의 세대 표지는 옛 프로세스의 것이라 새 응답과 맞지 않는다. 부팅 때 첫 엔진이 복원한 surface 밖의 세션 항목은 지우고, 남은 항목은 옛 표지 그대로 두어 그 surface 가 닫히거나 플러그인이 PTY 를 다시 띄울 때 바뀐다. 재시작 전 응답이 뒤늦게 와도 아무것도 옮기지 않는다.
+
+**단위.** CPU 는 정수·소수 코어(`"2"`, `"0.5"`) 또는 `<정수>m`, 메모리는 `Ki`·`Mi`·`Gi`·`Ti`(1024 기반)를 붙인 정수나 접미사 없는 바이트 정수다. 요구량은 올림한다. 0 보다 크고 1m 보다 작은 CPU 는 거절한다.
+
+**runner 게이트.** `task.metadata.resources = { cpu?, memory? }` 가 요구량이고, 선언이 없거나 두 축이 모두 0 이면 장부를 거치지 않고 지금처럼 진행한다. 게이트 순서는 lease → semaphore → 예산이다. 예산이 모자라면 이미 얻은 lease·permit 을 돌려주고 Deferred 로 남는다(다음 tick 에 다시 판정). 잘못된 선언(다른 필드, 형식 오류)은 그 회차를 `resources: …` 로 실패시키고 lease·permit 을 돌려준다. 예산 값과 가용 메모리는 장부를 쓰는 writer 본문 안에서 읽고, 저장 실패로 본문이 다시 돌면 그때 다시 읽는다(IPC 등록·조회도 같다). 승인된 예약은 회차가 끝날 때 lease·semaphore 와 함께 반환한다(`release_resources`). 반환을 저장하지 못하면 러너가 기록을 남겨 다음 tick 에 다시 반환한다. runner task 의 대기 항목은 그 task 자신의 dispatch 시도에서만 승인된다. 다른 판정에서는 순서와 보호 몫 계산에 쓰이고, 직전 시도에서 앞 게이트를 통과한 항목(연속 실패 수 0)이 남은 몫에 들면 자기 몫을 남겨 두어 뒤 요청(외부 예약 포함)이 그 몫을 먼저 가져가지 못한다. 보호 대상의 몫은 보호 몫으로 한 번만 뺀다. 러너는 5초마다(`PRUNE_INTERVAL_MS`) 그 workspace 의 대기 항목 중 task 가 더 이상 Ready 가 아닌 것(취소·삭제 등)을 지우고, 승인 항목 중 task 가 끝났거나 지워졌고 종료가 확인된 것(러너가 예산 표지·handle 을 쥐거나 종료를 기다리지 않고 저장 handle 도 없다)을 반환한다. 멈춘 러너의 대기 항목은 순서·보호에서 빠진다.
+
+**판정.** 한 번의 판정은 (1) 보호 대상의 자격 재확인 (2) 보호 대상 승인 시도 (3) 나머지를 처음 줄 선 시각 순으로 훑어 남은 몫에 드는 요청을 승인하는 순서다. 앞 요청이 안 들어가도 뒤의 작은 요청은 들어가면 승인한다. 16분(`PROTECT_AFTER_MS`)보다 오래 기다린 요청 중 가장 오래된 하나가 보호 대상이 되고, 그 몫을 남겨 두려고 다른 요청이 `protected_for` 로 기다린다. runner 항목이 앞 게이트(lease·semaphore)에서 연달아 2번 막히면 보호를 잃는다. 판정 전에는 늘 주인이 사라졌거나 기한·heartbeat 가 지난 외부 항목을 지운다. 보호 몫은 "예산 − 바로 뜬 사용량" 안에서만 잡는다. 그 안에 들 수 없으면 보호를 멈추고(`blocked_by_direct`) 일반 순서로 승인한다. 예산 전체보다 큰 요청은 `no_candidate` 다.
+
+**메모리 압박 보류.** 예산이 설정된 장비에서만, 대기열 요청의 새 승인에만 건다. 판정마다 가용 메모리(Linux `/proc/meminfo` 의 `MemAvailable`, 다른 OS 는 `sysinfo`)를 읽어, 진입선 E = max(4 GiB, 전체의 10%) 아래면 새 승인을 `memory_pressure` 로 보류하고 해제선 R = min(1.5 × E, E + (전체 − E) / 2) 이상으로 회복하면 푼다. Linux 에서 `MemAvailable` 이 0(1 MiB 미만)이면 잰 값 0 으로 보아 보류한다. 필드가 없거나 읽지 못했을 때, 그리고 `sysinfo` 가 가용 0 을 줄 때(가용 값을 주지 않는 OS)는 잴 수 없음이다. 잴 수 없으면 `pressure_unmeasured`, 전체가 E 이하인 장비는 `pressure_disabled_small_memory` 로 보류하지 않는다. 요구량 0 task 와 직접 띄운 것에는 걸리지 않는다.
+
+**외부 예약.** `budget-reserve --cpu 4 --memory 16Gi --holder ci` 는 곧바로 예약(`id`·`state`·`reasons`)을 돌려주고, `--wait` 면 5초마다 `agent.budget_get {id, heartbeat: true}` 로 묻다가 승인되면 승인된 예약을 둘째 줄로 출력한다. heartbeat 조회는 먼저 기한·heartbeat 가 지난 항목을 지운 뒤 heartbeat 를 적으므로, 30초 넘게 끊겼던 id 는 `not_found` 다. heartbeat 없는 `budget_get` 은 장부를 읽고 판정만 하며 쓰지 않는다. heartbeat 응답을 받지 못하면(연결 끊김, 이 명령의 연결에 거는 10초 읽기 기한 초과) CLI 가 다시 연결해 받은 id 로 계속 묻는다. 기다리는 사이 예산이 줄어 `no_candidate` 가 되면 CLI 가 자기 예약을 반환하고 등록 때와 같은 `{"state":"no_candidate"}` 와 종료 코드 1로 끝난다. 대기 중 CLI 가 끝나 heartbeat 가 30초 끊기면 대기 항목을 지운다. 예약은 주인 프로세스(`--owner-pid`, 기본은 명령을 실행한 프로세스의 부모)의 PID 와 시작 시각을 등록 때 읽어 두고, 그 프로세스가 없거나 PID 가 다른 프로세스에 다시 쓰이면 반환한다. 시작 시각을 읽지 못하면(권한·읽기 실패) 판정할 수 없어 남긴다. `--ttl-ms` 를 주면 그 시간 뒤에 반환한다. 원시 IPC 는 `owner_pid`·`ttl_ms` 가 둘 다 없거나, `ttl_ms` 가 0 이거나, 읽는 필드(`cpu`·`memory`·`holder`·`owner_pid`·`owner_start`·`ttl_ms`·`wait`·`request_key`) 밖의 키(`limit` 등)가 있으면 거절한다. CLI 는 실행마다 `request_key` 를 한 번 만들어 멱등 키로도 싣고, 전송이 실패했거나 읽기 기한이 지나 결과를 모르면 다시 연결해 같은 키로 다시 보낸다. 같은 키로 다시 온 등록은 기존 항목을 돌려준다. `budget-release --id` 는 예약 id 로만 반환하고, 이미 반환된 id 는 `released: false` 다.
+
+**재시작.** 장부는 instance memory(scope Global)의 `tasty.budget.entry.<id>`·`tasty.budget.state` 에 있다. 러너 시작(`purge_and_reload_on_restart`)이 handle 복원 뒤 그 workspace 의 승인된 runner 예약을 맞춘다. 부팅 정리는 장부 전체를 맞춘다. 복원하지 않은 workspace 의 승인 예약도 같은 규칙으로 판정하고, 모든 runner 대기 항목을 멈춤으로 표시해 순서·보호에서 뺀다(그 workspace 의 러너가 시작하면 지운다). task 가 Running 이고 지금 회차의 저장 handle 이 복원 대상(`ShellProcess`·후처리 규칙은 `resumes_after_restart` 와 같고, 기한 안의 `AwaitExternal`·`PolledDispatch`·`BarrierPoll`)이면 유지하고, 러너가 예약과 함께 그 회차의 semaphore·lease·handle 을 넘겨받아 TTL 을 갱신하고 끝날 때 반환한다(`adopt_restored_run`·`adopt_budget`). handle 이 없거나 다른 회차의 것이거나 기한이 지난 `AwaitExternal` 이면 반환한다. 종결한 task 라도 handle 이 남았으면 그 프로세스가 끝난 것을 아직 확인하지 못했으므로 남긴다. handle 은 한 번만 읽어 판정하고, task·handle 을 읽지 못하면 남겨 두고 다음 복원이나 정리가 다시 판정한다(읽기 실패를 반환으로 합치는 lease·semaphore 규칙과 다르다). handle 복원도 task 를 읽지 못하면 handle 을 지우지 않는다. 기한이 지나 실패로 확정한 회차는 자기 semaphore·lease·예약도 반환한다. 요구량을 선언한 Running 회차는 lease·semaphore 재시작 정리도 이 판정을 따른다. 유지하거나 판정할 수 없으면 점유를 풀지 않고 실패로 바꾸지 않으며, 러너가 5초마다 지켜보지 않는 그런 회차를 다시 판정해 반환으로 바뀌면 점유와 예약을 돌려주고 host restart 실패로 바꾼다. 러너 없는 취소 뒤 정리(`release_own_holdings`)도 예약을 반환한다. 예약 반환을 저장하지 못하면 handle 을 남기고 오류를 기록하며, 러너 tick 의 끝난 task 예약 반환이 다시 반환한다. 장부에 부팅 id(Linux `/proc/sys/kernel/random/boot_id`, 다른 OS 는 부팅 시각)를 적어 두고, 앱 시작 때 다르면 외부 예약을 모두 반환한다.
+
+**조회.** `budget-list` 는 예산(`budget`), 승인된 대기열 요청 합(`used`), 바로 뜬 사용량 합(`direct`), 압박 상태(`pressure`: `normal`·`hold`·`pressure_unmeasured`·`pressure_disabled_small_memory`, 예산이 없으면 없음)와 항목 목록을 낸다. 항목은 `id`·`state`(`waiting`·`granted`)·`kind`(`runner`·`external`·`direct`)·`cpu`·`memory`·`first_waiting_at` 과 대기 사유 `reasons`(`insufficient_cpu`·`insufficient_memory`·`protected_for`(`request`)·`no_candidate`·`memory_pressure`·`blocked_by_direct`), 보호 대상이면 `protected: true` 를 싣는다.
+
+**세션의 잰 평균.** 설정 창 Resource budget 페이지는 종류별 사용량 값 옆에 그 종류 세션의 잰 평균을 보인다. 참고 값이고 장부와 설정에 쓰지 않는다. 창을 열 때 `BudgetRuntime::live_sessions`(이 실행에서 열린 것을 본 세션의 surface 와 종류)에서 PTY 가 있는 세션의 프로세스 pid 를 모으고, `tasty_task_runtime::budget::session_averages` 가 `sysinfo` 로 프로세스 표를 한 번 읽어 세션 프로세스 트리마다 메모리(상주 크기 합)와 CPU(쓴 CPU 시간 합 ÷ 세션 프로세스가 떠 있던 시간)를 재고 종류별로 평균한다. 읽지 못한 세션은 평균에서 빠지고, 뜬 지 1초가 안 된 세션은 CPU 를 재지 않는다. 이미 끝난 자손이 쓴 CPU 시간과 닫힌 세션의 값은 들어가지 않는다. 재시작 전에 열린 세션은 장부 항목이 남아 있어도 다시 열리기 전까지 재지 않는다(`crates/tasty-task-runtime/src/budget/usage.rs`).
+
+**다른 인스턴스.** 장부는 인스턴스마다(그 홈의 memory) 따로다. 같은 장비에서 두 인스턴스가 저마다 예산을 나눠 주면 합이 장비를 넘을 수 있으므로, 예산이 있는 인스턴스는 홈 밖의 사용자별 등록부에 자기 기록(`<pid>.json`: `pid`·프로세스 시작 시각 `start`·`home`)을 둔다. 등록부는 `$XDG_RUNTIME_DIR/tasty-budget`, 그 변수가 없는 unix 는 임시 디렉터리의 `tasty-budget-<uid>`(0700, 내 소유의 실제 디렉터리일 때만 쓴다), Windows 는 임시 디렉터리의 `tasty-budget` 이다. 기록은 예산을 적용할 때(부팅, 설정 변경) 쓰고, 예산을 비우거나 정상 종료하면 지운다(화면 없는 빌드는 종료 때 지우지 않고 읽는 쪽에 맡긴다). 다른 살아 있는 인스턴스의 기록이 있으면 `budget-list` 응답이 `other_instances`(`pid`·`start`·`home` 목록)를 싣고 설정 창 Resource budget 페이지가 경고 상자를 보인다. 끝난 프로세스의 기록은 읽는 쪽이 지우고(PID 와 시작 시각으로 판정), 생존을 판정할 수 없는 기록은 싣지도 지우지도 않는다. 등록부는 알리기만 하고 판정에 쓰지 않는다. 다른 사용자의 인스턴스는 보이지 않는다(`crates/tasty-agent/src/budget/instances.rs`).
+
 ### rate_limit 미들웨어
 
 `src/adapters/ipc/handler.rs` 의 미들웨어 체인:
@@ -656,7 +700,8 @@ tasty agent lease-list --workspace 1  # 3개 원본 + wt-3-overflow-1/-2 총 5�
 ```sh
 tasty agent task-run --workspace 1 --action start    # 시작(실행 중이면 no-op)
 tasty agent task-run --workspace 1                    # 상태 조회
-tasty agent task-run --workspace 1 --action stop      # 중단(자식 프로세스는 생존)
+tasty agent task-run --workspace 1 --action stop      # 중단 요청(바로 응답, 자식 프로세스는 생존)
+tasty agent task-run --workspace 1                    # state 가 stopped 인지 확인
 ```
 
 `--action` 은 `clap::ValueEnum { Start, Stop, Status }` — 오타는 CLI 시점 거부.
@@ -679,28 +724,35 @@ tasty agent task-create --workspace 1 --name build --command '{"kind":"run","com
 `--concurrency-limit` 는 `--metadata` 에 `metadata.semaphore = { name: <값> }` 하나를 채워 넣는 단축일 뿐이다 — `--metadata` 를 이미 쓰고 있으면 그 JSON 객체에 `semaphore` 키를 병합하고(다른 키는 보존), `--metadata` 가 이미 `semaphore` 를 담고 있으면(어느 쪽을 취할지 모호) 에러로 거부한다. `holder` 지정 등 더 세밀한 제어가 필요하면 이 플래그 대신 `--metadata '{"semaphore":{"name":"...","holder":"..."}}'` 를 직접 쓴다.
 
 ```sh
-tasty agent dag-list                                   # 살아있는 전 workspace 의 DAG
-tasty agent dag-list --workspace 1                  # 한 workspace 로 한정
-tasty agent dag-list --include-tasks                   # 각 DAG 에 task id 목록 동봉
-tasty agent dag-get --id c:t-1716800000123-1           # 그 DAG 만의 nodes/edges
-tasty agent dag-get --id d:build --workspace 1 --format dot
+tasty agent workflow-list                                   # 살아있는 전 workspace 의 workflow
+tasty agent workflow-list --workspace 1                  # 한 workspace 로 한정
+tasty agent workflow-list --include-tasks                   # 각 workflow 에 task id 목록 동봉
+tasty agent workflow-get --id c:t-1716800000123-1           # 그 workflow 의 부모 ID 표
+tasty agent workflow-get --id c:t-1716800000123-1 --format json  # 그 workflow 만의 nodes/edges
+tasty agent workflow-get --id m:build --workspace 1 --format dot
 ```
 
-`task-graph`·`dag-get` 의 `--format dot` 은 응답의 `dot` 본문만 stdout 에 쓰고 `cycle`·`runner` 는 stderr 에 한 줄씩 쓴다(`crates/tasty-cli/src/format/graph_dot.rs`). stdout 을 그대로 Graphviz 에 넘기기 위해서다. 응답 전체(JSON)가 필요하면 `--format json` 이나 IPC `agent.task_graph`·`agent.dag_get` 을 쓴다.
+`task-graph`·`workflow-get` 의 기본 출력은 [부모 ID 표](cli-structure.md#부모-id-표-formatparent_tablers)이고 열은 `id`, `parents`, `name`, `state` 다. 저장된 실행(`w:<실행 id>`)의 `workflow-get` 은 job 표를 먼저 쓰고 빈 줄 뒤에 task 표를 쓴다. job 표의 열은 `id`(job id), `parents`(`needs`), `start_when`, `state`, `note` 이고, `note` 는 시작하지 않은 job 을 막은 선행 job(`blocked by <job>(<상태>)`), 열린 job 이 기다리는 task(`waiting on <task>(<상태>)`), 다음 판정 대기(`judgment pending`)를 `; ` 로 이어 적는다. 이때 task 표에는 그 task 의 job 을 적는 `job` 열이 붙는다. job 의 결과 문서는 `--format json` 으로 본다. `parents` 에는 DOT 과 같은 간선의 원본을 모두 넣으므로 fallback·전이 원본도 부모로 보인다. 간선 종류는 `--format json` 이나 `--format dot` 으로 본다. 갈래에서 선택되지 않은 task 의 `state` 는 DOT 라벨과 같은 `not selected` 다. 표 본문은 stdout 에, `cycle`·`runner` 는 stderr 에 한 줄씩 쓴다. 순환이 있어도 모든 행을 낸다. `workflow-get` 의 `workflow` 요약은 표에 싣지 않는다.
 
-DAG 는 영속 레코드가 아니라 `metadata.dag`(explicit, id `d:<값>`) 또는 그래프 연결성
-(derived, id `c:<root task id>`)에서 도출된다 — 같은 task 집합이면 id 가 항상 같다.
-`dag-list` 는 `--workspace` 를 생략하면 *살아있는* workspace 전부를 순회하며
+`task-graph`·`workflow-get` 의 `--format dot` 은 응답의 `dot` 본문만 stdout 에 쓰고 `cycle`·`runner` 는 stderr 에 한 줄씩 쓴다(`crates/tasty-cli/src/format/graph_dot.rs`). stdout 을 그대로 Graphviz 에 넘기기 위해서다. 응답 전체(JSON)가 필요하면 `--format json` 이나 IPC `agent.task_graph`·`agent.workflow_get` 을 쓴다.
+
+조회의 workflow 는 세 종류다: 저장된 workflow 실행(`kind: run`, id `w:<실행 id>`),
+`metadata.workflow` 로 묶은 그룹(`keyed`, id `m:<값>`), 그래프 연결성에서 도출한 그룹
+(`connected`, id `c:<root task id>`). 실행에 속한 task 는 뒤의 두 그룹에 들지 않는다. 뒤의 둘은
+저장하지 않고 도출하므로 같은 task 집합이면 id 가 항상 같다.
+`workflow-list` 는 `--workspace` 를 생략하면 *살아있는* workspace 전부를 순회하며
 (응답 `scope: "live_workspaces"`), 삭제된 workspace 에 남은 고아 task 는 열거하지
 않는다(그건 아래 "자동 GC" 의 몫). 도출 규칙과 응답 필드는
 [features/agent-collaboration](../features/agent-collaboration/index.md) 의 Task DAG 항목.
+`task-create`·`task-graph-submit` 은 `TASTY_SURFACE_ID` 를 `caller_surface_id` 로 실어 그 surface 를
+작업을 만든 surface 로 남긴다. 그 값은 `workflow-list` 응답의 각 workflow 에 `created_by_surfaces` 로 보인다.
 
 한 workspace 안에서 무관한 그래프를 여럿 돌릴 때 그룹을 명시하려면 생성 시
 `metadata` 로 태깅한다:
 
 ```sh
 tasty agent task-create --workspace 1 --name build --command '{"kind":"run","command":["true"]}' \
-  --metadata '{"dag":"release","dag_name":"Release pipeline"}'
+  --metadata '{"workflow":"release","workflow_name":"Release pipeline"}'
 ```
 
 ```sh
@@ -759,6 +811,7 @@ task 는 선택적으로 타입 계약(`TaskContract`)을 가진다. 계약이 �
 | `wait_barrier` | `unit`(다시 선언 불가) | 확정된 null |
 | `reduce` | 전략별(아래) | reducer 값 |
 | `agent` | `string` | 턴의 최종 답변. string 이 아닌 출력은 명시 제출 값(아래 §agent task) |
+| `human_input` | 선택지가 있으면 `{choice: enum, comment?: string}`(다시 선언 불가), 없으면 `json` | 받은 답(아래 §입력 대기) |
 
 결과는 `typed_result` 에 저장한다: `has_output`·`output`(최종 출력), `raw`(`exit_code`, `execution`, 후처리가 있으면 `postprocess`, 완료를 따로 기다린 custom 이면 `accepted`), `error`(`stage`: `input`·`execution`·`postprocess`·`output_validation`·`persistence`·`route`, agent task 는 `code` 도 싣는다), `provenance`(`contract_version`, `kind`, `output_source`). `has_output: true` 이고 `output: null` 이면 unit 또는 nullable 출력이 확정된 것이고, `has_output: false` 는 출력이 없다는 뜻이다. v1 호환을 위해 `result` 에는 최종 출력이 `output` 으로 투영된다.
 
@@ -828,10 +881,10 @@ v2 task 의 fallback 이 이미 실행됐으면(Ready·Running·Succeeded) 그 t
 
 Running 인 v2 task 는 `agent.task_get` 과 `agent.task_list` 의 각 task 에 세부 단계 `phase` 를 싣는다(`Task::phase`). `postprocessing`·`retry_wait` 는 후처리(아래 §후처리 CLI), `awaiting_input` 은 입력을 기다리는 agent task(아래 §agent task), 그 밖은 `executing` 이다. Running 이 아니거나 v1 task 면 없다. 예외로 handle 이 남은 Ready task(v1 포함)는 `waiting_previous_attempt` 다(`tasty_task_runtime::task::task_phase`). 이전 회차의 프로세스가 끝난 것을 확인할 때까지 러너가 시작하지 않고 있다는 뜻이다(위 §dispatch 게이트 아래 취소·정리 설명). `task_get` 은 그 task 의 handle 키 하나만, `task_list` 는 handle 목록을 한 번 읽어 판정한다. 목록 읽기는 key 의 `LIKE` 접두사 검색이라 워크스페이스의 레코드 수에 비례한다. 완료는 한 번의 쓰기라 출력 검증·저장 중인 단계(`validating`)는 바깥에서 관측되지 않아 두지 않는다(docs/dev-guide/agent-runner.md). CLI `task-list` 는 줄 끝에 `(phase)` 를, `task-get` 은 `phase:` 줄을 보인다.
 
-단계가 바뀔 때 사건은 발행하지 않는다. task 사건은 종결(`agent.task_finished`)과 barrier 닫힘뿐이다(이 문서). 진행 신호가 필요하면 DAG 에 신호를 보내는 task 를 끼운다. 신호 task 는 앞 task 가 끝난 뒤 실행되므로 그 경계의 신호가 된다. 실행 중 단계는 `task_get` 으로 조회한다.
+단계가 바뀔 때 사건은 발행하지 않는다. task 사건은 종결(`agent.task_finished`)과 barrier 닫힘뿐이다(이 문서). 진행 신호가 필요하면 workflow 에 신호를 보내는 task 를 끼운다. 신호 task 는 앞 task 가 끝난 뒤 실행되므로 그 경계의 신호가 된다. 실행 중 단계는 `task_get` 으로 조회한다.
 
 ```json
-{"id": "built", "command": {"kind": "run", "command": ["tasty", "notify", "build finished", "--title", "release DAG"]},
+{"id": "built", "command": {"kind": "run", "command": ["tasty", "notify", "build finished", "--title", "release workflow"]},
  "depends_on": ["build"]}
 ```
 
@@ -842,6 +895,26 @@ Running 인 v2 task 는 `agent.task_get` 과 `agent.task_list` 의 각 task 에 
 v1 이 v2 결과를 읽는 경로는 `-32602`(`error.data.task_id` 에 참조 대상)로 거절한다. 대상은 v1 출력 placeholder(`${task.<id>.output…}`)로 v2 task 를 참조하는 생성, `inputs` 에 v2 task 가 든 v1 `Reduce` 생성, v2 task 를 입력으로 준 단발 `agent.task_reduce` 다. 이미 저장된 v1 task 가 v2 를 가리키면 실행 직전 치환·reduce 수집이 실패로 끝낸다. 허용 범위는 입력 binding 이 정한다.
 
 inline fallback 은 v2 에서 거절한다.
+
+### 전처리 CLI (`preprocess`)
+
+run·agent task 는 본 작업 앞에 실행할 CLI 하나를 선언할 수 있다. 본 작업이 돌 자리를 준비하는 데 쓴다(파일 받기, 작업 폴더 만들기 등). 무엇을 준비하는지는 스크립트가 정하고 Tasty 는 명령 실행·입력 전달·시간 제한·실패 처리만 한다.
+
+```json
+{"id": "build",
+ "preprocess": {"command": ["sh", "-c", "…"], "cwd": "/work", "timeout_ms": 60000},
+ "command": {"kind": "run", "workspace_id": 1, "command": ["make"]}}
+```
+
+- `command`: 실행 파일과 인자. 셸을 거치지 않는다. `cwd` 는 생략하면 호스트 프로세스의 디렉터리다. `timeout_ms` 는 1 이상 24 시간(`MAX_PREPROCESS_TIMEOUT_MS`) 이하로 꼭 적는다. 그 밖의 키는 거절한다.
+- 표준 입력으로 이 회차의 입력 값을 JSON 하나로 받는다(입력이 없으면 `null`). 환경은 run 과 같은 규칙으로 거른 것에 입력 환경 변수를 더한 것이다. 표준 출력은 쓰지 않는다.
+- 게이트(lease·semaphore·예산)를 지나고 입력을 해석한 뒤에 시작한다. 도는 동안 task 는 Running 이고 러너의 handle 은 `await_dispatch_answer`(`ipc_method: "preprocess"`)다. 종료 코드 0 이면 그 자리에서 본 작업을 시작하고 저장된 handle 을 본 작업의 것으로 바꾼다.
+- 0 이 아닌 종료, 시간 초과, 시작 실패면 본 작업을 시작하지 않고 회차가 실패한다. 사유는 `preprocess: …` 로 시작하고 stderr 의 끝 2 KiB 를 붙인다. 시간 초과와 취소 때는 전처리가 만든 프로세스 묶음을 끝낸다.
+- 진행은 실행기 안에만 둔다. 전처리 도중 호스트가 다시 뜨면 전처리를 다시 실행하지 않고 회차를 결과 불명(Unknown)으로 끝낸다.
+- `"placement": "network"` task 의 전처리는 정의와 함께 넘어가 task 를 맡은 머신에서 돈다.
+- 그 밖의 종류(custom·reduce·wait_barrier·human_input)에 적으면 `preprocess applies to run and agent` 로 거절한다.
+
+코드: 선언 `crates/tasty-agent/src/task/preprocess.rs`, 실행 `crates/tasty-task-runtime/src/runner_host/preprocess.rs`.
 
 ### 후처리 CLI (`postprocess`)
 
@@ -877,7 +950,7 @@ run·custom task 는 본 작업 뒤 CLI 하나를 실행해 그 stdout 을 최�
 3. 실행 보고가 재시도 대상 실패이고 횟수가 남았으면 `phase` 는 `pending`(다음 `run`, `not_before_ms`)이 되고 task 는 Running 이다. 아니면 그 보고로 결과를 확정하고 종결한다. 종결·`on_failure`·하류 반영은 이때 한 번 일어난다.
 4. 세마포어·lease 는 본 작업부터 마지막 종결까지 쥔다. 다음 task 는 후처리가 끝난 뒤에야 Ready 가 된다.
 
-재시도 예산을 다 쓴 후처리 실패는 task 의 실패로 끝난다. 후처리만 다시 실행하는 수동 재시도는 없다. 그 task 의 하류는 일반 실패와 같이 실패 정책을 따른다(`depends_on` 하류는 `upstream_unavailable` 로 건너뛰고, `on_failure` fallback 이 있으면 실행한다). 다른 갈래는 계속 진행하고, DAG 요약은 진행할 작업이 남아 있는 동안 진행 상태다. 끝까지 진행한 뒤 끝까지 성공한 다른 갈래가 있으면 `partially_failed`, 없으면 `failed` 다. 다시 실행하려면 `retry` 로 본 작업부터 새 회차를 연다.
+재시도 예산을 다 쓴 후처리 실패는 task 의 실패로 끝난다. 후처리만 다시 실행하는 수동 재시도는 없다. 그 task 의 하류는 일반 실패와 같이 실패 정책을 따른다(`depends_on` 하류는 `upstream_unavailable` 로 건너뛰고, `on_failure` fallback 이 있으면 실행한다). 다른 갈래는 계속 진행하고, workflow 요약은 진행할 작업이 남아 있는 동안 진행 상태다. 끝까지 진행한 뒤 끝까지 성공한 다른 갈래가 있으면 `partially_failed`, 없으면 `failed` 다. 다시 실행하려면 `retry` 로 본 작업부터 새 회차를 연다.
 
 `agent.task_get` 은 후처리 단계의 Running task 에 `phase`(`postprocessing`, 재시도 대기 중이면 `retry_wait`)를 싣는다. task 가 끝나면 `attempt.postprocess.phase` 는 `finished` 다. 보고로 확정했으면 그 실행 번호, 취소 등으로 먼저 끝났으면 마지막으로 시작한 실행 번호(없으면 0)를 `run` 에 둔다.
 
@@ -939,7 +1012,7 @@ stdout 해석과 성공 판정:
 - 각 실행 보고는 `tasty.agent.postprocess_result.<task id>` 에 회차 id 와 함께 저장한다. 재시작하면 `phase` 로 복원한다. `pending` 은 점유를 쥔 채 예약대로 실행하고, `started` 는 같은 회차·번호의 저장된 보고가 있으면 그것으로 확정한다. 없으면 저장한 handle 의 PID·시작 시각(`started_at`)이 가리키는 같은 프로세스가 아직 살아 있는지 본다. 살아 있으면 그 handle 로 기다리며 task 는 Running, semaphore·lease 는 그대로 쥔다(재시작한 호스트는 출력 파이프를 읽을 수 없으니 기다리는 것은 끝뿐이다). 끝나면 `outcome_unknown`(`… ended after a host restart and its result could not be collected …`)으로 끝내고 점유를 반환한다. 살아 있지 않거나 시작 시각이 없는 handle 이면 reload 가 바로 `outcome_unknown` 으로 확정하고 점유를 반환한다(Run 의 결과 불명과 같다). 점유를 쥐었다고 `host restart` 실패가 되지 않는다. 결과 불명인 실행은 재시도 예산이 남아도 다시 실행하지 않는다. 다시 실행하려면 `retry` 로 새 회차를 연다(본 작업부터 실행한다).
 - 러너가 멈추면(명시 stop·workspace 정리·앱 종료) 진행 중인 후처리를 `cancelled` 로 중단하고 보고를 저장한다. task 상태는 바꾸지 않으므로 다음 러너 시작이나 재시작까지 Running(`postprocessing`)으로 보인다. 그때 이 보고로 실패하며 재시도 예산이 남아도 다시 실행하지 않는다. 보고를 저장하기 전에 호스트가 끝났으면 `outcome_unknown` 이다.
 - 정상 종료 때는 그룹 종료와 보고 저장을 기다린다. executor 는 작업 스레드를 최대 3초, runner registry 는 runner 스레드를 최대 4초 기다린 뒤 경고하고 돌아간다. 보통은 수십 ms 안에 끝난다.
-- 비정상 종료(SIGTERM 등, Tasty 에는 SIGTERM 처리기가 없다): Linux 는 후처리를 호스트 수명에 묶어(`tasty_reaper::spawn_bound_to_host`, PDEATHSIG) 그룹 리더가 SIGTERM 을 받는다. 그룹의 다른 프로세스는 신호를 받지 않아, 리더가 전달하지 않으면 남는다. Windows 는 실행별 KILL_ON_JOB_CLOSE job 이 호스트 종료와 함께 닫혀 job 안의 프로세스가 끝난다. macOS 는 묶지 않아 그룹 전체가 남는다. 재시작 뒤 리더가 살아 있으면 위처럼 끝날 때까지 점유를 쥐고 기다리며, 그동안 `cancel` 하면 그 그룹을 끝낸다. 리더가 끝난 뒤 남은 그룹 구성원은 정리하지 않는다. 재시작 판정은 리더만 보므로 구성원이 살아 있어도 task 는 `outcome_unknown` 으로 끝난다. 예를 들어 `["sh", "-c", "sleep 300; echo x"]` 는 Linux 에서 `sh` 가 SIGTERM 으로 끝나고 `sleep` 이 남는다.
+- 비정상 종료(SIGTERM·SIGKILL 등, Tasty 에는 SIGTERM 처리기가 없다): Linux·macOS 는 후처리 그룹에 호스트 종료 감시자(`/bin/sh` 한 줄, `crates/tasty-task-runtime/src/runner_host/postprocess/host_watch.rs`)를 넣는다. 호스트가 끝나면 감시자가 그룹 전체에 SIGTERM 을 보내고 유예(`GRACE_SECS`) 뒤 SIGKILL 을 보내므로, 리더가 띄운 프로세스도 SIGTERM 을 무시하는 리더도 남지 않는다. 유예 타이머는 PATH 에 기대지 않는 `/bin/sleep` 이고, 그것이 없거나 실행되지 않으면 유예 없이 바로 SIGKILL 한다. 감시자는 기본 동작이 종료·정지인 신호 가운데 두 OS 의 `/bin/sh` 가 모두 이름을 아는 23개(HUP·INT·QUIT·ILL·TRAP·ABRT·BUS·FPE·USR1·SEGV·USR2·PIPE·ALRM·TERM·TSTP·TTIN·TTOU·XCPU·XFSZ·VTALRM·PROF·SYS·IO)를 무시하고, Linux 는 PWR·STKFLT 와 실시간 신호(SIGRTMIN~SIGRTMAX, glibc 에서 34~64)를 번호로, macOS 는 EMT 를 더 무시한다. 그래서 후처리가 자기 그룹에 보낸 이 신호들로는 끝나지 않는다. 감시자는 무시를 세운 뒤에 준비를 알리고 호스트는 그 뒤에야 명령을 실행하므로, 명령이 처음 보낸 그룹 신호도 감시자를 끝내지 않는다. 셸이 목록의 이름을 몰라 무시를 세우지 못하면 감시자는 준비를 알리지 않고 끝나며 명령은 실행되지 않는다. SIGKILL·SIGSTOP 은 막을 수 없고, glibc 가 스레드 구현에 쓰는 Linux 신호 32·33 은 목록에 없다. 후처리가 그룹에 이 신호를 보내면 감시자가 끝나거나 멈추고 그 뒤 호스트가 죽으면 그룹이 남을 수 있다. 호스트가 실행을 정리할 때(정상 끝남·취소·시간 초과) 감시자는 그룹에 신호를 보내지 않고 해제된다. Linux 는 리더를 회수하지 않고 관찰하므로 호스트가 그룹을 SIGKILL 로 끝내며 감시자도 함께 끝난다. macOS 는 리더가 먼저 끝나 회수한 뒤(정상 끝남, 또는 리더가 끝난 뒤의 취소·시간 초과)에는 그룹 SIGKILL 을 건너뛰고 감시자만 해제하므로, 그룹에 남은 구성원은 살아 있을 수 있다. 리더가 끝나도 남은 구성원(그룹을 떠난 자손 포함)이 stdout·stderr 를 쥐고 있으면, 그것이 끝나 출력이 닫히거나 `timeout_ms` 에 이를 때까지 후처리는 끝나지 않는다. 기한에 이르면 `timeout` 으로 실패한다. Linux 는 그때 그룹을 끝내고, macOS 는 리더를 이미 회수했으므로 그룹에 신호를 보내지 않는다. 예를 들어 `sh -c 'sleep 300 & exit 0'` 은 `sleep` 이 출력을 쥔다. `timeout_ms` 가 300초보다 길면 `sleep` 이 끝나 출력이 닫히는 약 300초 뒤에 후처리가 끝나고, 더 짧으면 기한에 `timeout` 으로 실패한다(시간 초과 정리). `sleep` 의 출력을 `>/dev/null 2>&1` 로 떼면 리더가 끝나는 대로 끝난다. 감시자를 띄우지 못하면 명령을 실행하지 않고 시작 실패(`spawn`)로 끝난다. macOS 는 감시자의 stdin 을 개인 임시 폴더의 FIFO 로 만든다(std 파이프는 CLOEXEC 를 나중에 세워 동시에 띄운 다른 자식에게 쓰기 끝이 샐 수 있다). 임시 폴더에 만들지 못하면 감시자를 띄우지 못한 것과 같다. 감시자가 그룹 구성원이라 기다리는 동안 그 그룹 id 는 다시 쓰이지 않는다. `/bin/sh` 가 없으면 Linux 는 리더만 호스트 수명에 묶어(`tasty_reaper::spawn_bound_to_host`, PDEATHSIG) 리더가 SIGTERM 을 받고, 그룹의 다른 프로세스는 리더가 전달하지 않으면 남는다. macOS 는 이때 묶지 않아 그룹 전체가 남는다. Windows 는 실행별 KILL_ON_JOB_CLOSE job 이 호스트 종료와 함께 닫혀 job 안의 프로세스가 끝난다. 재시작 뒤 리더가 살아 있으면 위처럼 끝날 때까지 점유를 쥐고 기다리며, 그동안 `cancel` 하면 그 그룹을 끝낸다. 리더가 끝난 뒤 남은 그룹 구성원은 정리하지 않는다. 재시작 판정은 리더만 보므로 구성원이 살아 있어도 task 는 `outcome_unknown` 으로 끝난다. Linux·macOS 에서 호스트가 유예 안에 다시 시작해 SIGTERM 을 무시한 리더가 아직 살아 있으면, 감시자의 SIGKILL 로 리더가 끝난 뒤 `outcome_unknown` 으로 끝나고 점유를 반환한다. 리더가 이미 끝났으면 SIGTERM 을 무시한 구성원이 유예 동안 남아 있어도 기다리지 않고 바로 `outcome_unknown` 으로 끝나 점유를 반환한다(그 구성원은 유예 뒤 감시자가 끝낸다). 예를 들어 `["sh", "-c", "sleep 300; echo x"]` 는 `sh`·`sleep` 이 모두 끝난다.
 
 ### 입력 binding
 
@@ -949,9 +1022,10 @@ stdout 해석과 성공 판정:
 |---|---|
 | `{"literal": <값>}` | 고정 값. 생성할 때 필드 타입으로 검사한다 |
 | `{"from_task": "<id>", "pointer": "/a/b", "convert": ...}` | 다른 task 의 최종 출력에서 JSON Pointer 위치의 값. `pointer` 를 생략하면 출력 전체 |
-| `{"one_of": [{"from_task": ..., "pointer": ...}, ...], "convert": ...}` | 성공한 원본 하나의 값. 본 작업과 fallback 중 실행된 쪽을 받을 때 쓴다 |
+| `{"from_task": "<id>", "read": "session", "pointer": ...}` | agent task 가 쓴 세션 값 `{provider: string, surface_id: int64}`. 원본이 agent task 가 아니면 생성 때 거절한다. 값은 Tasty 가 그 task 에 연결한 surface 하나이고, 세션이 따로 연 것은 담지 않는다. 세션이 아직 열려 있는지는 확인하지 않는다 |
+| `{"one_of": [{"from_task": ..., "pointer": ...}, ...], "convert": ...}` | 성공한 원본 하나의 값. 본 작업과 fallback 중 실행된 쪽을 받을 때 쓴다. 원본마다 `read` 를 줄 수 있다 |
 
-- 원본 task 는 같은 그래프나 같은 workspace 의 v2 task 여야 한다. binding 은 의존성이기도 해서 원본이 끝나기 전에는 실행되지 않고, 삭제 보호·DAG 묶음·순환 검사·`task_graph` 의 `binding` 간선에 포함된다.
+- 원본 task 는 같은 그래프나 같은 workspace 의 v2 task 여야 한다. binding 은 의존성이기도 해서 원본이 끝나기 전에는 실행되지 않고, 삭제 보호·workflow 묶음·순환 검사·`task_graph` 의 `binding` 간선에 포함된다.
 - 생성할 때 원본의 출력 타입에서 포인터 위치의 타입을 구해 필드 타입에 대입 가능한지 검사한다. 암묵 변환은 없다. `convert` 로만 바꾼다: `to_string`(int64·boolean·enum → 10진·`true`/`false`·값 문자열), `int64_to_float64`(정확히 표현되는 값만, 아니면 `out_of_range`), `assert`(값을 바꾸지 않고 실행 시 입력 스키마로 검사한다. `json` 출력 안을 가리킬 때 쓴다).
 - 포인터가 optional 필드(기본값 없음)를 지나면 값이 없을 수 있다. 그러면 대상 필드도 optional 이거나 기본값이 있어야 한다. list 와 json 안의 위치는 실행 시 확인한다.
 - `from_task` 는 그 원본 자신이 성공해야 한다. 원본이 실패하면 받는 task 는 건너뛴다(fallback 이 대신 성공해도 마찬가지). 원본이 경로 선택에서 빠졌으면(`branch_not_selected`) optional·기본값 필드는 비워 두고 필수 필드는 받는 task 를 건너뛴다. `one_of` 는 모든 원본이 끝날 때까지 기다리고 성공한 원본의 값을 쓴다. 성공한 원본이 없으면 필수 필드는 task 를 건너뛰고 optional 필드는 비워 둔다. 성공한 원본이 둘 이상이면 실행 시 input 단계에서 실패한다.
@@ -977,9 +1051,9 @@ stdout 해석과 성공 판정:
 
 run 은 이미 있는 파일의 경로를 argv 요소로 받을 수 있다. `input_mapping.args` 의 원소를 `{"file": "<입력 포인터>"}` 로 쓴다. 경로는 binding 이 주는 string(`literal` 이나 앞 task 의 출력)이다.
 
-- Tasty 는 파일을 만들거나 지우거나 수명을 관리하지 않는다. 파일을 만드는 일과 정리하는 일은 DAG 를 짜는 쪽이 앞뒤 task 로 넣는다.
+- Tasty 는 파일을 만들거나 지우거나 수명을 관리하지 않는다. 파일을 만드는 일과 정리하는 일은 workflow 를 짜는 쪽이 앞뒤 task 로 넣는다.
 - 실행 직전(입력 해석 때) 그 경로가 지금 열리는 일반 파일인지만 본다. 내용은 읽지 않고, argv 에는 받은 경로를 그대로 넣는다. 파일을 여는 것은 프로그램이다.
-- 상대 경로는 run 의 `cwd` 기준이다. `cwd` 가 없으면 상대 경로는 받지 않는다. Tasty 의 작업 디렉터리는 DAG 를 짜는 쪽이 알 수 없기 때문이다.
+- 상대 경로는 run 의 `cwd` 기준이다. `cwd` 가 없으면 상대 경로는 받지 않는다. Tasty 의 작업 디렉터리는 workflow 를 짜는 쪽이 알 수 없기 때문이다.
 - 없거나, 디렉터리 같은 일반 파일이 아니거나, 열 수 없으면(권한 등) 실행하지 않고 실패 단계 `input`, `error.location` `/input_mapping/args/<i>/file` 로 끝난다. 메시지에 경로와 이유가 있다.
 - 심볼릭 링크는 따라가 대상으로 판정하고, argv 에는 링크 경로를 그대로 넣는다. 디렉터리를 가리키는 링크와 끊긴 링크는 위와 같이 input 단계에서 실패한다.
 - 확인한 뒤 프로그램이 열기 전에 파일이 사라지면 프로그램의 실패(실행 단계)다.
@@ -1035,7 +1109,7 @@ task 레코드는 memory 값 하나라 직렬화가 memory 값 상한(기본 1 M
 | 320 KiB 초과 1 MiB 미만(설정은 MiB 단위라 쓰지 않는다) | 값 상한 − 256 KiB | 있다 |
 | 320 KiB 이하(설정 `0`) | 64 KiB(최솟값) | 없다. 부팅 때 `memory entry limit leaves no room for a task result` 경고를 남긴다 |
 
-- 정의에 드는 것: `name`, `command`(run 의 argv·`cwd`, custom 의 `params`, agent 의 지시 등), `metadata`(그래프면 넣어 준 `dag` 포함), `on_failure`(inline fallback 정의), 계약(스키마, literal binding, 매핑, 후처리, 전이).
+- 정의에 드는 것: `name`, `command`(run 의 argv·`cwd`, custom 의 `params`, agent 의 지시 등), `metadata`(그래프면 넣어 준 `workflow` 포함), `on_failure`(inline fallback 정의), 계약(스키마, literal binding, 매핑, 후처리, 전이).
 - 남은 256 KiB 는 짧은 실패 결과의 몫이다. 줄인 사유(4 KiB)의 사본 셋(상태·`typed_result.error`·v1 `result.error`), 접수 응답 머리, 회차 기록이 든다. 결과 전 레코드가 상한에 닿은 v2 custom 에 이스케이프가 가장 큰 사유(제어 문자, 바이트당 6배)로 줄인 실패와 다시 이스케이프하면 2배가 되는 64 KiB 접수 응답 머리를 함께 실은 레코드는 990,031 B 였다(시험 `a_shrunk_failure_always_fits_beside_a_definition_at_the_limit`).
 
 | 시점 | 상한을 넘으면 |
@@ -1078,7 +1152,7 @@ task 레코드는 memory 값 하나라 직렬화가 memory 값 상한(기본 1 M
   - 위치를 더 좁힐 수 없으면 좁힌 데까지의 object 다(그래프 수준이면 `""`).
   - 판정은 정의를 조금씩 바꿔 다시 읽어 보는 방식이다. 키를 빼서 오류가 사라지는 자리로 내려가되, 빼서 그 키만 없다는 오류로 바뀌는 필수 키는 오류 메시지가 가리키는 값(모르는 키 이름, 틀린 값)을 그 키 안에서 바꿨을 때 오류가 달라질 때만 탓한다. 누락은 그 필드를 `null` 로 넣어 오류가 바뀌는 가장 깊은 object 다.
 - 통과하면 task 를 활성화 전 상태로 모두 저장한 뒤 그래프 레코드(`tasty.agent.task_graph.<그래프 id>`, `tasty.task_graph/v1`) 하나를 쓰고 readiness 를 평가한다. 그래프 레코드가 없는 task 는 Ready 가 되지 않으므로 저장 도중 러너가 돌아도 실행되지 않는다. task 나 그래프 레코드를 쓰다 실패하면 저장한 task 를 지운다. 레코드를 쓴 뒤 readiness 반영이 실패하면 지우지 않고 `-32603` 으로 답하며 `error.data` 에 `graph_id`·`possibly_active: true`·`cause` 를 싣는다(복구는 아래 §한계). 응답은 `{valid, activated, graph_id, durability, tasks}` 다.
-- 그래프 id 는 `g-<ms>-<순번>` 이며 task 의 `graph_id` 에 기록한다. `metadata.dag` 가 없으면 그래프 id 를 넣어 DAG 로 묶는다. 그래프의 task 가 모두 삭제되면 그래프 레코드도 지운다.
+- 그래프 id 는 `g-<ms>-<순번>` 이며 task 의 `graph_id` 에 기록한다. `metadata.workflow` 가 없으면 그래프 id 를 넣어 workflow 로 묶는다. 그래프의 task 가 모두 삭제되면 그래프 레코드도 지운다.
 - `agent.task_graph_validate` 는 같은 검증만 하고 저장하지 않는다(`{valid, activated: false, durability, tasks}`). CLI 는 `--dry-run` 이다.
 - 그래프의 `durability` 는 `required`(기본) 또는 `best_effort` 다. memory 저장소가 대체 모드(`memory_init_fallback`, 재시작하면 사라진다)일 때 `required` 그래프는 검증·제출 모두 `-32602`(`error.data`: `location: /durability`, `store_durable: false`, `cause`)로 거절하고 아무것도 저장하지 않는다. `best_effort` 는 그대로 실행하되 재시작 복구를 약속하지 않는다. 판정은 `TaskService::task_graph_submit` 이 하므로(`AgentError::StoreNotDurable`) IPC 를 거치지 않는 호출자도 같다. 그래프 레코드에 `durability` 를 남기고, 제출 응답은 `durability` 와(대체 모드면) `durable: false` 를 싣는다(근거 docs/dev-guide/agent-runner.md).
 - 러너는 켜지 않는다. 정지한 러너에서는 활성화된 task 가 Ready 로 남는다.
@@ -1095,6 +1169,45 @@ task 레코드는 memory 값 하나라 직렬화가 memory 값 상한(기본 1 M
   | 사슬 1000(새 workspace, 2회) | 0.354s / 0.391s | 0.247s / 0.285s |
 
   위 수치는 memory writer 이행 전 동기 IPC 경로의 과거 측정이며 현재 지연 보장이 아니다. 현재 경로의 상한은 1000이며 실행 위치는 위 writer 계약을 따른다. 이 문서에 현재 경로를 다시 실측한 값은 없다.
+
+### workflow 실행
+
+`agent.workflow_submit`(CLI `tasty agent workflow-submit --workspace N <file|->`)은 job 여러 개를 실행 하나로 접수한다. job 은 그래프 제출의 그래프 하나이고, 앞 job 이 끝나고 시작 조건이 참이면 열린다.
+
+```json
+{"contract_version": 2, "name": "batch",
+ "types": {"Verdict": {"type": "enum", "values": ["pass", "revise"]}},
+ "jobs": [
+   {"id": "issue_a", "graph": {"tasks": [{"id": "a_review", "...": "그래프 제출의 task 하나"}]},
+    "result": {"verdict": {"from_task": "a_review", "pointer": "/verdict"}}},
+   {"id": "merge", "needs": ["issue_a"], "start_when": "all_finished",
+    "graph": {"tasks": [{"id": "merge_decide", "...": "",
+      "bindings": {"a": {"from_job": "issue_a", "pointer": ""}}}]}}]}
+```
+
+- 키: `contract_version`(2), `name`, `version`(저장한 정의를 구분하는 이름표, 실행에는 쓰지 않는다), `types`(모든 job 이 함께 쓴다), `inputs`(아래 workflow 입력), `tasks`(아래 task 선언), `jobs`, `durability`. job 은 `id`(`[a-z0-9_-]` 1~64자), `needs`(같은 실행의 job id), `start_when`(`all_succeeded` 기본 · `all_finished`), `graph`(`tasks`), `result`(이름 → `{from_task, read?, pointer?}`, 이름은 `[a-z0-9_]` 1~64자, 64개 이하). 모르는 키는 거절한다.
+- 검증: 그래프 제출의 검증을 job 마다 하고(`command`·`on_failure` 안의 모르는 키 거절 포함), 실행 전체에서 task id 가 서로 다르고 저장된 task 와도 겹치지 않는지, 지운 task 를 가리키던 참조가 저장된 task 에 남아 있는 id 가 아닌지(쓰면 실행 밖 참조가 새 task 에 다시 붙는다), job id 중복, `needs` 의 존재, job 사이 순환, task 합 1000 개 이하를 본다. 일반 참조(`depends_on`·`from_task`·전이·fallback·reduce 입력)는 같은 job 의 task 만 가리킨다. 다른 job 의 값은 `from_job` 으로만 받고 `from_job` 은 `needs` 안의 job 만 가리킨다. 저장 레코드 크기(결과 문서 골격 64 KiB, 실행 기록)도 미리 계산한다. 하나라도 실패하면 아무것도 저장하지 않고 `-32602` 와 `error.data.location`(제출 정의 안의 위치)으로 답한다. 메모리 저장소 대체 모드와 `durability`, 출력 placeholder, 점유 TTL 검사는 그래프 제출과 같다.
+- 예약 키: 실행의 task 에는 엔진이 `metadata.workflow_run`(실행 id)·`metadata.workflow_job`(job id)을 넣는다. `task_create`·`task_graph_submit`·`workflow_submit` 은 task 의 `metadata` 나 `on_failure.inline` 정의(중첩 포함)의 `metadata` 에 이 두 키가 있으면 생성 때 거절한다. 실행 밖 task 의 참조(`depends_on`·binding·fallback·reduce 입력과 inline fallback 정의의 `depends_on_override`·fallback·reduce 입력)는 실행의 task 를 가리킬 수 없다. 실행의 task 와 그 inline fallback 은 같은 job 의 task 만 가리키고, 실패 때 inline fallback 을 만드는 순간에도 저장된 행과 다시 대조한다. 실행의 task 에는 `metadata.workflow` 를 넣지 않고, 호출자가 job task 에 그 키를 주면 거절한다.
+- 접수: 모든 job 의 task 와 실행 기록(`tasty.agent.workflow_run.<실행 id>`, `tasty.workflow_run/v1`), job 기록(`tasty.agent.workflow_job.<실행 id>.<job id>`, `tasty.workflow_job/v1`, 처음엔 `pending`)을 원자 묶음 하나로 쓴다. 실패하면 아무 행도 남지 않는다. 실행 id 는 `w-<ms>-<순번>`, job 의 그래프 id 는 그래프 제출과 같은 `g-<ms>-<순번>` 이다. 요청의 멱등 키를 실행 기록의 `request_key` 로 남긴다. CLI 는 늘 멱등 키를 싣고(`--request-key` 로 정한다), 같은 키로 다시 보내면 첫 응답을 받는다. 보존 기간이 지난 뒤에는 `workflow-list --request-key <키>` 로 실행을 찾는다.
+- 판정: job 은 `needs` 가 모두 끝났을 때 한 번 판정한다. `all_succeeded` 는 모두 성공일 때, `all_finished` 는 늘 연다. 열면 그래프 활성화 레코드를 쓰고 readiness 를 평가한다. 열지 않으면 job 을 `not_started` 로 끝내고 막은 job 과 그 상태(`not_started.blocking`)를 남기며, 그 job 의 task 는 `skipped`(skip 이유 `job_not_started`)가 된다. "열렸다"의 정본은 활성화 레코드이고, 이미 활성화된 job 은 다시 열지 않는다. job 은 task 가 모두 종결일 때만 끝난다(`unknown`·막힌 대기는 종결이 아니다). 끝난 상태는 성공 → `succeeded`, 실패·부분 실패 → `failed`, 그 밖(취소·skip 섞임) → `cancelled` 다. 모든 job 이 끝나면 실행이 `finished` 가 된다. 판정 하나에 필요한 쓰기는 메모리에서 모두 계산해 원자 묶음 하나로 쓰고, 바뀐 것이 없을 때까지 다시 훑는다.
+- 판정이 도는 곳: 실행의 task 가 종결 알림을 남기면 알림 ack 와 같은 writer 단위에서 판정하고, 판정 묶음이 확정됐을 때만 ack 한다. 거절·저장 실패면 알림이 남는다. 러너는 5초마다 열린 실행을 다시 판정하고, 그 판정이 무언가 확정했으면 남은 종결 알림을 다시 전달해 ack 한다(새 종결 task 가 없어도). 호스트 시작 복원과 접수 직후에도 판정한다. 러너가 멈춘 workspace 는 다음 러너 시작이나 호스트 시작까지 판정이 미뤄진다.
+- 결과 문서: job 이 끝나면 job 기록에 `{state, outputs, output_missing}` 를 굳힌다. `outputs` 는 `result` 의 이름마다 그 task 출력의 값이고, `read` 가 `session` 이면 그 agent task 가 쓴 세션 값(`{provider, surface_id}`)이다. 세션 값은 task 가 실패했어도 세션에 닿았으면 싣는다. 값이 없으면 `null` 과 함께 `output_missing` 에 `{name, reason}` 을 넣는다. 이유는 `not_succeeded`(task 가 성공하지 않음)·`no_session`(task 가 세션에 닿지 못함)·`absent`(출력에 그 위치가 없음)·`job_not_started`·`too_large` 다. 문서는 `min(256 KiB, memory 항목 상한 − 기록 봉투)` 안이어야 하며, 넘으면 직렬화 크기가 큰 출력부터(같으면 이름 순) `null` 로 비우고 `too_large` 와 원래 `bytes` 를 남긴다.
+- workflow 입력: `inputs` 는 실행할 때 값을 받는 변수를 이름 → object 필드 선언(`type`·`optional`·`default`, `types` 의 이름 참조 가능)으로 적는다. 값은 제출 요청의 `inputs`(이름 → 값)로 주고, CLI 는 `--input NAME=VALUE`(문자열), `--input-file NAME=PATH`(파일의 글을 문자열로), `--input-json NAME=JSON` 으로 받는다. `--input-file` 은 명령을 실행하는 순간 그 머신에서 파일을 읽어 값으로 보내므로, 실행은 파일 경로가 아니라 그때의 글을 갖는다. 파일은 UTF-8 이어야 하고 읽지 못하면 제출하지 않는다. 제출 때 값을 선언한 타입으로 검증하고 기본값을 채운다. 빠진 필수 입력, 타입이 다른 값, 선언하지 않은 이름, 선언 없는 workflow 에 준 값은 `/inputs…` 위치로 거절한다. 검증한 값은 실행 기록의 `inputs` 에 남고 실행 내내 바뀌지 않는다. task 는 binding `{"from_input": "<이름>", "pointer"?: "<JSON Pointer>", "convert"?: ...}` 으로 읽는다. 타입 검사와 값이 빠질 수 있는 경우의 규칙은 `from_task` 와 같다. 선언하지 않은 입력을 읽거나 workflow 밖의 task 가 `from_input` 을 쓰면 `…/bindings/<필드>/from_input` 위치로 거절한다. 입력은 의존성이 아니라서 대기 판정이 없다.
+- task id: 정의가 적은 task id 는 그 정의 안에서만 쓰는 이름이다. 엔진은 저장할 때 앞에 실행 id 를 붙여 `<실행 id>.<id>` 로 만들고(예: `w-1797230996847-000000.check`), 정의 안의 참조(`depends_on`·binding 의 `from_task`·`one_of`·세션 `from_task`·reduce 입력·fallback·전이 대상·`result`)도 같이 바꾼다. 그래서 같은 정의를 여러 번 실행해도 저장된 task 와 id 가 겹치지 않는다. 제출 응답의 `task_ids`, `workflow_get`, `task_get`·`task_cancel` 같은 task 명령은 저장 id 를 쓴다. 이 실행이 선언하지 않은 id 는 바꾸지 않으므로 다른 실행이나 실행 밖의 task 를 가리키는 참조는 그 이름 그대로 거절된다.
+- task 선언과 참조: 최상위 `tasks: {"<이름>": {…}}` 에 task 를 이름(`[a-z0-9_-]` 1~64자)으로 선언하고, job 그래프의 task 가 `{"id": "<task id>", "use": "<이름>", …}` 으로 참조한다. 선언은 task 가 받는 입력의 형식과 하는 일을 담는다(`command`·`input_schema`·`output_schema`·`input_mapping`·`metadata`·`name`·`allowed_exit_codes`·`merge_conflict`·`postprocess`). 값이 어디서 오는지와 그래프 안의 자리는 참조하는 쪽이 적는다(`id`·`bindings`·`depends_on`·`on_failure`·`transitions`). 선언에 참조하는 쪽의 키를 적거나 참조하는 쪽에 선언의 키를 적으면 그 키의 위치(`/tasks/<이름>/<키>`, `/jobs/<i>/graph/tasks/<j>/<키>`)로 거절하고, 없는 이름을 참조하면 `…/use` 로 거절한다. 선언은 다른 선언을 참조하지 않는다. 참조는 읽을 때 선언으로 풀리므로 그 뒤의 검증과 저장은 task 를 직접 적은 정의와 같고, 같은 선언을 한 job 에서 다른 값에 이어 여러 번 쓸 수 있다. task 를 job 안에 직접 적는 방식도 그대로 쓴다.
+- 배치: job 그래프의 task(선언한 task 포함)는 `placement` 로 어디서 돌지를 정한다. 적지 않거나 `"local"` 이면 이 머신의 runner 가 바로 실행한다. `"network"` 면 [머신 목록](../features/machines/index.md)에 등록된 머신 가운데 하나에 실행을 맡기고 출력만 돌려받는다. `labels: [..]` 는 고를 머신이 모두 가져야 하는 라벨이고 `"network"` 와 함께만 쓴다. `placement` 와 `labels` 는 선언 쪽 키다(`use` 로 참조하는 자리에는 적지 않는다).
+  - 맡길 수 있는 것은 `run` task 와 `agent` task 이고, 입력은 object `input_schema` 이거나 없어야 한다. 그 밖의 값은 `…/placement`, `…/labels`, `…/command/kind`, `…/input_schema` 위치로 거절한다.
+  - `agent` task 는 부모 surface 를 적지 않은 새 세션(`"session": {"kind": "new"}`)만 맡길 수 있다. 맡은 머신에는 이 머신의 surface 도 다른 task 의 세션도 없으므로 `existing`·`from_task`·`from_input` 은 `…/command/session`, `parent_surface` 는 `…/command/session/parent_surface` 위치로 거절한다. 넘기는 정의에는 `close_when_done: true` 를 넣어, task 가 끝나면 맡은 머신이 그 세션을 닫는다. 그 세션은 이 머신에서 이어 쓸 수 없으므로 앞 대화가 필요한 일은 필요한 글을 입력 값으로 넘긴다(`--input-file`, `from_task` 출력). 후처리가 없으면 출력은 마지막 답변(string)이다.
+  - 후보는 머신 목록에 있는 것뿐이다. 이 머신 자신도 목록에 올려 두었을 때만(`tasty tool machine add <이름> --this`) 후보가 되고, 그때는 다른 머신과 같은 규칙으로 고른다. 올려 두지 않으면 `"network"` task 는 이 머신에서 돌지 않는다.
+  - 고르는 규칙: 라벨이 모두 맞는 머신만 후보다. 후보마다 예산 한도와 지금 쓰는 양을 물어, `metadata.resources` 의 요청을 더 받고도 한도 안인 머신을 남는 비율(CPU·메모리 가운데 더 빠듯한 쪽)이 큰 순서로 시도한다. 맡은 머신은 자기 예산 장부로 다시 판정해 받을 수 없으면 거절하고, 그러면 다음 머신으로 넘어간다. 받을 머신이 지금 없으면 3초 뒤 다시 고른다. 등록된 머신이 없거나 라벨이 맞는 머신이 하나도 없으면 기다리지 않고 실패한다.
+  - 넘어가는 것: task 정의(명령·`input_mapping`·`postprocess`·`allowed_exit_codes`·`metadata`)와 해석을 마친 입력 값, 정의의 `types`. 맡은 머신은 이름이 `remote-tasks` 인 workspace(없으면 만든다)에서 그 task 하나를 단독 실행하고(`agent.workflow_submit` 의 `task`), 자원 요청은 그 머신의 예산에서 잡힌다. 명령의 `workspace_id` 는 그 workspace 로 바뀐다. 파일이나 작업 폴더는 옮기지 않으므로 `cwd` 와 명령의 경로는 맡은 머신의 것이어야 한다.
+  - 이 머신에 남는 것: task 의 `id`·`name`·`depends_on`·`bindings`·`on_failure`·`transitions`, 입력·출력의 타입, `metadata` 의 `semaphore`·`resource`(점유는 이 머신에서 판정한다). 저장되는 task 는 `ipc_method` 가 `machines.run` 인 custom task 이고 원래 정의는 그 `params.definition` 에 들어 있다. 출력의 타입은 적은 `output_schema`, 없으면 `postprocess` 의 형식(json·text), 그것도 없으면 종료 코드(int64)다.
+  - 진행 상태: task 의 접수 응답(`accepted`)에 `{"state": "placing"|"waiting"|"running"|"unreachable", "machine", "workspace_id", "workflow", "run_id", "reason"?}` 로 남는다. 호스트가 다시 뜨면 이 기록으로 같은 실행을 이어 기다리고, 맡긴 직후 기록 전에 꺼졌다면 같은 멱등 키로 다시 맡긴다. task 를 취소하면 맡은 머신의 실행도 취소한다. 맡은 머신의 실행이 실패하면 그 사유를 실어 이 task 가 실패한다.
+- task 단독 실행: 제출 요청에 `task: "<이름>"`(CLI `--task <이름>`)을 주면 정의의 job 은 실행하지 않고 선언한 그 task 하나만 실행한다. 그 task 의 `input_schema` 필드가 그대로 이 실행의 입력이 되어 `inputs`(CLI `--input`·`--input-file`·`--input-json`)로 채운다. `input_schema` 는 object 이거나 없어야 한다. 실행은 job `task` 하나와 그 이름을 id 로 하는 task 하나(저장 id `<실행 id>.<이름>`)로 이뤄지고, task 의 출력은 job 결과의 `output` 으로 나온다.
+- 정의 저장: 정의는 Tasty 데이터 폴더의 `workflows/<이름>/<버전>.json` 에 파일로 보관한다. `tasty agent workflow-def-save <파일> [--name N] [--version V]` 가 저장하고(이름·버전은 옵션, 없으면 정의의 `name`·`version`, 버전이 없으면 `1`), 저장한 파일에 그 이름과 버전을 적는다. 같은 이름·버전은 바꿔 넣는다. 이름은 `[a-z0-9_-]` 1~64자, 버전은 영문자·숫자·`.`·`_`·`-` 1~64자이고 `.` 으로 시작하지 않는다. `workflow-def-list` 는 `{definitions: [{name, version, path}]}` 를 이름 순, 이름 안에서는 오래 저장한 순으로 낸다. `workflow-def-delete <이름@버전>` 은 그 버전을, `<이름> --all` 은 모든 버전을 지우고, 버전 없이 `--all` 도 없으면 거절한다. 세 명령은 폴더만 다루고 호스트와 통신하지 않으므로, 다른 곳에서 받은 정의 파일을 같은 자리에 두면 그대로 목록에 나온다. `tasty agent workflow-run <이름[@버전]> --workspace W [--input …] [--input-file …] [--input-json …] [--task T] [--request-key K]` 는 저장한 파일을 읽어 `workflow-submit` 과 같은 요청을 보낸다. 버전을 생략하면 가장 최근에 저장한 것을 쓴다.
+- `from_job`: binding `{"from_job": "<job id>", "pointer": "<JSON Pointer>"}` 은 그 job 의 결과 문서를 읽는다. 문서 타입은 `state`(enum), `outputs`(이름마다 source 출력 타입의 nullable), `output_missing`(list)이다. 앞 job 이 실패해도 문서는 있다(`all_finished`). 문서는 있는데 pointer 자리가 없으면(null 출력 아래), 받는 필드가 선택 필드이거나 기본값이 있을 때 부재로 넘겨 생략·기본값을 받는다. 읽은 값이 `null` 이면 그대로 넘겨 받는 필드의 타입으로 검사한다. 문서가 없으면 입력 단계 실패다. 받는 task 의 입력 합이 256 KiB 를 넘으면 지금처럼 입력 단계 실패가 된다. 여러 문서를 받는 task 가 있으면 제출 응답 `warnings` 가 알린다.
+- 기존 명령: 아직 열리지 않은 job 의 task 는 취소·재시도·상태 변경을 `job_not_open`, 끝난 job 의 task 는 재시도·상태 변경을 `job_result_frozen` 으로 거절한다. 실행의 task 는 하나씩 지우지 않는다(`workflow_owned`, cascade·`--force` 포함, Running·종료 대기 거절보다 먼저 판정한다). `task_get`·`task_list` 는 실행 task 에 `workflow_run`(`run_id`·`job_id`·`job_state`)을 싣는다(job 기록을 읽지 못하면 그 task 만 `job_state` 가 `null`). purge 와 자동 GC 는 실행이 끝났고 그 task 가 모두 조건을 채우고 정리 중이 아니며 실행 밖에서 참조하지 않을 때만 실행 전체를 지운다. 남기는 실행은 task 전체를 보고하고, 실행 기록을 읽지 못한 실행은 남긴 채 나머지를 정리한다. `agent.workflow_delete`(CLI `tasty agent workflow-delete --workspace N <실행 id> [--dry-run]`)는 끝난 실행의 task·job 기록·실행 기록을 원자 묶음 하나로 지우고 task 가 사라진 job 그래프 레코드도 정리한다. 거절 코드는 `-32023` 이고 `error.data.reason` 에 사유가 실린다(`crates/tasty-agent/src/task/store/workflow_own.rs`).
+- 조회: `agent.workflow_get` 에 `w:<실행 id>` 를 주면 응답에 job 층 `run` 이 붙는다(job 상태·시작 조건·시작하지 않은 이유·결과 문서·`waiting_on`·`judgment_pending`)과 실행 집계 `job_state_counts`(job 상태별 job 수). 요약의 `state_counts` 는 지금처럼 task 수다. `judgment_pending` 은 판정을 메모리에서만 돌려 계산하고 쓰지 않는다. 형식은 [API 레퍼런스](../reference/api.md#에이전트-협업-agent)에 있다.
 
 ### 전이 조건과 경로 선택
 
@@ -1143,23 +1256,25 @@ v2 task 의 readiness:
 
 선택되지 않을 수 있는 task(전이 대상, 또는 들어오는 경로가 모두 그런 task 에서만 오는 task)의 출력을 필수 `from_task` 로 읽는 task 는, 그 원본 말고 다른 경로로도 실행될 수 있으면 제출할 때 거절한다. 대안 경로의 값은 `one_of` 로, 없어도 되는 값은 optional·`default` 로 적는다. 같은 갈래 안의 사슬처럼 들어오는 경로가 그 원본뿐이면 받는다.
 
-DAG 요약(`agent.dag_list`·`agent.dag_get`)의 `state_counts.not_selected` 는 `skipped` 중 선택되지 않은 수다. `recovered` 는 `failed` 중 같은 그룹의 fallback 이 대신 성공한 수다(fallback 의 fallback 을 따라간다). `awaiting_input` 은 `running` 중 `phase` 가 `awaiting_input` 인 수로, rollup 에는 쓰지 않고 화면의 DAG 목록 행이 입력 대기 표시에 쓴다. 성공·선택되지 않음·fallback 이 대신한 실패만 있으면 `rollup_state` 는 `succeeded` 다. v1 task 의 fallback 에도 같다. 저절로 진행할 수 있는 작업(running·ready, `blocked` 가 아닌 waiting. unknown 은 넣지 않는다)이 남아 있으면 실패가 섞여 있어도 `rollup_state` 는 진행 상태이고, 더 진행할 수 없을 때 복구되지 않은 실패가 있으면 성공한 끝 작업(`succeeded_ends`)이 있을 때 `partially_failed`, 없을 때 `failed` 다. 판단 순서는 [agent-collaboration](../features/agent-collaboration/index.md)에 있다. `agent.task_graph` 는 전이를 `kind: "transition"` 간선으로 내고 `selection`(`pending`·`selected`·`not_selected`·`unavailable`)을 싣는다. 노드는 `skip` 을 싣고, DOT 형식은 전이 간선에 선택 상태를 라벨로 붙이고(선택된 간선은 굵게, 선택되지 않았거나 쓸 수 없는 간선은 반투명), 선택되지 않은 노드를 `not selected` 라벨과 파선 테두리로 그린다. DAG 화면은 전이 간선을 긴 파선으로 그리고 선택 상태를 굵기와 불투명도로, 선택되지 않은 노드를 `NOT SELECTED` 라벨로 보인다.
+workflow 요약(`agent.workflow_list`·`agent.workflow_get`)의 `state_counts.not_selected` 는 `skipped` 중 선택되지 않은 수다. `recovered` 는 `failed` 중 같은 그룹의 fallback 이 대신 성공한 수다(fallback 의 fallback 을 따라간다). `awaiting_input` 은 `running` 중 `phase` 가 `awaiting_input` 인 수로, rollup 에는 쓰지 않고 화면의 workflow 목록 행이 입력 대기 표시에 쓴다. 성공·선택되지 않음·fallback 이 대신한 실패만 있으면 `rollup_state` 는 `succeeded` 다. v1 task 의 fallback 에도 같다. 저절로 진행할 수 있는 작업(running·ready, `blocked` 가 아닌 waiting. unknown 은 넣지 않는다)이 남아 있으면 실패가 섞여 있어도 `rollup_state` 는 진행 상태이고, 더 진행할 수 없을 때 복구되지 않은 실패가 있으면 성공한 끝 작업(`succeeded_ends`)이 있을 때 `partially_failed`, 없을 때 `failed` 다. 판단 순서는 [agent-collaboration](../features/agent-collaboration/index.md)에 있다. `agent.task_graph` 는 전이를 `kind: "transition"` 간선으로 내고 `selection`(`pending`·`selected`·`not_selected`·`unavailable`)을 싣는다. 노드는 `skip` 을 싣고, DOT 형식은 전이 간선에 선택 상태를 라벨로 붙이고(선택된 간선은 굵게, 선택되지 않았거나 쓸 수 없는 간선은 반투명), 선택되지 않은 노드를 `not selected` 라벨과 파선 테두리로 그린다. workflow 화면은 전이 간선을 긴 파선으로 그리고 선택 상태를 굵기와 불투명도로, 선택되지 않은 노드를 `NOT SELECTED` 라벨로 보인다.
 
 ### agent task
 
 `{"kind": "agent", "provider": "<namespace>", "workspace_id": N, "session": ..., "instruction": "...", "timeout_ms"?: N}` 는 provider 세션에 지시 하나를 보내고 그 턴의 끝을 task 결과로 만든다. v2 계약이 필요하다(`task_create` 는 `-32602`).  명령의 `workspace_id` 는 새 세션이 뜨는 workspace 다. 회차 기록, 제출 안내의 `--workspace`, 턴 표의 키는 task 자신의 workspace 를 쓴다.
 
-`provider` 는 IPC namespace 이름이다(번들 예: `claude`·`codex`). 고정 목록은 없다. 그 namespace 를 소유한 설치 플러그인이 활성이고 `agent.turn_report` 를 허가받았으면 결과 수집을 지원하는 provider 다(`tasty_agent::task::agent::check_provider`). 플러그인 관리자가 설치 목록과 설정으로 계산해 발행한 namespace 소유 표(`tasty_utils::plugin_namespaces`)를 읽으므로 플러그인 프로세스가 아직 준비되지 않았어도 판정은 같다. 첫 `<provider>.spawn`·`tell` 호출이 프로세스를 띄운다. 부팅은 엔진이 복원 task 의 러너를 만들기 전에 표를 발행한다([부팅 순서](../architecture/boot-sequence.md)). provider 플러그인은 `<provider>.spawn`·`<provider>.tell`·`<provider>.state` 를 구현하고 아래 턴 보고를 보내야 한다.
+`provider` 는 IPC namespace 이름이다(번들 예: `claude`·`codex`). 고정 목록은 없다. 그 namespace 를 소유한 설치 플러그인이 활성이면 결과 수집을 지원하는 provider 다(`tasty_agent::task::agent::check_provider`). 다른 provider 의 턴 보고는 `agent.task_turn_report` 의 소유 검사가 거절한다. 플러그인 관리자가 설치 목록과 설정으로 계산해 발행한 namespace 소유 표(`tasty_utils::plugin_namespaces`)를 읽으므로 플러그인 프로세스가 아직 준비되지 않았어도 판정은 같다. 첫 `<provider>.spawn`·`tell` 호출이 프로세스를 띄운다. 부팅은 엔진이 복원 task 의 러너를 만들기 전에 표를 발행한다([부팅 순서](../architecture/boot-sequence.md)). provider 플러그인은 `<provider>.spawn`·`<provider>.tell`·`<provider>.state` 를 구현하고 아래 턴 보고를 보내야 한다.
 
-- Given 자격이 없는 provider When 생성하면 Then 계약 오류(입력 단계)로 거절하고 문구가 원인을 구분한다: `no installed plugin owns the '<p>' namespace`, `plugin '<id>' that owns the '<p>' namespace is disabled`, `... does not have the agent.turn_report permission`, 표 발행 전 `plugin information is not loaded yet`. 모두 `agent provider '<p>' does not support result collection:` 으로 시작한다.
-- Given 생성 뒤 플러그인이 비활성화·제거되거나 권한이 회수된 task When 실행하면 Then 실행 직전에 다시 판정해 `agent_unavailable` 로 실패하고 같은 원인 문구를 남긴다. 성공으로 끝나지 않는다.
+- Given 자격이 없는 provider When 생성하면 Then 계약 오류(입력 단계)로 거절하고 문구가 원인을 구분한다: `no installed plugin owns the '<p>' namespace`, `plugin '<id>' that owns the '<p>' namespace is disabled`, 표 발행 전 `plugin information is not loaded yet`. 모두 `agent provider '<p>' does not support result collection:` 으로 시작한다.
+- Given 생성 뒤 플러그인이 비활성화·제거된 task When 실행하면 Then 실행 직전에 다시 판정해 `agent_unavailable` 로 실패하고 같은 원인 문구를 남긴다. 성공으로 끝나지 않는다.
 
 | `session` | 동작 |
 |---|---|
-| `{"kind": "new", "parent_surface": N, "cwd"?: "..."}` | `<provider>.spawn` 으로 자식을 띄우고 지시를 첫 프롬프트로 준다. 그 자식의 첫 턴이 이 회차의 턴이다. spawn 은 다시 보내면 세션이 하나 더 생기므로 일반 호출(5초)보다 긴 30초까지 응답을 기다린다. 기다리는 일은 spawn 마다 띄운 스레드가 맡고, 러너는 poll 마다 응답이 왔는지만 본다(그동안 다른 task 가 진행된다). 응답이 오면 그 스레드가 바로 턴 표에 묶는다. 30초까지 답이 없으면 `agent_unavailable` 로 끝난다. 그 뒤에도 spawn 응답을 5분까지 기다려, 그 사이 뜬 세션은 task 가 `surface.close` 로 닫는다(이 task 가 만든 세션이라 회차에 묶이지 않은 채 남기지 않는다). 응답을 기다리는 중이나 응답을 넘겨받기 전에 task 를 취소하거나 러너를 멈춰도 같게 닫는다. 5분이 지나도 답이 없으면 결과를 알 수 없어 닫지 못한다. 응답을 기다리는 동안 호스트가 재시작하거나 러너를 다시 켜면 `unknown` 이다 |
+| `{"kind": "new", "parent_surface"?: N, "cwd"?: "...", "close_when_done"?: bool}` | `<provider>.spawn` 으로 자식을 띄우고 지시를 첫 프롬프트로 준다. `parent_surface` 를 적으면 그 surface 의 자식이고(`surface: N`), 생략하면 surface 가 아니라 이 task 의 실행이 부모다: spawn 에 `parent_external` 로 workflow 실행의 task 면 `run:<실행 id>`, 실행 밖의 task 면 `task:<task id>` 를 준다. 그래서 같은 실행이 연 세션이 한 부모 아래 모이고, 사람이 보는 터미널이 없는 머신에서도 세션을 열 수 있다. provider 플러그인의 spawn 이 `parent_external` 을 받아야 한다(받지 않는 버전이면 spawn 이 거절해 `agent_unavailable` 로 끝난다). `close_when_done: true` 면 task 가 끝나 점유를 놓을 때(성공·실패·취소 모두) 이 task 가 연 세션을 `surface.close` 로 닫는다. spawn 응답의 세대 표지를 함께 보내, 그 사이 respawn 된 surface 는 닫지 않는다. 닫히는 세션은 이어 쓸 수 없으므로 다른 task 가 `from_task` 로 가리키거나 binding `read: session` 으로 읽으면 제출 때 거절한다. 닫을 세션의 기록은 실행기 안에만 있어, 세션이 열린 채 호스트가 다시 뜨면 그 세션은 닫지 않고 남는다. 그 자식의 첫 턴이 이 회차의 턴이다. spawn 은 다시 보내면 세션이 하나 더 생기므로 일반 호출(5초)보다 긴 30초까지 응답을 기다린다. 기다리는 일은 spawn 마다 띄운 스레드가 맡고, 러너는 poll 마다 응답이 왔는지만 본다(그동안 다른 task 가 진행된다). 응답이 오면 그 스레드가 바로 턴 표에 묶는다. 30초까지 답이 없으면 `agent_unavailable` 로 끝난다. 그 뒤에도 spawn 응답을 5분까지 기다려, 그 사이 뜬 세션은 task 가 `surface.close` 로 닫는다(이 task 가 만든 세션이라 회차에 묶이지 않은 채 남기지 않는다). 응답을 기다리는 중이나 응답을 넘겨받기 전에 task 를 취소하거나 러너를 멈춰도 같게 닫는다. 5분이 지나도 답이 없으면 결과를 알 수 없어 닫지 못한다. 응답을 기다리는 동안 호스트가 재시작하거나 러너를 다시 켜면 `unknown` 이다 |
 | `{"kind": "existing", "surface_id": N}` | 세션이 idle 이고 다른 task 가 쥐지 않았을 때만 `<provider>.tell` 로 보낸다. 사용자의 턴이 진행 중이거나 입력을 기다리면 끼어들지 않고 기다린다(`timeout_ms` 가 지나면 `timed_out`). tell 이 5초 안에 답하지 않으면 실행되지 않았음이 확실할 때(큐 대기 중 만료)만 다시 보내고, 시작된 tell 은 다시 보내지 않고 늦은 응답을 기다린다(위 §호스트 응답 지연) |
+| `{"kind": "from_task", "task": "<task id>"}` | 다른 agent task 가 쓴 세션을 이어 쓴다. 제출 때 `task` 가 같은 provider 의 다른 agent task 인지 검사하고(workflow job 안에서는 같은 job 의 task 만), 어긋나면 `/tasks/<i>/command/session/task` 위치로 거절한다. surface 는 dispatch 때 그 task 의 마지막 회차 기록에서 읽는다(회차의 세션 연결 `attempt.agent.surface_id`, 없으면 결과 원본 `raw.execution.surface_id`). 그래서 실패하거나 취소된 task 의 세션도 이어 쓸 수 있다. 그 task 가 세션을 쓴 적이 없거나(아직 실행 전, spawn 실패) `<provider>.state` 가 `exited` 면 지시를 보내지 않고 `agent_unavailable` 로 끝난다. 순서는 `depends_on` 이나 `transitions` 로 따로 정한다. 지시를 보내는 규칙은 `existing` 과 같다 |
+| `{"kind": "from_input", "pointer": "<JSON Pointer>"}` | 입력 값 안의 세션 값(`{provider, surface_id}`)이 가리키는 세션을 이어 쓴다. 세션 값은 binding 이 다른 task 의 세션(`read: session`)이나 앞 job 의 결과 문서(`from_job`)에서 가져온다. 생성 때 입력 타입의 그 위치가 세션 값 타입인지 검사한다. 이 세션을 쓰는 task 는 `input_mapping.input_block` 없이도 입력을 가질 수 있다. dispatch 때 값의 `provider` 가 이 task 의 provider 와 다르거나 `<provider>.state` 가 `exited` 면 지시를 보내지 않고 `agent_unavailable` 로 끝난다 |
 
-턴 귀속은 메모리의 턴 표(`AgentTurns`)가 한다. surface 하나에 회차 하나만 묶이므로 같은 세션의 agent task 는 차례로 실행된다. task id 는 workspace 마다 정해지므로 표는 회차를 (workspace, task) 로 찾고 풀며, 다른 workspace 의 같은 이름 task 와 섞이지 않는다. provider 플러그인은 훅에서 `agent.task_turn_report` 로 턴 시작(`turn_started`)과 끝(`turn_ended`: `final_answer` 또는 `error`)을 알린다. 이 메서드는 `agent.turn_report` 권한(이 메서드만 연다)을 가진 플러그인 중 그 provider namespace 를 소유한 플러그인만 부를 수 있다(그 밖의 호출은 `-32001`). 기존 세션은 시작 보고를 받은 뒤의 종료만 이 회차의 것으로 본다(앞선 사용자 턴의 늦은 종료를 섞지 않는다). 지시 끝에는 회차 표지 줄(`[tasty-task-attempt:<회차 토큰>]`)을 붙이고, provider 플러그인은 시작 보고에 프롬프트에서 찾은 표지 토큰을 싣는다(`prompt_seen: true`·`attempt_marker`). 기존 세션의 시작 보고는 표지가 그 회차 토큰일 때만 받으므로, 묶은 뒤 지시가 전달되기 전에 사용자가 시작한 턴은 이 회차의 턴이 되지 않는다. 훅이 프롬프트를 넘기지 않은 시작 보고(`prompt_seen` 없음)는 가릴 수 없어 그대로 받는다. 이때는 묶음과 지시 전달 사이의 짧은 창에 시작한 사용자 턴이 섞일 수 있다. 다른 provider 의 보고와 종결 뒤 보고는 무시한다. Claude 세션에 Stop 게이트가 붙어 있으면 게이트가 응답을 이어 가게 한 Stop 은 턴 끝이 아니다. 플러그인은 게이트 판정이 턴 종료로 확정된 Stop 에서 그 Stop 의 최종 답변으로 끝을 한 번 보고한다([Claude 플러그인](../plugins/claude/index.md)의 턴 보고 표). 그래서 게이트 세션의 최종 답변은 게이트에 대한 마지막 응답이다. 게이트 세션에서 지시의 첫 답이 필요하면 명시 제출(`agent.task_submit_result`)을 쓴다. 회차에 적용된 턴 보고는 호스트 로그에 debug 레벨 한 줄(provider·surface·보고 종류·task id·회차 id)로 남는다. 실제 실행에서 보고 횟수와 귀속을 확인할 때 `TASTY_LOG="info,tasty::adapters::ipc::handler::agent::agent_turn=debug"` 로 켠다.
+턴 귀속은 메모리의 턴 표(`AgentTurns`)가 한다. surface 하나에 회차 하나만 묶이므로 같은 세션의 agent task 는 차례로 실행된다. task id 는 workspace 마다 정해지므로 표는 회차를 (workspace, task) 로 찾고 풀며, 다른 workspace 의 같은 이름 task 와 섞이지 않는다. provider 플러그인은 훅에서 `agent.task_turn_report` 로 턴 시작(`turn_started`)과 끝(`turn_ended`: `final_answer` 또는 `error`)을 알린다. 이 메서드는 그 provider namespace 를 소유한 플러그인만 부를 수 있다(그 밖의 호출은 `-32001`). 기존 세션은 시작 보고를 받은 뒤의 종료만 이 회차의 것으로 본다(앞선 사용자 턴의 늦은 종료를 섞지 않는다). 지시 끝에는 회차 표지 줄(`[tasty-task-attempt:<회차 토큰>]`)을 붙이고(앞부분의 계약 값은 `tasty-plugin-protocol`의 `task_turn::ATTEMPT_MARKER_PREFIX`다. `tasty-agent`는 계층 규칙상 protocol에 의존하지 않아 같은 값을 두고, 루트 패키지 시험이 두 값을 대조한다), provider 플러그인은 시작 보고에 프롬프트에서 찾은 표지 토큰을 싣는다(`prompt_seen: true`·`attempt_marker`). 기존 세션의 시작 보고는 표지가 그 회차 토큰일 때만 받으므로, 묶은 뒤 지시가 전달되기 전에 사용자가 시작한 턴은 이 회차의 턴이 되지 않는다. 훅이 프롬프트를 넘기지 않은 시작 보고(`prompt_seen` 없음)는 가릴 수 없어 그대로 받는다. 이때는 묶음과 지시 전달 사이의 짧은 창에 시작한 사용자 턴이 섞일 수 있다. 다른 provider 의 보고와 종결 뒤 보고는 무시한다. Claude 세션에 Stop 게이트가 붙어 있으면 게이트가 응답을 이어 가게 한 Stop 은 턴 끝이 아니다. 플러그인은 게이트 판정이 턴 종료로 확정된 Stop 에서 그 Stop 의 최종 답변으로 끝을 한 번 보고한다([Claude 플러그인](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/docs/plugins/claude/index.md)의 턴 보고 표). 그래서 게이트 세션의 최종 답변은 게이트에 대한 마지막 응답이다. 게이트 세션에서 지시의 첫 답이 필요하면 명시 제출(`agent.task_submit_result`)을 쓴다. 회차에 적용된 턴 보고는 호스트 로그에 debug 레벨 한 줄(provider·surface·보고 종류·task id·회차 id)로 남는다. 실제 실행에서 보고 횟수와 귀속을 확인할 때 `TASTY_LOG="info,tasty::adapters::ipc::handler::agent::agent_turn=debug"` 로 켠다.
 
 결과:
 
@@ -1189,6 +1304,49 @@ DAG 요약(`agent.dag_list`·`agent.dag_get`)의 `state_counts.not_selected` 는
 - Codex 세션이 샌드박스(네트워크·loopback 차단) 안에서 돌면 `tasty agent task-submit` 이 호스트에 닿지 못한다. 구조화 출력은 제출이 없어 `result_missing` 으로 끝난다. 기본 `string` 출력은 턴 보고로 받으므로 영향이 없다. 구조화 출력이 필요한 Codex agent task 는 loopback 을 허용하는 실행 모드로 띄운다.
 - 훅이 프롬프트를 넘기지 않는 provider 의 기존 세션은 묶음과 지시 전달 사이에 사용자가 시작한 턴을 가리지 못한다(위 턴 귀속 문단).
 
+### 입력 대기
+
+`human_input` task 는 프로세스를 띄우지 않고 사람(또는 다른 agent)의 답을 기다린다. v2 계약으로만 만든다(v1 `task_create` 는 `-32602`).
+
+```json
+{"id": "ask", "command": {"kind": "human_input", "prompt": "Ship it?",
+   "choices": [{"key": "pass", "label": "Ship"}, {"key": "revise"}], "timeout_ms": 3600000},
+ "transitions": {"cases": [
+   {"when": {"compare": {"path": "/choice", "op": "eq", "value": "pass"}}, "to": ["ship"]}],
+   "otherwise": ["fix"]}}
+```
+
+- 키: `prompt`(비어 있으면 거절), `choices`(선택, `{key, label?}` 목록. 비어 있거나 key 가 겹치면 거절), `timeout_ms`(선택, 0 은 거절. 없으면 기한이 없다). 선택지가 있으면 출력은 `{"choice": <key>, "comment"?: string}` 으로 고정이라 `output_schema` 를 함께 적으면 거절한다. 선택지가 없으면 계약의 출력 타입(기본 `json`)을 쓴다. `postprocess` 는 둘 수 없다.
+- 대기 레코드: 대기는 회차의 `attempt.input_wait`(`wait_id`·`source`·`prompt`·`choices?`·`opened_at`·`deadline_ms?`) 하나다. `source` 는 `node`(human_input task)다. wait id 는 `<회차 번호>.<그 회차의 순번>` 이다. 닫힌 대기는 지우지 않고 `attempt.input_waits_closed`(최근 16개, `{wait_id, closed, closed_at, answer?, by?}`)로 옮긴다. `closed` 는 `answered`·`cancelled`·`input_timeout`·`attempt_ended`·`host_restart` 다.
+- 열리는 시점: 대기는 Running 전이와 같은 레코드 쓰기로 열린다(`attempt::next_attempt`). dispatch 는 아무것도 쓰지 않고 handle `AwaitAnswer { wait_id, deadline_ms? }` 만 돌려준다. 그래서 Running 인데 대기가 없는 상태와 대기가 있는데 Running 이 아닌 상태는 저장되지 않는다. Running 저장이 실패한 동안에는 대기가 없어 답이 `not_waiting` 으로 거절되고, 러너의 다음 tick 이 같은 회차로 Running 과 대기를 함께 쓴 뒤부터 받는다.
+- 답: `agent.task_answer {workspace_id, id, wait_id, answer | choice, comment?}`(CLI `tasty agent task-answer --workspace N --id <task> --wait-id <id> (--choice <key> [--comment <text>] | --answer <JSON> | --text <문자열>)`). 선택지가 있는 대기는 `choice`, 없는 대기는 `answer` 를 받는다. 답은 그 task 의 출력 타입으로 검사하고, 받으면 대기 닫기·결과·Succeeded 전이를 한 레코드 쓰기로 하고 하류 readiness 와 전이 경로를 정한다. 답은 task 레코드 쓰기라 러너가 멈춰 있어도 받는다. 응답은 `task`·`transitioned`·`wait_id`·`answer` 다. 응답자는 호출자에서 정한다: 사용자 CLI 는 `{"kind":"user"}`, 세션 토큰의 agent 는 `{"kind":"agent","id":"<agent id>"}`, 플러그인은 `{"kind":"agent","id":"plugin:<plugin id>"}`.
+- 거절: `-32025` 와 `error.data`(`reason`·`task_id`·`wait_id`). `reason` 은 `not_waiting`(그 wait id 의 대기가 열려 있지 않고 닫힌 기록도 없다), `already_answered`(`data.answer`·`data.by` 에 기록된 답과 응답자. 같은 답을 다시 내도 같다), `wait_closed`(`data.closed` 에 닫힌 이유), `self_answer`(대기를 연 회차의 세션이 스스로 답함), `invalid_answer`(선택지 밖의 값, 답과 선택의 혼용, 출력 타입 불일치)다. `wait_closed`(`input_timeout`)가 그 요청으로 확정된 경우 말고는 거절이 아무것도 쓰지 않는다.
+- 기한 규칙은 하나다: 대기를 닫는 쓰기가 그 순간의 시각으로 기한을 판정한다(`input_wait::input_wait_expired`). 기한 전의 답은 받는다. 기한에 닿았거나 지난 뒤의 답은 받지 않고, 그 쓰기가 대기를 `input_timeout` 으로 닫고 task 를 Failed(`typed_result.error.code = "input_timeout"`)로 쓴 뒤 `wait_closed` 로 답한다. 러너는 tick 마다 레코드의 기한을 같은 함수로 보고 지났으면 같은 실패를 보고한다. 러너가 멈춰 있고 아무 쓰기도 없으면 상태는 그대로이고 조회가 `awaiting_input.deadline_passed: true` 를 보인다.
+- 닫는 쓰기: task 가 Running 을 떠나는 쓰기(`set_state`·`complete`)가 열린 대기를 닫는다. 취소는 `cancelled`, 그 밖의 종결은 기한이 지났으면 `input_timeout`, 아니면 `attempt_ended` 다. 답·취소·기한 초과는 같은 대기 필드를 닫는 쓰기라 writer 순서로 하나만 이긴다.
+- 재시작: 대기는 task 레코드에 있어 재시작을 넘는다. 저장 handle `AwaitAnswer` 는 Running 인 task 면 그대로 복원하고, 러너의 첫 tick 이 레코드의 기한으로 판정한다.
+- 표시: `task_get`·`task_list` 의 task 와 `workflow_get`(json)의 노드는 기다리는 동안 `awaiting_input` 을 싣는다. 대기 필드에서 읽은 것은 `{source, prompt, since, wait_id, choices?, deadline_ms?, deadline_passed?, answer_command}` 이고, `answer_command` 는 바로 붙여 쓸 `tasty agent task-answer …` 한 줄이다(답 자리는 `--choice <key1|key2>` 나 `--text <answer>` 로 남긴다). agent 세션이 입력을 기다리는 경우(§agent task)는 `{source: "provider", since}` 이고 답은 사람이 그 세션에 직접 넣는다. 두 경우 모두 `phase` 는 `awaiting_input` 이고 요약의 `state_counts.awaiting_input` 에 센다. CLI `task-get` 은 내용·선택지·기한·답할 명령을 줄로 풀어 쓴다.
+- 화면: workflow 그래프 화면은 대기 필드의 대기(`node`·`declared`)를 needs-input 카드로 그리고, 상세에 질문·선택지·기한·답 명령을 보인다([화면](../surfaces/workflow-graph/screens/graph.md#답을-기다리는-task)).
+
+실행 중인 `run`·`agent` task 는 자기 회차에 대기를 선언할 수 있다(`source: declared`). 같은 task·같은 회차가 답을 받아 이어 간다. 아래는 `run`, 그 뒤가 `agent` 다.
+
+- 주소: 러너는 v2 `run` task 의 자식 환경에 `TASTY_TASK_INPUT=<workspace>/<회차>/<토큰>/<task id>` 를 준다. 토큰은 그 회차의 report 토큰과 같은 값이지만 주소 형식이 달라 `TASTY_TASK_REPORT` 값을 이 자리에 넣으면 회차 검사에서 거절된다. 회차가 끝나면 받지 않는다.
+- 선언: `agent.task_await_input {address, prompt, choices?, timeout_ms?}`(CLI `tasty agent task-await-input --prompt <내용> [--choice KEY[=LABEL]]… [--timeout-ms N] [--wait]`, 주소는 `--address` 나 환경에서 읽는다). 응답은 `workspace_id`·`id`·`wait_id`·`opened` 다. 같은 내용(prompt·choices)의 대기가 이미 열려 있으면 그 대기를 `opened: false` 로 돌려주므로, 응답을 받지 못한 선언은 그대로 다시 보낸다. 거절은 `-32025` 와 `error.data.reason`: `not_running`, `stale_attempt`(주소의 회차·토큰이 지금 회차의 것이 아니다), `unsupported_kind`(custom·reduce·wait_barrier·human_input), `input_wait_open`(다른 내용의 대기가 열려 있다. `data.wait_id`), `invalid_wait`(빈 prompt, 틀린 선택지, `timeout_ms` 0).
+- 답: human_input 과 같은 `agent.task_answer` 다. 답은 타입 검사 없이 그대로 기록하고(선택지가 있으면 `{choice, comment?}`) 대기만 닫는다. task 는 Running 으로 남고 상태 전이가 없다.
+- 기다림: `agent.task_input_state {workspace_id, id, wait_id}` 가 대기의 지금 상태를 돌려준다. `status` 는 `open`(기한이 있으면 `deadline_ms`·`deadline_passed`), `closed`(`closed` 에 이유, 답으로 닫혔으면 `answer`·`by`), `superseded`(열려 있지도 않고 닫힌 기록에도 없다. 회차가 바뀌었거나 16개 목록에서 밀려났다)다. CLI `--wait` 는 선언한 뒤 이 메서드를 0.5초마다 읽는다. 읽기는 writer 순서의 지금 레코드라 선언 직후 이미 닫힌 대기도 첫 읽기에서 끝나고, 닫힌 대기는 회차의 닫힌 목록에 남아 다음 선언 뒤에도 옛 wait id 로 읽힌다. 답이면 답을 표준 출력에 한 줄 JSON 으로 쓰고 0 으로, 답 없이 닫혔거나 `superseded` 면 이유를 표준 오류에 쓰고 3 으로 끝난다. CLI 의 연결이 끊기면 기다림만 끝나고 대기는 남는다.
+- 기한: 선언의 `timeout_ms` 가 지나면 human_input 과 같은 규칙으로 닫힌다. 러너의 tick 이나 늦은 답이 task 를 `input_timeout` 으로 실패시키고, 러너가 그 task 의 프로세스를 끝낸다. 취소·회차 종결도 열린 대기를 닫는다.
+- 재시작: `run` 은 기존 복구 규칙을 따른다. 프로세스가 살아 있으면 대기는 열린 채 남아 답을 받는다.
+- 선언한 회차의 세션이 자기 대기에 답하면 `self_answer` 로 거절한다(회차가 agent 세션에 묶여 있고 답하는 쪽이 그 세션의 토큰일 때).
+
+`agent` task 는 주소 대신 지시에 실린 회차 id·토큰으로 선언한다. 지시 끝(회차 표지 앞)에 그 명령이 한 번 실린다.
+
+- 선언: `agent.task_await_input {workspace_id, id, attempt_id, token, prompt, choices?, timeout_ms?}`(CLI `tasty agent task-await-input --workspace N --id <task> --attempt-id <회차> --token <토큰> --prompt <내용> …`, `--wait` 은 쓰지 않는다). 회차·토큰·세션 검사는 `task_submit_result` 와 같고 같은 코드(`-32018`)로 거절한다: `not_running`·`stale_attempt`·`wrong_token`·`not_the_session`·`turn_ended`, 그리고 이미 결과를 제출한 회차의 `already_submitted`. 토큰은 메모리의 턴 표에 있어 저장소에 쓰기 전에 대조한다. 대기 내용의 거절(`input_wait_open`·`invalid_wait`)은 `run` 과 같은 `-32025` 다.
+- 제출 규칙: 대기를 쓰는 회차의 제출은 마지막 턴에서 한 번만 생긴다. 대기가 열려 있는 동안의 `task_submit_result` 는 `input_wait_open` 으로 거절한다(먼저 낸 값이 답을 받은 뒤의 결과와 섞이지 않게).
+- 턴: 선언한 대기가 있는 동안 받은 정상 턴 종료는 회차의 끝으로 보지 않고 "선언한 턴이 끝났다"로만 적는다. 오류로 끝난 턴과 세션 종료는 지금처럼 회차를 끝낸다. 러너는 poll 마다 task 레코드의 그 대기를 읽고, 답으로 닫혔고 · 선언한 턴의 종료를 봤고 · 세션이 idle 이면 다음 턴을 연다. 답이 그 종료보다 먼저 와도 종료를 본 뒤에 연다.
+- 다음 턴 열기: 한 번의 턴 표 갱신으로 시작·종료 표시를 비우고 지금 턴 표지를 새 값으로 바꾼 뒤, 답(JSON)과 새 표지 줄을 실은 지시를 `<provider>.tell` 로 보낸다. 제출 값은 건드리지 않는다. 표지는 회차 토큰과 같은 생성기·같은 길이의 영숫자다(공식 플러그인의 파서는 영숫자 토큰만 받는다). 턴 표는 회차 토큰과 지금 턴 표지를 따로 든다: 제출·선언의 자격은 회차 토큰으로, 턴 시작 판정은 지금 턴 표지로 한다. 첫 턴은 두 값이 같다.
+- 늦거나 중복된 종료: 종료 보고에는 표지가 없어 본체가 가를 수 있는 것은 도착 순서뿐이다. 새 턴의 시작 보고 전에 온 종료는 버리고(`the bound turn has not started yet`), 새 턴의 종료가 기록된 뒤에 온 종료도 버린다(`already ended`). 새 턴의 시작과 종료 사이에 온 앞 턴의 중복 종료는 새 턴의 종료와 구별할 수 없어 새 턴의 첫 종료로 저장된다(알려진 한계. provider 가 한 턴의 종료를 두 번 보내고 두 번째가 새 시작보다 늦게 도착할 때만 생긴다).
+- 기한: 선언에 `timeout_ms` 를 줄 수 있고 지나면 `input_timeout` 이다. 기다리는 동안 agent 턴 기한(command 의 `timeout_ms`)은 멈추고, 다음 턴을 열 때 기다린 시간만큼 늦춘다.
+- 재시작: 턴 표는 영속하지 않아 지금처럼 회차를 `agent_unavailable` 로 실패시킨다. 열려 있던 선언 대기는 그 전에 `host_restart` 로 닫아 남긴다.
+
 ### v2 reduce
 
 | 전략 | 출력 타입 | 규칙 |
@@ -1203,7 +1361,7 @@ v1 reduce 는 기존 동작(`reduce_with_custom`) 그대로다.
 
 custom 셸(v1·v2·`agent.task_reduce` 공통, `run_custom_shell`)의 입력은 별도 스레드에서 stdin 에 쓰고 stdout·stderr 는 종료를 기다리며 모은다. 그래서 입력을 다 읽기 전에 파이프 버퍼보다 많이 출력하는 셸도 막히지 않는다. 셸이 stdin 을 읽지 않고 끝나 쓰기가 파이프 끊김(`EPIPE`)으로 끝나도 실패가 아니며, 성패는 셸의 종료 상태로 정한다(0 이 아니면 `exit_code=<n>, stderr=<…>` 실패). 그 밖의 쓰기 오류는 실패다.
 
-### DAG report
+### workflow report
 
 report 는 사람이 읽는 실행 기록이다.  task 마다 자동 항목(`auto`)과 회차별 custom 기록을 둔다. 뒤 task 가 읽는 데이터가 아니다. binding 은 출력 문서의 위치만 가리키므로 report 를 입력으로 받을 수 없다. 코드: 모델 `crates/tasty-agent/src/task/report.rs`, 저장 `crates/tasty-agent/src/task/store/report.rs`, 주소 발급·stderr 표지 `crates/tasty-task-runtime/src/runner_host/report.rs`, 조회 `crates/tasty-task-runtime/src/report.rs`.
 
@@ -1227,7 +1385,7 @@ custom 기록은 회차마다 memory 키 하나(`tasty.agent.task_report.<task i
 
 - 블록: `{entries: [{seq, at, source, text, omit_by_limit?}], omitted_appends}`. `source` 는 `run`·`postprocess`·`agent`·`reduce_custom`·`stderr_marker` 중 하나이며 호출자가 밝힌 값이다(인증하지 않는다). 텍스트만 받는다. JSON 을 넣어도 문자열로 저장한다.
 - 회차 토큰: 러너가 v2 task 를 dispatch 할 때 그 회차의 report 토큰(16바이트 난수, 16진수)을 만들어 task 레코드에 둔다. 주소는 `<workspace id>/<회차>/<source>/<토큰>/<task id>` 다.
-- 받는 조건: 주소의 토큰·회차가 task 의 마지막 dispatch 회차와 같고 task 가 Ready 또는 Running 이며, 그 회차가 retry 로 닫히지 않았어야 한다(retry 뒤 다음 dispatch 전에는 레코드가 Ready 이고 토큰도 이전 회차 것이므로 블록의 `settled` 로 판정한다). 다른 task·이전 회차의 토큰은 `-32018` `reason: token_mismatch`, 끝난 회차는 `reason: closed`(`state` 에 지금 상태)다. Unknown 도 닫힌 회차다. 세션 토큰으로 부른 agent 세션은 `agent.task_submit_result` 처럼 자기 세션에 지시를 보낸 회차에만 쓴다. 턴 표에서 그 task 의 회차가 이 세션 surface 와 주소의 회차에 묶여 있지 않으면 토큰이 맞아도 `reason: not_the_session` 이다. 이 검사는 토큰·닫힘 검사 뒤에 하므로 끝난 회차에 대한 늦은 쓰기는 세션이어도 `closed` 다. 사용자 CLI 와 플러그인(`agent` 권한) 호출은 주소의 토큰만 본다. 종결 전이는 저장소 잠금 안에서 task 레코드를 쓰므로, 그 쓰기 뒤의 append 는 모두 거절된다. 그래서 블록은 회차가 끝난 순간의 내용으로 확정된다.
+- 받는 조건: 주소의 토큰·회차가 task 의 마지막 dispatch 회차와 같고 task 가 Ready 또는 Running 이며, 그 회차가 retry 로 닫히지 않았어야 한다(retry 뒤 다음 dispatch 전에는 레코드가 Ready 이고 토큰도 이전 회차 것이므로 블록의 `settled` 로 판정한다). 다른 task·이전 회차의 토큰은 `-32018` `reason: token_mismatch`, 끝난 회차는 `reason: closed`(`state` 에 지금 상태)다. Unknown 도 닫힌 회차다. 세션 토큰으로 부른 agent 세션은 `agent.task_submit_result` 처럼 자기 세션에 지시를 보낸 회차에만 쓴다. 턴 표에서 그 task 의 회차가 이 세션 surface 와 주소의 회차에 묶여 있지 않으면 토큰이 맞아도 `reason: not_the_session` 이다. 이 검사는 토큰·닫힘 검사 뒤에 하므로 끝난 회차에 대한 늦은 쓰기는 세션이어도 `closed` 다. 사용자 CLI 와 플러그인 호출은 주소의 토큰만 본다. 종결 전이는 저장소 잠금 안에서 task 레코드를 쓰므로, 그 쓰기 뒤의 append 는 모두 거절된다. 그래서 블록은 회차가 끝난 순간의 내용으로 확정된다.
 - 상한: append 하나가 append 상한(기본 1 KiB)을 넘으면 UTF-8 경계에서 자르고 항목 끝에 `omit_by_limit`(잘린 바이트 수)를 붙인다. 블록의 저장 텍스트 합이 블록 상한(기본 16 KiB)을 넘게 되면 저장하지 않고 `omitted_appends` 만 늘린다. 이 판정은 append 마다 하므로, 큰 기록이 한 번 넘쳐 세어진 뒤에도 남은 자리에 들어가는 짧은 기록은 저장된다(`seq` 는 세어진 것까지 이어 매긴다). 어느 경우든 호출은 성공한다. 상한은 설정의 `[task_pipeline]` 이고 `report_append_bytes < report_block_bytes` 여야 한다(범위 64~65536, 128~131072). 설정 적용 때 어긋난 쌍은 거절하고, 설정 파일에 어긋난 쌍이 있으면 기본값으로 읽는다. 블록 상한의 위쪽은 JSON 이스케이프로 텍스트가 몇 배 커져도 memory 값 하나의 상한(1 MiB) 안에 들도록 정했다.
 - 실패·취소·Unknown 회차의 블록도 그 상태로 남는다. Skipped 회차는 실행하지 않아 블록이 없다. retry 는 새 회차 블록(#2, #3 …)을 따로 만든다. task 를 지우거나 GC 하면 블록과 굳힌 자동 항목도 지운다.
 
@@ -1240,7 +1398,7 @@ custom 기록은 회차마다 memory 키 하나(`tasty.agent.task_report.<task i
 | agent | 지시문 끝에 사용법을 읽는 명령(`tasty agent report usage`) 한 줄과 그 회차의 주소를 붙인다. 에이전트는 `tasty agent report append --address '<주소>' '<text>'` 로 쓴다 |
 | custom(IPC 메서드) · reduce 기본 전략 · wait_barrier | custom 기록이 없다. 자동 항목만 있다 |
 
-조회는 `agent.dag_report`(`{id, workspace_id?, task?, attempt?, include_raw?}`, CLI `tasty agent dag-report <dag> [--workspace N] [--task <id> [--attempt <n>]] [--include-raw]`)다. 응답은 `{dag, workspace_id, name, tasks: [{task_id, name, auto, attempts: [{attempt, state, custom, auto?}]}]}` 이다. 맨 위 `auto` 는 고른 회차(주지 않으면 지금 레코드)의 자동 항목이다. retry 로 닫힌 회차는 `attempts[]` 항목에도 굳힌 `auto` 가 실리고, 굳힌 값이 없는 회차(이 저장이 생기기 전에 닫힌 회차)는 `null` 이다. 지금 회차의 항목에는 `auto` 가 없다(맨 위와 같다). 굳힌 `raw` 도 `include_raw` 일 때만 싣는다. `attempt` 는 `task` 가 있어야 한다. append 는 `agent.report_append`(`{address, text}`, 응답 `{result: "stored", seq, omit_by_limit?}` 또는 `{result: "omitted", seq}`)다. agent task 의 세션은 세션 토큰으로 부르므로 `agent` 권한으로 열려 있다. 세션 호출은 자기 세션의 회차로 묶이고, 그 밖의 호출은 주소의 토큰이 쓸 블록을 정한다. CLI `tasty agent report append` 는 성공하면 아무것도 출력하지 않고 종료 코드 0 으로 끝난다(잘리거나 세기만 한 경우도 같다). 거절·연결 실패만 표준 오류에 쓰고 0 이 아닌 코드로 끝난다. 후처리와 reduce 셸에서는 표준 출력이 결과 자리이기 때문이다.
+조회는 `agent.workflow_report`(`{id, workspace_id?, task?, attempt?, include_raw?}`, CLI `tasty agent workflow-report <workflow> [--workspace N] [--task <id> [--attempt <n>]] [--include-raw]`)다. 응답은 `{workflow, workspace_id, name, tasks: [{task_id, name, auto, attempts: [{attempt, state, custom, auto?}]}]}` 이다. 맨 위 `auto` 는 고른 회차(주지 않으면 지금 레코드)의 자동 항목이다. retry 로 닫힌 회차는 `attempts[]` 항목에도 굳힌 `auto` 가 실리고, 굳힌 값이 없는 회차(이 저장이 생기기 전에 닫힌 회차)는 `null` 이다. 지금 회차의 항목에는 `auto` 가 없다(맨 위와 같다). 굳힌 `raw` 도 `include_raw` 일 때만 싣는다. `attempt` 는 `task` 가 있어야 한다. append 는 `agent.report_append`(`{address, text}`, 응답 `{result: "stored", seq, omit_by_limit?}` 또는 `{result: "omitted", seq}`)다. agent task 의 세션은 세션 토큰으로 부르므로 `agent` 권한으로 열려 있다. 세션 호출은 자기 세션의 회차로 묶이고, 그 밖의 호출은 주소의 토큰이 쓸 블록을 정한다. CLI `tasty agent report append` 는 성공하면 아무것도 출력하지 않고 종료 코드 0 으로 끝난다(잘리거나 세기만 한 경우도 같다). 거절·연결 실패만 표준 오류에 쓰고 0 이 아닌 코드로 끝난다. 후처리와 reduce 셸에서는 표준 출력이 결과 자리이기 때문이다.
 
 ### 저장 형식
 
@@ -1249,7 +1407,7 @@ v2 task 는 `tasty.agent.typed_task.<id>` 키에 `{"record_format": "tasty.task/
 
 ## 한계
 
-호스트가 Run 의 자식이 끝나기 전에 죽으면 자식은 init(1) 등으로 넘어가 Tasty 가 종료 코드를 받을 수 없다. 재시작 뒤 그 task 는 결과를 꾸미지 않고 `unknown`(`state.reason` 에 사유)이 된다. 프로세스가 아직 살아 있으면 끝날 때까지 Running 으로 기다린 뒤 `unknown` 이 된다. `unknown` 은 종결이 아니다. 하류는 실패 전파 없이 기다리고(DAG 집계에서는 `blocked`), fallback 도 실행되지 않는다. 사람이 결과를 확인한 뒤 `retry`(새 회차로 다시 실행)나 `cancel` 로 정한다. 근거는 docs/dev-guide/agent-runner.md "결과를 회수할 수 없는 회차" 절. 감시 프로세스를 두어 종료 코드를 남기는 방식은 쓰지 않는다(같은 절의 대안). semaphore·lease 를 쥔 Run 도 같다. 프로세스가 살아 있는 동안 점유를 유지하고, 끝난 것을 확인한 때 반환한다. `unknown` task 는 점유를 쥐지 않으며 `retry` 가 새 회차로 다시 얻는다. 감시할 Run handle 이 없는 Running task 의 점유는 부팅 정리(`purge_stale_{semaphore,lease}_holders`)가 반환하고 `Failed("host restart")` 로 끝낸다.
+호스트가 Run 의 자식이 끝나기 전에 죽으면 자식은 init(1) 등으로 넘어가 Tasty 가 종료 코드를 받을 수 없다. 재시작 뒤 그 task 는 결과를 꾸미지 않고 `unknown`(`state.reason` 에 사유)이 된다. 프로세스가 아직 살아 있으면 끝날 때까지 Running 으로 기다린 뒤 `unknown` 이 된다. `unknown` 은 종결이 아니다. 하류는 실패 전파 없이 기다리고(workflow 집계에서는 `blocked`), fallback 도 실행되지 않는다. 사람이 결과를 확인한 뒤 `retry`(새 회차로 다시 실행)나 `cancel` 로 정한다. 근거는 docs/dev-guide/agent-runner.md "결과를 회수할 수 없는 회차" 절. 감시 프로세스를 두어 종료 코드를 남기는 방식은 쓰지 않는다(같은 절의 대안). semaphore·lease 를 쥔 Run 도 같다. 프로세스가 살아 있는 동안 점유를 유지하고, 끝난 것을 확인한 때 반환한다. `unknown` task 는 점유를 쥐지 않으며 `retry` 가 새 회차로 다시 얻는다. 감시할 Run handle 이 없는 Running task 의 점유는 부팅 정리(`purge_stale_{semaphore,lease}_holders`)가 반환하고 `Failed("host restart")` 로 끝낸다.
 
 같은 이유로 **캡처한 stdout/stderr 도 유실된다** — 자식은 호스트 재시작 후에도 살아남지만(수명 계약은 그대로 유지), 파이프를 들고 있던 드레인 스레드는 호스트와 함께 사라지므로 그 사이의 출력은 다시 읽을 방법이 없다. 장시간 작업(빌드/배포)의 결과 보존이 중요해지면 `pty.*` 기반 별도 경로가 더 맞다.
 
@@ -1260,6 +1418,32 @@ v2 task 는 `tasty.agent.typed_task.<id>` 키에 `{"record_format": "tasty.task/
 3. 지운 task 를 담은 그래프를 다시 제출한다. 새 그래프 id 가 붙는다. 이미 성공해 남아 있는 task 와 id 가 겹치면 거절되므로, 그런 task 를 다시 실행하려면 다른 id 를 쓴다. 남아 있는 task 를 원본으로 읽는 binding 은 그 id 를 그대로 참조할 수 있다.
 
 그래프 레코드를 쓰기 전에 죽으면 활성화 전 task 가 남지만 실행되지 않으며 `task_delete`·`task_purge` 로 지운다.
+
+### 시계 변경
+
+러너와 협업 기능의 기한·간격은 벽시계(unix 밀리초)로 잰다. task 기한, lease·permit 만료 시각, barrier 시간 제한은 레코드와 handle에 저장된다. 재시작 뒤 task 기한을 어떻게 쓰는지는 task 종류마다 다르다(표 아래). 조회 간격과 injector 준비 유예는 러너 메모리에만 있다. 판정은 그 값을 보는 때(러너 tick `TICK_INTERVAL` 500ms, 획득·조회 호출)의 시각으로 한다. 컴퓨터 시계가 바뀌어도 보정하지 않는다. 시계가 뒤로 가면 기한과 간격이 그만큼 늦게 지난다. 앞으로 뛰면 새 시각이 넘어선 기한만 일찍 지나고, 처리는 그 값을 검사하는 지점에서 일어난다. 다른 기능에 공통인 규칙은 [시각과 시간대](../design/systems/time.md#컴퓨터-시계가-바뀌면)에 있다.
+
+| 대상 | 시계가 뒤로 가면 | 앞으로 뛰어 새 시각이 경계를 넘으면 |
+|---|---|---|
+| task 기한(Custom 조회, agent 턴, push 완료 대기의 `deadline_ms`) | 시간 초과가 그만큼 늦다 | 기한을 검사하는 지점(표 아래)에서 시간 초과로 끝난다 |
+| lease·permit 만료와 barrier 시간 제한(TTL·timeout을 준 것만. 없으면 만료하지 않는다) | 점유와 barrier가 그만큼 더 유지된다. TTL 갱신도 같은 시계를 따르므로 갱신과 만료는 어긋나지 않는다 | 만료 시각을 넘은 점유는 만료로 판정돼 다음 갱신 전에 다른 holder가 얻을 수 있다. timeout을 넘긴 열린 barrier는 시간 초과로 끝난다 |
+| 조회 간격(`interval_ms`, 지난 조회를 끝낸 시각 + 간격) | 다음 조회가 뒤로 간 만큼 미뤄진다. 그동안 기한 검사는 tick마다 한다 | 다음 tick에 조회한다 |
+| injector 준비 유예(`INJECTOR_GRACE_MS`, 첫 미준비 응답 때 그 시각 + 30초로 잡는다) | 유예가 그만큼 길어진다 | 유예 기한을 넘긴 뒤 받은 미준비 응답에서 실패한다 |
+| 후처리 재시도(`not_before_ms`, 직전 후처리 실행의 보고를 기록한 시각 + `retry_delay_ms`) | 재시도가 뒤로 간 만큼 늦다 | 그 시각을 넘긴 다음 tick에 재시도를 시작한다 |
+| rate-limit 보충 | 마지막 보충 시각보다 이른 시각에는 보충하지 않으므로, 시계가 그 시각을 다시 지날 때까지 토큰이 늘지 않는다. 잔량이 0이던 agent는 그동안 제한 대상 IPC가 `throttled`로 거절된다 | 뛴 폭을 포함한 경과 시간만큼 보충되며 `burst`를 넘지 않는다 |
+| [자동 GC](#자동-gc)(7일, 부팅 정리 때만 돈다) | 지우는 시점이 늦다 | 다음 부팅 때 새 시각 기준으로 7일을 넘긴 task가 후보가 된다(대기 중인 task 포함). Running, 종료를 확인 중인 handle이 남은 task, 후보 밖에서 참조하는 task는 지우지 않는다 |
+
+task 기한은 실행 중에 종류마다 다음 지점에서 검사한다.
+
+- Custom 조회: 다음 조회가 아직 이르면 tick마다 기한만 검사한다. 조회할 때가 되면 먼저 조회하고, 응답이 성공·실패 상태면 그 결과로 끝내며, 비종결 응답이나 호스트 지연 응답일 때 기한을 검사한다. injector가 아직 준비되지 않았다는 응답이면 기한을 검사하지 않고 injector 준비 유예를 따른다.
+- agent 턴: 지시를 아직 보내지 않았으면 provider 상태가 `idle`이 아닐 때만 기한을 검사한다. `idle`이면 기한과 관계없이 지시를 보내고 진행 중으로 남는다. 보낸 지시가 큐에서 만료돼 전달되지 않았으면 그때 기한을 검사한다. 지시를 보낸 뒤에는 턴 종료 보고(답·오류)와 surface 종료를 먼저 보고, 둘 다 없을 때 기한을 검사한다.
+- push 완료 대기: 실행 중인 러너의 tick이 기한이 지난 대기를 시간 초과로 거둔다.
+
+재시작 뒤에는 저장된 handle로 다음과 같이 이어 간다.
+
+- Custom 조회: handle을 복원하고 위 규칙대로 조회와 기한 검사를 이어 간다.
+- push 완료 대기: 복원할 때 그 시각이 기한에 닿았으면 그 자리에서 실패로 끝낸다. 아직이면 기한을 공유 대기에 다시 건다.
+- agent 턴: 턴 표를 저장하지 않으므로 기한과 관계없이 `agent_unavailable` 실패로 끝낸다.
 
 ## 관련
 

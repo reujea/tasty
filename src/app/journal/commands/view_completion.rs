@@ -5,6 +5,13 @@ use super::*;
 impl crate::app::App {
     pub(crate) fn resolve_journal_requests(&mut self) {
         self.execute_journal_forwards();
+        for resolved in std::mem::take(&mut self.window_resolutions) {
+            self.continue_journal_request(
+                resolved.ticket,
+                &resolved.request,
+                resolved.continuation,
+            );
+        }
         for (ticket, request) in self.journal.requests_needing_resolution() {
             self.resolve_one_journal_request(ticket, &request);
         }
@@ -16,185 +23,58 @@ impl crate::app::App {
         self.finish_settings_results();
         self.finish_divider_results();
         self.finish_structural_host_events();
+        self.journal.finish_opened_sessions(&self.services);
         for result in std::mem::take(&mut self.journal.commands.completed_intents) {
             self.finish_structural_intent(result);
         }
         self.reconcile_journal_views();
     }
 
-    fn bind_journal_ipc_engine(&mut self, ticket: u64, id: EngineId) -> bool {
-        match self.engines.get(id) {
-            Some(engine) => self
-                .journal
-                .bind_ipc_command_engine(ticket, id, engine.core),
-            None => self.journal.bind_command_engine(ticket, id),
+    fn resolve_one_journal_request(&mut self, ticket: u64, request: &JsonRpcRequest) {
+        let count = self.workspace_window_count();
+        let continuation = self.journal.advance_on_sessions(
+            ticket,
+            request,
+            &mut self.engines.sessions,
+            &self.services,
+            self.view.views.keys().copied(),
+            count,
+            self.view.focused_view_id,
+        );
+        if let Some(continuation) = continuation {
+            self.continue_journal_request(ticket, request, continuation);
         }
     }
 
-    fn resolve_engine_journal_request(
+    fn continue_journal_request(
         &mut self,
         ticket: u64,
-        id: EngineId,
         request: &JsonRpcRequest,
+        continuation: session_route::Continuation,
     ) {
-        if !self.bind_journal_ipc_engine(ticket, id) {
-            return;
-        }
-        if self.try_resolve_mirror_request(ticket, id, request) {
-            return;
-        }
-        let missing_anchor = (request.method == "remote.structural").then(|| {
-            self.journal.unresolved_remote_anchor(
-                ticket,
-                self.engines.all_sessions().map(|session| session.as_ref()),
-            )
-        });
-        if let Some(session) = self.engines.session_mut(id) {
-            if let Some(missing_anchor) = missing_anchor {
-                self.journal
-                    .resolve_remote_request(ticket, session, missing_anchor);
-            } else if request.method == "intent.preset-apply" {
-                self.journal
-                    .resolve_preset(ticket, session, &self.services, None);
-            } else {
-                self.journal.resolve_ipc_for_engine(ticket, session);
-            }
-        } else {
-            self.journal.reject_resolved_request(
-                ticket,
-                JsonRpcResponse::invalid_params(
-                    serde_json::Value::Null,
-                    "intent engine no longer exists",
-                ),
-            );
-        }
-    }
-
-    fn resolve_one_journal_request(&mut self, ticket: u64, request: &JsonRpcRequest) {
-        if let Some(id) = self
-            .journal
-            .commands
-            .pending
-            .get(&ticket)
-            .and_then(|pending| pending.reply.engine_scope())
-        {
-            self.resolve_engine_journal_request(ticket, id, request);
-            return;
-        }
-        let named =
-            crate::core::request_target::request_resource_id(&request.method, &request.params);
-        let window = match self.find_request_owner(&request.method, &request.params) {
-            Ok(found) if named.is_some() => found,
-            Ok(found) => found.or(self.view.focused_view_id),
-            Err(error) => {
-                self.journal.reject_resolved_request(
-                    ticket,
-                    JsonRpcResponse::invalid_params(serde_json::Value::Null, error),
-                );
+        let id = match continuation {
+            session_route::Continuation::Mirror(id, op) => {
+                self.resolve_mirror_request(ticket, id, request, op);
                 return;
             }
+            session_route::Continuation::Defaults(id) => id,
         };
-        let fixed_engine = self
-            .journal
-            .commands
-            .pending
-            .get(&ticket)
-            .and_then(|pending| pending.engine_scope);
-        let id = fixed_engine.or_else(|| {
-            window
-                .and_then(|window| self.engines.of_window(window))
-                .or_else(|| {
-                    self.engines()
-                        .parked_with_ids()
-                        .find(|(_, engine)| {
-                            named.is_none_or(|resource| {
-                                crate::core::request_target::engine_has_resource(engine, resource)
-                            })
-                        })
-                        .map(|(id, _)| id)
-                })
+        let focus = self.engines_mut().resolve(id).map(|context| {
+            (
+                (!context.engine.core.workspaces().is_empty())
+                    .then(|| context.state.focused_pane_id(context.engine.core)),
+                context.state.focused_surface_id(context.engine.core),
+            )
         });
-        if let Some(engine) = id
-            && !self.bind_journal_ipc_engine(ticket, engine)
-        {
-            return;
-        }
-        if let Some(engine) = id
-            && self.try_resolve_mirror_request(ticket, engine, request)
-        {
-            return;
-        }
-        let preset_pane = if request.method == "preset.apply" {
-            id.and_then(|engine| self.engines_mut().resolve(engine))
-                .map(|context| context.state.focused_pane_id(&context.engine.read()))
-        } else {
-            None
-        };
-        let creation_cwd = if request.method == "workspace.create" {
-            id.and_then(|engine| self.engines_mut().resolve(engine))
-                .map(|context| {
-                    let kind = request
-                        .params
-                        .get("type")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("terminal");
-                    crate::ipc::handler::workspace::resolve_create_cwd(
-                        &request.params,
-                        kind,
-                        &crate::ipc::request_scope::RequestScope::capture(
-                            context.state,
-                            context.engine.core,
-                            None,
-                        ),
-                        &context.engine.as_ref(),
-                        &serde_json::Value::Null,
-                    )
-                })
-        } else {
-            None
-        };
-        let Some(session) = id.and_then(|id| self.engines.session_mut(id)) else {
-            let response = match named {
-                Some(resource) => JsonRpcResponse::invalid_params(
-                    serde_json::Value::Null,
-                    crate::core::request_target::unowned_target_message(resource, &request.method),
-                ),
-                None => JsonRpcResponse::invalid_params(
-                    serde_json::Value::Null,
-                    "no engine is available for structural request",
-                ),
-            };
-            self.journal.reject_resolved_request(ticket, response);
-            return;
-        };
-        if matches!(
-            request.method.as_str(),
-            "terminal.spawn"
-                | "terminal.respawn"
-                | "pty.attach_surface"
-                | "tab.create"
-                | "split"
-                | "surface.respawn_terminal"
-                | "image.open"
-        ) {
-            self.journal.resolve_public_creation(ticket, session);
-            return;
-        }
-        if request.method == "preset.apply" {
-            self.journal
-                .resolve_preset(ticket, session, &self.services, preset_pane);
-            return;
-        }
-        if let Some(cwd) = creation_cwd {
-            match cwd {
-                Ok(cwd) => self
-                    .journal
-                    .resolve_workspace_creation(ticket, session, cwd),
-                Err(response) => self.journal.reject_resolved_request(ticket, response),
-            }
-        } else {
-            self.journal.resolve_ipc_for_engine(ticket, session);
-        }
+        self.journal.resolve_with_defaults(
+            ticket,
+            request,
+            id,
+            &mut self.engines.sessions,
+            &self.services,
+            self.view.views.keys().copied(),
+            focus,
+        );
     }
 
     fn finish_settings_results(&mut self) {
@@ -246,23 +126,36 @@ impl crate::app::App {
     }
 
     fn finish_structural_host_events(&mut self) {
+        // Most journal wakes publish no host event. Only capture presentation for an engine
+        // whose event needs resolution in this round.
+        let events = std::mem::take(&mut self.journal.commands.completed_host_events);
+        if events.is_empty() {
+            return;
+        }
+        let needed: std::collections::HashSet<_> = events.iter().map(|(id, _)| *id).collect();
         let mut presentations: std::collections::HashMap<_, _> = self
             .engines()
             .window_pairs()
             .filter_map(|(window, main, engine)| {
-                self.engines.of_window(window).map(|id| {
-                    (
-                        id,
-                        crate::model::StructurePresentationSnapshot::capture(
-                            engine.workspaces(),
-                            engine.categories(),
-                            &main.state.navigation,
-                        ),
-                    )
-                })
+                self.engines
+                    .of_window(window)
+                    .filter(|id| needed.contains(id))
+                    .map(|id| {
+                        (
+                            id,
+                            crate::model::StructurePresentationSnapshot::capture(
+                                engine.workspaces(),
+                                engine.categories(),
+                                &main.state.navigation,
+                            ),
+                        )
+                    })
             })
             .collect();
         for (id, state, engine) in self.engines.parked_sessions() {
+            if !needed.contains(&id) {
+                continue;
+            }
             presentations.insert(
                 id,
                 crate::model::StructurePresentationSnapshot::capture(
@@ -273,7 +166,9 @@ impl crate::app::App {
             );
         }
         for (id, navigation, _) in self.engines.preserved_closes() {
-            if let Some(engine) = self.engines.get(id) {
+            if needed.contains(&id)
+                && let Some(engine) = self.engines.get(id)
+            {
                 presentations.insert(
                     id,
                     crate::model::StructurePresentationSnapshot::capture(
@@ -284,7 +179,7 @@ impl crate::app::App {
                 );
             }
         }
-        for (engine, event) in std::mem::take(&mut self.journal.commands.completed_host_events) {
+        for (engine, event) in events {
             if let Some(session) = self.engines.session_mut(engine) {
                 let presentation = presentations
                     .get(&engine)
@@ -314,12 +209,18 @@ impl crate::app::App {
                 .filter(|(_, target)| {
                     result.response.error.is_none() && target.current(&context.engine.as_ref())
                 })
-                .and_then(|(surface, _)| {
-                    let (index, pane) =
-                        context.engine.find_workspace_index_for_surface(*surface)?;
+                .map(|(surface, _)| *surface)
+                .or_else(|| {
+                    continuation
+                        .preset_apply
+                        .then_some(continuation.activate_surface)
+                        .flatten()
+                })
+                .and_then(|surface| {
+                    let (index, pane) = context.engine.find_workspace_index_for_surface(surface)?;
                     let workspace = context.engine.workspace_at(index)?.id;
-                    let tab = context.engine.find_tab_for_surface(*surface)?;
-                    Some(crate::adapters::ui::tutorial::PracticeContext {
+                    let tab = context.engine.find_tab_for_surface(surface)?;
+                    Some(tasty_tutorial::PracticeContext {
                         workspace,
                         pane,
                         tab,
@@ -338,14 +239,14 @@ impl crate::app::App {
             && result.origin.is_user()
             && !result.response.idempotent_replay
             && let Some(continuation) = result.view.as_ref()
-            && let Some(tutorial) = continuation.tutorial.as_ref()
+            && let Some(created) = continuation.created_structure.as_ref()
             && let Some(context) = self.engines_mut().resolve(result.engine)
             && context
                 .view
                 .as_ref()
                 .is_some_and(|view| view.state.matches_identity(&continuation.view))
         {
-            tutorial.observe(context.state, context.engine.core);
+            context.state.observe_creation(context.engine.core, created);
         }
     }
 
@@ -383,9 +284,19 @@ impl crate::app::App {
                 .state
                 .navigation
                 .select_workspace(&context.engine.workspaces(), workspace.id);
-            context.state.navigation.select_pane(workspace, pane.id);
-            context.state.navigation.select_tab(pane, tab.id);
-            context.state.navigation.select_surface(tab, surface);
+            let workspaces = context.engine.workspaces();
+            context
+                .state
+                .navigation
+                .select_pane(&workspaces, workspace, pane.id);
+            context
+                .state
+                .navigation
+                .select_tab(&workspaces, pane, tab.id);
+            context
+                .state
+                .navigation
+                .select_surface(&workspaces, tab, surface);
             if let Some(followup) = continuation.after_create {
                 match followup {
                     crate::intent::CreateFollowup::Prompt { kind } => {
@@ -416,6 +327,16 @@ impl crate::app::App {
             && let Some(view) = result.view.as_mut()
         {
             view.activate_surface = Some(surface);
+        }
+        // A tutorial may have been dismissed while its example was being assembled.
+        if let Some(continuation) = result.view.as_mut()
+            && let Some(ticket) = continuation.tutorial_preparation.as_ref()
+            && self
+                .engines_mut()
+                .resolve(result.engine)
+                .is_none_or(|context| !context.state.tutorial.matches_preparation(ticket))
+        {
+            continuation.activate_surface = None;
         }
         self.finish_tutorial_continuations(&result);
         if result.response.error.is_none()
@@ -450,7 +371,10 @@ impl crate::app::App {
     fn reconcile_journal_views(&mut self) {
         for (engine, replacement) in std::mem::take(&mut self.journal.replacements) {
             if let Some(context) = self.engines_mut().resolve(engine) {
-                context.state.navigation.apply_replacement(replacement);
+                context
+                    .state
+                    .navigation
+                    .apply_replacement(&context.engine.workspaces(), replacement);
             }
         }
         for id in self.journal.take_changed_engines() {
@@ -472,17 +396,18 @@ fn restore_saved_presentation(
     engine: &crate::runtime::engine_access::EngineRef<'_>,
     saved: tasty_core::UndoPresentation,
 ) {
+    let workspaces = engine.workspaces();
     for (workspace, pane) in saved.focused_panes {
         if let Some(workspace) = engine
             .find_workspace_index_for_id(workspace)
             .and_then(|index| engine.workspace_at(index))
         {
-            state.navigation.select_pane(workspace, pane);
+            state.navigation.select_pane(&workspaces, workspace, pane);
         }
     }
     for (pane, tab) in saved.selected_tabs {
         if let Some(pane) = engine.find_pane_by_id(pane) {
-            state.navigation.select_tab(pane, tab);
+            state.navigation.select_tab(&workspaces, pane, tab);
         }
     }
     for (tab, surface) in saved.selected_surfaces {
@@ -491,7 +416,7 @@ fn restore_saved_presentation(
             .and_then(|pane| engine.find_pane_by_id(pane))
             .and_then(|pane| pane.tabs.iter().find(|candidate| candidate.id == tab))
         {
-            state.navigation.select_surface(tab, surface);
+            state.navigation.select_surface(&workspaces, tab, surface);
         }
     }
 }
@@ -568,6 +493,45 @@ fn show_refused_split(
     }
 }
 
+/// 끝난 category 초기화와 그 뒤에 적용할 설정.
+#[cfg(feature = "gui")]
+pub(crate) struct SettingsCompletion {
+    pub(crate) generation: u64,
+    pub(crate) settings: Option<Box<crate::settings::Settings>>,
+    /// 접수 때 사용자가 바꾼 플러그인 키. 기동 맞춤이 `settings` 에 잇지 않는다.
+    pub(crate) user_plugin_keys: crate::app::plugin_settings_conform::EditedPluginKeys,
+    pub(crate) origin: crate::intent::IntentOrigin,
+    pub(crate) done: Option<crate::app::settings_change::SettingsDone>,
+    pub(crate) response: JsonRpcResponse,
+}
+
+#[cfg(feature = "gui")]
+impl SettingsCompletion {
+    /// 성공이면 적용할 설정과 결과를 기다리는 요청을 돌려준다. 초기화가 실패했으면 설정을 적용하지 않고
+    /// 기다리는 요청에 거절을 넣은 뒤, 공통 오류 보고에 쓸 출처와 사유를 돌려준다.
+    pub(crate) fn into_settings(
+        self,
+    ) -> Result<
+        (
+            crate::settings::Settings,
+            crate::intent::IntentOrigin,
+            Option<crate::app::settings_change::SettingsDone>,
+        ),
+        (crate::intent::IntentOrigin, String),
+    > {
+        if let Some(error) = self.response.error {
+            if let Some(done) = self.done {
+                done.finish(crate::app::settings_change::SettingsOutcome::Rejected(
+                    format!("category reset failed: {}", error.message),
+                ));
+            }
+            return Err((self.origin, error.message));
+        }
+        let settings = *self.settings.expect("successful settings continuation");
+        Ok((settings, self.origin, self.done))
+    }
+}
+
 #[cfg(test)]
 mod preset_failure_tests {
     use super::*;
@@ -582,7 +546,7 @@ mod preset_failure_tests {
             close_empty_engine: false,
             preset_apply: true,
             after_create: None,
-            tutorial: None,
+            created_structure: None,
             tutorial_preparation: None,
             tutorial_surface: None,
         }

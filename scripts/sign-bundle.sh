@@ -2,20 +2,22 @@
 # 매니페스트의 SHA-256 digest를 Ed25519로 서명해 <manifest>.sig에 raw 64바이트를 쓴다.
 # bundle_sig.rs의 검증과 같은 두 단계다. 원문 직접 서명이나 Ed25519ph로 임의 변경하지 않는다.
 # 사용: ./scripts/sign-bundle.sh --key <private-key.pem> --manifest <manifest>
-#       ./scripts/sign-bundle.sh --key <private-key.pem> --all-builtins
-# --all-builtins는 crates 바로 아래 디렉터리들의 tasty-plugin.toml을 찾는다. OpenSSL이 필요하다.
+#       ./scripts/sign-bundle.sh --key <private-key.pem> --dir <staged-plugins-dir>
+# --dir는 <dir>/<id>/tasty-plugin.toml을 모두 서명한다. 받은 산출물은 서명하지 않은 채로 와야 하므로
+# 그 아래에 .sig(대소문자 무시, 일반 파일)가 하나라도 있거나 서명을 쓸 자리(<manifest>.sig)에 폴더 등이 있으면
+# 아무것도 서명하지 않고 실패한다. 받기 단계의 official-plugins presigned와 같은 판정이다. OpenSSL이 필요하다.
 
 set -euo pipefail
 
 KEY_PATH=""
 MANIFEST=""
-ALL_BUILTINS=0
+STAGE_DIR=""
 
 usage() {
     cat <<'USAGE'
 Usage:
   sign-bundle.sh --key <private-key.pem> --manifest <path-to-tasty-plugin.toml>
-  sign-bundle.sh --key <private-key.pem> --all-builtins
+  sign-bundle.sh --key <private-key.pem> --dir <staged-plugins-dir>
 USAGE
     exit "${1:-2}"
 }
@@ -32,9 +34,10 @@ while [[ $# -gt 0 ]]; do
             MANIFEST="$2"
             shift 2
             ;;
-        --all-builtins)
-            ALL_BUILTINS=1
-            shift
+        --dir)
+            [[ $# -ge 2 ]] || usage 2
+            STAGE_DIR="$2"
+            shift 2
             ;;
         -h|--help)
             usage 0
@@ -62,23 +65,43 @@ if [[ ! -f "$KEY_PATH" ]]; then
     exit 1
 fi
 
-if [[ -n "$MANIFEST" && "$ALL_BUILTINS" -eq 1 ]]; then
-    echo "Error: --manifest and --all-builtins are mutually exclusive" >&2
+MODES=0
+[[ -n "$MANIFEST" ]] && MODES=$((MODES + 1))
+[[ -n "$STAGE_DIR" ]] && MODES=$((MODES + 1))
+if [[ "$MODES" -gt 1 ]]; then
+    echo "Error: --manifest and --dir are mutually exclusive" >&2
     usage 2
 fi
-if [[ -z "$MANIFEST" && "$ALL_BUILTINS" -eq 0 ]]; then
-    echo "Error: must specify --manifest or --all-builtins" >&2
+if [[ "$MODES" -eq 0 ]]; then
+    echo "Error: must specify --manifest or --dir" >&2
     usage 2
 fi
 
 declare -a MANIFESTS=()
-if [[ "$ALL_BUILTINS" -eq 1 ]]; then
-    REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ -n "$STAGE_DIR" ]]; then
+    if [[ ! -d "$STAGE_DIR" ]]; then
+        echo "Error: directory not found: $STAGE_DIR" >&2
+        exit 1
+    fi
     while IFS= read -r -d '' f; do
         MANIFESTS+=("$f")
-    done < <(find "$REPO_ROOT/crates" -mindepth 2 -maxdepth 2 -name 'tasty-plugin.toml' -print0)
+    done < <(find "$STAGE_DIR" -mindepth 2 -maxdepth 2 -name 'tasty-plugin.toml' -print0 | sort -z)
     if [[ ${#MANIFESTS[@]} -eq 0 ]]; then
-        echo "Error: no crates/tasty-plugin-*/tasty-plugin.toml found" >&2
+        echo "Error: no $STAGE_DIR/*/tasty-plugin.toml found" >&2
+        exit 1
+    fi
+    declare -a PRESIGNED=()
+    while IFS= read -r -d '' f; do
+        PRESIGNED+=("$f")
+    done < <(find "$STAGE_DIR" -type f -iname '*.sig' -print0 | sort -z)
+    for manifest in "${MANIFESTS[@]}"; do
+        if [[ -e "$manifest.sig" || -L "$manifest.sig" ]] && [[ ! -f "$manifest.sig" || -L "$manifest.sig" ]]; then
+            PRESIGNED+=("$manifest.sig (not a regular file)")
+        fi
+    done
+    if [[ ${#PRESIGNED[@]} -gt 0 ]]; then
+        echo "Error: $STAGE_DIR already contains signatures; staged plugins must arrive unsigned:" >&2
+        printf '  %s\n' "${PRESIGNED[@]}" >&2
         exit 1
     fi
 else
@@ -94,6 +117,15 @@ trap 'rm -rf "$TMPDIR_SIGN"' EXIT
 
 SIGNED=0
 for manifest in "${MANIFESTS[@]}"; do
+    if [[ -e "$(dirname "$manifest")/tasty-artifact.json" ]]; then
+        # 파일을 추가하면 발급자가 증명한 목록과 달라진다. 동봉 산출물은 fetch 단계에서 검증한다.
+        if [[ -z "$STAGE_DIR" ]]; then
+            echo "Error: cannot add a manifest signature to a plugin with an artifact proof" >&2
+            exit 1
+        fi
+        echo "  preserved package with artifact proof: $manifest"
+        continue
+    fi
     sig_path="${manifest}.sig"
     digest_path="$TMPDIR_SIGN/$(basename "$(dirname "$manifest")").sha256"
 

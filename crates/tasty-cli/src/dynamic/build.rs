@@ -39,7 +39,7 @@ pub fn discover_plugins(plugins_root: &Path) -> DiscoveredPlugins {
     dirs.sort();
     let mut manifests = Vec::new();
     for dir in dirs {
-        match Manifest::load(&dir) {
+        match Manifest::load_for_host(&dir) {
             Ok(manifest) => manifests.push((dir, manifest)),
             Err(e) => {
                 crate::out::errln!(
@@ -47,7 +47,7 @@ pub fn discover_plugins(plugins_root: &Path) -> DiscoveredPlugins {
                     tasty_i18n::t_fmt2(
                         "cli.plugin_cli.manifest_skipped",
                         &dir.display().to_string(),
-                        &e.to_string()
+                        &tasty_host_plugin::manifest_error::describe(&e)
                     )
                 );
             }
@@ -197,6 +197,14 @@ fn build_arg(arg: &CliArg, positional_index: Option<usize>) -> Arg {
         _ if arg.reject_repeat => a.action(ArgAction::Append),
         _ => a.action(ArgAction::Set),
     };
+    // 음수 값을 공백으로 띄워 줄 수 있게 한다(`--secs -1`). 없으면 clap 이 `-1` 을 플래그로 보고 거절한다.
+    if arg.ty == CliArgType::I64 {
+        a = a.allow_negative_numbers(true);
+    }
+    // 켠 flag는 값을 빠뜨리면 다음 토큰을 값으로 먹으므로, 매니페스트가 선언한 인자에만 건다.
+    if arg.allow_hyphen_values {
+        a = a.allow_hyphen_values(true);
+    }
     if let Some(default) = &arg.default {
         let s = match default {
             toml::Value::String(s) => s.clone(),

@@ -25,7 +25,7 @@ pub struct RestoreNoticeView<'a> {
     pub close_label: &'a str,
     /// 첫 줄의 원인 문장.
     pub cause: &'a str,
-    /// 경로 위의 mono caption. 대문자로 표시한다.
+    /// 경로 위의 font-label caption. 대문자로 표시한다.
     pub label: &'a str,
     pub path: &'a str,
     pub copy_label: &'a str,
@@ -33,6 +33,8 @@ pub struct RestoreNoticeView<'a> {
     pub continue_label: &'a str,
     /// popup 타이틀바 높이. 본체는 popup 매니저와 같은 값을 넘긴다.
     pub title_bar_height: LogicalPx,
+    /// 이번 패스 키를 이 안내가 받는다(호출부가 키 출발점으로 정했다). 참이면 안쪽 포커스와 관계없이 Esc 로 닫는다.
+    pub owns_keys: bool,
 }
 
 /// 그린 결과.
@@ -128,8 +130,8 @@ pub fn restore_notice(
             let memory = view.id_salt.with("focused_inside");
             let was_focused = ui.data(|d| d.get_temp::<bool>(memory)).unwrap_or(false);
             ui.data_mut(|d| d.insert_temp(memory, focused_inside));
-            dismissed |=
-                (focused_inside || was_focused) && ui.input(|i| i.key_pressed(egui::Key::Escape));
+            dismissed |= (focused_inside || was_focused || view.owns_keys)
+                && ui.input(|i| i.key_pressed(egui::Key::Escape));
         },
     );
 
@@ -227,7 +229,7 @@ fn title_bar(
         ),
         egui::Vec2::splat(size.value()),
     );
-    let font = popup_title_font(theme);
+    let font = popup_title_font(ui.ctx(), theme);
     let area = popup_title_text_rect(rect, close.min.x, theme.popup_title_text_gap());
     let shown = elide_popup_title(ui.ctx(), view.title, font.clone(), area.width());
     painter.with_clip_rect(area).text(
@@ -303,7 +305,7 @@ fn path_block(
         ui.spacing_mut().item_spacing.y = xs;
         ui.label(
             egui::RichText::new(view.label.to_uppercase())
-                .family(egui::FontFamily::Monospace)
+                .family(crate::label_font_family())
                 .size(theme.font_size_micro.value())
                 .color(theme.restore_notice_label_fg().to_egui()),
         );
@@ -401,6 +403,7 @@ mod tests {
                             body: "body",
                             continue_label: "continue",
                             title_bar_height: LogicalPx(28.0),
+                            owns_keys: false,
                         },
                         360.0,
                     ));

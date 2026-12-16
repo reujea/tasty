@@ -15,123 +15,45 @@ const LANGS: &[&str] = &tasty_i18n::BUILTIN_CODES;
 /// 영어와 같은 값이 필요한 키·언어·사유다. 기호·약어 등 형태로 인정하는 값은 따로 등록하지 않는다.
 const SAME_AS_ENGLISH_ALLOWLIST: &[(&str, &[&str], &str)] = &[
     (
-        "sup.line.cc",
-        &["ko", "ja"],
-        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+        "notification_panel.source_host",
+        &["ko", "ja", "zh-Hans"],
+        "Tasty는 제품 이름이다.",
     ),
     (
-        "sup.line.cache",
-        &["ko", "ja"],
-        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+        "child_graph.drawer.surface_id",
+        &["zh-Hans"],
+        "Surface ID is the fixed identifier used in the Chinese UI and CLI.",
     ),
     (
-        "sup.line.cost",
-        &["ko", "ja"],
-        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+        "settings.number.unit_pt",
+        &["ko", "ja", "zh-Hans"],
+        "단위 기호",
     ),
     (
-        "sup.line.five",
-        &["ko", "ja"],
-        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+        "settings.number.unit_s",
+        &["ko", "ja", "zh-Hans"],
+        "단위 기호",
     ),
     (
-        "sup.line.lat",
-        &["ko", "ja"],
-        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
+        "settings.frame_rate.fps",
+        &["ko", "ja", "zh-Hans"],
+        "숫자 자리와 단위 기호 (fps)",
     ),
-    (
-        "sup.line.mem",
-        &["ko", "ja"],
-        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
-    ),
-    (
-        "sup.line.plugin",
-        &["ko", "ja"],
-        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
-    ),
-    (
-        "sup.line.rest",
-        &["ko", "ja"],
-        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
-    ),
-    (
-        "sup.line.sess",
-        &["ko", "ja"],
-        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
-    ),
-    (
-        "sup.line.seven",
-        &["ko", "ja"],
-        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
-    ),
-    (
-        "sup.line.style",
-        &["ko", "ja"],
-        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
-    ),
-    (
-        "sup.line.surface",
-        &["ko", "ja"],
-        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
-    ),
-    (
-        "sup.line.total",
-        &["ko", "ja"],
-        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
-    ),
-    (
-        "sup.line.turns",
-        &["ko", "ja"],
-        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
-    ),
-    (
-        "sup.line.up",
-        &["ko", "ja"],
-        "statusline 축약 라벨 — Claude Code statusline 표기를 그대로 쓴다",
-    ),
-    ("settings.number.unit_pt", &["ko", "ja"], "단위 기호"),
-    ("settings.number.unit_s", &["ko", "ja"], "단위 기호"),
     (
         "settings.anomaly.rss_surge_min_mib.unit",
-        &["ko", "ja"],
+        &["ko", "ja", "zh-Hans"],
         "MiB is the same binary size unit in all locales",
     ),
-    (
-        "image.state.too_large_size",
-        &["ko", "ja"],
-        "숫자 자리와 단위 기호 (× px)",
-    ),
-    ("app.name", &["ko", "ja"], "제품명"),
+    ("app.name", &["ko", "ja", "zh-Hans"], "제품명"),
     (
         "explorer.kind.markdown",
-        &["ko", "ja"],
+        &["ko", "ja", "zh-Hans"],
         "형식 이름(고유 명사)",
     ),
-    ("settings.appearance.subtab.tasty", &["ko", "ja"], "제품명"),
     (
-        "settings.terminal.shell_mode_tasty",
-        &["ko", "ja"],
-        "제품명 + rc 파일명",
-    ),
-    ("settings.misc.subtab.tastyrc", &["ko", "ja"], "rc 파일명"),
-    (
-        "settings.subtab.claude",
-        &["ko", "ja"],
-        "제품명 (Claude Code)",
-    ),
-    ("settings.subtab.codex", &["ko", "ja"], "제품명 (Codex)"),
-    ("settings.subtab.markdown", &["ko", "ja"], "포맷명"),
-    ("git_viewer.tools_menu_item", &["ko", "ja"], "도구명 (Git)"),
-    ("git_viewer.heading", &["ko", "ja"], "도구명 (Git)"),
-    (
-        "git_viewer.diff_heading",
-        &["ko", "ja"],
-        "개발 도구 관용 표기 (Diff)",
-    ),
-    (
-        "git_viewer.detached",
-        &["ko", "ja"],
-        "git HEAD 상태 토큰 — 명령 출력과 같은 말이어야 한다",
+        "settings.appearance.subtab.tasty",
+        &["ko", "ja", "zh-Hans"],
+        "제품명",
     ),
     (
         "remote_tool.attach_tag_inline",
@@ -150,7 +72,7 @@ const SAME_AS_ENGLISH_ALLOWLIST: &[(&str, &[&str], &str)] = &[
     ),
     (
         "remote_tool.field_passkey",
-        &["ko", "ja"],
+        &["ko", "ja", "zh-Hans"],
         "WebAuthn 용어 — 같은 팝업의 탭명(remote_tool.tab_passkeys)도 Passkey 로 통일",
     ),
     (
@@ -199,19 +121,118 @@ const SAME_AS_ENGLISH_ALLOWLIST: &[(&str, &[&str], &str)] = &[
         "remote check 결과 행 — 기계 파싱 대상",
     ),
     (
-        "claude.profile.error_prefix",
-        &["ko", "ja"],
-        "에러 접두 식별자 (profile:)",
+        "settings.keybindings.subtab.surface",
+        &["zh-Hans"],
+        "zh-Hans 용어집이 Surface 를 라틴 표기로 유지한다",
     ),
     (
-        "claude.gate.error_prefix",
-        &["ko", "ja"],
-        "에러 접두 식별자 (gate:)",
+        "tutorial.step_surface_title",
+        &["zh-Hans"],
+        "zh-Hans 용어집이 Surface 를 라틴 표기로 유지한다",
+    ),
+    (
+        "remote_tool.field_shell",
+        &["zh-Hans"],
+        "zh-Hans 용어집이 Shell 을 라틴 표기로 유지한다",
+    ),
+    (
+        "attach.tab_title_fallback",
+        &["zh-Hans"],
+        "zh-Hans 용어집이 Shell 을 라틴 표기로 유지한다",
+    ),
+    (
+        "surface.restore.tab_title_fallback",
+        &["zh-Hans"],
+        "zh-Hans 용어집이 Shell 을 라틴 표기로 유지한다",
     ),
 ];
 
 const MODIFIER_TOKENS: &[&str] = &[
     "Ctrl", "Alt", "Shift", "Cmd", "Command", "Option", "Super", "Meta", "Win", "Fn",
+];
+
+/// 번역이 아직 도착하지 않은 키다. 영어 원문이 번역 기준 커밋 뒤에 생기거나 바뀐 키라 해당 언어 파일에 두지 않고,
+/// 런타임은 영어 바탕으로 대체한다. 번역이 들어오면 항목을 지운다. 지운 키가 여기 남으면 검사가 실패한다.
+/// 영어 값을 복사해 채우지 않는다. 그러면 번역되지 않은 키를 찾을 수 없다.
+const PENDING_TRANSLATION_KEYS: &[(&str, &str, &str)] = &[
+    ("lang", "ko", "cli.port_file.instance_exited"),
+    ("lang", "ja", "cli.port_file.instance_exited"),
+    ("lang", "zh-Hans", "cli.port_file.instance_exited"),
+    ("lang", "ko", "ssh.port_discovery.instance_exited"),
+    ("lang", "ja", "ssh.port_discovery.instance_exited"),
+    ("lang", "zh-Hans", "ssh.port_discovery.instance_exited"),
+    ("lang", "ko", "cli.request.connect_failed_instance_exited"),
+    ("lang", "ja", "cli.request.connect_failed_instance_exited"),
+    (
+        "lang",
+        "zh-Hans",
+        "cli.request.connect_failed_instance_exited",
+    ),
+    ("lang", "ko", "cli.remote_check.listener_absent"),
+    ("lang", "ja", "cli.remote_check.listener_absent"),
+    ("lang", "zh-Hans", "cli.remote_check.listener_absent"),
+    ("lang", "ko", "ssh.tunnel.listener_absent"),
+    ("lang", "ja", "ssh.tunnel.listener_absent"),
+    ("lang", "zh-Hans", "ssh.tunnel.listener_absent"),
+    ("lang", "ko", "cli.help._root.terminal.set-nickname.about"),
+    ("lang", "ko", "cli.help._root.terminal.set-nickname.long"),
+    (
+        "lang",
+        "ko",
+        "cli.help._root.terminal.set-nickname.arg.child.help",
+    ),
+    (
+        "lang",
+        "ko",
+        "cli.help._root.terminal.set-nickname.arg.nickname.help",
+    ),
+    (
+        "lang",
+        "ko",
+        "cli.help._root.terminal.set-nickname.arg.clear.help",
+    ),
+    ("lang", "ja", "cli.help._root.terminal.set-nickname.about"),
+    ("lang", "ja", "cli.help._root.terminal.set-nickname.long"),
+    (
+        "lang",
+        "ja",
+        "cli.help._root.terminal.set-nickname.arg.child.help",
+    ),
+    (
+        "lang",
+        "ja",
+        "cli.help._root.terminal.set-nickname.arg.nickname.help",
+    ),
+    (
+        "lang",
+        "ja",
+        "cli.help._root.terminal.set-nickname.arg.clear.help",
+    ),
+    (
+        "lang",
+        "zh-Hans",
+        "cli.help._root.terminal.set-nickname.about",
+    ),
+    (
+        "lang",
+        "zh-Hans",
+        "cli.help._root.terminal.set-nickname.long",
+    ),
+    (
+        "lang",
+        "zh-Hans",
+        "cli.help._root.terminal.set-nickname.arg.child.help",
+    ),
+    (
+        "lang",
+        "zh-Hans",
+        "cli.help._root.terminal.set-nickname.arg.nickname.help",
+    ),
+    (
+        "lang",
+        "zh-Hans",
+        "cli.help._root.terminal.set-nickname.arg.clear.help",
+    ),
 ];
 
 /// 누락이 알려진 키의 임시 예외다. 키가 추가되면 항목도 제거한다. 새 누락은 수정하는 것이 기본이다.
@@ -336,8 +357,9 @@ fn catalogs() -> Vec<Catalog> {
         .collect()
 }
 
-/// 2026-09-06 측정 10세트(루트1·플러그인9). 하한6은 일부 삭제를 허용하면서 큰 수집 누락을 찾는다.
-const MIN_CATALOGS: usize = 6;
+/// 2026-11-27 측정 1세트(루트). 공식 플러그인 사본을 공식 레포로 옮기고 시범 플러그인을 지운 뒤
+/// 루트만 남아 여유를 두지 않는다. 공식 플러그인 카탈로그는 공식 레포가 검사한다.
+const MIN_CATALOGS: usize = 1;
 
 /// 2026-09-06 루트 키 1311개를 측정했다. 실제 요구 키 수가 아니라 평탄화 결과가 크게 줄었는지 보는 하한이다.
 const MIN_ROOT_KEYS: usize = 400;
@@ -349,7 +371,7 @@ fn every_catalog_carries_more_than_a_handful_of_keys() {
     let cats = catalogs();
     assert!(
         cats.len() >= MIN_CATALOGS,
-        "카탈로그를 {} 개만 찾았다(하한 {MIN_CATALOGS}, 2026-09-06 측정 10). lang_dirs의 수집 범위를 확인한다.",
+        "카탈로그를 {} 개만 찾았다(하한 {MIN_CATALOGS}, 2026-11-27 측정 1). lang_dirs의 수집 범위를 확인한다.",
         cats.len()
     );
     for cat in &cats {
@@ -465,10 +487,24 @@ fn allowlisted_same(key: &str, lang: &str) -> bool {
         .any(|(k, langs, _)| *k == key && langs.contains(&lang))
 }
 
+fn pending_translation(rel: &str, lang: &str, key: &str) -> bool {
+    PENDING_TRANSLATION_KEYS
+        .iter()
+        .any(|(r, l, k)| *r == rel && *l == lang && *k == key)
+}
+
 #[test]
 fn key_sets_match_english() {
     let mut problems = Vec::new();
-    for cat in catalogs() {
+    let cats = catalogs();
+    for (rel, lang, key) in PENDING_TRANSLATION_KEYS {
+        if !cats.iter().any(|cat| cat.rel == *rel) || !LANGS.contains(lang) {
+            problems.push(format!(
+                "  PENDING_TRANSLATION_KEYS names `{key}` in {rel}/{lang}.toml, which is not a catalog"
+            ));
+        }
+    }
+    for cat in cats {
         let en: BTreeSet<&String> = cat.by_lang["en"].keys().collect();
         for lang in &LANGS[1..] {
             let other: BTreeSet<&String> = cat.by_lang[lang].keys().collect();
@@ -477,7 +513,26 @@ fn key_sets_match_english() {
                 .difference(&other)
                 .filter(|k| one_variant_base(k, &cat.by_lang["en"]).is_none())
             {
+                if pending_translation(&cat.rel, lang, key) {
+                    continue;
+                }
                 problems.push(format!("  {}/{lang}.toml: missing `{key}`", cat.rel));
+            }
+            for (_, _, key) in PENDING_TRANSLATION_KEYS
+                .iter()
+                .filter(|(rel, l, _)| *rel == cat.rel && l == lang)
+            {
+                if !cat.by_lang["en"].contains_key(*key) {
+                    problems.push(format!(
+                        "  {}/{lang}.toml: PENDING_TRANSLATION_KEYS names `{key}`, which en does not have",
+                        cat.rel
+                    ));
+                } else if cat.by_lang[lang].contains_key(*key) {
+                    problems.push(format!(
+                        "  {}/{lang}.toml: `{key}` is translated now — remove it from PENDING_TRANSLATION_KEYS",
+                        cat.rel
+                    ));
+                }
             }
             for key in other.difference(&en) {
                 problems.push(format!(
@@ -489,7 +544,7 @@ fn key_sets_match_english() {
     }
     assert!(
         problems.is_empty(),
-        "translation catalogs diverge from en (CLAUDE.md 국제화: add every key to all three files):\n{}",
+        "translation catalogs diverge from en (docs/dev-guide/i18n.md: add every key to all four files: en, ko, ja, zh-Hans):\n{}",
         problems.join("\n")
     );
 }
@@ -1006,7 +1061,7 @@ fn same_as_english_allowlist_points_at_keys_that_exist() {
 /// clap 도움말처럼 여러 점 구간을 조립하는 키도 있다. 사용처 검사에서 찾지 못한 키를 기록한 ORPHAN_KEYS와 구별한다.
 const ASSEMBLED_NAMESPACES: &[(&str, &str)] = &[
     ("cli.help.", "crates/tasty-cli/src/help_i18n.rs"),
-    ("tutorial.step_", "src/adapters/ui/tutorial/catalog.rs"),
+    ("tutorial.step_", "crates/tasty-tutorial/src/catalog.rs"),
 ];
 
 const ORPHAN_KEYS: &[(&str, &str)] = &[
@@ -1032,10 +1087,6 @@ const ORPHAN_KEYS: &[(&str, &str)] = &[
     ),
     (
         "cli.terminal.desc",
-        "소비자 검사에서 사용처를 찾지 못했다. 삭제 전 실제 UI 사용 여부를 확인한다.",
-    ),
-    (
-        "clipboard_viewer.popup.title",
         "소비자 검사에서 사용처를 찾지 못했다. 삭제 전 실제 UI 사용 여부를 확인한다.",
     ),
     (
@@ -1067,28 +1118,12 @@ const ORPHAN_KEYS: &[(&str, &str)] = &[
         "소비자 검사에서 사용처를 찾지 못했다. 삭제 전 실제 UI 사용 여부를 확인한다.",
     ),
     (
-        "explorer.popup.rename.rename",
-        "소비자 검사에서 사용처를 찾지 못했다. 삭제 전 실제 UI 사용 여부를 확인한다.",
-    ),
-    (
         "explorer.tab.close",
         "소비자 검사에서 사용처를 찾지 못했다. 갤러리의 키 후보 설명은 실제 소비가 아니다.",
     ),
     (
         "explorer.tab.new",
         "호출부 0 — `explorer.tab.close` 와 같은 자리, 같은 사유",
-    ),
-    (
-        "git_viewer.error",
-        "소비자 검사에서 사용처를 찾지 못했다. 삭제 전 실제 UI 사용 여부를 확인한다.",
-    ),
-    (
-        "html.settings.note",
-        "소비자 검사에서 사용처를 찾지 못했다. 삭제 전 실제 UI 사용 여부를 확인한다.",
-    ),
-    (
-        "markdown.addr.no_recent",
-        "소비자 검사에서 사용처를 찾지 못했다. 삭제 전 실제 UI 사용 여부를 확인한다.",
     ),
     (
         "pane_context_menu.new_explorer",
@@ -1155,14 +1190,6 @@ const ORPHAN_KEYS: &[(&str, &str)] = &[
         "소비자 검사에서 사용처를 찾지 못했다. 삭제 전 실제 UI 사용 여부를 확인한다.",
     ),
     (
-        "settings.appearance.theme.dark",
-        "소비자 검사에서 사용처를 찾지 못했다. 삭제 전 실제 UI 사용 여부를 확인한다.",
-    ),
-    (
-        "settings.appearance.theme.light",
-        "소비자 검사에서 사용처를 찾지 못했다. 삭제 전 실제 UI 사용 여부를 확인한다.",
-    ),
-    (
         "settings.file_handler.coming_soon",
         "소비자 검사에서 사용처를 찾지 못했다. 삭제 전 실제 UI 사용 여부를 확인한다.",
     ),
@@ -1193,10 +1220,6 @@ const ORPHAN_KEYS: &[(&str, &str)] = &[
     (
         "settings.terminal.heading",
         "탭 제목을 L2 사이드바가 그리게 되면서 호출부가 사라졌다",
-    ),
-    (
-        "git_viewer.diff_heading",
-        "호출부 0 — 이 파일의 SAME_AS_ENGLISH_ALLOWLIST 가 유일한 언급이다",
     ),
     (
         "toast.copied_files",
@@ -1299,10 +1322,16 @@ fn is_dynamically_assembled(key: &str, templates: &BTreeSet<(String, String)>) -
 /// 카탈로그와 자기 검사 파일을 제외한 Rust·TOML을 수집한다. Git 추적 여부를 직접 확인하지는 않는다.
 /// 문서는 키를 설명할 뿐 소비하지 않을 수 있어 대상에 넣지 않는다.
 fn consumer_files() -> Vec<PathBuf> {
+    consumer_files_under(root())
+}
+
+/// 합성 트리에서도 같은 순회를 검사할 수 있게 기준 폴더를 받는다.
+/// 공식 플러그인 픽스처는 공식 플러그인의 키를 쓰는 원문이라 이 카탈로그의 사용처가 아니다.
+fn consumer_files_under(base: &Path) -> Vec<PathBuf> {
     const SKIP_DIRS: &[&str] = &["target", ".git", "node_modules"];
     const CONSUMER_EXT: &[&str] = &["rs", "toml"];
     let mut out = Vec::new();
-    let mut stack = vec![root().to_path_buf()];
+    let mut stack = vec![base.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -1311,13 +1340,16 @@ fn consumer_files() -> Vec<PathBuf> {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
             if path.is_dir() {
-                if name.starts_with('.') || SKIP_DIRS.contains(&name.as_str()) {
+                if name.starts_with('.')
+                    || SKIP_DIRS.contains(&name.as_str())
+                    || tasty_doc_guards::is_official_plugin_fixtures_dir(&path)
+                {
                     continue;
                 }
                 stack.push(path);
                 continue;
             }
-            let rel = rel_of(&path);
+            let rel = normalized_rel(&path, base);
             if LANGS
                 .iter()
                 .any(|l| rel.ends_with(&format!("lang/{l}.toml")))
@@ -1598,5 +1630,26 @@ fn assembled_namespaces_point_at_a_living_assembler() {
         problems.is_empty(),
         "동적 namespace의 조립 파일이나 카탈로그 키를 찾지 못했다:\n{}",
         problems.join("\n")
+    );
+}
+
+#[test]
+fn official_plugin_fixtures_are_not_consumers() {
+    let dir = tasty_doc_guards::temp_scratch::Scratch::new("i18n-consumer-fixtures");
+    let base = dir.path();
+    let kept = tasty_doc_guards::seed_official_plugin_fixture_probe(
+        base,
+        "tasty-plugin.toml",
+        "crates/tasty-plugin-probe",
+        "description_key = \"probe.key\"\n",
+    );
+    let rels: Vec<String> = consumer_files_under(base)
+        .iter()
+        .map(|p| normalized_rel(p, base))
+        .collect();
+    assert_eq!(
+        rels,
+        vec![kept],
+        "픽스처나 갱신 후보를 사용처로 셌거나 일반 매니페스트를 놓쳤다"
     );
 }

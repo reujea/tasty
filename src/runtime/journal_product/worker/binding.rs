@@ -2,6 +2,7 @@ use super::*;
 use crate::runtime::journal_product::{
     BindingIssue, BoundEngine, EngineBinding, EngineSelection, StreamCommand,
 };
+use crate::runtime::layout_stream::LayoutStream;
 use tasty_core::{StructuralCommand, StructureModels};
 use tasty_event_store::{CommandKey, CommandLookup};
 
@@ -41,20 +42,18 @@ fn open(
     executor
         .with_state(|_| ())
         .map_err(|error| error.to_string())?;
-    let target = match &selection {
-        EngineSelection::Slot { slot, .. } => Some(*slot),
-        EngineSelection::ImportedSlot { source } => Some(source.destination_slot),
-        EngineSelection::FreshHeadless => None,
-    };
-    if let Some(slot) = target
+    if let Some(layout) = selection.layout_stream()
         && let Some(cause) = executor
             .decider()
             .report()
             .damaged
-            .get(&format!("structure:slot-{slot}"))
+            .get(&layout.stream_name())
     {
         // 이어 쓰면 읽지 못한 원본 기록 위에 새 기록이 쌓인다. 앱은 이 슬롯을 고르지 않는다.
-        return Err(format!("layout slot {slot} has damaged records: {cause}"));
+        return Err(format!(
+            "layout {} has damaged records: {cause}",
+            layout.stream_name()
+        ));
     }
     let digest = serde_json::to_vec(&(&selection, &normal_category_name, surface_floor))
         .map_err(|error| error.to_string())?;
@@ -78,6 +77,9 @@ fn open(
                     .first()
                     .ok_or("bootstrap command has no engine")?
                     .stream;
+                if selection.layout_stream().is_some() {
+                    executor.decider().remember_bound_layout(stream);
+                }
                 return bound(
                     &inner.store,
                     home,
@@ -95,19 +97,14 @@ fn open(
         }
         // Existing stream resume/recovery remains possible under pressure. Fresh structure
         // (including legacy import) is new admission; same-key results were returned above.
-        let fresh = match &selection {
-            EngineSelection::Slot { slot, resume } => {
-                !*resume
-                    || !inner
-                        .state
-                        .streams
-                        .contains_key(&format!("structure:slot-{slot}"))
-            }
-            EngineSelection::ImportedSlot { source } => !inner
-                .state
-                .streams
-                .contains_key(&format!("structure:slot-{}", source.destination_slot)),
-            EngineSelection::FreshHeadless => true,
+        let fresh = match (&selection, selection.layout_stream()) {
+            (
+                EngineSelection::Slot { resume: false, .. }
+                | EngineSelection::Display { resume: false, .. },
+                _,
+            )
+            | (_, None) => true,
+            (_, Some(layout)) => !inner.state.streams.contains_key(&layout.stream_name()),
         };
         if fresh {
             inner
@@ -144,12 +141,13 @@ fn open(
             import_issues = import_legacy(executor, home, *slot)?;
             inner = executor.inner.lock().map_err(|error| error.to_string())?;
         }
-        let (stream, reset) = match &selection {
-            EngineSelection::Slot { slot, resume } => (format!("structure:slot-{slot}"), !*resume),
-            EngineSelection::ImportedSlot { source } => {
-                (format!("structure:slot-{}", source.destination_slot), false)
-            }
-            EngineSelection::FreshHeadless => {
+        let (stream, reset) = match (&selection, selection.layout_stream()) {
+            (
+                EngineSelection::Slot { resume, .. } | EngineSelection::Display { resume, .. },
+                Some(layout),
+            ) => (layout.stream_name(), !*resume),
+            (_, Some(layout)) => (layout.stream_name(), false),
+            (_, None) => {
                 let reserved = inner
                     .store
                     .reserve_ids(epoch, "engine", 1, u64::MAX)
@@ -188,6 +186,9 @@ fn open(
             },
         })
         .map_err(|error| error.to_string())?;
+    if selection.layout_stream().is_some() {
+        executor.decider().remember_bound_layout(&stream);
+    }
     let inner = executor.inner.lock().map_err(|error| error.to_string())?;
     bound(
         &inner.store,
@@ -231,7 +232,9 @@ fn bound(
     let restore_legacy_metadata = legacy_view.is_some();
     let restored_view = if matches!(
         selection,
-        EngineSelection::Slot { resume: true, .. } | EngineSelection::ImportedSlot { .. }
+        EngineSelection::Slot { resume: true, .. }
+            | EngineSelection::Display { resume: true, .. }
+            | EngineSelection::ImportedSlot { .. }
     ) {
         let (view, issue) = super::super::view_record::load(store, home, &binding)?;
         // 읽지 못한 View checkpoint가 있으면 더 오래된 import 선택으로 돌아가지 않는다.
@@ -293,7 +296,7 @@ fn import_legacy(
     slot: u32,
 ) -> Result<Vec<BindingIssue>, String> {
     let mut inner = executor.inner.lock().map_err(|error| error.to_string())?;
-    let stream = format!("structure:slot-{slot}");
+    let stream = LayoutStream::Slot(slot).stream_name();
     if inner
         .state
         .streams
@@ -360,10 +363,7 @@ fn imported_view(
     store: &tasty_event_store::EventStore,
     stream: &str,
 ) -> Result<Option<crate::core::layout_persistence::import::ImportedView>, String> {
-    let Some(slot) = stream
-        .strip_prefix("structure:slot-")
-        .and_then(|slot| slot.parse::<u32>().ok())
-    else {
+    let Some(slot) = LayoutStream::parse(stream).and_then(LayoutStream::slot) else {
         return Ok(None);
     };
     let key = CommandKey {
@@ -402,10 +402,8 @@ pub(super) fn retire(
             return Err("retirement belongs to another journal runtime".into());
         }
     }
-    let slot = binding
-        .stream
-        .strip_prefix("structure:slot-")
-        .and_then(|slot| slot.parse::<u32>().ok());
+    let slot = LayoutStream::parse(&binding.stream).and_then(LayoutStream::slot);
+    let stream = binding.stream.clone();
     let digest = serde_json::to_vec(&binding).map_err(|error| error.to_string())?;
     let executed = executor
         .execute(&ExecuteRequest {
@@ -432,6 +430,12 @@ pub(super) fn retire(
             },
         })
         .map_err(|error| error.to_string())?;
+    if matches!(
+        executed.source,
+        crate::runtime::command_executor::Source::Committed { .. }
+    ) {
+        executor.decider().forget_bound_layout(&stream);
+    }
     // The legacy export is no longer a resume authority. Remove it only after durable retirement.
     if matches!(
         executed.source,
@@ -448,6 +452,72 @@ pub(super) fn retire(
     Ok(ResultValue::Executed(executed))
 }
 
+/// engine 없이 보관된 레이아웃 stream을 은퇴한다. 기록 전에 stream·은퇴 여부·incarnation, 이번 runtime에
+/// engine이 묶였는지, 디스플레이 요약을 읽을 수 있는지 확인하고, 맞지 않으면 기록 없이 거절한다. 요약을
+/// 읽지 못한 stream은 앱이 손상으로 두고 원본을 남기는 항목이다. 기록 결과를 모르는 실패는 `Err`로 올린다.
+#[cfg(feature = "gui")]
+pub(super) fn retire_kept(
+    executor: &Executor<StructureDecider>,
+    ticket: u64,
+    stream: String,
+    incarnation: u64,
+) -> Result<ResultValue, String> {
+    executor
+        .with_state(|_| ())
+        .map_err(|error| error.to_string())?;
+    let epoch = {
+        let inner = executor.inner.lock().map_err(|error| error.to_string())?;
+        let refusal = match inner.state.streams.get(&stream) {
+            None => Some("the kept layout stream does not exist"),
+            Some(model) if model.engine_retired => Some("the kept layout is already retired"),
+            Some(model) if model.engine_incarnation != incarnation => {
+                Some("the kept layout was reopened")
+            }
+            Some(_) if executor.decider().is_bound_layout(&stream) => {
+                Some("the kept layout is bound to an engine")
+            }
+            Some(model)
+                if matches!(LayoutStream::parse(&stream), Some(LayoutStream::Display(_)))
+                    && crate::app::journal::display_ledger::DisplaySummary::of(model).is_none() =>
+            {
+                Some("the kept layout summary cannot be read")
+            }
+            Some(_) => None,
+        };
+        if let Some(reason) = refusal {
+            return Ok(ResultValue::RetirementRefused(reason.into()));
+        }
+        inner.epoch
+    };
+    let digest = serde_json::to_vec(&(&stream, incarnation)).map_err(|error| error.to_string())?;
+    let executed = executor
+        .execute(&ExecuteRequest {
+            key: Some(CommandKey {
+                caller_scope: "layout-retirement".into(),
+                idempotency_key: format!("{}/{ticket}", epoch.0),
+            }),
+            actor: "system".into(),
+            origin: "layout-retirement".into(),
+            causation_id: None,
+            command: ResolvedCommand {
+                original_digest: digest,
+                response: None,
+                changes: vec![StreamCommand {
+                    stream,
+                    command: StructuralCommand::RetireEngine {
+                        expected_incarnation: incarnation,
+                    },
+                }],
+                effect_result: None,
+                cancellation: None,
+                completion_view: None,
+                original_results: Default::default(),
+            },
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(ResultValue::Executed(executed))
+}
+
 /// Keep only models this work can publish. Unrelated and retired streams stay on the worker.
 pub(super) fn publication_predecessor(models: &StructureModels, work: &Work) -> StructureModels {
     let streams: Vec<String> = match work {
@@ -457,6 +527,8 @@ pub(super) fn publication_predecessor(models: &StructureModels, work: &Work) -> 
         Work::Capture { binding, .. } => vec![binding.stream.clone()],
         #[cfg(any(feature = "gui", test))]
         Work::RetireEngine(binding) => vec![binding.stream.clone()],
+        #[cfg(feature = "gui")]
+        Work::RetireKeptLayout { stream, .. } => vec![stream.clone()],
         Work::ClaimPreparation { stream, .. } => vec![stream.clone()],
         Work::ReconcilePreparation { lease, .. }
         | Work::ReconcileRetirement { lease, .. }
@@ -467,14 +539,12 @@ pub(super) fn publication_predecessor(models: &StructureModels, work: &Work) -> 
         | Work::PreparationUncertain { lease, .. } => vec![lease.stream.clone()],
         #[cfg(feature = "gui")]
         Work::ForwardFinished { lease, .. } => vec![lease.stream.clone()],
-        Work::OpenEngine { selection, .. } => match selection {
-            EngineSelection::Slot { slot, .. } => vec![format!("structure:slot-{slot}")],
-            EngineSelection::ImportedSlot { source } => {
-                vec![format!("structure:slot-{}", source.destination_slot)]
-            }
-            // The persistent allocator issues a previously unused stream.
-            EngineSelection::FreshHeadless => Vec::new(),
-        },
+        // The persistent allocator issues a previously unused stream for a fresh headless engine.
+        Work::OpenEngine { selection, .. } => selection
+            .layout_stream()
+            .map(LayoutStream::stream_name)
+            .into_iter()
+            .collect(),
         _ => Vec::new(),
     };
     StructureModels {

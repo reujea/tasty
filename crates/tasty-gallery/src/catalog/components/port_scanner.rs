@@ -3,17 +3,14 @@
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
 use tasty_ui_widgets::{
-    Button, ButtonVariant, IconButton, IconButtonVariant, PORTS_PANEL_PAD_X, PortsColumn,
-    StatusKind, TableAlign, TableColumn, TableColumnWidth, TagVariant, fixed_total_width,
-    ports_favorite_detail_and_state, ports_process_cell, ports_star_column_width, ports_table,
-    status_dot, tag,
+    Button, ButtonVariant, PortsColumn, StatusKind, TableAlign, TableColumn, TableColumnWidth,
+    fixed_total_width, ports_favorite_detail_and_state, ports_process_cell,
+    ports_star_column_width, ports_table, status_dot,
 };
 
 use crate::catalog::icons;
 use crate::catalog::spec::{self, StageVariant, TokenChip};
 use crate::catalog::widgets::dialog as kit;
-
-const WIDTH: LogicalPx = LogicalPx(660.0);
 
 struct PortRow {
     port: &'static str,
@@ -106,114 +103,179 @@ const ROWS: &[PortRow] = &[
     },
 ];
 
-pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
-    spec::stage(ui, theme, StageVariant::Wrap, |ui| {
-        kit::frame_card(ui, theme, WIDTH, kit::panel_fill(theme), |ui| {
-            kit::region_sym(ui, theme.spacing_md, theme.spacing_sm, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme.spacing_sm.value();
-                    kit::icon(
+fn header(ui: &mut egui::Ui, theme: &Theme) {
+    use tasty_ui_widgets::{PortsHeader, PortsHeaderButton};
+    kit::region_sym(ui, theme.ports_pad_x(), theme.spacing_md, |ui| {
+        PortsHeader {
+            heading: crate::i18n::t("port_scanner.heading"),
+            tag: Some("5 listening"),
+            placeholder: crate::i18n::t("port_scanner.search_placeholder"),
+        }
+        .show(ui, theme, &mut String::new(), |ui, button, resp| {
+            if matches!(button, PortsHeaderButton::Columns) {
+                let id = resp.id.with("columns");
+                if resp.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(id));
+                }
+                tasty_egui_theme::with_popover_frame(ui, theme, |ui| {
+                    tasty_egui_theme::popup_below_widget_unfocused(
                         ui,
-                        icons::PORT,
-                        theme.icon_glyph_size_md,
-                        theme.text_secondary().to_egui(),
+                        id,
+                        &resp,
+                        egui::PopupCloseBehavior::CloseOnClickOutside,
+                        |ui| {
+                            ui.set_min_width(theme.port_columns_menu_min_width().value());
+                            ui.label(
+                                egui::RichText::new(crate::i18n::t(
+                                    "port_scanner.columns_menu_title",
+                                ))
+                                .color(theme.text_muted_raised())
+                                .size(theme.font_size_caption.value())
+                                .strong(),
+                            );
+                            ui.add_space(theme.spacing_xs.value());
+                            for name in [
+                                "port_scanner.column_port",
+                                "port_scanner.column_proto",
+                                "port_scanner.column_address",
+                                "port_scanner.column_process",
+                                "port_scanner.column_workspace",
+                                "port_scanner.column_tab",
+                                "port_scanner.column_state",
+                            ] {
+                                let mut visible = true;
+                                tasty_ui_widgets::checkbox(
+                                    ui,
+                                    theme,
+                                    &mut visible,
+                                    crate::i18n::t(name),
+                                    name != "port_scanner.column_port",
+                                    tasty_ui_widgets::Ground::Raised,
+                                );
+                            }
+                        },
                     );
-                    kit::title(ui, theme, "Listening ports");
-                    tag(ui, theme, "5 listening", TagVariant::Accent, false);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        IconButton::new().variant(IconButtonVariant::Ghost).show(
-                            ui,
-                            theme,
-                            &|ui, rect, c| icons::CLOSE.image(rect.height(), c).paint_at(ui, rect),
-                        );
-                        IconButton::new().variant(IconButtonVariant::Ghost).show(
-                            ui,
-                            theme,
-                            &|ui, rect, c| {
-                                icons::COLUMNS.image(rect.height(), c).paint_at(ui, rect)
-                            },
-                        );
-                        IconButton::new().variant(IconButtonVariant::Ghost).show(
-                            ui,
-                            theme,
-                            &|ui, rect, c| {
-                                icons::REFRESH.image(rect.height(), c).paint_at(ui, rect)
-                            },
-                        );
-                        kit::field(
-                            ui,
-                            theme,
-                            Some(theme.field_width_md),
-                            "Filter…",
-                            true,
-                            false,
-                        );
-                    });
                 });
-            });
-            kit::hsep(ui, theme);
-
-            kit::region_sym(ui, theme.spacing_md, theme.spacing_sm, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme.spacing_sm.value();
-                    let s = theme.icon_glyph_size_md.value();
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(s, s), egui::Sense::hover());
-                    ui.painter().rect_filled(
-                        r,
-                        theme.corner_radius_sm.value(),
-                        theme.accent_primary().to_egui(),
-                    );
-                    icons::SHIELD_CHECK
-                        .image(s, theme.text_on_accent().to_egui())
-                        .paint_at(ui, r);
-                    kit::body(
-                        ui,
-                        theme,
-                        crate::i18n::t("port_scanner.filter_show_all_system"),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        funnel_button(ui, theme, "State · 1/3", true);
-                    });
-                });
-            });
-
-            draw_favorites_section(ui, theme, FAVORITE_ROWS);
-
-            // 본체 popup 과 같은 열 정의(공용 PortsColumn)와 표 꾸밈을 쓴다. 열 하한의 합이 넘치면
-            // 가로로 스크롤한다. Workspace·Tab 은 열 선택에서 숨긴 예제다.
-            // 디자인 표는 popup 가장자리에서 별 열(28)부터 시작한다. 즐겨찾기 행도 같다.
-            ports_table(columns(theme, FRAME_COLUMNS), theme)
-                .id_salt("ports_table")
-                .max_scroll_height(theme.measure_md * 0.7)
-                .show(
-                    ui,
-                    theme,
-                    ROWS,
-                    |r| r.selected,
-                    |ui, theme, row, c| cell(ui, theme, row, column_at(FRAME_COLUMNS, c)),
-                );
-            kit::hsep(ui, theme);
-
-            kit::region_sym(ui, theme.spacing_md, theme.spacing_sm, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("5 of 5 ports")
-                            .size(theme.font_size_caption.value())
-                            .color(theme.text_disabled().to_egui()),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        Button::new("Close")
-                            .variant(ButtonVariant::Secondary)
-                            .show(ui, theme);
-                        Button::new("Copy address")
-                            .variant(ButtonVariant::Ghost)
-                            .show(ui, theme);
-                    });
-                });
-            });
+            }
         });
     });
+}
 
+pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
+    spec::stage(ui, theme, StageVariant::Wrap, |ui| {
+        // 바깥 크기가 ports-window-width × ports-window-height다(border-box).
+        kit::frame_card(
+            ui,
+            theme,
+            kit::border_box_inner(theme, theme.ports_window_width()),
+            kit::panel_fill(theme),
+            |ui| {
+                let bottom = LogicalPx(ui.cursor().top())
+                    + kit::border_box_inner(theme, theme.ports_window_height());
+                header(ui, theme);
+                kit::hsep(ui, theme);
+
+                kit::region_sym(ui, theme.ports_pad_x(), theme.spacing_sm, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme.spacing_sm.value();
+                        let s = theme.icon_glyph_size_md.value();
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(s, s), egui::Sense::hover());
+                        ui.painter().rect_filled(
+                            r,
+                            theme.corner_radius_sm.value(),
+                            theme.accent_primary().to_egui(),
+                        );
+                        icons::SHIELD_CHECK
+                            .image(s, theme.text_on_accent().to_egui())
+                            .paint_at(ui, r);
+                        kit::body(
+                            ui,
+                            theme,
+                            crate::i18n::t("port_scanner.filter_show_all_system"),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            funnel_button(ui, theme, "State · 1/3", true);
+                        });
+                    });
+                });
+
+                draw_favorites_section(ui, theme, FAVORITE_ROWS);
+
+                // 정본 PortsFrame처럼 창 높이를 ports-window-height로 고정한다. 본체 popup처럼 푸터를
+                // 아래 패널로 먼저 잡고 남는 높이를 표에 준다.
+                let rest = egui::Rect::from_min_max(
+                    ui.cursor().min,
+                    egui::pos2(ui.max_rect().right(), bottom.value()),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
+                    egui::TopBottomPanel::bottom("gallery.ports.footer")
+                        .resizable(false)
+                        .show_separator_line(false)
+                        .frame(egui::Frame::NONE)
+                        .show_inside(ui, |ui| {
+                            kit::hsep(ui, theme);
+                            kit::region_sym(ui, theme.ports_pad_x(), theme.spacing_sm, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("5 of 5 ports")
+                                            .size(theme.font_size_caption.value())
+                                            .color(theme.text_disabled().to_egui()),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            Button::new("Close")
+                                                .variant(ButtonVariant::Secondary)
+                                                .show(ui, theme);
+                                            Button::new("Copy address")
+                                                .variant(ButtonVariant::Ghost)
+                                                .show(ui, theme);
+                                        },
+                                    );
+                                });
+                            });
+                        });
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show_inside(ui, |ui| {
+                            // 본체 popup 과 같은 열 정의(공용 PortsColumn)와 표 꾸밈을 쓴다. 열 하한의 합이
+                            // 넘치면 가로로 스크롤한다. Workspace·Tab 은 열 선택에서 숨긴 예제다.
+                            // 디자인 표는 popup 가장자리에서 별 열(28)부터 시작한다. 즐겨찾기 행도 같다.
+                            let cell_h = theme.table_cell_height();
+                            let max_scroll =
+                                (LogicalPx(ui.available_height()) - cell_h).max(cell_h);
+                            ports_table(columns(theme, FRAME_COLUMNS), theme)
+                                .id_salt("ports_table")
+                                .max_scroll_height(max_scroll)
+                                .show(
+                                    ui,
+                                    theme,
+                                    ROWS,
+                                    |r| r.selected,
+                                    |ui, theme, row, c| {
+                                        cell(ui, theme, row, column_at(FRAME_COLUMNS, c))
+                                    },
+                                );
+                        });
+                });
+                ui.advance_cursor_after_rect(rest);
+            },
+        );
+    });
+
+    spec::stage(ui, theme, StageVariant::Wrap, |ui| {
+        for width in [390.0, 480.0] {
+            ui.push_id(width as u32, |ui| {
+                kit::frame_card(
+                    ui,
+                    theme,
+                    kit::border_box_inner(theme, LogicalPx(width)),
+                    kit::panel_fill(theme),
+                    |ui| header(ui, theme),
+                );
+            });
+        }
+    });
     spec::stage(ui, theme, StageVariant::Wrap, |ui| {
         funnel_button(ui, theme, "State", false);
         // 버튼에 붙는 드롭다운이므로 본체 egui popup 과 같은 메뉴 컨테이너 틀을 쓴다.
@@ -251,16 +313,24 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
 
     spec::stage(ui, theme, StageVariant::Wrap, |ui| {
         // 팝업 전체가 아닌 내부 섹션 예제이므로 그림자를 추가하지 않는다.
-        kit::frame_card_flat(ui, theme, WIDTH, kit::panel_fill(theme), |ui| {
-            draw_favorites_section(ui, theme, &[]);
-        });
+        kit::frame_card_flat(
+            ui,
+            theme,
+            theme.ports_window_width(),
+            kit::panel_fill(theme),
+            |ui| {
+                draw_favorites_section(ui, theme, &[]);
+            },
+        );
     });
 
     spec::meta(
         ui,
         theme,
         &[
-            ("frame", "660×520 · bg-panel"),
+            ("frame width", "ports-window-width"),
+            ("frame height", "ports-window-height"),
+            ("frame", "bg-panel"),
             (
                 "header",
                 "icon · title · count · filter · columns · refresh · close",
@@ -273,7 +343,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             ),
             (
                 "favorites empty",
-                "caption stays · faded star(37%) + hint row",
+                "caption stays · glyph-dim star + hint row",
             ),
             ("columns", "chooser hides cols (Workspace hidden here)"),
             (
@@ -490,11 +560,11 @@ fn draw_favorites_section(ui: &mut egui::Ui, theme: &Theme, favorites: &[Favorit
         .fill(theme.bg_sidebar().to_egui())
         .show(ui, |ui| {
             // 행은 왼쪽 여백 없이 별 칸부터 시작하고, 캡션과 빈 안내 줄만 왼쪽 여백을 둔다.
-            // 본체 popup과 같은 좌우 여백(디자인 `--tasty-size-14`).
-            let inset = f32::from(PORTS_PANEL_PAD_X);
+            // 본체 popup과 같은 좌우 여백(정본 `--tasty-ports-pad-x`).
+            let inset = theme.ports_pad_x().value();
             let margin = egui::Margin {
                 left: 0,
-                right: PORTS_PANEL_PAD_X,
+                right: theme.ports_pad_x().value() as i8,
                 top: 0,
                 bottom: 0,
             };
@@ -526,16 +596,9 @@ fn draw_favorites_section(ui: &mut egui::Ui, theme: &Theme, favorites: &[Favorit
                             let sz = theme.icon_glyph_size_sm.value();
                             let (r, _) =
                                 ui.allocate_exact_size(egui::vec2(sz, sz), egui::Sense::hover());
-                            // 즐겨찾기 별 아이콘 톤. 대응 토큰 없음 — 본체와 같은 값을 여기 다시 적는다.
-                            const FAV_STAR_ICON_OPACITY: f32 = 0.37;
+                            // 본체와 같은 빈 즐겨찾기 별 역할(glyph_dim)을 읽는다.
                             icons::STAR
-                                .image(
-                                    sz,
-                                    theme
-                                        .text_muted()
-                                        .to_egui()
-                                        .gamma_multiply(FAV_STAR_ICON_OPACITY),
-                                )
+                                .image(sz, theme.glyph_dim().to_egui())
                                 .paint_at(ui, r);
                             ui.label(
                                 egui::RichText::new(crate::i18n::t("port_scanner.favorites_empty"))
@@ -567,9 +630,12 @@ fn draw_favorites_section(ui: &mut egui::Ui, theme: &Theme, favorites: &[Favorit
                                     Some(false) => (StatusKind::Waiting, "CLOSE_WAIT", false),
                                     None => (StatusKind::Idle, "NONE", false),
                                 };
+                                // 본체와 같게 잘린 상세에 전체 글자 tooltip 을 붙인다.
                                 ports_favorite_detail_and_state(
                                     ui, theme, fav.detail, kind, state, pulse, false,
-                                );
+                                )
+                                .0
+                                .on_elided(egui::Response::on_hover_text);
                             },
                         );
                     }
@@ -644,7 +710,9 @@ fn cell(ui: &mut egui::Ui, theme: &Theme, row: &PortRow, col: Option<PortsColumn
         PortsColumn::Proto => text(ui, row.proto, true),
         PortsColumn::Address => text(ui, row.addr, true),
         PortsColumn::Process => {
-            ports_process_cell(ui, theme, row.proc, Some(row.pid));
+            ports_process_cell(ui, theme, row.proc, Some(row.pid))
+                .0
+                .on_elided(egui::Response::on_hover_text);
         }
         PortsColumn::Workspace | PortsColumn::Tab => {
             let value = if col == PortsColumn::Workspace {

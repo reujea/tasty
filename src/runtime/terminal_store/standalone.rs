@@ -77,8 +77,10 @@ impl TerminalStore {
             .filter(|pty| pty.state().standalone().is_some())
     }
     pub(crate) fn standalone_iter(&self) -> impl Iterator<Item = (u32, &Pty)> {
-        self.terminals.iter().filter_map(|(&id, (_, pty))| {
-            pty.as_ref()
+        self.terminals.iter().filter_map(|(&id, entry)| {
+            entry
+                .pty
+                .as_ref()
                 .filter(|pty| pty.state().standalone().is_some())
                 .map(|pty| (id, pty))
         })
@@ -93,8 +95,10 @@ impl TerminalStore {
     pub(crate) fn due_standalone_reclaims(&mut self, now: Instant) -> Vec<(u32, PtyReclaimReason)> {
         let retention = self.exited_retention;
         let mut due = Vec::new();
-        for (&id, (_, pty)) in &mut self.terminals {
-            let Some(pty) = pty.as_mut() else { continue };
+        for (&id, entry) in &mut self.terminals {
+            let Some(pty) = entry.pty.as_mut() else {
+                continue;
+            };
             if pty.state().standalone().is_none() {
                 continue;
             }
@@ -152,6 +156,8 @@ impl TerminalStore {
 mod tests {
     use super::*;
     use std::sync::{Arc, atomic::AtomicU32};
+    #[cfg(unix)]
+    use tasty_utils::test_wait::holds_by_every;
 
     #[test]
     fn shared_ids_keep_the_standalone_range_and_refuse_wraparound() {
@@ -216,11 +222,10 @@ mod tests {
         let exited: Vec<u32> = (0..3).map(|_| add(&mut store, now, "exit 7")).collect();
         let deadline = Instant::now() + Duration::from_secs(10);
         for &id in &exited {
-            while store.standalone(id).unwrap().state().exit().is_none() {
-                store.process_surface(id);
-                assert!(Instant::now() < deadline, "actual child exit not observed");
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            assert!(
+                exit_observed_by(&mut store, id, deadline),
+                "actual child exit not observed"
+            );
             let pty = store.standalone(id).unwrap();
             assert_eq!(pty.state().exit().unwrap().code, Some(7));
             assert_eq!(pty.state().standalone().unwrap().owner_agent_id, "owner");
@@ -283,6 +288,45 @@ mod tests {
         );
     }
 
+    /// 채택 이동(`take_standalone_for_adoption`), 되돌리기(`restore_standalone_adoption`), 채택한 항목
+    /// 회수(`take_adopted`)는 새 entry로 옮기므로 숨은 동안의 목표 기록과 첫 배치 표시가 따라가지 않는다.
+    #[cfg(all(unix, feature = "gui"))]
+    #[test]
+    fn adoption_paths_start_a_new_entry_without_a_deferred_size() {
+        let _home = crate::test_support::IsolatedHome::new();
+        let mut store = TerminalStore::new(Arc::new(AtomicU32::new(PTY_ID_BASE)));
+        let id = add(&mut store, Instant::now(), "exec sleep 60");
+        // 첫 목표는 첫 배치로 적용되고, 그다음 숨은 목표가 기록된다.
+        let defer = |store: &mut TerminalStore, id: u32| {
+            store.apply_layout_size(id, 80, 24, false);
+            store.apply_layout_size(id, 100, 30, false);
+            assert_eq!(store.deferred_size(id), Some((100, 30)));
+        };
+        defer(&mut store, id);
+        let generation = store.generation(id).unwrap().value();
+        let (terminal, pty, persisted) = store
+            .take_standalone_for_adoption(id, generation)
+            .expect("original owner");
+        store
+            .restore_standalone_adoption(id, terminal, pty, persisted)
+            .unwrap_or_else(|_| panic!("rollback must preserve the original owner"));
+        assert_eq!(store.deferred_size(id), None, "되돌린 standalone");
+
+        defer(&mut store, id);
+        let (mut terminal, mut pty, _) = store
+            .take_standalone_for_adoption(id, generation)
+            .expect("adoption");
+        pty.adopt();
+        terminal.rewire_waker(Arc::new(|| {}));
+        store.insert(5, terminal, Some(pty));
+        assert_eq!(store.deferred_size(5), None, "채택한 항목");
+
+        defer(&mut store, 5);
+        let (terminal, pty, _) = store.take_adopted(5, generation).expect("adopted owner");
+        store.insert(5, terminal, Some(pty));
+        assert_eq!(store.deferred_size(5), None, "회수한 항목");
+    }
+
     #[cfg(unix)]
     fn ids(due: Vec<(u32, PtyReclaimReason)>) -> Vec<u32> {
         due.into_iter().map(|(id, _)| id).collect()
@@ -291,11 +335,29 @@ mod tests {
     #[cfg(unix)]
     fn wait_exit(store: &mut TerminalStore, id: u32) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while store.standalone(id).unwrap().state().exit().is_none() {
-            store.process_surface(id);
-            assert!(Instant::now() < deadline, "actual child exit not observed");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        assert!(
+            exit_observed_by(store, id, deadline),
+            "actual child exit not observed"
+        );
+    }
+
+    /// 원래 순서(종료 읽기 → process_surface → 기한 검사 → 쉼)를 지킨다. process_surface 는 출력 처리와
+    /// resize 반영까지 하는 진행이라 기한 뒤 관측 읽기에서는 부르지 않고, 끝난 자식 종료만 거두는
+    /// observe_exit 뒤에 종료를 읽는다.
+    #[cfg(unix)]
+    fn exit_observed_by(store: &mut TerminalStore, id: u32, deadline: Instant) -> bool {
+        holds_by_every(deadline, Duration::from_millis(5), |last| {
+            if last && let Some(pty) = store.pty_mut(id) {
+                pty.observe_exit();
+            }
+            if store.standalone(id).unwrap().state().exit().is_some() {
+                return true;
+            }
+            if !last {
+                store.process_surface(id);
+            }
+            false
+        })
     }
 
     #[cfg(unix)]

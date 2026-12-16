@@ -8,10 +8,10 @@
 mod adapters;
 mod app;
 pub mod boot;
-// GUI 렌더러와 헤드리스 debug.glyph_color가 같은 색 계산을 사용한다.
-#[cfg(any(feature = "gui", debug_assertions))]
-mod cell_palette;
 mod clipboard;
+// 시각 표시는 GUI 화면과 GUI 실행의 기록에서만 쓴다.
+#[cfg(feature = "gui")]
+mod clock;
 mod completion_strategy;
 mod core;
 mod db;
@@ -31,10 +31,15 @@ mod hook_runtime;
 mod host_api;
 mod hub;
 mod i18n;
+#[cfg(feature = "gui")]
+mod input;
 mod intent;
 mod model;
 #[cfg(test)]
 mod namespace_table_for_tests;
+#[cfg(all(test, feature = "gui"))]
+mod painted_test_support;
+mod perf_stats;
 mod plugin_bridge;
 mod ports;
 mod remote;
@@ -50,6 +55,9 @@ mod system_notice;
 mod view;
 mod waker;
 mod webhook;
+// winit X11 EventLoop 를 만드는 도우미라 X11 이 있는 Linux, winit 이 들어오는 gui 조합의 시험 빌드에만 둔다.
+#[cfg(all(test, target_os = "linux", feature = "gui"))]
+mod x11_test_loop;
 
 pub(crate) use tasty_utils::poison;
 
@@ -93,15 +101,11 @@ pub(crate) use app::event::AppEvent;
 #[cfg(feature = "gui")]
 pub(crate) use boot::waker as waker_factory_winit;
 #[cfg(feature = "gui")]
-pub(crate) use clipboard::ClipboardContext;
-#[cfg(feature = "gui")]
 pub(crate) use file::dispatch as file_dispatch;
 #[cfg(feature = "gui")]
 pub(crate) use file::identify_worker;
 #[cfg(feature = "gui")]
 pub(crate) use gfx::gpu;
-#[cfg(feature = "gui")]
-pub(crate) use gfx::renderer;
 pub(crate) use hook_runtime::global as global_hooks;
 pub(crate) use host_api::hooks;
 #[cfg(feature = "gui")]

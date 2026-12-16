@@ -6,9 +6,11 @@
 - **코드**: `crates/tasty-settings/src/keybindings.rs` (+ `crud.rs` · `presets.rs` · `parse.rs`) · 이식 번들 `crates/tasty-host-plugin/src/keybinding_bundle.rs` · 가져오기/내보내기 화면 `src/view/settings/ui/keybindings_tab/import_export.rs`
 - **화면**: [설정 창](../settings/screens/settings.md) Keybindings 탭
 
+번호로 탭·워크스페이스·카테고리를 고를 때 존재하지 않는 번호는 키를 소비하지 않는다. 이미 선택한 번호는 소비한다. 다음·이전 전환은 이동할 다른 대상이 있어야 키를 소비한다.
+
 ## 목적
 
-ESC·Enter처럼 당연하게 쓰이는 기본 조작을 제외한 Tasty 자체 **단축키는 `KeybindingSettings` 한 곳에서 정의**되며 코드에 하드코딩되지 않는다([CLAUDE.md](../../../CLAUDE.md) "단축키" 필수 정책). 사용자가 Settings 의 Keybindings 탭에서 액션별 키 조합을 추가/삭제/변경한다. OS 메뉴(macOS NSMenu / Windows AcceleratorTable)의 key equivalent 도 이 binding 을 따라간다.
+ESC·Enter처럼 당연하게 쓰이는 기본 조작을 제외한 Tasty 자체 **단축키는 `KeybindingSettings` 한 곳에서 정의**되며 코드에 하드코딩되지 않는다([키 매핑](../../design/policies/key-mapping.md) "규칙 (필수)"). 사용자가 Settings 의 Keybindings 탭에서 액션별 키 조합을 추가/삭제/변경한다. OS 메뉴(macOS NSMenu / Windows AcceleratorTable)의 key equivalent 도 이 binding 을 따라간다.
 
 ## 내부 동작
 
@@ -22,7 +24,7 @@ ESC·Enter처럼 당연하게 쓰이는 기본 조작을 제외한 Tasty 자체 
 
 사이드바 도구 메뉴의 호스트 항목 일곱에는 각각 단축키 필드가 있다:
 `toggle_command_palette`, `open_port_scanner`, `open_remote_tool`, `open_preset_window`,
-`open_tutorial`, `toggle_dag_list`, `open_file_picker`. 팔레트와 DAG 목록을 제외한 다섯
+`open_tutorial`, `toggle_workflow_list`, `open_file_picker`. 팔레트와 workflow 목록을 제외한 다섯
 항목은 네 프리셋 모두 기본값이 비어 있다. 새 기본값을 넣으면 기존 사용자 조합과 충돌할
 수 있고, `remove_conflicts_from_defaults`가 충돌한 기본값을 제거할 수 있기 때문이다.
 plugin 도구의 단축키는 `[[contributes.commands]]`로 선언하고 Plugins 서브탭에서 관리한다.
@@ -54,13 +56,13 @@ plugin 도구의 단축키는 `[[contributes.commands]]`로 선언하고 Plugins
 
 `refresh` 는 특정 surface 구현에 묶이지 않은 전역 동작이다. 네 프리셋 모두 기본값은 `f5` 이며 설정의 **Surface** 서브탭에 있다. 키를 누르면 host 가 그 시점의 대상 surface 로 [`surface.refresh_requested`](../../reference/event-catalog.md#surface-scopesurface) 신호를 한 번 발행한다. 신호 발행은 요청 접수이고, 갱신할지와 무엇을 갱신할지는 그 surface 의 처리자가 정한다.
 
-- **대상**: winit 경로는 모델 포커스 surface, native WebView 경로는 키를 받은 WebView 의 surface 다. 대상은 키를 누른 시점의 surface ID·kind·세대(`SurfaceBinding` — activation·PTY 자원·mirror projection 세대)로 고정해 `UiIntent::RequestSurfaceRefresh` 로 넘긴다. Intent 처리와 plugin 전달 직전에 같은 세대·kind 인지 다시 확인하고, 그 사이 닫혔거나 다른 kind 로 변환됐거나 다시 만들어졌으면 버린다. 나중에 포커스가 옮겨도 새 포커스 surface 로 보내지 않는다.
+- **대상**: winit 경로는 모델 포커스 surface, native WebView 경로는 키를 받은 WebView 의 surface 다. 대상은 키를 누른 시점의 surface ID·kind·세대(`SurfaceBinding` — activation·PTY 자원·mirror projection 세대)로 고정해 `UiIntent::RequestSurfaceRefresh` 로 넘긴다. Intent 처리와 plugin 전달 직전에 같은 세대·kind 인지 다시 확인하고, 그 사이 닫혔거나 다른 kind 로 변환됐거나 다시 만들어졌으면 버린다. 나중에 포커스가 옮겨도 새 포커스 surface 로 보내지 않는다. attach 생성 대기 초안이 선택돼 있으면 초안에 걸어 두고 생성된 surface 로 신호를 낸다([attach 동작](../../dev-guide/attach-behavior.md)). 명령 팔레트는 Enter 때 정한 대상으로 보낸다.
 - **처리자**: Markdown 이 첫 소비자다([Markdown 새로고침](../../surfaces/markdown/index.md)). 탐색기는 host 가 처리자라 같은 키 처리 안에서 목록을 한 번 다시 읽고 신호도 낸다. 터미널은 아무것도 하지 않는다 — 키는 공통 동작으로 소비되므로 PTY 로 F5 제어 시퀀스가 가지 않고 화면·PTY·셸에 변화가 없다. 따라서 기본값 `f5` 가 있는 동안 터미널 안 프로그램(mc·htop·vim 매핑 등)은 F5 를 받지 못한다. 이 프로그램에 F5 를 쓰려면 `refresh` 를 해제하거나 다른 키로 바꾼다. 해제하면 F5 는 다시 PTY 로 간다. 다른 kind(html 등)는 신호만 발행되고 처리자가 없으면 아무 일도 없다. host 는 "갱신 성공" 을 표시하지 않는다.
 - **탐색기 전용 키와의 공존**: `explorer_refresh` 는 그대로 남는다. 공통 키 검사가 탐색기 전용 키보다 먼저라, 두 필드가 같은 조합(기본 `f5`)이어도 탐색기에서는 한 번만 새로고침한다. 두 필드는 `SHARED_COMBO_PAIRS` 로 같은 조합을 충돌 없이 공유한다. 기존 설정 파일에 `refresh` 가 없고 `explorer_refresh = ["f5"]` 가 있어도 기본 `f5` 는 지워지지 않는다. 다른 동작에 사용자가 `f5` 를 줬다면 기존 규칙대로 기본값에서 걷어 낸다. 탐색기 이름 변경·주소 입력 중에는 입력이 우선이라 두 키 모두 처리하지 않는다.
 - **바인딩 변경·해제**: 키를 바꾸면 새 키만 신호를 내고 이전 키는 원래 경로(터미널이면 PTY 입력)로 돌아간다. 빈 목록이면 신호를 내지 않는다.
-- **중복 방지와 우선순위**: 한 번의 press 는 한 경로에서만 처리된다. 순서는 페이지 예약 편집 동작(`find`·`copy`·`cut`·`paste`·`select_all`·`page_undo`·`page_redo`) > plugin 명령 > 공통 새로고침·다른 host 동작이다. 설정의 충돌 검사가 예약 동작과 같은 조합을 막고, WebView 정책도 예약 조합과 같은 새로고침 조합은 가져가지 않는다. 그 자리에서 실행 범위에 드는 plugin 명령(포커스가 plugin surface 면 그 plugin 의 명령, 아니면 global 명령)이 같은 키를 쓰면 plugin 명령이 먼저 가져가고 공통 신호는 내지 않는다. 다른 plugin 의 global 명령은 plugin surface 가 포커스인 동안 실행 범위가 아니므로, 그 surface 에서는 같은 키여도 공통 새로고침이 처리된다. native WebView 가 가져간 새로고침 키의 대상 페이지를 잡지 못하면(그 사이 surface 가 사라진 경우) 모델 포커스 surface 로 넘기지 않고 버린다. WebView 에서 host 가 가져간 키는 페이지에 전달되지 않으므로 엔진 기본 reload 와 겹치지 않는다. 명령 팔레트의 **refresh** 는 같은 함수를 호출하며 payload 의 `trigger` 만 `palette` 다. OS 메뉴에는 이 항목이 없다. 키를 누르고 있을 때의 반복(auto-repeat)은 경로마다 다르다. host 키 입력(winit — 터미널·탐색기·html 주소 띠)과 Linux native WebView(WebKitGTK)는 반복 이벤트도 각각 하나의 press 로 처리해 반복 수만큼 신호가 난다. Windows(`WasKeyDown`)·macOS(`isARepeat`) native WebView 는 첫 press 만 신호가 되고, host가 가져가는 키의 반복은 다시 실행하지 않고 소비한다(아래 auto-repeat 필터 항목). 처리 중 재요청은 처리자가 정리한다(Markdown mirror 는 새 요청이 이전 요청의 회신을 대신한다).
-- **입력 게이트**: 설정·입력 대화상자·포커스된 popup·plugin popup·전체화면 무대가 열려 있으면 다른 단축키와 같이 처리하지 않는다. 설정·플러그인 창 같은 modal 창이 열려 있는 동안에는 main 창의 native WebView 가 키를 받아도 신호를 내지 않는다(아래 native 키 큐의 게이트). Markdown 의 주소칸·검색칸은 WebView 안의 DOM 입력이라 native 키 계층이 먼저 가져가므로 그 Surface 로 전달된다. 단 Markdown 의 갱신은 문서 HTML 을 통째로 다시 싣는다(`load_html`). 그래서 주소칸에 입력하던 draft, 열린 검색 바와 검색어, 선택, 진행 중이던 IME 조합은 초기화되고 스크롤 위치만 best-effort 로 복원된다. 문서 안 Reload 버튼·파일 감시 갱신·`markdown.reload` 와 같은 결과다. html 의 host 주소 띠(egui)는 포커스를 가진 동안 다른 단축키를 막지만, 다른 게이트가 열려 있지 않으면 공통 새로고침 키만 그 띠의 surface 로 보낸다(`try_consume_address_refresh_key`). 띠의 입력 draft·커서·선택은 바꾸지 않는다. 탐색기의 이름 변경·주소 입력 중에는 기존 탐색기 새로고침과 같이 입력이 우선이라 처리하지 않는다. 키 자체는 문자를 만들지 않는다(WebView 에서는 기능키만 가져간다). 입력이 초기화되는지는 처리자의 갱신 방식이 정한다.
-- **WebView 위의 보조키 없는 키**: 다른 host 동작과 달리 `refresh` 의 조합이 `f1`~`f24` 기능키면 보조키가 없어도 host 가 가져간다. 보조키 없는 문자 키(`r` 등)로 바꾸면 WebView 위에서는 페이지에 남는다.
+- **중복 방지와 우선순위**: 한 번의 press 는 한 경로에서만 처리된다. 페이지 편집 키가 먼저다. 같은 키에 페이지를 소유한 플러그인의 Surface 명령과 공통 새로고침이 묶여 있으면 Surface 명령을 먼저 시도한다. 공통 새로고침도 Surface 범위여서 플러그인의 Global 명령보다 가깝다. WebView 정책은 예약 조합과 같은 새로고침 조합을 페이지에 남긴다. native WebView 가 가져간 새로고침 키의 대상 페이지를 잡지 못하면 모델 포커스 surface 로 보내지 않는다. 키를 받은 WebView 가 남아 있는데 그 surface 를 새로고침 대상으로 잡지 못했다면 동작하지 않은 키이므로 그 키를 WebView 에 다시 넣어 페이지·엔진으로 보낸다(Linux·Windows·macOS). 키를 받은 WebView 가 이미 사라졌으면 다시 넣을 곳이 없어 버린다([동작하지 않은 키](../../design/systems/webview.md#편집-액션)). WebView 에서 host 가 가져간 키는 페이지에 전달되지 않으므로 엔진 기본 reload 와 겹치지 않는다. 명령 팔레트의 **refresh** 는 같은 함수를 호출하며 payload 의 `trigger` 만 `palette` 다. OS 메뉴에는 이 항목이 없다. 키를 누르고 있을 때의 반복(auto-repeat)은 경로마다 다르다. host 키 입력(winit — 터미널·탐색기·html 주소 띠)과 Linux native WebView(WebKitGTK)는 반복 이벤트도 각각 하나의 press 로 처리해 반복 수만큼 신호가 난다. Windows(`WasKeyDown`)·macOS(`isARepeat`) native WebView 는 첫 press 만 신호가 되고, host가 가져가는 키의 반복은 다시 실행하지 않는다. Windows·macOS 는 첫 press 가 동작하지 않아 페이지로 넘어갔으면 반복도 페이지로 보내고, 동작했으면 소비한다(아래 auto-repeat 필터 항목). 처리 중 재요청은 처리자가 정리한다(Markdown mirror 는 새 요청이 이전 요청의 회신을 대신한다).
+- **입력 게이트**: 다른 단축키와 같은 [키 경로](../../architecture/input-layer.md#키-입력-경로) 규칙을 따르는 Surface level 단축키다. 받는 노드와 경로는 `key_route::route_key`·`key_path::focus_path_levels`, native WebView 가 넘긴 키는 `app::webview_keys::forwarded_key_target` 이 정본이다. 설정·플러그인 같은 modal 창이 열려 있는 동안에는 신호를 내지 않는다(아래 native 키 큐의 게이트). Markdown 의 주소칸·검색칸은 WebView 안의 DOM 입력이라 그 Surface 로 전달된다. Markdown에서 공통 새로고침이나 `markdown.reload`(CLI·에이전트 포함)를 실행하면 같은 본문도 새 WebView에 다시 실어 맨 위에서 시작한다. 본문이 달라졌으면 기존 WebView에 다시 싣고 스크롤 복원을 시도한다. 두 경우 모두 주소칸 초안, 검색 바와 검색어, 선택, 진행 중인 IME 조합은 초기화된다. 파일 감시로 자동 갱신할 때 본문이 같으면 입력과 선택이 유지된다([Markdown 새로고침](../../surfaces/markdown/index.md)). html 의 host 주소 띠가 포커스면 새로고침 키는 그 띠의 surface 를 새로고침하고 띠의 입력 draft·커서·선택은 그대로 둔다(`try_consume_address_refresh_key`·`remap_html_address_keys`, 시험 `pass_focus::a_refresh_key_on_the_address_band_stays_in_the_egui_queue_once`). 탐색기의 이름 변경·주소 입력 중에는 기존 탐색기 새로고침과 같이 입력이 우선이라 처리하지 않는다. host 가 가져간 새로고침 키는 문자를 만들지 않는다(WebView 위의 보조키 없는 키는 아래 항목). 입력이 초기화되는지는 처리자의 갱신 방식이 정한다.
+- **WebView 위의 보조키 없는 키**: 다른 host 동작과 같이 보조키가 없어도 host 가 가져간다. 보조키 없는 문자 키(`r` 등)로 바꾸면 WebView 위에서는 그 글자 입력 대신 새로고침이 된다.
 - **외부 자동화**: 이 신호는 사용자 입력에서만 만든다. 에이전트용 IPC·CLI 는 없다(Markdown 은 기존 `markdown.reload` 가 있다).
 
 ### 탭/워크스페이스/카테고리 quick-switch (raw 키 + 축별 modifier 조합)
@@ -84,13 +86,13 @@ modifier 는 세 축 각자의 독립 필드 `tab_switch_modifier`/`workspace_sw
 
 세 축 모두 슬롯 + 다음/이전을 대칭으로 갖는다. 카테고리 modifier 기본값 `ctrl+shift` 는 macOS 스크린샷 예약(`⌘⇧3/4/5`, tasty 가 가로챌 수 없음)과 겹치지 않게 고른 값이고, 카테고리 next/prev 기본 raw 키 `j`/`k` 는 4 프리셋 전수 대조로 다른 액션과 무충돌임을 확인한 값이다(워크스페이스 축과 문자는 같지만 modifier 가 달라 합성 콤보는 겹치지 않는다 — `ctrl+shift+j` vs `alt+j`). slot/next/prev 필드는 모두 필드별 `#[serde(default = "…")]` 를 가져 신규 필드가 없는 구버전 config 를 읽어도 빈 값이 아니라 위 기본값으로 복원된다(`category_switch_modifier` 도 동일 — `"ctrl+shift"` default). 자유 콤보용 `next_tab`/`prev_tab` 필드와는 별개다(Command Palette·더블탭 경로 전용, quick-switch 가 건드리지 않음).
 
-`explorer_drag_flip_modifier`(`String`, 기본 macOS `"option"`·다른 OS `"ctrl"`)도 콤보 필드가 아닌 modifier 조합이다. explorer 드래그 중 이 조합을 누르고 있으면 놓기 동작(같은 디스크 이동, 다른 디스크 복사)을 뒤집는다. 눌린 modifier 가 이 조합을 모두 포함하면 누른 것으로 본다. 필드가 없는 config 는 기본값으로 읽는다(`#[serde(default)]`). 설정 UI 는 General 서브탭 끝, 엔트리 아래 구분선 뒤의 한 행이다. 라벨 · modifier Select(`field-width-md`) · caption 모양이고, 선택지는 이 OS 의 단일 modifier 를 기본값 먼저 둔 목록이다(macOS Option · Command · Control · Shift, 다른 OS Ctrl · Alt · Win/Super · Shift, `explorer_drag_flip_modifier_options`). config.toml 에 목록 밖의 조합(`alt+shift` 등)이 있으면 목록 끝에 더해 그대로 보이고 유지된다. 라벨 열 폭에도 이 행 라벨이 들어간다. 단축키 가져오기 표에서는 General 그룹의 한 행이다. 다른 OS 에서 가져온 `option` 은 그 OS 의 같은 위치 키(macOS Option · Windows Win · Linux Super)로 동작한다. 동작은 [Explorer 파일 작업](../../surfaces/explorer/file-operations.md#드래그-앤-드롭)에 있다.
+`explorer_drag_flip_modifier`(`String`, 기본 macOS `"extra"`·다른 OS `"ctrl"`)도 콤보 필드가 아닌 modifier 조합이다. explorer 드래그 중 이 조합을 누르고 있으면 놓기 동작(같은 디스크 이동, 다른 디스크 복사)을 뒤집는다. 눌린 modifier 가 이 조합을 모두 포함하면 누른 것으로 본다. 필드가 없는 config 는 기본값으로 읽는다(`#[serde(default)]`). 설정 UI 는 General 서브탭 끝, 엔트리 아래 구분선 뒤의 한 행이다. 라벨 · modifier Select(`field-width-md`) · caption 모양이고, 선택지는 이 OS 의 단일 modifier 를 기본값 먼저 둔 목록이다(macOS Option · Command · Control · Shift, 다른 OS Ctrl · Alt · Win/Super · Shift, `explorer_drag_flip_modifier_options`). config.toml 에 목록 밖의 조합(`alt+shift` 등)이 있으면 목록 끝에 더해 그대로 보이고 유지된다. 라벨 열 폭에도 이 행 라벨이 들어간다. 단축키 가져오기 표에서는 General 그룹의 한 행이다. 다른 OS 에서 가져온 `extra` 은 그 OS 의 같은 위치 키(macOS Option · Windows Win · Linux Super)로 동작한다. 동작은 [Explorer 파일 작업](../../surfaces/explorer/file-operations.md#드래그-앤-드롭)에 있다.
 
 #### quick-switch 섹션 UI (Tab/Workspace 서브탭)
 
 Tab 서브탭(탭 축)과 Workspace 서브탭(워크스페이스 축 + 카테고리 축)의 일반 콤보 목록 아래에 **quick-switch 섹션**이 있다(`keybindings_tab/quick_switch.rs`). 구성:
 
-1. **modifier 드롭다운** — 공용 Select(트리거 `select-height` 28, 폭 `field-width-md`, caption 없음 — 드래그 반전 행과 같은 모양)로 해당 축 modifier 를 고른다. 선택지는 `tasty_settings::keybindings::quick_switch_modifier_options` 가 만든다: **OS-aware 허용 조합 리스트**(`parse::all_modifier_combos`, option 축을 포함한 15개 — option 은 macOS Option · Windows Win · Linux Super), 설정 파일에만 있는 목록 밖 값(있으면 그대로 덧붙여 보이고 다른 항목을 고르기 전까지 유지), 마지막에 **"개별 지정" sentinel 옵션**. 표시는 `format_display`(`"ctrl+shift"` → `Ctrl+Shift`), "개별 지정"은 별도 번역 라벨이다. 현재 값은 항상 목록에 있으므로 첫 옵션을 골라도 선택이 바뀐다. 값이 실제로 바뀐 경우에만 슬롯을 이관·복원하며(규칙 → 개별 지정은 합성 조합 저장, 개별 지정 → 규칙은 그 축 기본 슬롯 복원, 규칙끼리는 raw 키 유지), 같은 값을 다시 고르면 슬롯을 건드리지 않는다. 시험: `quick_switch.rs` 의 `select_row` 시험(헤드리스 egui 클릭).
+1. **modifier 드롭다운** — 공용 Select(트리거 `select-height` 28, 폭 `field-width-md`, caption 없음 — 드래그 반전 행과 같은 모양)로 해당 축 modifier 를 고른다. 선택지는 `tasty_settings::keybindings::quick_switch_modifier_options` 가 만든다: **OS-aware 허용 조합 리스트**(`parse::all_modifier_combos`, extra 축을 포함한 15개 — extra 은 macOS Option · Windows Win · Linux Super), 설정 파일에만 있는 목록 밖 값(있으면 그대로 덧붙여 보이고 다른 항목을 고르기 전까지 유지), 마지막에 **"개별 지정" sentinel 옵션**. 표시는 `format_display`(`"ctrl+shift"` → `Ctrl+Shift`), "개별 지정"은 별도 번역 라벨이다. 현재 값은 항상 목록에 있으므로 첫 옵션을 골라도 선택이 바뀐다. 값이 실제로 바뀐 경우에만 슬롯을 이관·복원하며(규칙 → 개별 지정은 합성 조합 저장, 개별 지정 → 규칙은 그 축 기본 슬롯 복원, 규칙끼리는 raw 키 유지), 같은 값을 다시 고르면 슬롯을 건드리지 않는다. 시험: `quick_switch.rs` 의 `select_row` 시험(헤드리스 egui 클릭).
 2. **슬롯 1~N 버튼** — 탭 1~10번 / 워크스페이스 1~9번 / 카테고리 1~10번. 규칙 기반 축은 저장된 raw 키를 현재 modifier 조합과 **표시 시점에 합성**한 `"{Modifier}+{Key}"`(예: `Ctrl+Shift+1`) 라벨을 보여주고, 개별 지정 축은 슬롯 필드에 이미 저장된 **완전 콤보**를 그대로 표시한다.
 3. **다음/이전 버튼 2개** — `*_next_key`/`*_prev_key`(세 축 모두).
 
@@ -100,7 +102,7 @@ Tab 서브탭(탭 축)과 Workspace 서브탭(워크스페이스 축 + 카테고
 
 #### "개별 지정" 모드
 
-modifier 드롭다운에서 **"개별 지정"**(sentinel `KeybindingSettings::INDIVIDUAL_SWITCH_MODIFIER = "individual"`)을 고르면 그 축은 규칙 기반(modifier + raw 키 1개)을 벗어나, 슬롯마다 완전히 독립된 콤보(모디파이어 포함 자유 조합)를 일반 액션처럼 녹화한다. 슬롯 필드의 "의미"가 modifier 값에 따라 갈리는 암묵적 불변식이다 — 규칙 기반이면 raw 키 하나, 개별 지정이면 이미 완성된 콤보 문자열(예: `"ctrl+alt+1"`). sentinel 문자열은 4축 조합 파서(`Combo::parse_modifiers`)가 인식하는 `ctrl`/`shift`/`alt`/`option` 토큰 중 어느 것과도 안 맞아 파싱 실패(`None`)하므로, 파서 수정 없이 "이 축은 규칙 기반이 아니다"를 안전하게 표현한다.
+modifier 드롭다운에서 **"개별 지정"**(sentinel `KeybindingSettings::INDIVIDUAL_SWITCH_MODIFIER = "individual"`)을 고르면 그 축은 규칙 기반(modifier + raw 키 1개)을 벗어나, 슬롯마다 완전히 독립된 콤보(모디파이어 포함 자유 조합)를 일반 액션처럼 녹화한다. 슬롯 필드의 "의미"가 modifier 값에 따라 갈리는 암묵적 불변식이다 — 규칙 기반이면 raw 키 하나, 개별 지정이면 이미 완성된 콤보 문자열(예: `"ctrl+alt+1"`). sentinel 문자열은 4축 조합 파서(`Combo::parse_modifiers`)가 인식하는 `ctrl`/`shift`/`alt`/`extra` 토큰 중 어느 것과도 안 맞아 파싱 실패(`None`)하므로, 파서 수정 없이 "이 축은 규칙 기반이 아니다"를 안전하게 표현한다.
 
 - **모드 전환 시 슬롯 이관/복원** — 규칙 기반 → 개별 지정으로 바꾸면 각 슬롯의 현재 합성 콤보(`구 modifier + raw`)가 그대로 슬롯 필드에 저장돼(`apply_modifier_transition`) 전환 직후 현재 키 조합을 유지한다. 역방향(개별 지정 → 규칙 기반)은 개별 지정 콤보 문자열이 raw 로 역산 불가능(구조적 정보 유실)하므로 이 축을 기본값으로 복원한다(`reset_tab_switch_to_defaults` 등, `crud.rs`).
 - **디스패치** — 개별 지정 축은 `switch_target_for` 가 그 축을 절대 반환하지 않으므로(sentinel 파싱 실패) 규칙 기반과 다른 별도 경로를 탄다. `input/shortcuts/numeric.rs` 가 축별 modifier 를 직접 확인해 개별 지정이면 그 축의 다음/이전 raw 값(=완전 콤보)과 슬롯 배열을 `matches_binding` 으로 순회 매칭한다(next/prev 우선순위는 규칙 기반과 동일).
@@ -111,21 +113,21 @@ modifier 드롭다운에서 **"개별 지정"**(sentinel `KeybindingSettings::IN
 
 실제 키 소비는 `input/shortcuts/numeric.rs`(`handle_numeric_switch_shortcuts`)가 담당한다.
 **개별 지정 축**은 규칙 기반 판정보다 먼저 검사한다(세 축 각각 modifier == sentinel 이면 그 축의 next/prev·슬롯을 `matches_binding` 으로 직접 매칭 — 위 "개별 지정 모드" 참조, 카테고리 축은 folders 게이트도 함께 적용).
-규칙 기반 축은 `Key::Character` 이면(슬롯 키가 `"q"` 같은 문자일 수 있으므로 숫자 여부를 따지지 않는다) 대상(Tab/Workspace/Category)을 switch-number 오버레이와 **단일 소스**인 `switch_target_for(kb, ctrl, shift, alt, option)` 로 판정한다 — 세 축 각각의 modifier 조합(`Combo::parse_modifiers`)과 현재 눌린 조합이 **정확히 일치**할 때만 그 대상을 선택한다(단일 토큰은 조합의 부분집합이라 그대로 동작, `ctrl` 단독 ≠ `ctrl+shift`).
+규칙 기반 축은 `Key::Character` 이면(슬롯 키가 `"q"` 같은 문자일 수 있으므로 숫자 여부를 따지지 않는다) 대상(Tab/Workspace/Category)을 switch-number 오버레이와 **단일 소스**인 `switch_target_for(kb, ctrl, shift, alt, extra)` 로 판정한다 — 세 축 각각의 modifier 조합(`Combo::parse_modifiers`)과 현재 눌린 조합이 **정확히 일치**할 때만 그 대상을 선택한다(단일 토큰은 조합의 부분집합이라 그대로 동작, `ctrl` 단독 ≠ `ctrl+shift`).
 정확 일치라 다른 대상의 조합과 섞이지 않고 우선순위 로직이 없다.
-`alt` 는 `"alt"` 토큰(macOS 물리 ⌘=super, 그 외 Alt), `option` 은 `"option"` 토큰(macOS 물리 ⌥, 그 외 Win·Super)으로 플랫폼 정규화된 값을 받는다(`tasty_key_match::token_axes`).
+macOS의 **단축키 → Alt 키**에서 Cmd(기본) 또는 Option을 고른다. `alt`는 선택한 키이고 `extra`는 나머지 키다. Windows·Linux에서는 각각 Alt와 Win·Super다.
 대상이 잡히면 **next/prev 키를 먼저**(커스텀 슬롯 키가 next/prev 키와 겹칠 때 next/prev 우선), 그 다음 슬롯 배열을 `position` 검색한다.
 매칭 결과:
 
 - 탭: next/prev → `next_tab_in_pane`/`prev_tab_in_pane`, 슬롯 index → `goto_tab_in_pane(index)`.
-- 워크스페이스: next/prev → `next_workspace_in_active_category`/`prev_workspace_in_active_category`, 슬롯 local → 카테고리 토글 on 이면 `switch_workspace_in_active_category(local)`, off 면 `switch_workspace(local)`.
-- 카테고리: next/prev → `next_category`/`prev_category`(`state/workspace.rs` — 카테고리 리스트 안에서 wrap-around ±1 이동한 뒤 `switch_to_category` 재사용, auto-expand + last-active 이동 포함), 슬롯 section → `switch_to_category(section)`. 세 매칭 모두 folders 토글 off 면 no-op·비소비. → [워크스페이스 카테고리](../workspace-category/index.md).
+- 워크스페이스: next/prev → 명령 대상 workspace 에서 `step_workspace_from(±1)`, 슬롯 local → 카테고리 토글 on 이면 명령 대상 workspace 의 카테고리에서 `switch_workspace_in_category_of(local)`, off 면 `switch_workspace(local)`. 명령 대상 workspace 는 winit 키면 활성 workspace, WebView 키면 키를 받은 surface 의 workspace 다.
+- 카테고리: next/prev → 명령 대상 workspace 의 카테고리에서 `step_category_from(±1)`(`state/layout/workspace.rs` — 카테고리 리스트 안에서 wrap-around ±1 이동한 뒤 `switch_to_category` 재사용, auto-expand + last-active 이동 포함), 슬롯 section → `switch_to_category(section)`(섹션 번호로 정하므로 활성 workspace 를 읽지 않는다). 세 매칭 모두 folders 토글 off 면 no-op·비소비. → [워크스페이스 카테고리](../workspace-category/index.md).
 
 어느 것도 매칭 안 되면 조용히 `false` 를 돌려 다른 단축키 매칭으로 넘긴다. 이 메서드들은 focused pane 의 active_tab · active_workspace(= **사용자 포커스 상태**)를 바꾸므로 **사용자 키 입력 경로에서만** 호출되며 release IPC/CLI 로 노출되지 않는다([포커스 정책](../../design/policies/focus.md)). Command Palette·더블탭 파리티는 범위 밖.
 
 #### switch-number 오버레이 — 표시 = 동작
 
-modifier 홀드 중 탭바(`tab_bar/tab.rs`)·사이드바(`sidebar/view.rs`)에 뜨는 숫자 키캡은 고정 상수가 아니라 **설정된 슬롯 키**를 그린다(`switch_overlay::tab_digit(kb, index)`/`workspace_digit(kb, local_idx)`). 슬롯을 `"q"` 로 바꾸면 키캡도 `Q` 로 뜬다(눌러서 가는 곳 = 표시). 워크스페이스 사이드바는 카테고리 토글 on 시 **active 카테고리 내 로컬 인덱스**로 키캡을 매기고 **비활성 카테고리 행에는 키캡을 표시하지 않는다** — 슬롯 단축키가 active 카테고리 로컬 순서로 전환하기 때문(전역 인덱스로 표시하던 과거 불일치를 제거). 오버레이 modifier 상태는 egui raw_input(실제 사용자 키)만 반영하므로 IPC/에이전트로는 강제 표시할 수 없다. **개별 지정 축은 오버레이 대상에서 자동 제외**된다(위 "개별 지정 모드" 참조).
+modifier 홀드 중 탭바(`tab_bar/tab.rs`)·사이드바(`crates/tasty-sidebar/src/view.rs`, `crates/tasty-sidebar/src/widgets/workspaces.rs`)에 뜨는 숫자 키캡은 고정 상수가 아니라 **설정된 슬롯 키**를 그린다(`switch_overlay::tab_digit(kb, index)`/`workspace_digit(kb, local_idx)`). 슬롯을 `"q"` 로 바꾸면 키캡도 `Q` 로 뜬다(눌러서 가는 곳 = 표시). 워크스페이스 사이드바는 카테고리 토글 on 시 **active 카테고리 내 로컬 인덱스**로 키캡을 매기고 **비활성 카테고리 행에는 키캡을 표시하지 않는다** — 슬롯 단축키가 active 카테고리 로컬 순서로 전환하기 때문(전역 인덱스로 표시하던 과거 불일치를 제거). 오버레이 modifier 상태는 egui raw_input(실제 사용자 키)만 반영하므로 IPC/에이전트로는 강제 표시할 수 없다. **개별 지정 축은 오버레이 대상에서 자동 제외**된다(위 "개별 지정 모드" 참조).
 
 ### 이식 번들 — 구성 전량을 파일 한 장으로
 
@@ -175,7 +177,7 @@ Option 시퀀스·튜플 원소와 중첩 Option의 Some(None)은 표현을 다�
 맵의 None 값도 키가 사라져 같은 맵으로 복원되지 않는다.
 새 최상위 번들 필드는 BUNDLE_KEYS와 함께 수정하고 비호환 형식 변경은 BUNDLE_VERSION을 올린다.
 
-`option` 바인딩은 모든 OS 에서 같은 위치의 키로 동작한다([키 매핑](../../design/policies/key-mapping.md#이식-시-option-처리)).
+기존 `option` 수식키는 `extra`로 직접 변경한다. [키 매핑](../../design/policies/key-mapping.md#이식-시-extra-처리)을 참고한다.
 선택 이유는 [단축키 설정 결정](../../design/policies/key-mapping.md)에 있다.
 
 ### webview surface(markdown/html)에서의 단축키 — native 자식 창에서 host 로 포워딩
@@ -199,13 +201,9 @@ Option 시퀀스·튜플 원소와 중첩 Option의 Some(None)은 표현을 다�
   명령의 effective binding(매니페스트 `default_keybinding` / 사용자 override / host 액션
   상속). 포워딩 계층에 키 리터럴은 없다. 도출은 단축키 계층
   (`src/adapters/ui/input/shortcuts/webview_claims.rs`)이 하고, 브리지의 정책은 그 결과인
-  콤보 목록만 받는다([WebView 호스트 계약](../../design/systems/webview.md)).
-- **plugin 바인딩은 scope 로 미리 거르지 않되, 비활성 plugin 은 제외한다** — 스냅샷은
-  활성 plugin 의 모든 명령을 담는 상위집합이다(키가 host 에 도착하는 시점의 모델 포커스를
-  브리지가 claim 시점에는 알 수 없다). 비활성 plugin 명령은 실행할 수 없으므로 claim
-  하면 키가 페이지에도 host 에도 안 가고 사라진다 — `is_disabled` 로 거른다. 도달 이후의
-  우선순위 판정은 winit 경로와 같은 `dispatch_plugin_shortcut_key` 가 그대로 한다 — 모델
-  포커스가 어떤 plugin surface 에 있으면 그 plugin 의 명령만 후보다([key-mapping.md](../../design/policies/key-mapping.md)).
+  바인딩과 범위별 명령 ID를 받는다([WebView 호스트 계약](../../design/systems/webview.md)).
+- 콜백은 키를 받은 페이지의 소유 플러그인에서 Surface·Global 명령을 고른다. 소유 플러그인이 없는 페이지에서는 활성 플러그인의 Global 명령만 후보다.
+  창은 수신 페이지의 키 소유권을 재확인하고 가까운 범위부터 실행한다. 큐에서 기다리는 동안 키 설정이 바뀌어도 원래 입력의 후보 순서와 명령 ID를 유지한다.
 - **페이지 예약 콤보 대조는 콤보 동등성으로 한다** — plugin 매니페스트는 raw 문자열
   (`"Ctrl+F"`)이라 사용자 설정(`"ctrl+f"`)과 대소문자·modifier 순서가 다를 수 있어, 실제
   매칭과 같은 파싱 경로(`shortcuts::bindings_equivalent`)로 정규화해 비교한다. 원시 문자열
@@ -219,36 +217,43 @@ Option 시퀀스·튜플 원소와 중첩 Option의 Some(None)은 표현을 다�
   `PhysicalKeyExtScancode::from_scancode` 표현), 브리지가 winit 경로와 **같은 함수**
   (`shortcuts::physical_key_to_logical`)로 치환한다. 치환은 `ctrl`/`super`/`alt` 중 하나
   이상이 눌린 경우에만 — 수식 없는 키는 페이지 타이핑·IME 조합 그대로다.
-- **페이지에 남기는 것** 세 가지: ① `ctrl`/`alt`/`option` 중 하나도 없는 콤보(무수식·shift
-  전용) — 문서 안 타이핑·IME 조합·폼 내비게이션·페이지의 Esc 를 건드리지 않기 위함. 공통
-  새로고침(`refresh`)의 `f1`~`f24` 기능키만 예외로 가져간다([공통 새로고침](#공통-새로고침--refresh)).
+- **페이지에 남기는 것** 세 가지: ① 어떤 바인딩에도 없는 키. 웹 화면에서 동작하는 host·plugin 바인딩은 수식키
+  유무와 관계없이 host 가 가져간다(예: `rename_tab` 의 `F2`, [공통 새로고침](#공통-새로고침--refresh)의 `F5`).
+  설정 캡처가 수식키 없는 글자 키를 받지 않으므로 기본 상태의 타이핑·IME 조합은 페이지에 남는다.
   ② 페이지 예약 액션 `find`·`copy`·`cut`·`paste`·`select_all`·`page_undo`·`page_redo` — host 액션으로 가져가지 않는다.
-  `find` 는 페이지가 자체로 구현한다(markdown 의 문서 내 검색 등). 편집 액션은 엔진이 원래
-  처리하는 키는 엔진에 두고, 그 밖의 바인딩은 키를 받은 WebView 의 엔진 편집 명령으로 바로 실행한다
+  `find` 는 페이지가 자체로 구현한다(markdown 의 문서 내 검색 등). 편집 액션의 바인딩은 키를 받은 WebView 의 엔진
+  편집 명령으로 바로 실행하고 키를 넘기지 않는다. 엔진이 같은 키(Ctrl+C 등)를 처리해도 Tasty 가 실행한다. 예외로
+  Windows 의 실행 취소·다시 실행 엔진 키(Ctrl+Z·Ctrl+Shift+Z·Ctrl+Y)는 엔진과 페이지에 둔다
   ([WebView 편집 액션](../../design/systems/webview.md#편집-액션)). markdown 문서 내 검색은 사용자의 `find` 바인딩을
-  `settings.get_keybinding` 으로 읽어 문서 스크립트에 넣으므로 단축키 탭에서 바꾼 조합을 따른다
+  `settings.get_keybinding` 응답의 `bindings`와 `mac_alt_key`를 읽어 문서 스크립트에 넣는다. macOS에서 매핑만 바뀌어도 `alt`나 `extra`를 쓰는 동작은 `command.host_shortcut_changed`에 포함된다
   ([markdown 문서 내 검색](../../surfaces/markdown/screens/viewer.md#문서-내-검색find-in-page)).
   `find` 에서 뺀 조합을 다른 host 동작에 주면 ①·③에 들지 않는 한 host 가 가져간다. 두 동작이
   같은 조합을 갖는 상태는 단축키 탭의 충돌 확인(`find_conflict`)을 거쳐야 저장된다.
-  ③ explorer 전용 액션 `explorer_undo`·`explorer_redo`·`explorer_back`·`explorer_forward`·`explorer_new_folder`·`explorer_new_file` — explorer 에 포커스가 있을 때만 동작해
-  webview 위에서는 할 일이 없다. 기본값 `Ctrl+Z`·`Ctrl+Shift+Z` 는 페이지에서 `page_undo`·`page_redo` 가 쓰고 `Alt+←`·`Alt+→` 는 페이지의 뒤로·앞으로 키다.
+  ③ 웹 화면 포커스에서 동작하지 않는 동작 — explorer 전용 액션 `explorer_undo`·`explorer_redo`·`explorer_back`·`explorer_forward`·`explorer_new_folder`·`explorer_new_file`·`explorer_refresh`·`explorer_go_up`·`explorer_toggle_preview`·`explorer_toggle_hidden`·`explorer_properties`와 `copy_path` 는 explorer 에 포커스가 있을 때만 동작해
+  webview 위에서는 할 일이 없다. 탐색기의 이름 변경·휴지통 키와 코드 입력칸의 적용·취소 키도 페이지에 남긴다. 같은 키에 탭 이름 변경처럼 실행 가능한 명령이 있으면 그 명령을 처리한다. `fullscreen_stage_exit` 는 넘어온 키로 실행되지 않고, 카테고리를 끈 동안에는 카테고리 전환 축과 `toggle_categories_collapsed` 가 동작하지 않는다.
+  explorer 실행 취소의 기본값 `Ctrl+Z`·`Ctrl+Shift+Z` 는 페이지에서 `page_undo`·`page_redo` 가 쓰고 `Alt+←`·`Alt+→` 는 페이지의 뒤로·앞으로 키다.
+  plugin 명령은 키를 받은 surface 의 실행 범위(그 plugin 의 surface 면 그 plugin 의 명령, 아니면 Global 명령)에 드는 조합만 가져간다.
   주소창 포커스 `explorer_focus_address` 는 html surface 의 주소 띠에도 쓰이므로 ③에 넣지 않고 host 가 가져간다([html 주소 표시줄](../../surfaces/html/index.md#주소-표시줄)).
 - **key-up 은 어느 백엔드도 올리지 않는다**(press 만). host 는 실려온 modifier 값만
   읽고 자기 `base.modifiers` 를 갱신하지 않으므로 modifier stuck 이 생기지 않는다.
 - **auto-repeat 필터는 플랫폼이 갈린다** — macOS(`isARepeat`)·Windows(`WasKeyDown`)는
-  입력 차단·편집 명령·host 선점에 해당하는 키의 반복을 다시 실행하지 않고 소비한다. 나머지는 엔진·페이지에 둔다
-  ([반복 판정](../../design/systems/webview.md)). **Linux/GDK 는 걸러내지 않는다**(GTK `key-press-event` 에 repeat 플래그가 없고,
+  반복을 다시 실행하지 않고 그 view 에서 그 물리 키를 뗄 때까지 첫 누름 결과를 따른다. 그 view 에 그 키의 열린 누름이
+  없거나 결과를 기다리는 누름의 사본이 없을 때만 그 자리의 수식키로 판정한다. 정확한 갈래는 `key_hold::KeyHold::repeat` 가
+  정본이다([반복 판정](../../design/systems/webview.md)). **Linux/GDK 는 정상 반복을 걸러내지
+  않는다**(GTK `key-press-event` 에 repeat 플래그가 없고,
   press/release 를 직접 세는 대체 판정은 X 서버의 detectable auto-repeat 설정에 따라 정상
   press 를 삼킬 수 있다). host 단축키는 전부 edge 동작이라 반복 입력을 같은 방식으로 처리하고, winit
   터미널 경로도 repeat 를 걸러내지 않아 tasty 내 다른 경로와 일관된다.
 - **모델 포커스는 클릭에만 따라간다** — 백엔드가 native 클릭/포커스 획득을 통지하면 host 가
   `focused_pane`/`focused_surface` 를 맞춘다. 키 도착은 근거로 쓰지 않는다(X11 은 포인터가
-  자식 창 위이기만 해도 키를 넣으므로, 키를 근거로 삼으면 focus-follows-mouse 가 된다).
-- **가림과 포커스 회수**: egui overlay 가 열릴 때(webview 를 숨기는 모드와 보인 채 두는 모드 모두), 그리고 탭·workspace 전환으로
-  webview 가 활성 탭에서 빠질 때 키보드 포커스를 host 창으로 돌린다(숨김과 포커스 해제는
-  세 OS 모두 별개). 다시 보일 때 자동 복원은 하지 않는다.
+  자식 창 위이기만 해도 키를 넣으므로, 키를 근거로 삼으면 focus-follows-mouse 가 된다). 그래도 WebView 가
+  넘긴 키의 host 단축키(닫기·이름 바꾸기·탭 전환·zoom 등)는 모델 포커스가 아니라 키를 받은 surface 의
+  workspace·pane·탭을 대상으로 한다([키 매핑](../../design/policies/key-mapping.md)).
+- **가림과 포커스 회수**: 동기화마다 회수 판정(`webview_sync::key_release::release_webview_key_focus`, 조건은 그 함수와
+  W2 시험이 정본)이 정한 webview, 그리고 탭·workspace 전환으로 활성 탭에서 빠지는 webview 의 키보드 포커스를 host 창으로
+  돌린다(숨김과 포커스 해제는 세 OS 모두 별개). 다시 보일 때 자동 복원은 하지 않는다.
   회수는 **창이 활성(`base.focused` 이거나 webview 자식이 OS 포커스를 쥠)이고, 포커스가 실제로 그 webview 자식 안에 있을 때만**
-  한다 — overlay 와 탭 전환은 IPC 로도 일어나므로 무조건 회수하면 tasty 가 다른 앱의 OS 키보드
+  한다 — 포커스 이동과 탭 전환은 IPC 로도 일어나므로 무조건 회수하면 tasty 가 다른 앱의 OS 키보드
   포커스를 빼앗는다([사용자 통제와 데이터 원칙](../../principles/control-and-data.md)). 시점과 한계는 [WebView 호스트 계약](../../design/systems/webview.md#포커스--회수는-조건부다)이 정본이다.
 - **폴링 tick 은 Linux 에서만 세워진다.** GDK 는 winit 과 다른 X 연결로 이벤트를 받아
   루프를 깨우지 못해, 드러난 webview 가 있고 창이 활성(`host_window_has_os_focus` — `base.focused`
@@ -259,7 +264,7 @@ Option 시퀀스·튜플 원소와 중첩 Option의 Some(None)은 표현을 다�
   클릭이 창을 활성으로 만들어 Focused(true)가 루프를 깨운다. macOS/Windows 는 native 키 콜백이 winit 과 같은 이벤트 루프에서 발생해 폴링이
   필요 없다. **이 한정은 조건부 컴파일이 아니라 런타임 arm 분기다** — `Tick::WebviewKeyPoll`
   과 `WEBVIEW_KEY_POLL_INTERVAL`(`src/app/timers.rs`)은 `#[cfg(feature = "gui")]` 로만 게이트돼
-  세 OS 모두 컴파일되고 (출처: 세 OS **컴파일** 채널 — `.github/workflows/crossplatform-check-macos.yml` 의 `check-macos`, `crossplatform-check.yml` 의 `check-windows`·`check-headless`. **런타임 동작은 그 채널 밖이다** — integration·e2e 는 Linux 뿐이다), `reschedule_webview_key_poll` 의
+  세 OS 모두 컴파일되고 (출처: 세 OS **컴파일** 채널 — `.github/workflows/crossplatform-check-macos.yml` 의 `check-macos`, `crossplatform-check.yml` 의 `check-windows`·`check-linux-gui`. **런타임 동작은 그 채널 밖이다** — integration·e2e 는 Linux 뿐이다), `reschedule_webview_key_poll` 의
   `let arm = needs_poll && cfg!(target_os = "linux")` 가 Linux 에서만 tick 을 세운다(non-Linux 는
   `hub.cancel` 만 탄다). `cfg!` 은 컴파일타임 상수라 접히므로 다른 두 OS 의 폴링 비용은
   실질 0 이다. `#[cfg(target_os = "linux")]` 가 실제로 걸린 곳은 GTK 펌프 호출
@@ -273,29 +278,34 @@ Option 시퀀스·튜플 원소와 중첩 Option의 Some(None)은 표현을 다�
   실 기기 미검증이다. 스캔코드 → `PhysicalKey` 변환도 같은 경계다(Linux 만 실측, 나머지 둘은
   winit 구현 대조까지). 비라틴 레이아웃 전환의 실 기기 확인도 Linux/X11 에서만 했다.
 
-### 오버레이가 열려 있을 때 — 단축키는 **전부** 막히고, Escape 가 푼다
+### 팝업·입력칸에 포커스가 있을 때 — 쓰지 않는 키는 위로 오른다
 
-설정 창 · 입력 dialog · **포커스된 host popup** · plugin popup 중 하나라도 해당하면 키는
-단축키 매처에 **진입하지 않는다**(`view/main/keyboard.rs` 의 `keyboard_overlay_open`).
-막히는 것은 어떤 부류가 아니라 **바인딩 테이블 전체**다 — 검색창에 글자를 치는데 `alt+w`
-(기본 프리셋의 close_surface)가 탭을 닫아버리면 안 되기 때문이고, 어떤 액션이 "안전한가" 는
-프리셋마다 달라 부류로 가를 수 없다. host 로 키를 포워딩하는 webview 경로도 같은 게이트를
-먼저 본다.
+키는 창의 포커스 노드(포커스된 팝업·입력 dialog·HTML 주소 띠·전체화면 무대·surface)에서 시작한다. 포커스 노드가 쓰는
+키는 그 노드가 받고, 쓰지 않는 키는 경로의 단축키로 오른다. 순서와 조건은 [입력 계층의 키 입력
+경로](../../architecture/input-layer.md#키-입력-경로)와 그 문서가 가리키는 함수(`key_route::route_key`,
+`key_path::focus_path_levels`·`popup_scope_levels`, `popup::keys::consumes_key`)가 정본이다. 사용자에게 보이는 결과는
+아래와 같다.
 
-게이트보다 **앞**에서 도는 것은 셋뿐이다: 전체화면 무대의 종료 키 · double-tap · **Escape**.
+- 검색 띠·명령 팔레트·이름 바꾸기 같은 입력칸과 주소 띠에 글자를 치는 동안 글자 단축키는 돌지 않는다. 출발 노드가
+  쓰는 명령 조합(검색 띠의 Find, 주소 띠 키맵의 키)은 그 노드가 받고, 그 밖의 명령 조합은 맞는 단축키가 있으면
+  단축키가, 없으면 입력칸이 받는다(`key_route::start_takes`·`text_or_up`).
+- 목록·버튼만 있는 팝업은 선언한 키만 받고 나머지 키는 단축키로 간다.
+- 범위를 덮는 팝업(명령 팔레트 등)이 포커스면 덮인 범위의 단축키는 돌지 않는다. 덮지 않는 팝업(검색 띠·알림·도구
+  메뉴 등)이 포커스면 그 팝업 위의 범위 가운데 단축키 대상과 같은 범위의 단축키만 돈다(`popup_scope_levels`).
+- 펼친 팝업과 전체화면 무대에서는 앱 전체 단축키만 돈다. 무대 종료 키는 단축키보다 먼저다
+  (`try_consume_fullscreen_stage_key`). double-tap 도 같은 범위 규칙으로 거른다.
+- 키 경로를 지나지 않는 키(`key_class::classify_key`)는 지금 게이트(`MainViewState::window_holds_terminal_keys`)를 따른다.
 
 게이트에 막힌 단축키는 접수되지 않은 것이므로 그 액션의 거절 안내도 내지 않는다. 예를 들어 `enter_copy_mode`는 접수된 뒤에만 진입·거절 결과를 토스트로 알린다([복사 모드 진입 결과](../clipboard/index.md#복사-모드-진입-결과)).
 
-Escape 는 순서대로 세 가지를 본다.
-
-1. 설정 창이 열려 있으면 닫는다.
-2. 알림 패널이 열려 있으면 닫는다.
-3. **포커스된 host popup 이 있으면 푼다** — 포커스를 놓고, `close_on_outside_click` 인
-   popup 만 닫는다.
-
-Escape는 포커스된 popup 하나에만 바깥 클릭과 같은 처리를 적용한다. 포커스 없는 popup은
-그대로 남긴다. 좌표가 있는 바깥 클릭과 달리 여러 popup을 대상으로 삼을 근거가 없기 때문이다.
-설정 창과 알림 패널을 먼저 확인하므로 다른 popup에 포커스가 있어도 이 두 화면부터 닫힌다.
+Escape 는 설정 창 열기 요청을 먼저 취소한다. 그 밖에는 포커스 노드에서 시작한 경로가 받는다. 포커스된 팝업은 그
+팝업의 Esc 선언과 펼침 상태대로 처리한다(포커스를 풀거나 닫거나 다시 접는다). 선언이 `Ignore` 인 팝업(explorer 충돌
+질문)은 Esc 를 받지 않아 그 Esc 는 아래 범위로 간다. 범위마다 내용 → 그 범위 단축키 → 그 범위에 붙은 덮지 않는 팝업(알림
+패널·메뉴 등, 위에 있는 것 먼저) 순서로 본다. 그래서 터미널이 포커스면 알림 패널이 열려 있어도 Esc 는 터미널로 가고 알림은
+그대로 남는다. 탐색기는 주소 확인을 기다리거나 고른 항목·영역 선택이 있을 때만 Esc 를 쓰고(끄는 중이면 쓰지 않는다), 쓰지
+않으면 그 Esc 는 붙은 팝업이나 위 범위 단축키로 간다. 정본은 `input::tree::handlers`, `ExplorerKeyUse`,
+`MainViewState::apply_escape_key`,
+팝업 층의 `popup::escape_step`, [popup.md의 Esc 소유권](../../design/systems/popup.md#plugin-popup--host-popup-부모-자식)이다.
 
 ### 편집 — 녹화 + 충돌
 
@@ -361,26 +371,35 @@ tasty 는 4개 프리셋을 제공한다. 각 프리셋은 **바인딩 문자열
 |------|-------|-----|---------|-------|
 | copy | ctrl+c, alt+c, ctrl+shift+c | alt+c | ctrl+c | ctrl+shift+c |
 | paste | ctrl+v, alt+v, ctrl+shift+v | alt+v | ctrl+v | ctrl+shift+v |
-| copy_link | (없음) | (없음) | (없음) | (없음) |
 | zoom_in/out/reset | ctrl/alt 계열 다중 | alt 계열 | ctrl 계열 | ctrl 계열 |
 
 > Tasty 프리셋 copy 는 세 관례를 다 바인딩 — `ctrl+c` 는 선택 있으면 복사, 없으면 SIGINT([clipboard](../clipboard/index.md)).
->
-> `copy_link` 는 마우스 포인터 아래 터미널 링크를 복사한다([terminal-link](../terminal-link/index.md)). 모든 프리셋에서 비어 있다. 대상이 포인터 위치라 명령 팔레트에서는 제외한다.
 
 ##### UI 토글 / 종료 / 변환
 | 필드 | Tasty | Mac | Windows | Linux |
 |------|-------|-----|---------|-------|
 | toggle_settings | ctrl+, | alt+, | ctrl+, | ctrl+, |
 | toggle_notifications | ctrl+shift+i | alt+shift+i | ctrl+shift+i | ctrl+shift+i |
-| toggle_dag_list | ctrl+shift+g | alt+shift+g | ctrl+shift+g | ctrl+shift+g |
-| toggle_sidebar / _collapse | ctrl+shift+b / ctrl+b | alt+shift+b / alt+b | (ctrl 계열) | (ctrl 계열) |
+| toggle_workflow_list | alt+y | alt+y | alt+y | alt+y |
+| toggle_child_graph | alt+g | alt+g | alt+g | alt+g |
+| toggle_left_sidebar | ctrl+shift+b | alt+shift+b | (ctrl 계열) | (ctrl 계열) |
+| toggle_right_sidebar | | | | |
+| toggle_top_bar | | | | |
+| toggle_bottom_bar | | | | |
 | fullscreen_stage_exit | escape | escape | escape | escape |
 | code_area_apply | ctrl+enter, alt+enter | alt+enter | ctrl+enter | ctrl+enter |
 | code_area_cancel | escape | escape | escape | escape |
 | quit | | alt+q | | ctrl+q |
 | quit_minimize | | alt+m | | |
 | convert_surface | alt+' | alt+' | alt+' | alt+' |
+
+> `toggle_left_sidebar`·`toggle_right_sidebar`는 그 변의 사이드바만 접거나 다시 열고, 꺼진 사이드바에서는 아무것도
+> 하지 않는다. 두 사이드바를 함께 다루는 명령은 없다. `toggle_left_sidebar`는 옛 `toggle_sidebar`의 기본 키를 이어받았고
+> `toggle_right_sidebar`는 기본 키가 없다. 저장된 옛 `toggle_sidebar` 키는 변환 없이 무시되고 다음 저장에서 빠진다
+> ([사이드바](../sidebar/index.md#두-상태--보임--숨김)).
+>
+> `toggle_top_bar`·`toggle_bottom_bar`는 어느 프리셋에도 기본 키가 없다. 키 설정 탭과 명령 팔레트에서 쓴다. 켜진 바를
+> 접거나 다시 열고, 꺼진 바(`on = false`)에서는 아무것도 하지 않는다([상단바·하단바](../top-bottom-bars/index.md)).
 
 > `fullscreen_stage_exit`(전체화면 무대 종료)은 4 프리셋 공통 `escape` 다 — 무대는
 > 플랫폼 관습이 갈리는 영역이 아니고 "덮은 것을 ESC 로 걷는다" 는 관습이 세 OS 에 공통이다.
@@ -416,7 +435,7 @@ Settings › Keybindings › **Import / Export** 는 위 [이식 번들](#이식
   블록이 떠 있는 동안 행의 **Export…** 버튼은 꺼진다 — 재시도 입구가 둘이 되지 않게.
   실패는 toast 가 아니다: toast 는 저절로 사라지고 재시도를 못 싣는다.
   이유 구절은 **고정 집합 넷**이다 — 읽기 전용 파일시스템(`ie_export_failure_read_only`) · 권한 없음(`_denied`) · 볼륨이 참(`_disk_full`) · 나머지를 접는 catch-all(`_unknown`, "the write didn't finish.").
-  집합이 고정인 이유는 그 구절이 세 언어에서 같은 문장으로 읽혀야 하기 때문이고, 그래서 **OS 가 낸 문장은 문장 안에 들어가지 않는다** — catch-all 갈래에서만 본문 아래 제 줄(mono caption · muted · 한 줄 말줄임 · 전문은 tooltip)로 따라붙는다.
+  집합이 고정인 이유는 그 구절이 모든 내장 언어에서 같은 문장으로 읽혀야 하기 때문이고, 그래서 **OS 가 낸 문장은 문장 안에 들어가지 않는다** — catch-all 갈래에서만 본문 아래 제 줄(mono caption · muted · 한 줄 말줄임 · 전문은 tooltip)로 따라붙는다.
   "볼륨이 참" 은 `io::ErrorKind::StorageFull` 이 아직 nightly 라 raw OS 코드로 본다(`db::disk_full_os_error`, db 초기화 쪽과 같은 상수).
   알려진 실패는 공용 원자 교체의 대상 원본 보호 계약을 따른다. 결과를 확인하지 못한 경우에는 **Export result unknown**과 대상 파일을 확인한 뒤 다시 시도하라는 안내를 표시하며 “Nothing was written.”이라고 단정하지 않는다. 자동 재시도하지 않고, 명시적 Try again만 현재 draft를 다시 인코딩한다.
   기본 fsync는 없고 공용 helper가 지원하는 mode/owner/native 보안 속성만 보존한다. 모든 metadata나 전원 장애 내구성을 보장하지 않는다.
@@ -426,7 +445,7 @@ Settings › Keybindings › **Import / Export** 는 위 [이식 번들](#이식
   - **버린 plugin override**(`DroppedUninstalledPlugin`) — 경고가 아니라 muted 정보 줄 하나(개수 · plugin id 목록).
   - **번들 경고** — 경고 톤 알림 블록 **하나**에 한 줄씩 쌓고 헤더에 개수를 단다.
     개수가 **하나면 단수형**이다 — 헤더(`ie_notices_count_one`)도, 모르는 액션 줄(`ie_notice_unknown_actions_one`)도.
-    단수형은 en 의 단수 변형이고, ko·ja 는 기준 키 하나로 쓴다([i18n 가이드](../../dev-guide/i18n.md)의 단수 규칙).
+    단수형은 en 의 단수 변형이고, ko·ja·zh-Hans 는 기준 키 하나로 쓴다([i18n 가이드](../../dev-guide/i18n.md)의 단수 규칙).
     순서는 원문 순서가 아니라 고정이다: 새 스키마(`NewerVersion`) → 모르는 액션(`UnknownKeybindingField`, 몇 개든 한 줄에 이름 목록) → OS 예약 조합.
     OS 예약 조합 줄은 코덱 경고가 아니라 가져온 본체 바인딩과 plugin Custom 키를 [OS 가 가로채는 조합](../../design/policies/key-mapping.md#os-가-가로채는-조합) 목록과 대조해 만든다(`bundle_notices::os_reserved_notice`). 몇 개든 한 줄이고("Windows may use Win+L, Win+Tab itself, so Tasty might not receive it."), 목록이 없는 macOS 에서는 나오지 않는다. 적용을 막지 않는다.
     세 줄까지 보이고 나머지는 **Show {n} more** 뒤로 접힌다(`import_export/bundle_notices.rs`).
@@ -463,7 +482,7 @@ Settings › Keybindings › **Import / Export** 는 위 [이식 번들](#이식
     플러그인 · 방식을 바꾸거나 **Reset** 을 누르면 진행 중인 plugin 녹화를 취소한다. 다른 서브탭의 충돌 확인 popup 이 떠 있으면 슬롯은 disabled 다.
     플러그인 키는 본체 키보다 먼저 매칭하는 정책이라 녹화한 조합의 충돌은 확인하지 않는다.
     저장값에 `tasty_key_match::binding_key_recognized` 가 거절하는 키가 있으면(설정 파일을 직접 고친 경우 등) 그 키의 슬롯은 표시용 이름 대신 설정 원문을 오류 테두리(`kb-plugin-error-fg`)로 보이고, 줄 아래에 caption 이 붙는다. 첫 문제 키 하나만 보인다(`tasty_key_match::first_text_key_problem`).
-    키에 OS 키 이름(`cmd`·`super`·`win`·`meta`)이 있으면 caption 은 적는 법 안내("Write Win, Super and Option as `option`, and Cmd as `alt`.", 저장 토큰은 code run)이고, 그 밖의 실패는 "Unrecognized key: <키>" 다. 이 표시는 경고이며 값은 그대로 둔다.
+    OS 키 이름을 입력하면 플랫폼과 Alt 키 설정에 맞춰 `alt`와 `extra`의 대응을 안내한다.
     해석 문제가 없고 [OS 가 가로채는 조합](../../design/policies/key-mapping.md#os-가-가로채는-조합) 목록에 맞는 키가 있으면, 슬롯은 그대로 두고 줄 아래에 경고 아이콘과 "Windows may use Win+L itself, so Tasty might not receive it."(Linux 는 "Your desktop may use …") caption 을 `kb-os-reserved-fg` 로 붙인다. 저장은 막지 않는다.
   - None: slot 은 "(Unassigned)".
   - 방식을 바꾸면 Custom 은 이전 Custom 값이나 매니페스트 키, Inherit 는 매니페스트 source 나 화이트리스트 첫 항목으로 시작한다.
@@ -477,20 +496,23 @@ Settings › Keybindings › **Import / Export** 는 위 [이식 번들](#이식
 Settings 의 Keybindings 탭은 액션을 서브탭으로 묶고, 그 순서는 **유비쿼터스 언어 계층**을 따른다. 서브탭 enum: `KeybindingsSubTab`(`src/view/settings/ui/keybindings_tab.rs`).
 
 ```
-General → Workspace → Pane → Tab → Surface → Clipboard → Zoom → Explorer → Scripts → Preset → Plugins ─ Import / Export
+General → Workspace → Pane → Tab → Surface → Clipboard → Zoom → Explorer → Scripts → Preset → Plugins ─ [Alt key (macOS)] → Import / Export
           \________ 계층 순서 ________/
 ```
 
 - **General / Clipboard / Zoom / Explorer**: 계층에 속하지 않는 전역·기능별 단축키.
 - **Workspace → Pane → Tab → Surface**: [구조 계층](../../concepts/hierarchy.md) 순서.
 - **Scripts / Preset / Plugins**: 스크립트 바인딩 · 프리셋 적용 · 플러그인 기여 단축키.
-- **Import / Export**: 구성 전량의 파일 이식(항상 맨 끝, 위에 separator). [가져오기 / 내보내기](#가져오기--내보내기).
+- **Alt key**는 macOS에서만 보인다. 구분선은 macOS에서 Alt key 위에, 다른 OS에서는 Import / Export 위에 하나만 둔다.
+- **Import / Export**는 항상 맨 끝에 있으며 단축키 구성을 파일로 옮긴다. [가져오기 / 내보내기](#가져오기--내보내기).
 
 각 서브탭 *내부* 항목 순서: **① 생성/분할 → ② 탐색(next/prev/focus) → ③ 수정(rename/convert) → ④ 닫기 → ⑤ 수식키(modifier, separator 로 구분)**.
 
-**어느 서브탭에 두는가** — 그 동작의 *대상 엔티티* 이름을 가진 서브탭에 둔다. `new_tab`→Tab, `split_pane_*`→Pane, `close_surface`→Surface. 수식키도 대상 엔티티 서브탭(`tab_switch_modifier`→Tab, `workspace_switch_modifier`·`category_switch_modifier`→Workspace). cascade 인 `close_active` 는 가장 먼저 닫히는 대상이 탭이라 Tab. `open_markdown` 은 새 탭으로 열려 Tab.
+**어느 서브탭에 두는가** — 그 동작의 *대상 엔티티* 이름을 가진 서브탭에 둔다. `new_tab`→Tab, `split_pane_*`→Pane, `close_surface`→Surface. 수식키도 대상 엔티티 서브탭(`tab_switch_modifier`→Tab, `workspace_switch_modifier`·`category_switch_modifier`→Workspace). cascade 인 `close_active` 는 가장 먼저 닫히는 대상이 탭이라 Tab.
 
-> explorer 는 host builtin kind 라 `open_explorer`(Tab)·`convert_to_explorer`(Surface) 호스트 키바인딩이 있다. 현재 Surface 의 convert 계열은 `convert_surface`·`convert_to_markdown`·`convert_to_explorer` 다.
+Markdown 열기와 직접 전환은 호스트 단축키 목록에 없다. 기존 사용자 지정 키는 자동으로 이전하지 않는다. 플러그인이 명령을 제공하면 플러그인 단축키에서 지정한다. 현재 화면을 바꾸려면 `convert_surface`에서 Markdown을 고른다.
+
+> explorer 는 host builtin kind 라 `open_explorer`(Tab)·`convert_to_explorer`(Surface) 호스트 키바인딩이 있다. 현재 Surface 의 convert 계열은 `convert_surface`·`convert_to_explorer` 다.
 
 가져오기는 고른 행을 그대로 적용하며 충돌을 검사하지 않는다.
 일부 행만 선택하면 현재 draft에 남은 바인딩과 같은 조합이 생길 수 있다.

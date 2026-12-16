@@ -103,14 +103,19 @@ const ROSTER: &[(&str, Class, &str)] = &[
         "추가 main window를 만드는 ensure_engine_and_plugins가 첫 engine의 approval_store Arc를 공유한다. 생성자만 보면 놓칠 수 있어 창 생성 경로도 확인해야 한다.",
     ),
     (
+        "workspace.overview",
+        Aggregated,
+        "창별 workspace·surface와 engine별 점유를 합친다. ID는 창 사이에 유일하고 모든 engine을 한 호출 안에서 읽는다. .list 접미사가 없어 별도로 등록한다.",
+    ),
+    (
         "attach.list",
         Aggregated,
         "OccupancyRegistry는 engine별이지만 surface/workspace ID가 공유돼 합칠 수 있다. 응답의 두 배열은 서로 다른 시점의 결과가 되지 않도록 한 순회에서 수집한다.",
     ),
     (
-        "image.list",
+        "surface.file.list",
         Aggregated,
-        "engine.workspaces의 image surface를 모으며 surface ID는 창 사이에 유일하다. 플러그인 namespace로 전달된 외부 요청도 플러그인이 호스트로 되돌리면 이 합산 경로를 지난다.",
+        "요청한 종류의 파일 화면을 모든 창에서 모은다. 화면 ID는 창 사이에 유일하다.",
     ),
     (
         "completion_strategy.list",
@@ -186,23 +191,33 @@ fn aggregated_arms(root: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(root.join("src/app/dispatch/list_global.rs"))
         .expect("list_global.rs 를 읽지 못했다 — 경로가 바뀌었으면 이 가드도 함께 옮긴다");
     let src = Source::new(&text);
-    let bodies = src.fn_bodies("dispatch_list_global");
-    assert!(
-        !bodies.is_empty(),
-        "`fn dispatch_list_global` 을 못 찾았다 — 이름이 바뀌었으면 이 가드도 함께 옮긴다"
-    );
     let mut out = Vec::new();
-    for body in bodies {
-        const HEAD: &str = "match request.method.as_str()";
+    for (function, head) in [
+        ("dispatch_list_global", "match request.method.as_str()"),
+        ("for_method", "match method"),
+    ] {
+        let bodies = src.fn_bodies(function);
+        assert_eq!(
+            bodies.len(),
+            1,
+            "expected one {function} in the list router"
+        );
+        let body = bodies.into_iter().next().unwrap();
+        if function == "dispatch_list_global" {
+            assert!(
+                src.code_slice(&body)
+                    .contains("SessionList::for_method(&request.method)")
+            );
+        }
         let block = src
             .code_slice(&body)
-            .find(HEAD)
+            .find(head)
             .and_then(|k| {
-                let from = body.start + k + HEAD.len();
+                let from = body.start + k + head.len();
                 src.code[from..].find('{').map(|o| from + o)
             })
             .and_then(|open| matching_close(&src.code, open).map(|close| open..close + 1))
-            .unwrap_or_else(|| panic!("`{HEAD} {{ … }}` 를 못 찾았다 — 합산기 모양이 바뀌었다"));
+            .unwrap_or_else(|| panic!("`{head} {{ … }}` 를 못 찾았다 — 합산기 모양이 바뀌었다"));
         let arms = src
             .match_arms(block)
             .unwrap_or_else(|e| panic!("합산기 팔을 못 읽었다 — {e}"));

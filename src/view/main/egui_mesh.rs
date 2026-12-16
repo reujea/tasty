@@ -4,8 +4,6 @@
 //! 물리 화면 좌표를 ppp로 나누어 surface 기준 논리 좌표로 보낸다.
 
 use std::collections::HashSet;
-use std::sync::OnceLock;
-use std::time::Instant;
 
 use winit::event::{ElementState, MouseButton};
 use winit::keyboard::{Key as WinitKey, KeyCode, NamedKey, PhysicalKey};
@@ -18,13 +16,15 @@ use tasty_plugin_protocol::{
 use crate::app::plugin_display::PluginDisplay;
 use crate::model::{PhysicalPx, PhysicalRect};
 use crate::plugin_bridge::MeshForwardCommon;
+use crate::state::mesh_frames::{MeshButtonRoute, MeshButtonStage, MeshPress, MeshSide};
 
 use super::MainView;
+use crate::view::ui::View as _;
 
-/// 두 egui 프레임 사이의 실제 경과 시간을 계산하도록 공통 Instant 기준의 초를 보낸다.
-fn mesh_time_now() -> f64 {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    EPOCH.get_or_init(Instant::now).elapsed().as_secs_f64()
+pub(super) struct MeshKeyPress {
+    surface_id: u32,
+    side: MeshSide,
+    key: String,
 }
 
 /// 숨겨진 surface도 전체 재전송에 마지막 컨텍스트가 필요해 레이아웃에 존재하는 동안 상태를 유지한다.
@@ -42,6 +42,8 @@ pub(crate) struct MeshForwardState {
     last_focused: Option<bool>,
     /// SurfaceInvalidated를 받으면 입력 변화 없이도 다음 컨텍스트를 한 번 보낸다.
     invalidated: bool,
+    /// 직전 렌더 때 이 surface 의 플러그인이 편집 결과 회신을 약속했는지. 키 시점의 편집 판정이 읽는다.
+    pub(super) reports_edit_outcomes: bool,
 }
 
 impl MeshForwardState {
@@ -68,29 +70,69 @@ struct MeshTarget {
 }
 
 impl MainView {
-    /// 합성과 같은 surface 영역으로 포인터 대상을 찾는다.
-    pub(super) fn egui_mesh_target_at(
+    /// mesh에서 누른 버튼의 뗌을 누른 leaf로 보낸다(로컬·attach). 창의 버튼 처리가 다른 분기보다 먼저 부른다.
+    /// 판정과 전달은 [`route_mesh_button`]이 한다. 이 메서드는 조건 없이 그 단계로 넘긴다.
+    pub(super) fn forward_recorded_mesh_release(
+        &mut self,
+        engine: &crate::runtime::engine_read::EngineRead<'_>,
+        button: MouseButton,
+        button_state: ElementState,
+    ) -> bool {
+        self.forward_mesh_button(engine, button, button_state, MeshPass::Recorded)
+    }
+
+    /// 위 층·분할선 판정 뒤의 버튼 사건을 포인터 아래 mesh leaf로 보낸다(로컬, 그다음 attach). 분할선 드래그
+    /// 중이면 로컬 mesh로 보내지 않는다. 보냈으면 `true`다.
+    pub(super) fn try_forward_mesh_button(
+        &mut self,
+        engine: &crate::runtime::engine_read::EngineRead<'_>,
+        button: MouseButton,
+        button_state: ElementState,
+    ) -> bool {
+        self.forward_mesh_button(engine, button, button_state, MeshPass::Below)
+    }
+
+    /// 창 상태로 [`MeshButtonWindow`]를 만들어 [`route_mesh_button`]에 넘기고, 사건을 가져갔으면 다시 그린다.
+    fn forward_mesh_button(
+        &mut self,
+        engine: &crate::runtime::engine_read::EngineRead<'_>,
+        button: MouseButton,
+        button_state: ElementState,
+        pass: MeshPass,
+    ) -> bool {
+        let regions = self.mesh_regions(engine);
+        let ppp = self.base.gpu.scale_factor().max(f32::EPSILON);
+        let modifiers = self.mesh_modifiers();
+        let window = MeshButtonWindow {
+            regions: &regions,
+            presses: &mut self.state.pointer_grabs,
+            local: &mut self.egui_mesh,
+            attach: &mut self.attach_mesh_input,
+            left_mouse_down: &mut self.left_mouse_down,
+            cursor: self.cursor_position.map(|p| (p.x as f32, p.y as f32)),
+            dragging_divider: self.dragging_divider.is_some(),
+            ppp,
+            modifiers,
+        };
+        let taken = route_mesh_button(window, pass, button, is_pressed(button_state));
+        if taken {
+            self.mark_dirty();
+        }
+        taken
+    }
+
+    /// 이번 배치에서 포인터를 받는 mesh 프레임 영역(로컬·attach). 최소화한 surface 는 그리지 않으므로 누름·이동·휠
+    /// 대상에서 뺀다. 프레임 요청·컨텍스트 크기는 이 목록을 쓰지 않는다.
+    pub(super) fn mesh_regions(
         &self,
         engine: &crate::runtime::engine_read::EngineRead<'_>,
-        x: f32,
-        y: f32,
-    ) -> Option<(u32, String, PhysicalRect)> {
+    ) -> Vec<crate::state::mesh_frames::MeshFrameRegion> {
         let terminal_rect = self.compute_terminal_rect();
-        for (_pane_id, _pane_rect, regions) in
+        let mut regions =
             self.state
-                .surface_regions(engine, terminal_rect, self.base.gpu.scale_factor())
-        {
-            for r in regions {
-                if r.rect.contains(PhysicalPx(x), PhysicalPx(y))
-                    && let Some(ms) = engine
-                        .find_surface_by_id(r.id)
-                        .and_then(|surface| surface.mesh())
-                {
-                    return Some((r.id, ms.plugin_id.clone(), r.rect));
-                }
-            }
-        }
-        None
+                .mesh_frame_regions(engine, terminal_rect, self.base.gpu.scale_factor());
+        regions.retain(|region| !engine.live.display_modes.is_minimized(region.id));
+        regions
     }
 
     /// wire에 전달할 색·is_light·UI 배율. 현재 reduced_motion은 포함하지 않는다.
@@ -125,38 +167,7 @@ impl MainView {
 
     /// 화면 물리 좌표를 surface 기준 논리 좌표로 바꾼다.
     pub(super) fn mesh_local_point(&self, rect: PhysicalRect, x: f32, y: f32) -> (f32, f32) {
-        let ppp = self.base.gpu.scale_factor().max(f32::EPSILON);
-        let local_x = PhysicalPx(x) - rect.x;
-        let local_y = PhysicalPx(y) - rect.y;
-        (
-            local_x.to_logical(ppp).value(),
-            local_y.to_logical(ppp).value(),
-        )
-    }
-
-    /// 포인터 버튼 누름/뗌을 egui-mesh surface 에 누적.
-    pub(super) fn egui_mesh_push_pointer_button(
-        &mut self,
-        surface_id: u32,
-        rect: PhysicalRect,
-        x: f32,
-        y: f32,
-        button: MouseButton,
-        pressed: bool,
-    ) {
-        let Some(button) = map_button(button) else {
-            return;
-        };
-        let (lx, ly) = self.mesh_local_point(rect, x, y);
-        let modifiers = self.mesh_modifiers();
-        let st = self.egui_mesh.entry(surface_id).or_default();
-        st.events.push(RawInputEventWire::PointerButton {
-            x: lx,
-            y: ly,
-            button,
-            pressed,
-            modifiers,
-        });
+        local_point(rect, (x, y), self.base.gpu.scale_factor().max(f32::EPSILON))
     }
 
     /// 포인터 이동을 egui-mesh surface 에 누적(hover/interact_pos 추적용).
@@ -167,10 +178,17 @@ impl MainView {
         x: f32,
         y: f32,
     ) {
-        let (lx, ly) = self.mesh_local_point(rect, x, y);
-        let st = self.egui_mesh.entry(surface_id).or_default();
-        st.events
-            .push(RawInputEventWire::PointerMoved { x: lx, y: ly });
+        let press = MeshPress {
+            id: surface_id,
+            side: MeshSide::Local,
+        };
+        let at = self.mesh_local_point(rect, x, y);
+        let event = pointer_moved_event(&mut self.state.pointer_grabs, press, at);
+        self.egui_mesh
+            .entry(surface_id)
+            .or_default()
+            .events
+            .push(event);
     }
 
     /// 이전 hover 대상에 PointerGone을 누적한다.
@@ -191,10 +209,38 @@ impl MainView {
         st.events.push(RawInputEventWire::Copy);
     }
 
+    /// 플러그인 편집 요청(`EditRequest`)을 대상의 다음 입력에 붙인다. 팝업은 그 팝업의 다음 렌더 입력,
+    /// surface 는 그 surface 의 다음 컨텍스트 전송이다.
+    pub(crate) fn queue_plugin_edit_request(
+        &mut self,
+        target: crate::plugin::manager::PluginCopyTarget,
+        wire: RawInputEventWire,
+    ) {
+        if let crate::plugin::manager::PluginCopyTarget::Surface(sid) = target
+            && let Some(remote) = self.attach_mesh_input.get_mut(&sid)
+        {
+            remote.push_event(wire);
+            self.mark_dirty();
+            return;
+        }
+        queue_edit_request(
+            &mut self.state.plugin_popup_edit_requests,
+            &mut self.egui_mesh,
+            target,
+            wire,
+        );
+        self.mark_dirty();
+    }
+
     /// 플러그인이 클립보드를 직접 읽어 붙여넣도록 Paste 이벤트를 누적한다.
     pub(crate) fn egui_mesh_push_paste(&mut self, surface_id: u32) {
         let st = self.egui_mesh.entry(surface_id).or_default();
         st.events.push(RawInputEventWire::Paste);
+    }
+
+    /// 이 창이 직전 렌더에 그린 surface 의 플러그인. 그리지 않은 surface 는 없다.
+    pub(crate) fn egui_mesh_surface_plugin(&self, surface_id: u32) -> Option<&str> {
+        self.egui_mesh.get(&surface_id)?.plugin_id.as_deref()
     }
 
     /// 포커스된 EguiMeshSurface의 ID. 다른 종류에는 입력을 전달하지 않는다.
@@ -207,20 +253,83 @@ impl MainView {
         surface.mesh().map(|_| sid)
     }
 
-    /// 매핑 가능한 키 누름을 누적한다. 뗌은 키보드 진입부에서 제외한다.
+    /// 매핑된 누름은 원래 surface와 egui 이름을 기억한다. 포커스나 자판 배열이 바뀌어도 같은 키를 뗀다.
     pub(super) fn egui_mesh_push_key(&mut self, surface_id: u32, event: &winit::event::KeyEvent) {
-        let modifiers = self.mesh_modifiers();
+        self.press_mesh_key(MeshSide::Local, surface_id, event);
+    }
+
+    pub(super) fn press_mesh_key(
+        &mut self,
+        side: MeshSide,
+        surface_id: u32,
+        event: &winit::event::KeyEvent,
+    ) {
         let Some(ev) = key_wire_event(
             &event.logical_key,
             event.physical_key,
-            matches!(event.state, ElementState::Pressed),
+            true,
             event.repeat,
-            modifiers,
+            self.mesh_modifiers(),
         ) else {
             return;
         };
-        let st = self.egui_mesh.entry(surface_id).or_default();
-        st.events.push(ev);
+        if let RawInputEventWire::Key { key, .. } = &ev {
+            if let Some(previous) = self.mesh_keys.get(&event.physical_key)
+                && (previous.side != side
+                    || previous.surface_id != surface_id
+                    || previous.key != *key)
+            {
+                self.release_mesh_key(event.physical_key);
+            }
+            self.mesh_keys.insert(
+                event.physical_key,
+                MeshKeyPress {
+                    surface_id,
+                    side,
+                    key: key.clone(),
+                },
+            );
+        }
+        match side {
+            MeshSide::Local => self
+                .egui_mesh
+                .entry(surface_id)
+                .or_default()
+                .events
+                .push(ev),
+            MeshSide::Attach => self.enqueue_attach_key(surface_id, ev),
+        }
+    }
+
+    pub(super) fn release_mesh_key(&mut self, physical: PhysicalKey) {
+        let Some(press) = self.mesh_keys.remove(&physical) else {
+            return;
+        };
+        let event = RawInputEventWire::Key {
+            key: press.key,
+            pressed: false,
+            repeat: false,
+            modifiers: self.mesh_modifiers(),
+        };
+        match press.side {
+            MeshSide::Local => {
+                if let Some(state) = self.egui_mesh.get_mut(&press.surface_id) {
+                    state.events.push(event);
+                }
+            }
+            MeshSide::Attach => {
+                if self.attach_mesh_input.contains_key(&press.surface_id) {
+                    self.enqueue_attach_key(press.surface_id, event);
+                }
+            }
+        }
+        self.mark_dirty();
+    }
+
+    pub(super) fn release_mesh_keys(&mut self) {
+        for physical in self.mesh_keys.keys().copied().collect::<Vec<_>>() {
+            self.release_mesh_key(physical);
+        }
     }
 
     /// 텍스트 입력을 egui-mesh surface 에 누적(Text wire 이벤트). 빈 문자열은 무시.
@@ -270,31 +379,29 @@ impl MainView {
     ) {
         let terminal_rect = self.compute_terminal_rect();
         let ppp = self.base.gpu.scale_factor();
+        // IME 위치는 입력용이라 선택을 읽고, plugin에 알리는 focused 값은 이 프레임의 키 포커스를 읽는다.
         let focused = self.state.focused_surface_id(engine);
+        let key_focus = self.state.frame_key_focus();
         let modifiers = self.mesh_modifiers();
         let current_theme = self.mesh_theme_snapshot(engine);
 
-        let mut targets: Vec<MeshTarget> = Vec::new();
-        for (_pane_id, _pane_rect, regions) in
-            self.state
-                .surface_regions(engine, terminal_rect, self.base.gpu.scale_factor())
-        {
-            for r in regions {
-                if let Some(ms) = engine
-                    .find_surface_by_id(r.id)
-                    .and_then(|surface| surface.mesh())
-                {
-                    targets.push(MeshTarget {
-                        sid: r.id,
-                        plugin_id: ms.plugin_id.clone(),
-                        rect: r.rect,
-                        kind: ms.kind_static,
-                        file: ms.file.clone(),
-                        display_name: ms.display_name.clone(),
-                    });
-                }
-            }
-        }
+        let targets: Vec<MeshTarget> = self
+            .state
+            .mesh_frame_regions(engine, terminal_rect, self.base.gpu.scale_factor())
+            .into_iter()
+            .filter(|r| r.side == MeshSide::Local)
+            .filter_map(|r| {
+                let ms = engine.find_surface_by_id(r.id)?.mesh()?;
+                Some(MeshTarget {
+                    sid: r.id,
+                    plugin_id: ms.plugin_id.clone(),
+                    rect: r.rect,
+                    kind: ms.kind_static,
+                    file: ms.file.clone(),
+                    display_name: ms.display_name.clone(),
+                })
+            })
+            .collect();
 
         // 숨겨진 surface 상태도 보존하고 레이아웃에서 사라진 것만 정리한다.
         let existing = self.state.egui_mesh_surfaces_existing(engine);
@@ -322,12 +429,14 @@ impl MainView {
 
             let st = self.egui_mesh.entry(sid).or_default();
             st.plugin_id = Some(plugin_id.clone());
+            st.reports_edit_outcomes = mgr.supports_edit_outcome(&plugin_id);
             st.common.watch_blank(
                 has_frame,
                 format_args!("surface {sid} (kind '{kind}', plugin '{plugin_id}')"),
                 &plugin_id,
             );
             let is_focused = focused == Some(sid);
+            let told = crate::state::key_focus::told_focused(key_focus, sid);
             // 전송을 생략할 프레임도 IME 위치는 필요하므로 조기 반환 전에 갱신한다.
             if is_focused
                 && let Some(ime) = mgr.egui_mesh_frame(sid).and_then(|f| f.ime_cursor.as_ref())
@@ -346,7 +455,7 @@ impl MainView {
                     });
             let theme_changed = st.common.theme_changed(&current_theme);
             let need_full = st.common.pending_full;
-            let focus_changed = st.last_focused != Some(is_focused);
+            let focus_changed = crate::state::key_focus::focus_changed(st.last_focused, told);
             let invalidated = st.invalidated;
 
             if !(geom_changed
@@ -363,7 +472,7 @@ impl MainView {
             let events = std::mem::take(&mut st.events);
             st.common.record_sent(geom, &current_theme, has_frame);
             st.common.pending_full = false;
-            st.last_focused = Some(is_focused);
+            st.last_focused = Some(told);
             st.invalidated = false;
 
             let params = SurfaceSetContextParams {
@@ -372,8 +481,8 @@ impl MainView {
                 height_px: h,
                 pixels_per_point: ppp,
                 raw_input: RawInputWire {
-                    time: Some(mesh_time_now()),
-                    focused: is_focused,
+                    time: Some(crate::plugin_bridge::mesh_time_now()),
+                    focused: told,
                     modifiers,
                     events,
                 },
@@ -418,7 +527,7 @@ impl MainView {
                 height_px: h,
                 pixels_per_point: f32::from_bits(ppp_bits),
                 raw_input: RawInputWire {
-                    time: Some(mesh_time_now()),
+                    time: Some(crate::plugin_bridge::mesh_time_now()),
                     focused: false,
                     modifiers: ModifiersWire::default(),
                     events: Vec::new(),
@@ -451,6 +560,124 @@ impl MainView {
 
 /// winit 마우스 버튼 → wire 포인터 버튼. 매핑 불가한 버튼(Back/Forward/Other)은 무시.
 /// `pub(super)` — `attach_mesh_input.rs` 재사용.
+/// [`MainView::queue_plugin_edit_request`]의 대상 고르기.
+fn queue_edit_request(
+    popups: &mut Vec<(u64, RawInputEventWire)>,
+    surfaces: &mut std::collections::HashMap<u32, MeshForwardState>,
+    target: crate::plugin::manager::PluginCopyTarget,
+    wire: RawInputEventWire,
+) {
+    use crate::plugin::manager::PluginCopyTarget;
+    match target {
+        PluginCopyTarget::Popup(instance) => popups.push((instance, wire)),
+        PluginCopyTarget::Surface(surface) => {
+            surfaces.entry(surface).or_default().events.push(wire)
+        }
+    }
+}
+
+/// 화면 물리 좌표를 `rect` 기준 논리 좌표로 바꾼다.
+fn local_point(rect: PhysicalRect, (x, y): (f32, f32), ppp: f32) -> (f32, f32) {
+    let local_x = PhysicalPx(x) - rect.x;
+    let local_y = PhysicalPx(y) - rect.y;
+    (
+        local_x.to_logical(ppp).value(),
+        local_y.to_logical(ppp).value(),
+    )
+}
+
+/// 창 버튼 처리에서 mesh 판정을 부르는 자리.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MeshPass {
+    /// 다른 분기보다 먼저. mesh가 기록한 버튼의 뗌만 본다.
+    Recorded,
+    /// 위 층·분할선 판정 뒤의 나머지 사건.
+    Below,
+}
+
+/// 창 버튼 사건 하나에 mesh 판정·전달이 쓰는 창 상태. MainView와 시험이 같은 [`route_mesh_button`]을 거친다.
+pub(super) struct MeshButtonWindow<'a> {
+    pub(super) regions: &'a [crate::state::mesh_frames::MeshFrameRegion],
+    pub(super) presses: &'a mut crate::state::pointer_grabs::PointerGrabs,
+    pub(super) local: &'a mut std::collections::HashMap<u32, MeshForwardState>,
+    pub(super) attach:
+        &'a mut std::collections::HashMap<u32, super::attach_mesh_input::AttachMeshForwardState>,
+    pub(super) left_mouse_down: &'a mut bool,
+    /// 창 안 포인터(물리 px). 창 밖으로 나갔으면 `None`이다.
+    pub(super) cursor: Option<(f32, f32)>,
+    pub(super) dragging_divider: bool,
+    pub(super) ppp: f32,
+    pub(super) modifiers: ModifiersWire,
+}
+
+/// 버튼 사건 하나를 mesh 판정([`crate::state::mesh_frames::mesh_button_target`])에 넘기고, 고른 leaf의 입력
+/// 큐(로컬 `local`, 원격 `attach`)에 surface 기준 좌표로 넣는다. 창 밖(좌표 없음)에서 보낸 기록된 뗌 뒤에는 같은
+/// leaf에 `PointerGone`을 다시 넣는다. 왼쪽 버튼 뗌이면 창의 왼쪽 누름 상태도 끈다. 사건을 가져갔으면 `true`다.
+pub(super) fn route_mesh_button(
+    w: MeshButtonWindow<'_>,
+    pass: MeshPass,
+    button: MouseButton,
+    pressed: bool,
+) -> bool {
+    let stage = match pass {
+        MeshPass::Recorded => MeshButtonStage::Recorded,
+        MeshPass::Below => MeshButtonStage::Below {
+            dragging_divider: w.dragging_divider,
+        },
+    };
+    let route = crate::state::mesh_frames::mesh_button_target(
+        w.regions, w.presses, stage, button, w.cursor, pressed,
+    );
+    if matches!(route, MeshButtonRoute::Pass) {
+        return false;
+    }
+    if !pressed && button == MouseButton::Left {
+        *w.left_mouse_down = false;
+    }
+    let (r, (lx, ly), outside) = match route {
+        MeshButtonRoute::Send(r, at) => (r, local_point(r.rect, at, w.ppp), false),
+        MeshButtonRoute::SendLast(r, last) => (r, last, true),
+        MeshButtonRoute::Consume | MeshButtonRoute::Pass => return true,
+    };
+    let Some(wire) = map_button(button) else {
+        return true;
+    };
+    let press = MeshPress {
+        id: r.id,
+        side: r.side,
+    };
+    w.presses.sent(press, (lx, ly));
+    let event = RawInputEventWire::PointerButton {
+        x: lx,
+        y: ly,
+        button: wire,
+        pressed,
+        modifiers: w.modifiers,
+    };
+    // 창 밖에서 보낸 뗌은 SDK가 그 좌표로 포인터를 안에 둔다. CursorLeft가 보낸 PointerGone을 다시 보낸다.
+    // egui 0.31.1은 PointerGone에서 interact_pos를 남기므로 그 패스에는 hover가 한 번 보일 수 있고, plugin의 다음
+    // 패스에서 사라진다. 합성 이동으로 interact_pos를 옮기면 같은 패스의 끌기 값이 그 좌표로 바뀐다.
+    let gone = outside.then_some(RawInputEventWire::PointerGone);
+    for event in std::iter::once(event).chain(gone) {
+        match r.side {
+            MeshSide::Local => w.local.entry(r.id).or_default().events.push(event),
+            MeshSide::Attach => w.attach.entry(r.id).or_default().push_event(event),
+        }
+    }
+    true
+}
+
+/// 누른 채인 leaf로 가는 포인터 이동 사건. 보낸 논리 좌표 `at`을 누름 기록에 남겨 창 밖 뗌이 같은 좌표로 간다.
+/// 로컬·attach 이동 전달이 함께 쓴다.
+pub(super) fn pointer_moved_event(
+    presses: &mut crate::state::pointer_grabs::PointerGrabs,
+    press: MeshPress,
+    (x, y): (f32, f32),
+) -> RawInputEventWire {
+    presses.sent(press, (x, y));
+    RawInputEventWire::PointerMoved { x, y }
+}
+
 pub(super) fn map_button(button: MouseButton) -> Option<PointerButtonWire> {
     match button {
         MouseButton::Left => Some(PointerButtonWire::Primary),
@@ -697,9 +924,40 @@ impl MainView {
 }
 
 #[cfg(test)]
+#[path = "egui_mesh_button_tests.rs"]
+mod button_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use winit::keyboard::SmolStr;
+
+    /// 편집 요청은 대상 팝업의 입력 줄이나 대상 surface 의 입력에만 붙는다.
+    #[test]
+    fn an_edit_request_joins_only_its_target_input() {
+        use crate::plugin::manager::PluginCopyTarget;
+        let wire = |edit_id| RawInputEventWire::EditRequest {
+            edit_id,
+            edit: tasty_plugin_protocol::EditRequestWire::Copy,
+        };
+        let mut popups = Vec::new();
+        let mut surfaces = std::collections::HashMap::new();
+        queue_edit_request(
+            &mut popups,
+            &mut surfaces,
+            PluginCopyTarget::Surface(5),
+            wire(1),
+        );
+        queue_edit_request(
+            &mut popups,
+            &mut surfaces,
+            PluginCopyTarget::Popup(7),
+            wire(2),
+        );
+        assert_eq!(popups, vec![(7, wire(2))]);
+        assert_eq!(surfaces.len(), 1);
+        assert_eq!(surfaces[&5].events, vec![wire(1)]);
+    }
 
     fn phys(code: KeyCode) -> PhysicalKey {
         PhysicalKey::Code(code)
@@ -779,6 +1037,20 @@ mod tests {
             }
             other => panic!("expected Key wire event, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_key_up_is_never_another_press() {
+        let up = key_wire_event(
+            &WinitKey::Named(NamedKey::Space),
+            phys(KeyCode::Space),
+            false,
+            false,
+            ModifiersWire::default(),
+        );
+        assert!(
+            matches!(up,Some(RawInputEventWire::Key{pressed:false,repeat:false,key,..}) if key==egui::Key::Space.name())
+        );
     }
 
     #[test]

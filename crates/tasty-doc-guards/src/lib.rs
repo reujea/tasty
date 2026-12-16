@@ -5,13 +5,6 @@
 // 이유: 테스트 본문의 의도적인 반환값 무시는 허용한다. cfg_attr(test)이므로 제품 코드의 lint는 유지한다.
 #![cfg_attr(test, allow(clippy::let_underscore_must_use))]
 
-/// ADR 인덱스의 행을 ADR 헤더에서 만든다 — 생성기와 가드가 같은 함수를 부른다.
-pub mod adr_index;
-/// ADR 파일 집합과 명시적인 빈 인덱스를 대조한다.
-pub mod adr_inventory;
-/// ADR 재번호의 판정(매핑 파일 · 인용 형태) — `adr-renumber` 가 부른다.
-pub mod adr_renumber;
-
 /// `#[cfg(...)]` 술어를 읽는다.
 pub mod cfg_predicate;
 /// 지문 계산 규칙 — `build.rs` 와 **원문 한 벌**을 공유한다(그쪽은 `include!`).
@@ -31,6 +24,15 @@ pub mod source_text;
 /// 함수 본문과 `match` 팔을 구간으로 읽는다 — 팔 명부 가드들의 공용 판정기.
 pub mod match_arms;
 
+/// 본체와 소스 가드가 공유하는 IPC 소스 판독기.
+pub mod ipc_source;
+
+/// 본체와 소스 가드가 공유하는 번들 플러그인 명부·문서 판독기.
+pub mod builtin_source;
+
+#[cfg(test)]
+mod source_guards;
+
 /// 소스가 부르는 크레이트 루트 경로(`crate::…` · `super::…` · 중괄호 import)를 편다.
 pub mod crate_paths;
 
@@ -49,6 +51,7 @@ pub mod env_isolation;
 
 /// 워크플로의 `on:` 트리거를 구조로 읽는다 — 주석과 트리거 키를 가른다.
 pub mod workflow_triggers;
+pub mod workflow_yaml;
 
 /// 순회 결과에 하한을 적용한다.
 pub mod floored_walk;
@@ -56,8 +59,20 @@ pub mod floored_walk;
 /// 저장소 외부 경로를 수정 대상으로 안내하지 않게 한다.
 pub mod tracked_scope;
 
-/// 사본 대조용 SHA-256.
+/// 사본 대조와 공개 해시 대조용 SHA-256.
 pub mod sha256;
+
+/// 공식 플러그인 잠금 파일의 형식·생성·검사·계약 대조. `official-plugins` bin과 가드가 쓴다.
+pub mod official_plugins;
+
+/// 공식 플러그인 해석의 오프라인 판정(걸러내기, 적격 조건 1~8, 하한). `official-plugins resolve`가 쓴다.
+pub mod official_plugins_resolve;
+
+/// 공식 플러그인 계약 (e)축: Cargo.lock 의 포크 epaint 출처를 사본 트리에 잇고 Git 객체로 대조한다.
+pub mod epaint_fork;
+
+/// 플러그인 매니페스트 최상위 id·version·bundle을 TOML 스캐너 레코드로 읽는다.
+pub mod plugin_manifest_scan;
 
 /// 시험의 자식 프로세스가 부모의 저장소 지정 Git 환경을 상속하지 않게 한다.
 pub mod git_env;
@@ -65,8 +80,88 @@ pub mod git_env;
 /// 앱이 따르는 디자인 정본(tasty-page) 체크아웃을 찾고 기록한 커밋과 대조한다.
 pub mod design_source;
 
+/// 크레이트 안 실제 모듈 위치에 시험 코드를 붙여 컴파일 실패·통과를 판정한다(`in-crate-probe` 바이너리가 실행).
+pub mod in_crate_probe;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+/// 공식 플러그인 호스트 시험 픽스처의 저장소 상대 경로. 잠금 파일이 가리키는 릴리스 산출물의
+/// 매니페스트·번역 원문이라 tasty에서 문구·형식을 고칠 수 없다. 레포를 재귀로 도는 품질 가드는 이 아래를 뺀다.
+pub const OFFICIAL_PLUGIN_FIXTURES_DIR: &str =
+    "crates/tasty-test-support/fixtures/official-plugins";
+
+/// 픽스처 갱신(`scripts/sync-official-plugin-fixtures.sh --update`)이 픽스처 폴더와 같은 부모 아래에 잠시
+/// 만드는 교체용 폴더의 이름 머리. 이름 바꾸기로 들이려고 같은 부모에 두며, 끝나면 지운다.
+pub const OFFICIAL_PLUGIN_FIXTURES_SYNC_PREFIX: &str = ".official-plugins-sync.";
+
+/// 픽스처 폴더의 부모(저장소 상대 경로).
+const OFFICIAL_PLUGIN_FIXTURES_PARENT: &str = "crates/tasty-test-support/fixtures";
+
+/// 디렉터리가 공식 플러그인 픽스처 폴더나 그 교체용 폴더인지 경로 조각 단위로 본다. 재귀 수집이 이 폴더로
+/// 내려가지 않게 한다.
+pub fn is_official_plugin_fixtures_dir(dir: &Path) -> bool {
+    dir.ends_with(OFFICIAL_PLUGIN_FIXTURES_DIR)
+        || (dir
+            .parent()
+            .is_some_and(|p| p.ends_with(OFFICIAL_PLUGIN_FIXTURES_PARENT))
+            && dir.file_name().is_some_and(|n| {
+                n.to_string_lossy()
+                    .starts_with(OFFICIAL_PLUGIN_FIXTURES_SYNC_PREFIX)
+            }))
+}
+
+/// 저장소 상대 경로(구분자 `/` 또는 `\`)가 공식 플러그인 픽스처 폴더나 그 교체용 폴더, 또는 그 아래인지 본다.
+pub fn is_official_plugin_fixture(rel: &str) -> bool {
+    let rel = floored_walk::normalized_rel(Path::new(rel), Path::new(""));
+    let under = |dir: &str| {
+        rel.strip_prefix(dir)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    under(OFFICIAL_PLUGIN_FIXTURES_DIR)
+        || rel
+            .strip_prefix(OFFICIAL_PLUGIN_FIXTURES_PARENT)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|rest| rest.starts_with(OFFICIAL_PLUGIN_FIXTURES_SYNC_PREFIX))
+}
+
+/// 재귀 수집 가드가 공식 플러그인 픽스처와 그 갱신 후보를 빼는지 볼 합성 트리를 `root` 아래에 만든다.
+/// 픽스처 폴더, `target` 아래 갱신 후보, 교체용 폴더의 새 후보(`new`)와 옛 픽스처(`previous`), `kept_dir`에
+/// 같은 이름(`name`)·내용(`body`)의 파일을 하나씩 둔다.
+/// 수집 결과에 남아야 할 저장소 상대 경로(`kept_dir/name`)를 돌려준다. 빈 결과가 저절로 통과하지 않게
+/// 소비자는 이 경로가 수집됐는지도 함께 단언한다.
+///
+/// # Panics
+///
+/// 파일을 쓰지 못하면 panic한다.
+pub fn seed_official_plugin_fixture_probe(
+    root: &Path,
+    name: &str,
+    kept_dir: &str,
+    body: &str,
+) -> String {
+    let kept = format!("{kept_dir}/{name}");
+    for rel in [
+        format!("{OFFICIAL_PLUGIN_FIXTURES_DIR}/com.tasty.probe/{name}"),
+        format!("target/official-plugin-fixtures-sync/run.probe/candidate/com.tasty.probe/{name}"),
+        format!(
+            "{OFFICIAL_PLUGIN_FIXTURES_PARENT}/{OFFICIAL_PLUGIN_FIXTURES_SYNC_PREFIX}probe/new/com.tasty.probe/{name}"
+        ),
+        format!(
+            "{OFFICIAL_PLUGIN_FIXTURES_PARENT}/{OFFICIAL_PLUGIN_FIXTURES_SYNC_PREFIX}probe/previous/com.tasty.probe/{name}"
+        ),
+        kept.clone(),
+    ] {
+        let path = root.join(&rel);
+        let parent = path
+            .parent()
+            .unwrap_or_else(|| panic!("{rel} 의 부모 경로가 없다"));
+        std::fs::create_dir_all(parent)
+            .unwrap_or_else(|e| panic!("{} 를 만들지 못했다 — {e}", parent.display()));
+        std::fs::write(&path, body).unwrap_or_else(|e| panic!("{rel} 를 쓰지 못했다 — {e}"));
+    }
+    kept
+}
 
 /// CARGO_MANIFEST_DIR에서 두 단계 올라가 저장소 루트를 찾는다.
 /// Cargo.toml만으로는 이 크레이트 자체와 구분할 수 없어 외부 표지 파일도 확인한다.
@@ -81,7 +176,7 @@ pub fn repo_root() -> PathBuf {
     for marker in [
         "Cargo.toml",
         "CHANGELOG.md",
-        "docs/adr/index.md",
+        "docs/index.md",
         ".github/workflows",
     ] {
         assert!(
@@ -262,14 +357,39 @@ pub fn method_table(src: &str) -> BTreeMap<String, Option<Vec<String>>> {
 mod tests {
     use super::*;
 
-    /// 추가 의존성 없이 시험용 캐시 디렉터리를 만든다.
-    fn temp_dir_named(suffix: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("tasty-cachedir-{}-{suffix}", std::process::id()));
-        // 이전 실행의 임시 경로를 정리한다. 없으면 무시한다.
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("임시 디렉토리 생성");
-        dir
+    #[test]
+    fn fixture_paths_include_the_swap_folders_beside_them() {
+        let swap = format!(
+            "{OFFICIAL_PLUGIN_FIXTURES_PARENT}/{OFFICIAL_PLUGIN_FIXTURES_SYNC_PREFIX}AbC123"
+        );
+        for rel in [
+            OFFICIAL_PLUGIN_FIXTURES_DIR.to_string(),
+            format!("{OFFICIAL_PLUGIN_FIXTURES_DIR}/com.tasty.x/lang/en.toml"),
+            swap.clone(),
+            format!("{swap}/new/com.tasty.x/tasty-plugin.toml"),
+            format!("{swap}\\previous\\com.tasty.x\\lang\\ko.toml"),
+        ] {
+            assert!(is_official_plugin_fixture(&rel), "{rel}");
+        }
+        for rel in [
+            "crates/tasty-test-support/fixtures/official-plugins-extra/x.toml",
+            "crates/tasty-test-support/fixtures/.other/x.toml",
+            "crates/tasty-test-support/src/lib.rs",
+        ] {
+            assert!(!is_official_plugin_fixture(rel), "{rel}");
+        }
+        assert!(is_official_plugin_fixtures_dir(Path::new(&swap)));
+        assert!(is_official_plugin_fixtures_dir(Path::new(
+            OFFICIAL_PLUGIN_FIXTURES_DIR
+        )));
+        assert!(!is_official_plugin_fixtures_dir(Path::new(
+            "crates/tasty-test-support/fixtures/.other"
+        )));
+    }
+
+    /// 추가 의존성 없이 시험용 캐시 디렉터리를 만든다. 반환값이 drop될 때 지워진다.
+    fn temp_dir_named(suffix: &str) -> crate::temp_scratch::Scratch {
+        crate::temp_scratch::Scratch::new(&format!("cachedir-{suffix}"))
     }
 
     #[test]
@@ -319,27 +439,25 @@ mod tests {
 
     #[test]
     fn a_directory_with_the_signature_is_a_build_cache() {
-        let dir = temp_dir_named("hit");
+        let scratch = temp_dir_named("hit");
+        let dir = scratch.path();
         std::fs::write(
             dir.join("CACHEDIR.TAG"),
             "Signature: 8a477f597d28d172789f06886806bc55\n# cargo\n",
         )
         .expect("표식 쓰기");
-        assert!(is_build_cache_dir(&dir));
-        // 임시 파일 정리 오류가 원래 시험 결과를 가리지 않게 한다.
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(is_build_cache_dir(dir));
     }
 
     #[test]
     fn a_file_with_the_same_name_but_wrong_content_is_not_enough() {
-        let dir = temp_dir_named("miss");
+        let scratch = temp_dir_named("miss");
+        let dir = scratch.path();
         std::fs::write(dir.join("CACHEDIR.TAG"), "메모\n").expect("가짜 표식 쓰기");
-        assert!(!is_build_cache_dir(&dir));
+        assert!(!is_build_cache_dir(dir));
 
         std::fs::remove_file(dir.join("CACHEDIR.TAG")).expect("표식 제거");
-        assert!(!is_build_cache_dir(&dir), "표식이 없으면 캐시가 아니다");
-        // 임시 파일 정리 오류가 원래 시험 결과를 가리지 않게 한다.
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!is_build_cache_dir(dir), "표식이 없으면 캐시가 아니다");
     }
 
     /// 다른 CARGO_TARGET_DIR를 쓸 수 있으므로 target 표식이 있을 때만 확인한다.
@@ -367,6 +485,6 @@ mod tests {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert!(here.join("Cargo.toml").exists(), "대조: Cargo.toml 은 있다");
         assert!(!here.join("CHANGELOG.md").exists());
-        assert!(!here.join("docs/adr/index.md").exists());
+        assert!(!here.join("docs/index.md").exists());
     }
 }

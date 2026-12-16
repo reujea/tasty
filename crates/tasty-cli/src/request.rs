@@ -12,6 +12,7 @@ mod telemetry;
 mod terminal;
 
 use agent::agent_command_to_method_params;
+pub(crate) use agent::read_json_file;
 use approval::approval_command_to_method_params;
 use clipboard::clipboard_command_to_method_params;
 #[cfg(debug_assertions)]
@@ -53,6 +54,7 @@ fn remote_command_to_method_params(command: &RemoteCommands) -> (&'static str, s
         RemoteCommands::Attach {
             workspace,
             target_port,
+            record,
             into_gui,
             ..
         } => {
@@ -60,13 +62,15 @@ fn remote_command_to_method_params(command: &RemoteCommands) -> (&'static str, s
                 *into_gui,
                 "non-into_gui remote attach is dispatched before request mapping"
             );
-            (
-                "attach.into_gui",
-                serde_json::json!({
-                    "port": target_port,
-                    "workspace": workspace,
-                }),
-            )
+            let mut params = serde_json::json!({
+                "port": target_port,
+                "workspace": workspace,
+            });
+            // 생략하면 키를 싣지 않는다. 호스트는 알려진 홈에서 레코드를 찾는다.
+            if let Some(record) = record.as_deref() {
+                params[tasty_ipc::attach_record::PARAM] = record_file_or_exit(record).into();
+            }
+            ("attach.into_gui", params)
         }
         RemoteCommands::Check { .. } => {
             debug_assert!(false, "remote check is dispatched before request mapping");
@@ -80,6 +84,31 @@ fn remote_command_to_method_params(command: &RemoteCommands) -> (&'static str, s
             ("remote.workspaces.noop", serde_json::json!({}))
         }
         RemoteCommands::Refusals => ("remote.refusals", serde_json::json!({})),
+        RemoteCommands::Disconnect { workspace } => (
+            "remote.disconnect",
+            serde_json::json!({ "workspace_id": workspace }),
+        ),
+        RemoteCommands::Connect { workspace } => (
+            "remote.connect",
+            serde_json::json!({ "workspace_id": workspace }),
+        ),
+        RemoteCommands::Detach {
+            workspace: Some(workspace),
+            ..
+        } => (
+            "attach.force_detach_workspace",
+            serde_json::json!({ "workspace_id": workspace }),
+        ),
+        RemoteCommands::Detach {
+            surface: Some(surface),
+            ..
+        } => (
+            "attach.force_detach",
+            serde_json::json!({ "surface_id": surface }),
+        ),
+        RemoteCommands::Detach { .. } => {
+            unreachable!("remote detach --all is dispatched before request mapping")
+        }
         RemoteCommands::NewWorkspace { .. } => {
             debug_assert!(
                 false,
@@ -151,6 +180,17 @@ fn normalize_cwd_or_exit(raw: Option<&str>) -> Option<String> {
     }
 }
 
+/// `--record`를 호출자 폴더 기준 절대 경로로 바꾼다. 호스트(GUI)의 폴더는 호출자와 다르므로 상대 경로를
+/// 그대로 보내지 않는다. 마지막 링크를 따라가지 않는다. 링크인 레코드는 GUI의 레코드 reader가 링크
+/// 거절 계약대로 거절한다(따라간 경로를 보내면 그 검사를 지난다). 없는 경로와 폴더는 여기서 원인을
+/// 내고 exit 1로 끝낸다.
+fn record_file_or_exit(raw: &str) -> String {
+    super::cwd_resolve::absolute_file_arg_no_follow(raw).unwrap_or_else(|e| {
+        crate::out::errln!("{e}");
+        std::process::exit(1);
+    })
+}
+
 /// 상대 `--file`의 기준으로 호출자 폴더를 돌려준다. 호출자 폴더는 CLI만 안다. 대상이 mirror이면
 /// file은 원격 경로이므로 여기서 절대 경로로 바꾸지 않고 호스트가 대상을 보고 정한다.
 /// 폴더를 읽지 못하면 기준 없이 보낸다. 호스트는 상대 경로에서 cwd를 얻지 않는다.
@@ -159,8 +199,25 @@ fn relative_file_base(file: Option<&str>) -> Option<String> {
     if std::path::Path::new(file).is_absolute() {
         return None;
     }
-    let base = std::env::current_dir().ok()?;
+    let tasty_utils::path_resolve::LaunchDir::Known(base) = tasty_utils::path_resolve::launch_dir()
+    else {
+        return None;
+    };
     Some(base.to_string_lossy().into_owned())
+}
+
+fn creation_base(
+    kind: &str,
+    file: Option<&str>,
+    path: Option<&str>,
+    url: Option<&str>,
+) -> Option<String> {
+    let local_arg = match kind {
+        "explorer" => path,
+        "html" => url.filter(|u| !u.contains("://")),
+        _ => None,
+    };
+    relative_file_base(file).or_else(|| relative_file_base(local_arg))
 }
 
 /// JSON 을 받는 인자(`flag`)의 값을 파싱한다. 실패 문구는 인자 이름과 파서의 원인을 담는다.
@@ -220,7 +277,7 @@ pub fn command_to_request(command: &Commands) -> JsonRpcRequest {
                     "meta": meta_value,
                     "cwd": resolved_cwd,
                     "file": file,
-                    "file_base": relative_file_base(file.as_deref()),
+                    "file_base": creation_base(r#type,file.as_deref(),path.as_deref(),url.as_deref()),
                     "path": path,
                     "url": url,
                 }),
@@ -259,6 +316,17 @@ pub fn command_to_request(command: &Commands) -> JsonRpcRequest {
         Commands::Unset { command } => unset_command_to_method_params(command),
         Commands::SurfaceMeta { command } => surface_meta_command_to_method_params(command),
         Commands::Surface { command } => match command {
+            SurfaceCommands::OpenFile {
+                surface,
+                kind,
+                path,
+            } => (
+                "surface.file.open",
+                serde_json::json!({ "surface_id": surface, "kind":kind, "path":path, "file_base": relative_file_base(Some(path)) }),
+            ),
+            SurfaceCommands::ListFiles { kind } => {
+                ("surface.file.list", serde_json::json!({ "kind":kind }))
+            }
             SurfaceCommands::Completion { surface, kind } => (
                 "surface.completion",
                 serde_json::json!({ "surface_id": surface, "kind": kind }),
@@ -283,11 +351,11 @@ pub fn command_to_request(command: &Commands) -> JsonRpcRequest {
                 "surface.locate",
                 serde_json::json!({ "surface_id": surface }),
             ),
-            SurfaceCommands::HtmlScript { surface } => (
-                "surface.html_script",
+            SurfaceCommands::ScriptGate { surface } => (
+                "surface.script_gate",
                 serde_json::json!({ "surface_id": surface }),
             ),
-            SurfaceCommands::HtmlScriptAllow {
+            SurfaceCommands::ScriptGateAllow {
                 surface,
                 url,
                 fingerprint,
@@ -299,7 +367,7 @@ pub fn command_to_request(command: &Commands) -> JsonRpcRequest {
                 if let Some(fingerprint) = fingerprint {
                     params["fingerprint"] = serde_json::json!(fingerprint);
                 }
-                ("surface.html_script_allow", params)
+                ("surface.script_gate_allow", params)
             }
             SurfaceCommands::HtmlRemoteAllow {
                 surface,
@@ -421,7 +489,7 @@ pub fn command_to_request(command: &Commands) -> JsonRpcRequest {
         Commands::Terminal { command } => terminal_command_to_method_params(command),
         Commands::Pty { command } => pty_command_to_method_params(command),
         // `tasty port` 는 run.rs 에서 IPC 전에 로컬 처리됨 — 여기 도달하지 않음.
-        Commands::Port => ("port.noop", serde_json::json!({})),
+        Commands::Port { .. } => ("port.noop", serde_json::json!({})),
         // focus 독립 캡처. surface/window 를 ID 로 직접 지정 (focused 의존 없음).
         Commands::Screenshot {
             path,
@@ -436,7 +504,21 @@ pub fn command_to_request(command: &Commands) -> JsonRpcRequest {
             }),
         ),
     };
+    let mut request = rpc_request(method, params);
+    // workflow 제출은 늘 멱등 키를 싣는다. 실행 머리에 남아 응답을 잃은 호출자가 실행을 찾는다.
+    if let Commands::Agent {
+        command:
+            crate::commands::AgentCommands::WorkflowSubmit { request_key, .. }
+            | crate::commands::AgentCommands::WorkflowRun { request_key, .. },
+    } = command
+    {
+        request.idempotency_key = Some(agent::workflow_submit_key(request_key.as_deref()));
+    }
+    request
+}
 
+/// 이 CLI가 보내는 단발 요청. 자식 agent가 띄운 CLI는 env의 호출자 신원을 함께 싣는다.
+pub(crate) fn rpc_request(method: &str, params: serde_json::Value) -> JsonRpcRequest {
     JsonRpcRequest {
         caller_agent_id: tasty_ipc::protocol::caller_agent_id_from_env(),
         response_timeout_ms: None,
@@ -463,9 +545,6 @@ fn new_command_to_method_params(command: &NewCommands) -> (&'static str, serde_j
             file,
             path,
             url,
-            ssh_profile,
-            ssh,
-            remote_workspace,
             category,
             surface,
         } => {
@@ -475,12 +554,9 @@ fn new_command_to_method_params(command: &NewCommands) -> (&'static str, serde_j
                 "cwd": resolved_cwd,
                 "type": r#type,
                 "file": file,
-                "file_base": relative_file_base(file.as_deref()),
+                "file_base": creation_base(r#type,file.as_deref(),path.as_deref(),url.as_deref()),
                 "path": path,
                 "url": url,
-                "attach_profile": ssh_profile,
-                "attach_ssh": ssh,
-                "attach_remote_workspace": remote_workspace,
                 "category": category,
             });
             // 명시한 surface_id로 창을 찾고, 찾지 못하면 거절한다.
@@ -506,7 +582,7 @@ fn new_command_to_method_params(command: &NewCommands) -> (&'static str, serde_j
                     "type": r#type,
                     "cwd": resolved_cwd,
                     "file": file,
-                    "file_base": relative_file_base(file.as_deref()),
+                    "file_base": creation_base(r#type,file.as_deref(),path.as_deref(),url.as_deref()),
                     "path": path,
                     "url": url,
                 }),
@@ -742,10 +818,6 @@ fn set_command_to_method_params(command: &SetCommands) -> (&'static str, serde_j
             name,
             subtitle,
             description,
-            ssh_profile,
-            ssh,
-            remote_workspace,
-            clear_mapping,
             category,
         } => (
             "workspace.update",
@@ -754,10 +826,6 @@ fn set_command_to_method_params(command: &SetCommands) -> (&'static str, serde_j
                 "name": name,
                 "subtitle": subtitle,
                 "description": description,
-                "attach_profile": ssh_profile,
-                "attach_ssh": ssh,
-                "attach_remote_workspace": remote_workspace,
-                "attach_clear": clear_mapping,
                 "category": category,
             }),
         ),
@@ -955,17 +1023,20 @@ fn surface_meta_command_to_method_params(
 
 fn tool_command_to_method_params(command: &ToolCommands) -> (&'static str, serde_json::Value) {
     match command {
-        // 네 명령은 dispatch::classify가 ClientDriven으로 처리한다.
+        // 아래 명령은 dispatch::classify가 ClientDriven으로 처리한다.
         // 프로필을 IPC로 조작하는 경로는 별도의 remote.profile.* 메서드다.
         ToolCommands::Ssh { .. } => ("tool.ssh.noop", serde_json::json!({})),
         ToolCommands::RemoteProfile { .. } => ("tool.remote_profile.noop", serde_json::json!({})),
         ToolCommands::Attach { .. } => ("tool.attach.noop", serde_json::json!({})),
         ToolCommands::Passkey { .. } => ("tool.passkey.noop", serde_json::json!({})),
+        ToolCommands::Machine { .. } => ("tool.machine.noop", serde_json::json!({})),
     }
 }
 
 #[cfg(test)]
 mod caller_agent_id_tests;
+#[cfg(test)]
+mod workflow_submit_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1024,9 +1095,34 @@ mod tests {
             .expect("subcommand")
     }
 
+    #[test]
+    fn relative_explorer_and_html_arguments_carry_the_cli_folder() {
+        for (kind, flag) in [("explorer", "--path"), ("html", "--url")] {
+            for prefix in [
+                &["tasty", "new", "tab", "--pane", "1"][..],
+                &["tasty", "new", "workspace"],
+                &["tasty", "split", "--level", "pane"],
+            ] {
+                let args = parsed(&[prefix, &["--type", kind, flag, "sub/file"]].concat());
+                let params = command_to_request(&args).params;
+                assert_eq!(params[&flag[2..]], "sub/file");
+                assert!(
+                    params["file_base"]
+                        .as_str()
+                        .is_some_and(|p| std::path::Path::new(p).is_absolute())
+                );
+            }
+        }
+        for url in ["https://example.org", "file:///tmp/a.html"] {
+            assert!(creation_base("html", None, None, Some(url)).is_none());
+        }
+    }
+
     /// 절대 경로는 기준을 싣지 않고, 상대 경로는 호출자 폴더를 함께 싣되 file은 바꾸지 않는다.
     #[test]
     fn only_a_relative_file_carries_the_caller_folder() {
+        // 해석한 기준 폴더와 아래 current_dir() 읽기가 같은 cwd에서 나오도록 다른 시험의 cwd 변경을 막는다.
+        let _cwd = crate::cwd_test::hold();
         let full = if cfg!(windows) { r"C:\a.md" } else { "/a.md" };
         for args in [
             &["tasty", "new", "tab", "--pane", "1", "--file"][..],
@@ -1096,17 +1192,17 @@ mod tests {
         let req = command_to_request(&parsed(&[
             "tasty",
             "agent",
-            "dag-report",
-            "d:rep",
+            "workflow-report",
+            "m:rep",
             "--task",
             "a",
             "--attempt",
             "2",
         ]));
-        assert_eq!(req.method, "agent.dag_report");
+        assert_eq!(req.method, "agent.workflow_report");
         assert_eq!(
             req.params,
-            serde_json::json!({"id": "d:rep", "task": "a", "attempt": 2, "include_raw": false})
+            serde_json::json!({"id": "m:rep", "task": "a", "attempt": 2, "include_raw": false})
         );
         let req = command_to_request(&parsed(&[
             "tasty",
@@ -1125,13 +1221,36 @@ mod tests {
         // 회차만 고를 수는 없다.
         use clap::Parser;
         assert!(
-            crate::Cli::try_parse_from(["tasty", "agent", "dag-report", "d:rep", "--attempt", "1"])
-                .is_err()
+            crate::Cli::try_parse_from([
+                "tasty",
+                "agent",
+                "workflow-report",
+                "m:rep",
+                "--attempt",
+                "1"
+            ])
+            .is_err()
         );
         assert!(matches!(
             parsed(&["tasty", "agent", "report", "usage"]).dispatch(),
             Ok(crate::dispatch::Dispatch::ClientDriven(_))
         ));
+    }
+
+    /// 이름을 workflow 로 바꾼 뒤 옛 `dag-*` 명령은 별칭 없이 알 수 없는 하위 명령이다.
+    #[test]
+    fn old_dag_commands_are_rejected() {
+        use clap::Parser;
+        for old in ["dag-list", "dag-get", "dag-report"] {
+            let Err(err) = crate::Cli::try_parse_from(["tasty", "agent", old, "x"]) else {
+                panic!("{old} must not be accepted");
+            };
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::InvalidSubcommand,
+                "{old}"
+            );
+        }
     }
 
     #[test]
@@ -1199,6 +1318,36 @@ mod tests {
             Some(7)
         );
 
+        // 작업을 만드는 두 명령은 호출한 surface 를 만든 surface 로 싣는다. 읽기 명령은 싣지 않는다.
+        let creating = [
+            cmd_from(&[
+                "tasty",
+                "agent",
+                "task-create",
+                "--workspace-id",
+                "1",
+                "--name",
+                "t",
+                "--command",
+                r#"{"kind":"run","command":["true"]}"#,
+            ]),
+            cmd_from(&[
+                "tasty",
+                "agent",
+                "task-graph-submit",
+                "--workspace-id",
+                "1",
+                "--graph",
+                r#"{"contract_version":2,"tasks":[]}"#,
+            ]),
+        ];
+        for c in &creating {
+            let req = command_to_request(c);
+            assert_eq!(req.params["caller_surface_id"], 42, "{}", req.method);
+        }
+        let workflow_list = command_to_request(&cmd_from(&["tasty", "agent", "workflow-list"]));
+        assert!(workflow_list.params.get("caller_surface_id").is_none());
+
         let hooks_no_filter = command_to_request(&cmd_from(&["tasty", "list", "hooks"]));
         assert_eq!(hooks_no_filter.method, "hook.list");
         assert!(
@@ -1220,6 +1369,14 @@ mod tests {
         env.unset();
         let req = command_to_request(&cmd);
         assert!(req.params.get("surface_id").is_some_and(|v| v.is_null()));
+        for c in &creating {
+            let req = command_to_request(c);
+            assert!(
+                req.params.get("caller_surface_id").is_none(),
+                "{}",
+                req.method
+            );
+        }
 
         let children = cmd_from(&["tasty", "terminal", "children"]);
         let req = command_to_request(&children);

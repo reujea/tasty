@@ -363,7 +363,8 @@ mod through_the_runner {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        panic!("{what} did not happen");
+        // 마지막 sleep 뒤 러너를 더 돌리지 않고 한 번 더 읽는다.
+        assert!(done(ctx, runner), "{what} did not happen");
     }
 
     fn submit(ctx: &RunnerContext, graph: Value) {
@@ -569,10 +570,15 @@ mod through_the_runner {
             .trim()
             .parse()
             .unwrap();
-        // runner 정지 = executor drop. 돌아온 시점에 그룹 종료와 보고 저장이 끝나 있어야 한다.
+        // Drop signals the group and reaps its direct child. The grandchild can
+        // still be exiting when the parent has already been reaped.
         drop(runner);
         assert!(
-            super::gone(child),
+            tasty_utils::test_wait::holds_by_every(
+                std::time::Instant::now() + std::time::Duration::from_secs(3),
+                std::time::Duration::from_millis(10),
+                |_| super::gone(child),
+            ),
             "postprocess grandchild {child} survived the runner stop"
         );
         let judge = get(&ctx, "judge");
@@ -616,6 +622,13 @@ fn host_death_helper() {
         run: 1,
         env: child_env(std::env::vars_os()),
     };
+    // 부모의 HostRole 가 실패 정리에 쓰도록 후처리 그룹 id 를 문을 열기 전(명령이 실행되기 전)에 적는다.
+    let group_dir = dir.clone();
+    super::host_watch::GATE_HOLD.set(Some(Box::new(move |leader, _gate_w| {
+        std::fs::write(group_dir.join("group.tmp"), leader.to_string()).expect("write group");
+        std::fs::rename(group_dir.join("group.tmp"), group_dir.join("group"))
+            .expect("publish group");
+    })));
     let started = spawn(req).expect("spawn");
     // 신호로 끝나기를 기다린다.
     std::thread::sleep(Duration::from_secs(60));
@@ -624,19 +637,21 @@ fn host_death_helper() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn the_postprocess_leader_gets_sigterm_when_the_host_dies() {
+fn the_postprocess_group_gets_sigterm_when_the_host_dies() {
+    use crate::process_gone_tests_support::{HostRole, Leftovers};
     let td = tempfile::tempdir().expect("tempdir");
-    let mut host = std::process::Command::new(std::env::current_exe().expect("exe"))
-        .args([
-            "--exact",
-            "runner_host::postprocess::tests::host_death_helper",
-            "--test-threads=1",
-        ])
-        .env("TASTY_PP_HOST_DEATH_DIR", td.path())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("helper host");
+    // 시험이 어디서 실패해도(PID 를 배우기 전 포함) helper 와 그 후처리 그룹을 남기지 않는다.
+    let mut cmd = std::process::Command::new(std::env::current_exe().expect("exe"));
+    cmd.args([
+        "--exact",
+        "runner_host::postprocess::tests::host_death_helper",
+        "--test-threads=1",
+    ])
+    .env("TASTY_PP_HOST_DEATH_DIR", td.path())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+    let mut host = HostRole::spawn(cmd, td.path().join("group"));
+    let mut leftovers = Leftovers::default();
     let read_pid = |name: &str| -> Option<i32> {
         std::fs::read_to_string(td.path().join(name))
             .ok()?
@@ -645,33 +660,32 @@ fn the_postprocess_leader_gets_sigterm_when_the_host_dies() {
             .ok()
     };
     let deadline = Instant::now() + Duration::from_secs(20);
-    let leader = loop {
-        if let Some(pid) = read_pid("leader.pid") {
-            break pid;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the helper host never started the postprocess"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let mut leader = None;
+    assert!(
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(10), |_| {
+            leader = read_pid("leader.pid");
+            leader.is_some()
+        }),
+        "the helper host never started the postprocess"
+    );
+    let leader = leader.expect("leader pid");
+    leftovers.push(leader as u32);
     let grandchild = read_pid("grandchild.pid").expect("grandchild pid");
+    leftovers.push(grandchild as u32);
     let host_pid = i32::try_from(host.id()).expect("pid");
     // SAFETY: 이 시험이 띄운 helper 에만 보낸다.
     assert_eq!(unsafe { libc::kill(host_pid, libc::SIGTERM) }, 0);
-    host.wait().expect("reap helper host");
+    host.wait();
+    // 감시자가 그룹 전체에 SIGTERM 을 보내므로 리더와 손자 모두 유예(5초) 전에 끝난다.
     let deadline = Instant::now() + Duration::from_secs(3);
-    while !gone(leader) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let leader_gone = gone(leader);
-    // 그룹의 다른 프로세스는 신호를 받지 않는다(문서화한 한계). 시험이 남긴 것은 정리한다.
-    if !gone(grandchild) {
-        // SAFETY: 이 시험이 띄운 helper 의 후처리가 만든 프로세스다.
-        unsafe { libc::kill(grandchild, libc::SIGKILL) };
-    }
+    let both_gone =
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(10), |_| {
+            gone(leader) && gone(grandchild)
+        });
+    let (leader_gone, grandchild_gone) = (gone(leader), gone(grandchild));
+    drop(leftovers);
     assert!(
-        leader_gone,
-        "the postprocess leader {leader} outlived the host"
+        both_gone,
+        "the postprocess group outlived the host (leader {leader} gone {leader_gone}, grandchild {grandchild} gone {grandchild_gone})"
     );
 }

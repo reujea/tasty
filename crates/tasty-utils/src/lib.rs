@@ -5,20 +5,31 @@
 //! batch_writer는 저장소별 전담 writer가 공유하는 접수·묶음·완료·종료 실행기다.
 //! file_replace는 설정 파일의 원자 교체·쓰기 잠금·내용 관측값이다.
 //! 테마·설정·DB 등 기능별 경로는 각 크레이트가 path::tasty_home 위에 정의한다.
+//! path_resolve는 한 Tasty 프로세스 안에서 같은 입력을 같은 경로로 푸는 규칙이다.
+//! host_path는 원격 Tasty의 경로를 그 컴퓨터의 문법(POSIX·Windows)으로 잇고 나눈다.
+//! socket_wake는 다른 스레드의 막힌 읽기까지 끝내는 소켓 닫기다(Windows는 진행 중 I/O 취소를 더한다).
+//! socket_inherit는 소켓 핸들을 자식 프로세스가 물려받지 않게 한다(Windows만 동작한다).
 
 pub mod batch_writer;
 pub mod execution;
 pub mod file_replace;
+pub mod host_path;
 pub mod html_address;
 pub mod id;
 pub mod notify;
 pub mod path;
+pub mod path_resolve;
 pub mod plugin_id;
 pub mod plugin_namespaces;
 pub mod poison;
 pub mod process;
 pub mod shell_family;
+pub mod socket_inherit;
+pub mod socket_wake;
 pub mod target;
+/// 시험 전용 대기 도우미. 의존 크레이트의 시험은 `test-support` 기능으로 켠다.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_wait;
 /// Full Windows file identity captured from a borrowed live file handle.
 #[cfg(windows)]
 #[allow(
@@ -26,3 +37,10 @@ pub mod target;
     reason = "stable std lacks full Windows file IDs; this module bounds the native query behind a safe borrowed-file API"
 )]
 pub mod windows_file_identity;
+/// Windows private-file checks (owner and DACL) on a handle opened without following links.
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "stable std lacks owner and DACL queries; this module bounds the native security calls behind a safe borrowed-file API"
+)]
+pub mod windows_private_file;

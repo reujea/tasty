@@ -1,20 +1,22 @@
-use std::collections::HashMap;
-
+use super::font_rows::{
+    PreviewFonts, RowJudge, custom_font_default_line, custom_font_field, family_default_line,
+    family_error_line, preview_slot,
+};
 use crate::i18n::t;
 use crate::settings::{
     ActiveTabIndicator, EffectiveFont, FontOverride, FontSettings, HexColor, Settings,
 };
 use tasty_host_plugin::SettingsPageEntry;
 
-use super::plugin_page::draw_plugin_settings_page;
+pub(in crate::view::settings::ui) use super::plugin_page::draw_plugin_settings_page;
 use tasty_type_appearance::theme::{
     FALLBACK_SURFACE, PartialColors, PartialSurfaceTheme, SurfaceTheme, Theme, ThemeColors,
 };
 use tasty_type_geometry::length::LogicalPx;
 use tasty_ui_widgets::{
     Button, ButtonVariant, ControlSize, Input, OverrideCell, SearchableSelect,
-    SearchableSelectLabels, SearchableSelectOption, SettingsRow, override_row,
-    settings_label_column, vspace,
+    SearchableSelectLabels, SearchableSelectOption, SearchableSelectResponse, SettingsRow,
+    override_row, override_row_with_error, settings_label_column, vspace,
 };
 
 /// plugin ID와 page ID를 함께 비교해 다른 plugin의 같은 이름 페이지와 구분한다.
@@ -34,8 +36,13 @@ pub fn draw_appearance_tab(
     settings: &mut Settings,
     sub_tab: &crate::settings_ui::AppearanceSubTab,
     font_families: &mut Option<Vec<String>>,
-    preview_font_loaded: &mut HashMap<String, String>,
-    settings_pages: &[SettingsPageEntry],
+    preview_fonts: &mut PreviewFonts,
+    (settings_pages, relation): super::plugin::PluginPages<'_>,
+    (bars, toolbars, badges): (
+        &mut tasty_sidebar::bars_editor::BarsPaneState,
+        &mut tasty_sidebar::bars_editor::ToolbarsPaneState,
+        super::bars::BarBadges,
+    ),
 ) {
     use crate::settings_ui::AppearanceSubTab;
     match sub_tab {
@@ -46,19 +53,25 @@ pub fn draw_appearance_tab(
             draw_appearance_colors(ui, settings);
         }
         AppearanceSubTab::General => {
-            draw_appearance_general(ui, settings, font_families, preview_font_loaded);
+            draw_appearance_general(ui, settings, font_families, preview_fonts);
         }
         AppearanceSubTab::Display => {
             draw_appearance_display(ui, settings);
+        }
+        AppearanceSubTab::Bars => {
+            super::bars::draw_bars_tab(ui, settings, bars, badges);
+        }
+        AppearanceSubTab::Toolbars => {
+            super::toolbars::draw_toolbars_tab(ui, settings, toolbars);
         }
         AppearanceSubTab::Tasty => {
             draw_appearance_tasty(ui, settings);
         }
         AppearanceSubTab::Terminal => {
-            draw_appearance_terminal(ui, settings, font_families, preview_font_loaded);
+            draw_appearance_terminal(ui, settings, font_families, preview_fonts);
         }
         AppearanceSubTab::Explorer => {
-            draw_appearance_explorer(ui, settings, font_families, preview_font_loaded);
+            draw_appearance_explorer(ui, settings, font_families, preview_fonts);
         }
         AppearanceSubTab::Plugin { plugin_id, page_id } => {
             if let Some(entry) = find_plugin_settings_entry(settings_pages, plugin_id, page_id) {
@@ -66,9 +79,10 @@ pub fn draw_appearance_tab(
                     ui,
                     settings,
                     font_families,
-                    preview_font_loaded,
+                    preview_fonts,
                     plugin_id,
                     &entry.page,
+                    relation,
                 );
             }
         }
@@ -231,7 +245,7 @@ fn draw_appearance_general(
     ui: &mut egui::Ui,
     settings: &mut Settings,
     font_families: &mut Option<Vec<String>>,
-    preview_font_loaded: &mut HashMap<String, String>,
+    preview_fonts: &mut PreviewFonts,
 ) {
     let th = crate::theme::theme();
     vspace(ui, th.spacing_sm);
@@ -254,14 +268,7 @@ fn draw_appearance_general(
     let opacity = SettingsRow::new(t("settings.appearance.background_opacity_label"));
     let font_rows = font_setting_rows();
     let col = settings_label_column(ui, &th, font_rows.iter().chain([&ligatures, &opacity]));
-    default_font_section(
-        ui,
-        font_rows,
-        col,
-        settings,
-        font_families,
-        preview_font_loaded,
-    );
+    default_font_section(ui, font_rows, col, settings, font_families, preview_fonts);
 
     vspace(ui, th.spacing_lg);
     ui.separator();
@@ -279,129 +286,29 @@ fn draw_appearance_general(
     });
 }
 
-/// UI 배율 선택 카드의 고정 치수.
-const DISPLAY_CARD_WIDTH: LogicalPx = LogicalPx(96.0);
-const DISPLAY_CARD_HEIGHT: LogicalPx = LogicalPx(76.0);
-
-/// UI 배율 선택 카드. 실제 배율의 글자 샘플과 선택 표시를 그린다.
+/// Appearance › Display: UI scale 머리글, 안내, 배율 카드(공용 [`tasty_ui_widgets::display_section`]).
 fn draw_appearance_display(ui: &mut egui::Ui, settings: &mut Settings) {
     let th = crate::theme::theme();
-    vspace(ui, th.spacing_sm);
-    ui.label(t("settings.appearance.ui_scale_label"));
-    vspace(ui, th.spacing_sm);
-
-    // (scale_key, label_key) — 순서대로 가로 배치.
-    let cards = [
-        ("small", "settings.appearance.ui_scale_small"),
-        ("medium", "settings.appearance.ui_scale_medium"),
-        ("large", "settings.appearance.ui_scale_large"),
+    let choice = |key: &'static str, label_key: &'static str| tasty_ui_widgets::ScaleChoice {
+        key,
+        label: t(label_key),
+        factor: crate::settings::AppearanceSettings::ui_scale_factor_for(key),
+    };
+    let choices = [
+        choice("small", "settings.appearance.ui_scale_small"),
+        choice("medium", "settings.appearance.ui_scale_medium"),
+        choice("large", "settings.appearance.ui_scale_large"),
     ];
-
-    let mut selected: Option<&str> = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = th.spacing_sm.value();
-        for (scale_key, label_key) in cards {
-            if display_scale_card(ui, &th, settings, scale_key, label_key) {
-                selected = Some(scale_key);
-            }
-        }
-    });
-    if let Some(scale_key) = selected {
-        settings.appearance.ui_scale = scale_key.to_string();
+    let copy = tasty_ui_widgets::DisplayCopy {
+        heading: t("settings.appearance.ui_scale_label"),
+        note: t("settings.appearance.ui_scale_note"),
+        lang: crate::i18n::current_language(),
+    };
+    if let Some(key) =
+        tasty_ui_widgets::display_section(ui, &th, &copy, &choices, &settings.appearance.ui_scale)
+    {
+        settings.appearance.ui_scale = key.to_string();
     }
-}
-
-/// 한 UI-scale 토글 카드 — surface-raised 배경 + 실제 배율의 "Aa" 프리뷰 +
-/// 라벨. 활성 카드는 accent 보더 + 1px ring. 클릭되면 `true`.
-fn display_scale_card(
-    ui: &mut egui::Ui,
-    th: &Theme,
-    settings: &Settings,
-    scale_key: &str,
-    label_key: &str,
-) -> bool {
-    let is_active = settings.appearance.ui_scale == scale_key;
-    let factor = crate::settings::AppearanceSettings::ui_scale_factor_for(scale_key);
-
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(DISPLAY_CARD_WIDTH.value(), DISPLAY_CARD_HEIGHT.value()),
-        egui::Sense::click(),
-    );
-
-    // 배경 (surface-raised).
-    let radius = th.corner_radius.value();
-    ui.painter()
-        .rect_filled(rect, radius, egui::Color32::from(th.surface_raised()));
-
-    // 보더 / ring.
-    if is_active {
-        // accent 보더 (내측 1px) + 바깥 1px accent ring.
-        ui.painter().rect_stroke(
-            rect,
-            radius,
-            egui::Stroke::new(
-                th.border_width.value(),
-                egui::Color32::from(th.border_focus()),
-            ),
-            egui::StrokeKind::Inside,
-        );
-        ui.painter().rect_stroke(
-            rect.expand(th.border_width.value()),
-            radius,
-            egui::Stroke::new(
-                th.border_width.value(),
-                egui::Color32::from(th.border_focus()),
-            ),
-            egui::StrokeKind::Outside,
-        );
-    } else {
-        ui.painter().rect_stroke(
-            rect,
-            radius,
-            egui::Stroke::new(
-                th.border_width.value(),
-                egui::Color32::from(th.border_frame()),
-            ),
-            egui::StrokeKind::Inside,
-        );
-    }
-
-    let text_color = egui::Color32::from(if is_active {
-        th.text_primary()
-    } else {
-        th.text_muted_raised()
-    });
-
-    // "Aa" 프리뷰 — 실제 배율로 스케일된 글리프 샘플 (자연어 아님 → i18n 예외).
-    let preview_size = th.font_size_heading.value() * factor;
-    ui.painter().text(
-        egui::pos2(
-            rect.center().x,
-            rect.min.y + DISPLAY_CARD_HEIGHT.value() * 0.4,
-        ),
-        egui::Align2::CENTER_CENTER,
-        "Aa",
-        egui::FontId::proportional(preview_size),
-        text_color,
-    );
-
-    // 라벨 (Small / Medium / Large).
-    ui.painter().text(
-        egui::pos2(
-            rect.center().x,
-            rect.max.y - DISPLAY_CARD_HEIGHT.value() * 0.2,
-        ),
-        egui::Align2::CENTER_CENTER,
-        t(label_key),
-        egui::FontId::proportional(th.font_size_body.value()),
-        text_color,
-    );
-
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-
-    resp.clicked()
 }
 
 /// Reset the Tasty curated overrides (accent / sidebar bg) + active tab
@@ -530,6 +437,7 @@ fn default_value_field(ui: &mut egui::Ui, th: &Theme, value: &str, width: Logica
         .mono(mono)
         .read_only(true)
         .width(width.value())
+        .full_value_tooltip(true)
         .show(ui, th, &mut shown);
 }
 
@@ -668,13 +576,13 @@ fn draw_appearance_terminal(
     ui: &mut egui::Ui,
     settings: &mut Settings,
     font_families: &mut Option<Vec<String>>,
-    preview_font_loaded: &mut HashMap<String, String>,
+    preview_fonts: &mut PreviewFonts,
 ) {
     draw_surface_font_section(
         ui,
         settings,
         font_families,
-        preview_font_loaded,
+        preview_fonts,
         SurfaceFontTarget::Terminal,
     );
 
@@ -688,13 +596,13 @@ fn draw_appearance_explorer(
     ui: &mut egui::Ui,
     settings: &mut Settings,
     font_families: &mut Option<Vec<String>>,
-    preview_font_loaded: &mut HashMap<String, String>,
+    preview_fonts: &mut PreviewFonts,
 ) {
     draw_surface_font_section(
         ui,
         settings,
         font_families,
-        preview_font_loaded,
+        preview_fonts,
         SurfaceFontTarget::Plugin {
             storage_key: "explorer",
         },
@@ -901,7 +809,7 @@ pub(super) fn draw_surface_font_section(
     ui: &mut egui::Ui,
     settings: &mut Settings,
     font_families: &mut Option<Vec<String>>,
-    preview_font_loaded: &mut HashMap<String, String>,
+    preview_fonts: &mut PreviewFonts,
     target: SurfaceFontTarget<'_>,
 ) {
     let th = crate::theme::theme();
@@ -921,15 +829,23 @@ pub(super) fn draw_surface_font_section(
 
     // 미리보기는 창 폭과 관계없이 격자 아래에 둔다 — 옆 열이 없으니 좁은 폭에서도 겹치지 않는다.
     let default_font = settings.appearance.default_font.clone();
-    font_override_grid(
+    let slot = preview_slot(target.salt());
+    let terminal = matches!(target, SurfaceFontTarget::Terminal);
+    let judge = RowJudge::for_surface(terminal, preview_fonts, &slot);
+    let active = font_override_grid(
         ui,
         target.override_mut(&mut settings.appearance),
         &default_font,
         font_families,
         target.salt(),
+        judge,
     );
     vspace(ui, th.spacing_lg);
     let eff = target.effective(&settings.appearance);
+    // 터미널 판정은 파일을 읽으므로 입력을 마친 뒤에만 돈다. 줄을 그릴 행이 없으면 돌 이유도 없다.
+    if terminal {
+        preview_fonts.settle_terminal_row(ui.ctx(), &settings.appearance, &eff, active);
+    }
     let colors = crate::theme::theme().surface(target.surface_id()).clone();
     draw_font_preview(
         ui,
@@ -937,7 +853,7 @@ pub(super) fn draw_surface_font_section(
         &colors,
         &settings.appearance,
         target.salt(),
-        preview_font_loaded,
+        preview_fonts,
     );
 }
 
@@ -1163,7 +1079,7 @@ fn draw_color_group(ui: &mut egui::Ui, th: &Theme, settings: &mut Settings, grou
     let header = state.show_header(ui, |ui| {
         ui.label(
             egui::RichText::new(t(group.name_key))
-                .monospace()
+                .family(tasty_ui_widgets::label_font_family())
                 .size(th.font_size_caption.value())
                 .strong()
                 .color(th.text_muted()),
@@ -1181,7 +1097,7 @@ fn draw_color_group(ui: &mut egui::Ui, th: &Theme, settings: &mut Settings, grou
                     "settings.appearance.colors.changed_n",
                     &changed.to_string(),
                 ))
-                .monospace()
+                .family(tasty_ui_widgets::label_font_family())
                 .size(th.font_size_caption.value())
                 .color(th.accent_primary_raised()),
             );
@@ -1222,13 +1138,59 @@ fn draw_color_picker_row(
 
 /// 글꼴 패밀리 SearchableSelect. `value` 는 설정의 패밀리 이름이고 `""` 는 monospace 기본값이며,
 /// 기본값은 검색어와 관계없이 맨 위에 고정된 행이다. 목록에 없는 이름(미설치·로딩 중)도 트리거에
-/// 그대로 보이고 값이 바뀌지 않는다. `salt` 로 같은 화면의 여러 행을 구분한다. 트리거 응답을 돌려준다.
+/// 그대로 보이고 값이 바뀌지 않는다. `salt` 로 같은 화면의 여러 행을 구분한다.
+pub(in crate::view::settings::ui) fn setup_font(
+    ui: &mut egui::Ui,
+    appearance: &mut crate::settings::AppearanceSettings,
+    families: &Option<Vec<String>>,
+    fonts: &mut PreviewFonts,
+    preview: &Theme,
+) {
+    let th = crate::theme::theme();
+    let font = &mut appearance.default_font;
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.label(t("setup.font_label"));
+            font_family_picker(ui, &mut font.font_family, families, "setup");
+        });
+        ui.vertical(|ui| {
+            ui.label(t("setup.size_label"));
+            super::number::number_field_f32(
+                ui,
+                &th,
+                "setup_size",
+                &font_size_spec(),
+                &mut font.font_size,
+            );
+        });
+    });
+    ui.label(t("setup.preview_label"));
+    let eff = effective_from_settings(font);
+    let family = fonts.family_for(ui.ctx(), appearance, &preview_slot("setup"), &eff);
+    let colors = preview.surface("terminal");
+    let font = egui::FontId::new(eff.font_size, family);
+    egui::Frame::new()
+        .fill(colors.focused_bg.to_egui())
+        .inner_margin(th.setup_gap().value())
+        .corner_radius(th.corner_radius.value())
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for line in ["~/project $ tasty list info", "window w_01"] {
+                ui.label(
+                    egui::RichText::new(line)
+                        .font(font.clone())
+                        .color(colors.focused_fg.to_egui()),
+                );
+            }
+        });
+}
+
 fn font_family_picker(
     ui: &mut egui::Ui,
     value: &mut String,
     font_families: &Option<Vec<String>>,
     salt: &str,
-) -> egui::Response {
+) -> SearchableSelectResponse {
     let th = crate::theme::theme();
     let pinned = [SearchableSelectOption::with_value(
         "",
@@ -1256,7 +1218,7 @@ fn font_family_picker(
         .width(width)
         .show_response(ui, &th, &mut selected);
     *value = selected.unwrap_or_default();
-    out.response
+    out
 }
 
 /// 기본 글꼴 격자를 그리고 미리보기를 그 아래 콘텐츠 전폭에 둔다(글꼴 override 와 같은 배치).
@@ -1268,9 +1230,10 @@ fn default_font_section(
     col: LogicalPx,
     settings: &mut Settings,
     font_families: &mut Option<Vec<String>>,
-    preview_font_loaded: &mut HashMap<String, String>,
+    preview_fonts: &mut PreviewFonts,
 ) -> (egui::Response, egui::Response, f32) {
     let th = crate::theme::theme();
+    let slot = preview_slot("default");
     let (family, custom) = font_settings_grid(
         ui,
         rows,
@@ -1278,6 +1241,7 @@ fn default_font_section(
         &mut settings.appearance.default_font,
         font_families,
         "default",
+        RowJudge::for_surface(false, preview_fonts, &slot),
     );
     vspace(ui, th.spacing_lg);
     let preview_top = ui.cursor().top();
@@ -1289,7 +1253,7 @@ fn default_font_section(
         &preview_colors,
         &settings.appearance,
         "default",
-        preview_font_loaded,
+        preview_fonts,
     );
     (family, custom, preview_top)
 }
@@ -1315,23 +1279,25 @@ fn font_settings_grid(
     font: &mut FontSettings,
     font_families: &mut Option<Vec<String>>,
     salt: &str,
+    judge: RowJudge<'_>,
 ) -> (egui::Response, egui::Response) {
     let th = crate::theme::theme();
     let [family, custom, size, line_height, scale_mode] = rows;
     ui.spacing_mut().item_spacing.y = th.settings_row_gap().value();
     let mut family_combo = None;
-    family.show(ui, &th, col, |ui| {
-        family_combo = Some(font_family_picker(
-            ui,
-            &mut font.font_family,
-            font_families,
-            salt,
-        ));
+    family.show_with_error(ui, &th, col, |ui| {
+        let out = font_family_picker(ui, &mut font.font_family, font_families, salt);
+        let verdict = judge.verdict(&font.font_family, &font.custom_font_path);
+        let line = family_error_line(ui.ctx(), salt, out.open, verdict);
+        family_combo = Some(out.response);
+        line
     });
     let mut custom_field = None;
-    custom.show(ui, &th, col, |ui| {
-        // egui TextEdit 은 남은 폭을 넘지 않으므로 콤보와 달리 폭을 따로 묶지 않는다.
-        custom_field = Some(ui.text_edit_singleline(&mut font.custom_font_path));
+    custom.show_with_error(ui, &th, col, |ui| {
+        let path = &mut font.custom_font_path;
+        let (response, line) = custom_font_field(ui, &th, path, &font.font_family, judge, salt);
+        custom_field = Some(response);
+        line
     });
     size.show(ui, &th, col, |ui| {
         super::number::number_field_f32(
@@ -1364,14 +1330,17 @@ fn font_settings_grid(
 /// "use default" checkbox: checked → override field is `None` (input
 /// disabled, default value shown for reference). Unchecked → override is
 /// `Some(current_effective_value)` and the input is enabled.
+/// 글꼴 입력에 포커스가 있거나 family 목록이 열려 있으면 참을 돌려준다.
 fn font_override_grid(
     ui: &mut egui::Ui,
     ov: &mut FontOverride,
     default: &FontSettings,
     font_families: &mut Option<Vec<String>>,
     salt: &str,
-) {
+    judge: RowJudge<'_>,
+) -> bool {
     let th = crate::theme::theme();
+    let mut active = false;
     let use_default = t("settings.appearance.font.use_default_label");
     let rows = [
         SettingsRow::new(t("settings.appearance.font.override_family_label")),
@@ -1389,26 +1358,32 @@ fn font_override_grid(
         ui.spacing_mut().item_spacing.y = 0.0;
 
         // ── Font family ──
-        override_row(
+        override_row_with_error(
             ui,
             &th,
             col,
             th.field_width_lg,
             use_default,
-            |ui, cell| match cell {
+            |ui, cell, line| match cell {
                 OverrideCell::Label => {
                     family.show_label(ui, &th, col, row_h);
                 }
                 OverrideCell::Control => match ov.font_family.as_mut() {
                     Some(stored) => {
-                        font_family_picker(ui, stored, font_families, salt);
-                    }
-                    None if default.font_family.is_empty() => {
-                        let shown = t("settings.appearance.font_family_default");
-                        default_value_field(ui, &th, shown, th.field_width_lg, false);
+                        let out = font_family_picker(ui, stored, font_families, salt);
+                        active |= out.open;
+                        let custom = ov.custom_font_path.as_deref();
+                        let custom = custom.unwrap_or(&default.custom_font_path);
+                        let verdict = judge.verdict(stored, custom);
+                        *line = family_error_line(ui.ctx(), salt, out.open, verdict);
                     }
                     None => {
-                        default_value_field(ui, &th, &default.font_family, th.field_width_lg, false)
+                        let shown = match default.font_family.as_str() {
+                            "" => t("settings.appearance.font_family_default"),
+                            name => name,
+                        };
+                        default_value_field(ui, &th, shown, th.field_width_lg, false);
+                        *line = family_default_line(ui.ctx(), salt);
                     }
                 },
                 OverrideCell::UseDefault => {
@@ -1418,30 +1393,29 @@ fn font_override_grid(
         );
 
         // ── Custom font path ──
-        override_row(
+        override_row_with_error(
             ui,
             &th,
             col,
             th.field_width_lg,
             use_default,
-            |ui, cell| match cell {
+            |ui, cell, line| match cell {
                 OverrideCell::Label => {
                     custom.show_label(ui, &th, col, row_h);
                 }
                 OverrideCell::Control => match ov.custom_font_path.as_mut() {
                     Some(stored) => {
-                        Input::new()
-                            .mono(true)
-                            .width(th.field_width_lg.value())
-                            .show(ui, &th, stored);
+                        let family = ov.font_family.as_deref().unwrap_or(&default.font_family);
+                        let (response, error) =
+                            custom_font_field(ui, &th, stored, family, judge, salt);
+                        active |= response.has_focus();
+                        *line = error;
                     }
-                    None => default_value_field(
-                        ui,
-                        &th,
-                        &default.custom_font_path,
-                        th.field_width_lg,
-                        true,
-                    ),
+                    None => {
+                        let shown = &default.custom_font_path;
+                        default_value_field(ui, &th, shown, th.field_width_lg, true);
+                        *line = custom_font_default_line(ui.ctx(), salt);
+                    }
                 },
                 OverrideCell::UseDefault => override_checkbox(ui, &mut ov.custom_font_path, || {
                     default.custom_font_path.clone()
@@ -1543,6 +1517,7 @@ fn font_override_grid(
             },
         );
     });
+    active
 }
 
 /// "Use default" checkbox: checked when override is None.
@@ -1589,15 +1564,15 @@ fn font_scale_mode_combo(ui: &mut egui::Ui, value: &mut String, salt: &str, widt
 }
 
 /// Draw a 2-row colored preview block for an `EffectiveFont`. `slot` is a
-/// short id ("default"/"terminal"/"markdown"/"explorer") used as both the egui
-/// font family slot name and the cache key in `preview_font_loaded`.
+/// short id ("default"/"terminal"/"markdown"/"explorer") used as the egui font
+/// family slot name in `preview_fonts`.
 fn draw_font_preview(
     ui: &mut egui::Ui,
     eff: &EffectiveFont,
     colors: &SurfaceTheme,
     appearance: &crate::settings::AppearanceSettings,
     slot: &str,
-    preview_font_loaded: &mut HashMap<String, String>,
+    preview_fonts: &mut PreviewFonts,
 ) {
     let th = crate::theme::theme();
     ui.label(
@@ -1607,47 +1582,14 @@ fn draw_font_preview(
     );
     vspace(ui, th.spacing_sm);
 
-    let slot_name = format!("preview_{}", slot);
+    let slot_name = preview_slot(slot);
     let display_family = if eff.font_family.is_empty() {
         "monospace".to_string()
     } else {
         eff.font_family.clone()
     };
 
-    // Decide which egui FontFamily to render text in. We try to load the
-    // requested family into a per-slot named family the first time we see it,
-    // and remember success/failure in `preview_font_loaded` so we don't retry.
-    let preview_family = if eff.font_family.is_empty() && eff.custom_font_path.is_empty() {
-        egui::FontFamily::Monospace
-    } else {
-        let key = format!("{}|{}", eff.font_family, eff.custom_font_path);
-        let failed_marker = format!("\x00:{}", key);
-        let cached = preview_font_loaded
-            .get(&slot_name)
-            .cloned()
-            .unwrap_or_default();
-        if cached == key {
-            egui::FontFamily::Name(slot_name.clone().into())
-        } else if cached == failed_marker {
-            egui::FontFamily::Monospace
-        } else {
-            // First attempt this frame: rebuild the full FontDefinitions
-            // (surface families + this preview slot) and install it.
-            let fonts = crate::adapters::ui::font_registry::build_font_definitions(
-                appearance,
-                Some((&slot_name, eff)),
-            );
-            ui.ctx().set_fonts(fonts);
-            // set_fonts() replaces the entire FontDefinitions, so other
-            // preview slots are no longer registered. Clear them so they
-            // get re-loaded when their tab is revisited.
-            preview_font_loaded.retain(|k, _| k == &slot_name);
-            preview_font_loaded.insert(slot_name.clone(), key);
-            // The family won't be available until the next frame; fall back
-            // to Monospace this frame.
-            egui::FontFamily::Monospace
-        }
-    };
+    let preview_family = preview_fonts.family_for(ui.ctx(), appearance, &slot_name, eff);
 
     let sample_lines = [
         "AaBbCcDdEeFfGg",
@@ -1742,7 +1684,7 @@ fn draw_font_preview(
         ))
         .size(th.font_size_caption.value())
         .color(th.text_muted())
-        .monospace(),
+        .family(tasty_ui_widgets::label_font_family()),
     );
 }
 
@@ -1805,6 +1747,7 @@ mod tests {
                 title_key: format!("{plugin_id}.{page_id}.title"),
                 category: SettingsCategory::Appearance,
                 items: vec![],
+                rules: vec![],
             },
         }
     }
@@ -2128,7 +2071,7 @@ mod default_hex_field_tests {
 
 #[cfg(test)]
 mod default_font_section_tests {
-    use std::collections::HashMap;
+    use super::PreviewFonts;
 
     use super::{default_font_section, font_override_grid, font_setting_rows};
     use crate::i18n::t;
@@ -2174,7 +2117,7 @@ mod default_font_section_tests {
             events,
             ..Default::default()
         };
-        let mut loaded = HashMap::new();
+        let mut loaded = PreviewFonts::default();
         let mut seen = None;
         let out = ctx.run(raw, |ctx| {
             egui::CentralPanel::default()
@@ -2453,7 +2396,9 @@ mod default_font_section_tests {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ctx, |ui| {
-                        font_override_grid(ui, &mut ov, &default, &mut None, "t");
+                        let fonts = PreviewFonts::default();
+                        let judge = super::RowJudge::Terminal { fonts: &fonts };
+                        font_override_grid(ui, &mut ov, &default, &mut None, "t", judge);
                     });
             })
         };
@@ -2478,5 +2423,611 @@ mod default_font_section_tests {
             )),
             "no read-only box for the family row"
         );
+    }
+}
+
+#[cfg(test)]
+#[path = "font_rows_tests.rs"]
+mod font_rows_tests;
+
+#[cfg(test)]
+mod display_scale_card_tests {
+    use super::*;
+
+    /// UI Scale 카드: 미선택 카드는 raised 카드라 외곽이 border-strong이고, 선택 카드는 border-focus다.
+    #[test]
+    fn the_unselected_scale_card_edges_with_border_strong() {
+        for th in crate::painted_test_support::themes() {
+            assert_ne!(th.border_strong(), th.border_frame());
+            let mut settings = Settings::default();
+            settings.appearance.ui_scale = "medium".into();
+            for (key, want) in [("small", th.border_strong()), ("medium", th.border_focus())] {
+                let p = crate::painted_test_support::paint(|ui| {
+                    tasty_ui_widgets::display_scale_card(
+                        ui,
+                        &th,
+                        settings.appearance.ui_scale == key,
+                        t("settings.appearance.ui_scale_small"),
+                        1.0,
+                    );
+                });
+                let card = egui::vec2(
+                    tasty_ui_widgets::DISPLAY_CARD_WIDTH.value(),
+                    tasty_ui_widgets::DISPLAY_CARD_HEIGHT.value(),
+                );
+                let edges: Vec<_> = p
+                    .stroked_rects()
+                    .into_iter()
+                    .filter(|(r, _, _)| r.size() == card)
+                    .collect();
+                assert_eq!(edges.len(), 1, "{key}: {edges:?}");
+                assert_eq!(edges[0].2, egui::Color32::from(want), "{key}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod plugin_select_tests {
+    use super::*;
+    use crate::settings::PluginSettingValue;
+    use crate::view::settings::ui::select_probe as probe;
+    use tasty_plugin_manifest::{
+        SelectOptionDecl, SettingsCategory, SettingsItemDecl, SettingsPageContribute,
+    };
+
+    const PLUGIN: &str = "probe-plugin";
+    const KEY: &str = "policy";
+    // 번역표에 없는 키라 `t()` 가 키 문자열을 그대로 돌려준다. 그 문자열이 화면의 라벨이다.
+    const INHERIT: &str = "probe.plugin_select.inherit";
+    const NEVER: &str = "probe.plugin_select.never";
+
+    /// 선택지 inherit(0)·never(1), 기본값 inherit 인 Select 한 항목짜리 페이지.
+    fn page() -> SettingsPageContribute {
+        let option = |value: &str, label_key: &str| SelectOptionDecl {
+            value: value.into(),
+            label_key: label_key.into(),
+        };
+        SettingsPageContribute {
+            id: "page".into(),
+            title_key: "probe.plugin_select.title".into(),
+            category: SettingsCategory::Plugin,
+            items: vec![SettingsItemDecl::Select {
+                id: "policy".into(),
+                label_key: "probe.plugin_select.row".into(),
+                storage_key: KEY.into(),
+                options: vec![option("inherit", INHERIT), option("never", NEVER)],
+                default: "inherit".into(),
+                group: None,
+            }],
+            rules: vec![],
+        }
+    }
+
+    fn draw<'a>(
+        settings: &'a mut Settings,
+        page: &'a SettingsPageContribute,
+    ) -> impl FnMut(&mut egui::Ui) + 'a {
+        let mut fonts = PreviewFonts::default();
+        move |ui| {
+            draw_plugin_settings_page(
+                ui,
+                settings,
+                &mut None,
+                &mut fonts,
+                PLUGIN,
+                page,
+                &Default::default(),
+            )
+        }
+    }
+
+    fn stored(settings: &Settings) -> Option<PluginSettingValue> {
+        settings.plugin_setting(PLUGIN, KEY).cloned()
+    }
+
+    fn text(value: &str) -> Option<PluginSettingValue> {
+        Some(PluginSettingValue::Text(value.into()))
+    }
+
+    fn with_stored(value: &str) -> Settings {
+        let mut settings = Settings::default();
+        settings.set_plugin_setting(PLUGIN, KEY, PluginSettingValue::Text(value.into()));
+        settings
+    }
+
+    fn missing_row(value: &str) -> String {
+        format!("{value} {}", t("settings.choice_missing_suffix"))
+    }
+
+    /// 목록 밖 저장값은 자기 이름으로 보이고 그리기만으로 바뀌지 않으며, 0번 선택지를 고르면 고쳐진다.
+    #[test]
+    fn an_unlisted_stored_value_shows_itself_and_option_zero_fixes_it() {
+        let ctx = egui::Context::default();
+        let page = page();
+        let mut settings = with_stored("untrusted");
+        let missing = missing_row("untrusted");
+        let out = probe::frame(&ctx, &mut draw(&mut settings, &page));
+        assert!(probe::trigger_around(&out, &missing).is_some());
+        assert!(probe::trigger_around(&out, INHERIT).is_none());
+        assert_eq!(stored(&settings), text("untrusted"));
+        probe::pick(&ctx, &mut draw(&mut settings, &page), &missing, INHERIT);
+        assert_eq!(stored(&settings), text("inherit"));
+    }
+
+    /// 목록 밖 값의 행을 다시 골라도 저장값은 그대로다.
+    #[test]
+    fn picking_the_unlisted_row_keeps_the_stored_value() {
+        let ctx = egui::Context::default();
+        let page = page();
+        let mut settings = with_stored("untrusted");
+        let missing = missing_row("untrusted");
+        probe::pick(&ctx, &mut draw(&mut settings, &page), &missing, &missing);
+        assert_eq!(stored(&settings), text("untrusted"));
+    }
+
+    /// 저장값이 없으면 기본값의 라벨이 보이고, 그리기만으로 값이 생기지 않는다.
+    #[test]
+    fn without_a_stored_value_the_default_shows_and_nothing_is_written() {
+        let ctx = egui::Context::default();
+        let page = page();
+        let mut settings = Settings::default();
+        let out = probe::frame(&ctx, &mut draw(&mut settings, &page));
+        assert!(probe::trigger_around(&out, INHERIT).is_some());
+        assert_eq!(stored(&settings), None);
+    }
+
+    /// 목록 안 값에서 다른 선택지를 고르면 그 선택지의 value 가 저장된다.
+    #[test]
+    fn picking_another_listed_option_stores_its_value() {
+        let ctx = egui::Context::default();
+        let page = page();
+        let mut settings = with_stored("inherit");
+        probe::pick(&ctx, &mut draw(&mut settings, &page), INHERIT, NEVER);
+        assert_eq!(stored(&settings), text("never"));
+    }
+
+    /// 트리거는 Select 상자(높이 select-height, 폭 field-width-md)다. 목록 밖 값이어도 같다.
+    #[test]
+    fn the_trigger_is_a_medium_select() {
+        let th = crate::theme::theme();
+        let ctx = egui::Context::default();
+        let page = page();
+        for (mut settings, label) in [
+            (with_stored("never"), NEVER.to_string()),
+            (with_stored("untrusted"), missing_row("untrusted")),
+        ] {
+            let out = probe::frame(&ctx, &mut draw(&mut settings, &page));
+            let trigger = probe::trigger_around(&out, &label)
+                .unwrap_or_else(|| panic!("no Select trigger around {label:?}"));
+            assert_eq!(trigger.height(), th.select_height().value());
+            assert_eq!(trigger.width(), th.field_width_md.value());
+        }
+    }
+}
+
+/// 플러그인 number·toggle 항목의 저장 전 판정. 선언한 `min`·`max` 만 판정에 쓰고, 선언하지 않은 쪽에는
+/// 제한이 없다.
+#[cfg(test)]
+mod plugin_number_toggle_tests {
+    use super::*;
+    use crate::settings::PluginSettingValue;
+    use crate::view::settings::ui::select_probe as probe;
+    use tasty_plugin_manifest::{SettingsCategory, SettingsItemDecl, SettingsPageContribute};
+
+    const PLUGIN: &str = "probe-plugin";
+    const KEY: &str = "amount";
+
+    fn page(item: SettingsItemDecl) -> SettingsPageContribute {
+        SettingsPageContribute {
+            id: "page".into(),
+            title_key: "probe.plugin_item.title".into(),
+            category: SettingsCategory::Plugin,
+            items: vec![item],
+            rules: vec![],
+        }
+    }
+
+    fn number_page(default: f64, min: Option<f64>, max: Option<f64>) -> SettingsPageContribute {
+        declared_number_page(default, min, max, false)
+    }
+
+    fn declared_number_page(
+        default: f64,
+        min: Option<f64>,
+        max: Option<f64>,
+        integer: bool,
+    ) -> SettingsPageContribute {
+        page(SettingsItemDecl::Number {
+            id: "amount".into(),
+            label_key: "probe.plugin_item.row".into(),
+            storage_key: KEY.into(),
+            default: default.into(),
+            min: min.map(Into::into),
+            max: max.map(Into::into),
+            suffix_key: None,
+            integer,
+            group: None,
+        })
+    }
+
+    fn stored(settings: &Settings) -> Option<PluginSettingValue> {
+        settings.plugin_setting(PLUGIN, KEY).cloned()
+    }
+
+    fn number(value: f64) -> Option<PluginSettingValue> {
+        Some(PluginSettingValue::Number(value))
+    }
+
+    fn with_stored(value: f64) -> Settings {
+        let mut settings = Settings::default();
+        settings.set_plugin_setting(PLUGIN, KEY, PluginSettingValue::Number(value));
+        settings
+    }
+
+    /// 입력 사건을 실어 페이지를 한 프레임 그린다.
+    fn run(
+        ctx: &egui::Context,
+        settings: &mut Settings,
+        page: &SettingsPageContribute,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut fonts = PreviewFonts::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(probe::SCREEN),
+            events,
+            ..Default::default()
+        };
+        ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_plugin_settings_page(
+                    ui,
+                    settings,
+                    &mut None,
+                    &mut fonts,
+                    PLUGIN,
+                    page,
+                    &Default::default(),
+                );
+            });
+        })
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// `pos` 를 누르는 프레임과 떼는 프레임을 그린다.
+    fn click(
+        ctx: &egui::Context,
+        settings: &mut Settings,
+        page: &SettingsPageContribute,
+        pos: egui::Pos2,
+    ) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(
+            ctx,
+            settings,
+            page,
+            vec![egui::Event::PointerMoved(pos), button(true)],
+        );
+        run(ctx, settings, page, vec![button(false)]);
+    }
+
+    /// `shown` 을 보이는 숫자 칸의 가운데.
+    fn field_showing(
+        ctx: &egui::Context,
+        settings: &mut Settings,
+        page: &SettingsPageContribute,
+        shown: &str,
+    ) -> egui::Pos2 {
+        run(ctx, settings, page, Vec::new());
+        let out = run(ctx, settings, page, Vec::new());
+        probe::text_rects(&out, shown)
+            .first()
+            .unwrap_or_else(|| panic!("no number field showing {shown:?}"))
+            .center()
+    }
+
+    /// `shown` 을 보이는 숫자 칸을 눌러 포커스를 주고 칸의 글자 전체를 `typed` 로 바꾼다. 확정은 하지 않는다.
+    fn type_over(
+        ctx: &egui::Context,
+        settings: &mut Settings,
+        page: &SettingsPageContribute,
+        shown: &str,
+        typed: &str,
+    ) {
+        let field = field_showing(ctx, settings, page, shown);
+        click(ctx, settings, page, field);
+        let select_all = key(egui::Key::A, egui::Modifiers::COMMAND);
+        run(ctx, settings, page, vec![select_all]);
+        run(ctx, settings, page, vec![egui::Event::Text(typed.into())]);
+        let out = run(ctx, settings, page, Vec::new());
+        assert!(
+            !probe::text_rects(&out, typed).is_empty(),
+            "the field does not show the typed {typed:?}"
+        );
+    }
+
+    /// 새 화면에서 `shown` 을 보이는 칸에 `typed` 를 넣고 Enter 로 확정한 뒤의 저장값.
+    fn commit(
+        settings: &mut Settings,
+        page: &SettingsPageContribute,
+        shown: &str,
+        typed: &str,
+    ) -> Option<PluginSettingValue> {
+        let ctx = egui::Context::default();
+        type_over(&ctx, settings, page, shown, typed);
+        run(
+            &ctx,
+            settings,
+            page,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        run(&ctx, settings, page, Vec::new());
+        stored(settings)
+    }
+
+    /// `min`·`max` 를 선언하지 않은 항목은 유한한 수면 어떤 값이든 친 그대로 저장한다.
+    #[test]
+    fn a_number_without_min_or_max_stores_any_typed_value() {
+        let page = number_page(25.0, None, None);
+        for (typed, want) in [
+            ("-1e12", -1e12),
+            ("0.001", 0.001),
+            ("99999999999", 99_999_999_999.0),
+        ] {
+            let mut settings = Settings::default();
+            assert_eq!(
+                commit(&mut settings, &page, "25", typed),
+                number(want),
+                "{typed}"
+            );
+        }
+    }
+
+    /// `min` 만 선언한 항목은 아래쪽만 끌어오고 위쪽에는 제한이 없다.
+    #[test]
+    fn a_number_with_only_min_is_not_capped_above() {
+        let page = number_page(5.0, Some(1.0), None);
+        let mut settings = Settings::default();
+        assert_eq!(commit(&mut settings, &page, "5", "1e15"), number(1e15));
+        let mut settings = Settings::default();
+        assert_eq!(commit(&mut settings, &page, "5", "0"), number(1.0));
+    }
+
+    /// `max` 만 선언한 항목은 위쪽만 끌어오고 아래쪽에는 제한이 없다.
+    #[test]
+    fn a_number_with_only_max_is_not_capped_below() {
+        let page = number_page(100.0, None, Some(500.0));
+        let mut settings = Settings::default();
+        assert_eq!(commit(&mut settings, &page, "100", "-1e12"), number(-1e12));
+        let mut settings = Settings::default();
+        assert_eq!(commit(&mut settings, &page, "100", "9999"), number(500.0));
+    }
+
+    /// 선언한 범위를 벗어난 입력은 확정할 때 가까운 가장자리로 온다.
+    #[test]
+    fn a_number_is_pulled_to_its_declared_range_on_commit() {
+        let page = number_page(100.0, Some(25.0), Some(500.0));
+        let mut settings = Settings::default();
+        assert_eq!(commit(&mut settings, &page, "100", "9999"), number(500.0));
+        let mut settings = Settings::default();
+        assert_eq!(commit(&mut settings, &page, "100", "1"), number(25.0));
+    }
+
+    /// 선언한 범위 밖에 저장돼 있는 값은 그리기와 포커스 오가기만으로 바뀌지 않는다. 고쳐 확정하면 범위로 온다.
+    #[test]
+    fn a_stored_number_outside_the_declared_range_is_left_alone_until_edited() {
+        let page = number_page(100.0, None, Some(500.0));
+        let mut settings = with_stored(9999.0);
+        let ctx = egui::Context::default();
+        let field = field_showing(&ctx, &mut settings, &page, "9999");
+        click(&ctx, &mut settings, &page, field);
+        let elsewhere = probe::SCREEN.max - egui::vec2(50.0, 50.0);
+        click(&ctx, &mut settings, &page, elsewhere);
+        run(&ctx, &mut settings, &page, Vec::new());
+        assert_eq!(stored(&settings), number(9999.0));
+
+        assert_eq!(commit(&mut settings, &page, "9999", "9998"), number(500.0));
+    }
+
+    /// 칸은 저장값 12.75 를 12.8 로 보인다. 보이는 글자와 같은 글자를 다시 넣으면 확정이 일어나지 않아 저장값이
+    /// 그대로다. 다른 글자를 넣으면 그 값으로 확정한다.
+    #[test]
+    fn retyping_the_shown_rounding_of_a_stored_number_commits_nothing() {
+        let page = number_page(1.0, None, None);
+        let mut settings = with_stored(12.75);
+        assert_eq!(commit(&mut settings, &page, "12.8", "12.8"), number(12.75));
+        assert_eq!(commit(&mut settings, &page, "12.8", "12.9"), number(12.9));
+    }
+
+    /// 정수 선언 항목은 친 소수를 0 쪽으로 잘라 정수 변형으로 확정한다.
+    #[test]
+    fn an_integer_declared_number_commits_a_typed_fraction_as_an_integer() {
+        let page = declared_number_page(3.0, Some(1.0), None, true);
+        let mut settings = Settings::default();
+        assert_eq!(commit(&mut settings, &page, "3", "6.5"), integer(6));
+        let mut settings = Settings::default();
+        assert_eq!(commit(&mut settings, &page, "3", "0.9"), integer(1));
+    }
+
+    fn integer(value: i64) -> Option<PluginSettingValue> {
+        Some(PluginSettingValue::Integer(value))
+    }
+
+    /// 경계·`default` 를 정확한 정수로 적은 정수 선언 항목 하나.
+    fn integer_page(default: i64, min: Option<i64>, max: Option<i64>) -> SettingsPageContribute {
+        page(SettingsItemDecl::Number {
+            id: "amount".into(),
+            label_key: "probe.plugin_item.row".into(),
+            storage_key: KEY.into(),
+            default: default.into(),
+            min: min.map(Into::into),
+            max: max.map(Into::into),
+            suffix_key: None,
+            integer: true,
+            group: None,
+        })
+    }
+
+    /// 2^53 + 1.
+    const BIG: i64 = 9_007_199_254_740_993;
+
+    /// 정수 변형 저장값은 칸에 그대로 보이고, 고쳐 확정하면 정수 변형으로 저장된다. 정수 선언이 없는 항목도
+    /// 정수 변형 저장값을 수로 보인다.
+    #[test]
+    fn a_stored_integer_shows_in_the_field() {
+        let mut settings = Settings::default();
+        settings.set_plugin_setting(PLUGIN, KEY, PluginSettingValue::Integer(BIG));
+        let page = integer_page(0, None, None);
+        assert_eq!(
+            commit(
+                &mut settings,
+                &page,
+                "9007199254740993",
+                "-9223372036854775808"
+            ),
+            integer(i64::MIN)
+        );
+        assert_eq!(
+            commit(
+                &mut settings,
+                &page,
+                "-9223372036854775808",
+                "99999999999999999999"
+            ),
+            integer(i64::MAX)
+        );
+        let mut settings = Settings::default();
+        settings.set_plugin_setting(PLUGIN, KEY, PluginSettingValue::Integer(120));
+        assert_eq!(
+            commit(&mut settings, &number_page(1.0, None, None), "120", "130"),
+            number(130.0)
+        );
+    }
+
+    /// 경계 2^53+1 과 같은 입력은 그대로, 한 칸 넘는 입력은 경계로 확정한다. 확정 전 범위 줄과 확정 뒤
+    /// 칸의 글자, 저장값이 모두 같은 정확한 값이다(f64 로는 2^53 이 되는 값).
+    #[test]
+    fn a_big_integer_bound_commits_and_reads_exactly() {
+        let page = integer_page(0, None, Some(BIG));
+        let mut settings = Settings::default();
+        assert_eq!(
+            commit(&mut settings, &page, "0", "9007199254740993"),
+            integer(BIG)
+        );
+
+        let mut settings = Settings::default();
+        let ctx = egui::Context::default();
+        type_over(&ctx, &mut settings, &page, "0", "9007199254740994");
+        let out = run(&ctx, &mut settings, &page, Vec::new());
+        let line = crate::i18n::t_args(
+            "settings.number.range_at_most",
+            &["9007199254740993", "9007199254740993"],
+        );
+        assert!(
+            !probe::text_rects(&out, &line).is_empty(),
+            "the range line {line:?} is not shown"
+        );
+        run(
+            &ctx,
+            &mut settings,
+            &page,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        run(&ctx, &mut settings, &page, Vec::new());
+        let out = run(&ctx, &mut settings, &page, Vec::new());
+        assert_eq!(stored(&settings), integer(BIG));
+        assert!(!probe::text_rects(&out, "9007199254740993").is_empty());
+    }
+
+    /// 지수 꼴 입력도 범위 줄(미리보기)이 보이는 확정될 값과 실제 저장값이 같은 정확한 정수다. 보정이 없는
+    /// 입력(`9007199254740993e0`)은 범위 줄 없이 그 값으로 저장된다.
+    #[test]
+    fn a_typed_exponent_previews_and_commits_the_same_integer() {
+        let page = integer_page(7, None, None);
+        for (typed, want, adjusted) in [
+            ("9007199254740993e0", BIG, false),
+            ("1.5e0", 1, true),
+            ("1e-5", 0, true),
+            ("1e999", i64::MAX, true),
+            ("-1e999", i64::MIN, true),
+        ] {
+            let mut settings = Settings::default();
+            let ctx = egui::Context::default();
+            type_over(&ctx, &mut settings, &page, "7", typed);
+            let out = run(&ctx, &mut settings, &page, Vec::new());
+            let line = crate::i18n::t_args("settings.number.range_snapped", &[&want.to_string()]);
+            assert_eq!(
+                !probe::text_rects(&out, &line).is_empty(),
+                adjusted,
+                "{typed}: range line {line:?}"
+            );
+            run(
+                &ctx,
+                &mut settings,
+                &page,
+                vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+            );
+            run(&ctx, &mut settings, &page, Vec::new());
+            assert_eq!(stored(&settings), integer(want), "{typed}");
+        }
+    }
+
+    /// 정수 선언 항목에 실수로 저장된 값은 그 표기로 보이고 그리기만으로는 바뀌지 않는다. 고쳐 확정하면
+    /// 정수 변형이다.
+    #[test]
+    fn a_stored_fraction_in_an_integer_item_is_left_alone_until_edited() {
+        let page = integer_page(3, Some(1), None);
+        let mut settings = with_stored(6.5);
+        let ctx = egui::Context::default();
+        field_showing(&ctx, &mut settings, &page, "6.5");
+        run(&ctx, &mut settings, &page, Vec::new());
+        assert_eq!(stored(&settings), number(6.5));
+        assert_eq!(commit(&mut settings, &page, "6.5", "6"), integer(6));
+    }
+
+    /// toggle 은 누를 때마다 뒤집힌 bool 을 저장한다. 그리기만으로는 값이 생기지 않는다.
+    #[test]
+    fn a_toggle_stores_the_flipped_bool() {
+        let page = page(SettingsItemDecl::Toggle {
+            id: "amount".into(),
+            label_key: "probe.plugin_item.row".into(),
+            storage_key: KEY.into(),
+            default: false,
+            caption_key: None,
+            group: None,
+        });
+        let mut settings = Settings::default();
+        let ctx = egui::Context::default();
+        run(&ctx, &mut settings, &page, Vec::new());
+        run(&ctx, &mut settings, &page, Vec::new());
+        assert_eq!(stored(&settings), None);
+        // 이 페이지에서 포커스를 받는 위젯은 스위치 하나다.
+        let switch = ctx.viewport(|v| {
+            let widgets = &v.prev_pass.widgets;
+            widgets
+                .layer_ids()
+                .flat_map(|l| widgets.get_layer(l))
+                .find(|w| w.sense.is_focusable())
+                .map(|w| w.interact_rect.center())
+                .expect("the page draws a switch")
+        });
+        click(&ctx, &mut settings, &page, switch);
+        assert_eq!(stored(&settings), Some(PluginSettingValue::Bool(true)));
+        click(&ctx, &mut settings, &page, switch);
+        assert_eq!(stored(&settings), Some(PluginSettingValue::Bool(false)));
     }
 }

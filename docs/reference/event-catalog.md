@@ -99,17 +99,29 @@ agent
 |----|------|---------|------|
 | `surface.created` | 생성 직후 | `surface_id, kind, tab_id, pane_id, workspace_id, created_by` | Stable |
 | `surface.closed` | 종료 직전 | `surface_id, kind, reason` | Stable |
-| `surface.focused` | 포커스 | `surface_id, prev_surface_id?` | Stable |
+| `surface.focused` | 화면에 낸(제출에 성공한) 프레임에서 host 키 포커스가 surface로 들어옴 | `surface_id, prev_surface_id`(null일 수 있음) | Stable |
+| `surface.unfocused` | 화면에 낸 프레임에서 host 키 포커스가 plugin surface를 떠남 | `surface_id, next_surface_id`(null일 수 있음) | Stable |
 | `surface.resized` | 크기 변경(쓰로틀) | `surface_id, width_px, height_px` | Stable |
 | `surface.title_changed` | 표시 이름 변경 | `surface_id, title` | Stable |
 | `surface.refresh_requested` | 사용자가 공통 새로고침 실행 | `surface_id, kind, trigger(shortcut/palette)` | Experimental |
 | `surface.webview_created` | `lazy_webview` kind 의 WebView 를 만든 직후, kind 를 등록한 plugin 에만(unicast) | `surface_id` | Experimental |
+| `surface.zoom_requested` | 사용자가 plugin kind surface 에서 확대·축소·되돌리기 실행 | `surface_id, kind, change(in/out/reset), trigger(shortcut/palette), zoom`(null일 수 있음) | Experimental |
 
 `created_by`: `{kind:user}` 또는 `{kind:agent, source_plugin}`.
+
+`surface.created` 의 `kind` 는 만든 surface 의 kind 다. 작업 묶음(workflow) 그래프 surface 는 `workflow_graph` 다. 같은 payload 를 받는 Lua `surface.create.post` 도 같다.
+
+첫 포커스 값은 [Surface 키 포커스](../dev-guide/plugin-development.md#surface-키-포커스)의 생성·복원 요청에서 받는다. 이 값은 이벤트 구독을 추가하지 않는다.
+
+`surface.focused` 는 선택이 아니라 host 키 포커스를 따른다([포커스 정책](../design/policies/focus.md#surface-포커스-표현)). 키를 가진 팝업이 열려 surface가 키를 잃는 전이는 이 이벤트로 발행하지 않는다(plugin surface면 아래 `surface.unfocused`가 온다). 키를 가진 팝업 아래에서 선택만 바뀌면 발행하지 않는다. 발행 조건은 GPU 제출에 성공한 프레임의 키 포커스 값(프레임 첫머리에 정한 값)이 직전에 낸 프레임의 값과 달라 어느 surface로 들어간 것이다. 그래서 같은 surface로 키가 돌아올 때 다시 발행하는 것은, 팝업이 키를 가진 값(키 포커스 surface 없음)이 제출에 성공한 프레임에 한 번 기록된 뒤 키가 그 surface로 돌아올 때다. 그 값이 기록되지 않았으면 다시 발행하지 않는다. 팝업이 열린 동안 제출이 한 번도 성공하지 않은 경우가 그렇고, 프레임을 시작할 때 A가 키를 가졌고 그리기 중 팝업이 키를 얻은 뒤 다음 프레임 전에 닫혀 키가 A로 돌아온 경우도 그렇다. 그 프레임은 제출에 성공해도 기록되는 값이 A다. 다시 발행할 때 payload의 `prev_surface_id`는 직전에 낸 값(키 포커스 surface 없음)이라 `null`로 실린다. 필드를 빼지 않는다.
+
+`surface.unfocused` 는 `surface.focused` 와 같은 화면에 낸 프레임의 키 포커스 값을 따르고, 그 값이 plugin surface(egui-mesh·webview kind로 그리는 surface)에서 다른 값으로 바뀔 때 떠난 surface 에 한 번 발행한다. plugin surface 인지는 그 surface 를 마지막으로 화면에 낸 프레임에서 정하므로, 그 뒤 같은 id 가 다른 kind 로 바뀌어도 판정은 그대로다. 터미널 등 host 내장 surface 와 attach mesh mirror surface 에는 발행하지 않는다(attach client 가 로컬 plugin kind 로 만든 webview mirror 문서는 받는다). 감지할 때 레이아웃에 없는 surface(닫힘 등으로 사라진 surface)에는 어떤 경로로 사라졌든 발행하지 않는다. 사라짐을 알리는 것은 경로마다 다르다. 로컬에서 닫혀 자원 정리가 끝난 surface 는 `surface.closed` 가 알린다. attach client 의 webview mirror 문서가 원격 쪽 구조 변경으로 사라지면 `surface.closed` 를 내지 않고, 그 문서를 그리는 plugin 에 `surface.destroy` 요청을 보낸다(그 plugin 프로세스가 이미 없으면 보내지 않는다). `next_surface_id` 는 키 포커스가 간 surface 이고, 키를 가진 팝업·무대처럼 surface 가 없는 곳으로 가면 `null` 로 실린다. 다른 surface 로 옮겨 가면 같은 감지에서 이 이벤트가 그 surface 의 `surface.focused` 보다 먼저 온다. 팝업에서 돌아올 때는 위의 `surface.focused`(`prev_surface_id` 가 `null`)만 온다. 키 하나·입력 패스 하나를 팝업이 받는 결속은 키 포커스 값을 바꾸지 않아 발행하지 않는다. 감지는 `src/state/key_focus_exits.rs`, 시험은 같은 폴더의 `key_focus_exits_tests.rs`. 구독은 `surface.focused` 와 같이 `event_subscribe` 가 덮는 모든 구독자에게 가므로 수신자는 `surface_id` 가 자기 surface 인지 확인한다.
 
 `surface.refresh_requested` 는 사용자가 [공통 새로고침](../features/keybindings/index.md#공통-새로고침--refresh)을 실행했을 때 키를 누른 시점의 대상 surface 로 한 번 발행한다. 에이전트·IPC 경로는 만들지 않으므로 항상 사용자 요청이다. `kind` 는 키를 누른 시점의 kind 이고 host 는 전달 직전에 같은 세대·kind 인지 확인해 닫기·변환·재생성된 대상에는 보내지 않는다. scope=surface 라도 소유 plugin 에만 가는 것이 아니라 `event_subscribe` 가 덮는 모든 구독자에게 가므로 수신자는 `surface_id`(필요하면 `kind`)가 자기 문서인지 확인한다. 발행은 요청 접수이며 갱신 성공을 뜻하지 않는다.
 
 `surface.webview_created` 는 구독 없이 kind 를 등록한 plugin 에 간다. 그 surface 에 만들기 전 보낸 `webview.post_message` 는 버려졌으므로 받은 plugin 은 문서 전체를 다시 싣는다([WebView 생성 시점](../design/systems/webview.md#생성-시점--미리-만들기와-처음-보일-때-만들기)).
+
+`surface.zoom_requested` 는 사용자가 `zoomable` 인 plugin kind 의 surface 에서 확대·축소·되돌리기 단축키나 명령 팔레트를 실행했을 때 그 surface 로 한 번 발행한다. host 는 설정 값을 바꾸지 않는다. 발행·전달 직전 확인·구독자 범위는 위 `surface.refresh_requested` 와 같다. 생성 대기 중인 surface 에 건 요청은 생성된 surface 로 간다. `zoom` 은 WebView kind 일 때 host 가 이벤트를 만든 시점에 해석한 요청 배율(%)이고(plugin 이 `webview.set_zoom` 으로 든 값, 없으면 설정 값·선언 기본값), 그 밖의 kind 는 `null` 이다. 화면에 실제로 걸린 배율과 다를 수 있고, plugin 의 다음 `webview.set_zoom` 이 처리되기 전에 낸 이벤트들은 같은 값을 담을 수 있다. 그래서 plugin 은 이 값을 자기 값이 없을 때의 시작점으로만 쓰고, surface 마다 든 값에 도착한 순서대로 `change` 를 누적한다. 전달은 최선 노력이라 송신 큐가 차거나 연결이 끊기면 버려진다. 배율·단계·유지 기간은 plugin 이 정한다. payload 는 `tasty_plugin_protocol::events::payloads::SurfaceZoomRequested`.
 
 ### Tab / Pane / Split (scope=system)
 | 키 | payload |
@@ -154,10 +166,13 @@ agent
 | `plugin.enabled` / `plugin.disabled` | `plugin_id` |
 | `plugin.surface_kind_registered` | `plugin_id, kind, rendering` |
 | `plugin.window_declared` | `plugin_id, window_id` |
+| `plugin.settings_changed` | `changed, removed` — **owner unicast**(broadcast 아님), 받는 plugin 자신의 설정만. Experimental |
 | `extension.activated` | `extension_id, target_id` |
 | `extension.pending` | `extension_id, target_id, reason` |
 | `extension.conflict` | `extension_id, target_id, conflicting_id` |
 | `tool.invoked` | `tool_id, source(builtin/plugin)` |
+
+`plugin.settings_changed` 는 설정 파일 쓰기에 성공한 저장으로 `plugin_settings.<plugin_id>` 가 바뀌었을 때 그 plugin 에만 한 번 보낸다. `changed` 는 새로 생기거나 바뀐 키와 새 값, `removed` 는 지운 키다. 구독 선언 없이 오고, 실행 중이 아니거나 송신 큐가 차면 버린다. 종료가 시작된 뒤 확정된 변경은 보내지 않는다. payload 는 `tasty_plugin_protocol::events::payloads::PluginSettingsChanged`, 계약은 [plugin 개발 — 자기 설정 변경 이벤트](../dev-guide/plugin-development.md#자기-설정-변경-이벤트).
 
 <a id="command-option-d--plugin-은-단축키를-보지-않음"></a>
 
@@ -170,8 +185,10 @@ agent
 
 scope=global command 단축키는 조합키만, scope=surface 는 단일 키도 허용.
 
+`command.invoked` 는 명령을 실행할 때만 보낸다. attach 생성 대기 초안에 걸어 둔 명령은 생성된 surface 에서 실행할 때 보내고, 생성이 실패해 버리면 보내지 않는다. 대상 surface 도 초안도 없는데 `action` 이 `surface` 범위 popup 을 열거나, 팔레트 요청을 처리할 때 그 창이 사라졌거나, 고른 surface·생성된 surface 가 실행 전에 사라졌거나, 팔레트에서 초안을 대상으로 고른 명령이 입력 뒤 popup 을 여는 명령으로 바뀌었으면 실행하지 않으므로 보내지 않는다([단축키 정책](../design/policies/key-mapping.md)).
+
 ### Memory (scope=system, Stable)
-`memory.changed`: regular entry 의 put/delete/expire/cleanup 이 commit 된 뒤 — `scope, key, kind∈{created,updated,deleted,expired}, version?`. **secret 영역은 발행하지 않음**(owner/key 노출 방지). 1 변경 = 1 envelope. 정리되지 않은 만료 행을 덮어쓴 put 은 `expired`(version 없음) 다음 `created`(version 1)를 같은 commit 순서로 낸다 — 주기 정리가 먼저 지운 경우와 구독자가 보는 순서가 같다. 구독 권한 `memory.read`. GUI 와 headless 모두 메인 루프가 회차마다 발행한다.
+`memory.changed`: regular entry 의 put/delete/expire/cleanup 이 commit 된 뒤 — `scope, key, kind∈{created,updated,deleted,expired}, version?`. **secret 영역은 발행하지 않음**(owner/key 노출 방지). 1 변경 = 1 envelope. 정리되지 않은 만료 행을 덮어쓴 put 은 `expired`(version 없음) 다음 `created`(version 1)를 같은 commit 순서로 낸다 — 주기 정리가 먼저 지운 경우와 구독자가 보는 순서가 같다. 구독에는 `event_subscribe` 선언(`memory.changed` 또는 `memory.*`)만 필요하고 `memory.read` 같은 호출 권한은 보지 않는다. GUI 와 headless 모두 메인 루프가 회차마다 발행한다.
 
 ### Agent (scope=system, Experimental)
 
@@ -184,7 +201,7 @@ scope=global command 단축키는 조합키만, scope=surface 는 단일 키도 
 
 - `state` 는 `succeeded` · `failed` · `cancelled` · `skipped` 넷 중 하나다. **비종결 전이(`waiting`/`ready`/`running`)는 발행하지 않는다** — 종결에는 모든 진입 경로가 지나는 공통 처리 지점이 있고(`agent.task_await` 가 그것으로 깨어난다) 비종결에는 없다. 종결 쓰기의 응답을 잃어도 후속 확인 읽기나 재시작에서 영속 종결 의무를 확인하면 발행한다. 복구 범위는 [agent-runner §실행 회차와 완료](../dev-guide/agent-runner.md#실행-회차와-완료)에 있다.
 - `terminal_id`는 영속 종결 의무의 UUID다. 같은 허브에서 같은 ID는 한 번 발행한다. 전달 뒤 확인 전에 프로세스가 종료되면 재시작 후 같은 ID가 다시 올 수 있어 소비자는 이 필드로 재전달을 구분한다. 다른 회차와 삭제 후 같은 task ID의 재생성은 새 UUID를 받는다. 영속 의무가 없는 내부 직접 통지는 생략할 수 있다. 피드는 휘발성 bounded 큐이며 수신 확인까지 영속 보장하지 않는다.
-- `attempt_id` 는 v2 task 의 실행 회차 id(`agent.task_get` 의 `attempt.id`)이고 회차가 없는 task 는 생략한다. `revision` 은 종결을 기록한 뒤 읽은 레코드 revision 으로 `agent.task_get`·`agent.task_await` 의 `revision` 과 같은 값이다. 레코드는 쓸 때마다 revision 이 커지므로, 다시 읽은 레코드의 `revision` 이 사건의 값보다 작지 않으면 이 사건 이후의 레코드다. 이 비교는 같은 레코드의 수명 안에서만 성립한다. task 를 지우고 같은 id 로 다시 제출하면 revision 은 1부터 다시 시작하므로, 그 사이에 삭제·재제출이 있었을 수 있으면 `attempt_id`·`state` 도 함께 대조한다. 읽지 못했으면 생략한다. `skip` 은 건너뛴 이유가 기록된 v2 task 에만 실리며 `agent.task_get` 의 `skip` 과 같은 모양이다(`{"reason": "branch_not_selected"}` 또는 `{"reason": "upstream_unavailable", "source", "source_state"}`). 경로가 선택되지 않아 끝난 task 와 선행 실패로 건너뛴 task 를 이 필드로 구분한다.
+- `attempt_id` 는 v2 task 의 실행 회차 id(`agent.task_get` 의 `attempt.id`)이고 회차가 없는 task 는 생략한다. `revision` 은 종결을 기록한 뒤 읽은 레코드 revision 으로 `agent.task_get`·`agent.task_await` 의 `revision` 과 같은 값이다. 레코드는 쓸 때마다 revision 이 커지므로, 다시 읽은 레코드의 `revision` 이 사건의 값보다 작지 않으면 이 사건 이후의 레코드다. 이 비교는 같은 레코드의 수명 안에서만 성립한다. task 를 지우고 같은 id 로 다시 제출하면 revision 은 1부터 다시 시작하므로, 그 사이에 삭제·재제출이 있었을 수 있으면 `attempt_id`·`state` 도 함께 대조한다. 읽지 못했으면 생략한다. `skip` 은 건너뛴 이유가 기록된 v2 task 에만 실리며 `agent.task_get` 의 `skip` 과 같은 모양이다(`{"reason": "branch_not_selected"}`, `{"reason": "upstream_unavailable", "source", "source_state"}` 또는 `{"reason": "job_not_started"}`). 경로가 선택되지 않아 끝난 task 와 선행 실패로 건너뛴 task, 시작 조건이 거짓이라 열리지 않은 workflow job 의 task 를 이 필드로 구분한다.
 - **실패 사유·task 결과·명령 출력을 안 싣는다.** 사건은 종결 사실과 레코드를 다시 읽을 좌표(`task_id`·`attempt_id`·`revision`)만 알리고, 실패 사유·결과는 레코드가 정본이다. 필요하면 `task_id` 로 `agent.task_get` 을 불러 읽고, `revision` 으로 그 레코드가 이 사건 이후의 것인지 확인한다.
 - **`agent.barrier_closed` 에 시간 초과는 안 온다.** barrier 의 `timed_out` 은 전이가 일어나는 순간이 없고 조회할 때 현재 시각으로 판단한다.
 - **lease 만료는 사건이 아니다.** 같은 이유다 — 만료는 읽을 때 확인하는 조건이고, 그것을 사건으로 내면 발생 시점이 "누가 언제 조회했나" 에 달린다.
@@ -205,13 +222,13 @@ scope=global command 단축키는 조합키만, scope=surface 는 단일 키도 
 
 `theme.changed` 는 전역 Theme 의 색 세트나 UI 배율을 정하는 외관 값 — 테마 ID(`appearance.theme`)·기본 색(`appearance.theme_base`)·색 override(`appearance.theme_overrides`)·라이트 여부(`appearance.theme_is_light`)·UI 배율(`appearance.ui_scale`) — 중 하나라도 바뀐 설정 적용에서 새 전역 Theme 를 설치한 뒤에 한 번 발행한다. 한 번의 설정 적용에서 여러 값이 함께 바뀌어도 한 번이다. 테마 ID 외의 값만 바뀐 경우(같은 ID 의 테마 파일을 고쳐 다시 적용한 경우 포함) `theme_id` 는 직전과 같으므로, 구독자는 `theme_id` 가 달라졌는지로 재적용 여부를 정하지 않는다. payload 에 색·`is_light`·zoom 이 없으므로 구독자는 수신 후 `theme.query` 로 새 테마를 읽는다. `accessibility.reduced_motion` 은 전역 Theme 에 들어가지만 `theme.query` 응답에 없고 색이 아니므로 발행 조건이 아니다. 발행 조건을 이렇게 넓힌 것은 Stable 이벤트의 키·필드를 바꾸지 않는 발행 시점 확장이다.
 
-> `composition_update`·`process.output_match`·`settings.changed` 는 1.0 제외. 알림 읽음 처리는 표시 상태만 바꾸며 host 이벤트를 발행하지 않는다.
+> `composition_update`·`process.output_match`·`settings.changed` 는 1.0 제외. `plugin.settings_changed` 는 broadcast 였던 `settings.changed` 와 다른 키로, 설정이 바뀐 plugin 자신에게만 가는 owner unicast 다. 알림 읽음 처리는 표시 상태만 바꾸며 host 이벤트를 발행하지 않는다.
 
-<a id="구독발화-권한-패턴"></a>
+<a id="구독발행-선언-패턴"></a>
 
-## 구독·발행 권한 패턴
+## 구독·발행 선언 패턴
 
-매니페스트 `event_subscribe` / `event_publish` 가 권한 게이트다.
+매니페스트 `event_subscribe` / `event_publish` 는 plugin 이 구독·발행할 이벤트의 계약 선언이다. 선언이 덮지 않는 구독·발행은 계약 위반으로 거절하고 호스트 로그에 고칠 방법을 남긴다. 선언은 충돌·계약 위반을 미리 잡기 위한 것이며 보안 수단이 아니다([매니페스트의 목적](../principles/plugins.md#매니페스트의-목적)).
 
 | 형식 | 예 | 매칭 |
 |------|-----|------|

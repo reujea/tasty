@@ -41,7 +41,7 @@ pub(crate) enum Wanted {
     Every,
 }
 
-pub(crate) fn wanted(method: &str, params: &Value) -> Wanted {
+pub(crate) fn stop_wanted(method: &str, params: &Value) -> Wanted {
     if params.get("ignore_busy").and_then(Value::as_bool) == Some(true) {
         return Wanted::Nothing;
     }
@@ -186,7 +186,7 @@ pub(crate) fn begin(
     request: &JsonRpcRequest,
 ) -> Option<BusyProbe> {
     let mgr = mgr?;
-    let targets = stop_targets(mgr, wanted(&request.method, &request.params));
+    let targets = stop_targets(mgr, stop_wanted(&request.method, &request.params));
     if targets.is_empty() {
         return None;
     }
@@ -267,24 +267,24 @@ mod tests {
     #[test]
     fn ignore_busy_and_other_methods_skip_the_question() {
         let p = json!({"id": "x", "ignore_busy": true});
-        assert_eq!(wanted("plugin.disable", &p), Wanted::Nothing);
+        assert_eq!(stop_wanted("plugin.disable", &p), Wanted::Nothing);
         assert_eq!(
-            wanted("plugin.enable", &json!({"id": "x"})),
+            stop_wanted("plugin.enable", &json!({"id": "x"})),
             Wanted::Nothing
         );
         assert_eq!(
-            wanted(
+            stop_wanted(
                 "plugin.upgrade_builtins",
                 &json!({"restart_running": false})
             ),
             Wanted::Nothing
         );
         assert_eq!(
-            wanted("plugin.remove", &json!({"id": "x"})),
+            stop_wanted("plugin.remove", &json!({"id": "x"})),
             Wanted::One("x".into())
         );
         assert_eq!(
-            wanted("plugin.upgrade_builtins", &json!({"restart_running": true})),
+            stop_wanted("plugin.upgrade_builtins", &json!({"restart_running": true})),
             Wanted::Every
         );
     }
@@ -332,33 +332,34 @@ mod tests {
     }
 
     // GUI와 헤드리스 진입부 모두 권한 게이트 앞에서 묻고, 게이트를 통과한 뒤에 거절한다.
-    // 순서가 바뀌면 권한이 없는 호출자가 권한 거절 대신 바쁨을 받거나, 묻기 전에 실행된다.
+    // 순서가 바뀌면 권한이 없는 호출자가 권한 거절 대신 바쁨을 받거나, 묻기 전에 실행된다. 두 진입점(GUI ·
+    // headless)과 native owner 가 모두 `request_gate`의 한 길을 거치므로 그 파일의 순서를 본다.
     #[test]
-    fn both_entry_points_ask_before_the_gate_and_refuse_after_it() {
-        for (file, src, gate) in [
-            (
-                "src/app/ipc.rs",
-                include_str!("../../../app/ipc.rs"),
-                "self.gates_before_routing(",
-            ),
+    fn the_shared_gate_asks_before_the_decision_and_refuses_after_it() {
+        let src = include_str!("../../../app/request_gate.rs");
+        let ask = src
+            .find("progress.ask_busy(")
+            .expect("request_gate.rs: 묻지 않는다");
+        let gate_at = src
+            .find("gate::decide_scoped(")
+            .expect("request_gate.rs: 게이트가 없다");
+        let refuse = src
+            .find("progress.busy_refusal(")
+            .expect("request_gate.rs: 거절하지 않는다");
+        assert!(
+            ask < gate_at && gate_at < refuse,
+            "request_gate.rs: 묻기·게이트·거절 순서가 어긋났다"
+        );
+        for (file, body) in [
+            ("src/app/ipc.rs", include_str!("../../../app/ipc.rs")),
             (
                 "src/boot/headless_dispatch.rs",
                 include_str!("../../../boot/headless_dispatch.rs"),
-                "gate::decide(",
             ),
         ] {
-            let ask = src
-                .find("progress.ask_busy(")
-                .unwrap_or_else(|| panic!("{file}: 묻지 않는다"));
-            let gate_at = src
-                .find(gate)
-                .unwrap_or_else(|| panic!("{file}: 게이트가 없다"));
-            let refuse = src
-                .find("progress.busy_refusal(")
-                .unwrap_or_else(|| panic!("{file}: 거절하지 않는다"));
             assert!(
-                ask < gate_at && gate_at < refuse,
-                "{file}: 묻기·게이트·거절 순서가 어긋났다"
+                body.contains("plugin_manager.as_mut()"),
+                "{file}: plugin manager 를 게이트에 넘기지 않는다"
             );
         }
     }

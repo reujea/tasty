@@ -8,15 +8,15 @@
 mod attach_common;
 mod common;
 
-use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use attach_common::{
-    TAG_CONTROL, open_workspace_attach, read_frame, write_control_frame, write_workspace_input,
+    FRAME_READ_TIMEOUT, TAG_CONTROL, open_workspace_attach, read_frame, read_frame_result,
+    write_control_frame, write_workspace_input,
 };
 use serde_json::{Value, json};
 
-fn split_and_read_new_surface(stream: &mut TcpStream, anchor: u64) -> u64 {
+fn split_and_read_new_surface(stream: &mut attach_common::AttachStream, anchor: u64) -> u64 {
     write_control_frame(
         stream,
         &json!({ "event": "structural_op", "op_id": 1, "op": {
@@ -30,13 +30,15 @@ fn split_and_read_new_surface(stream: &mut TcpStream, anchor: u64) -> u64 {
         .unwrap_or_else(|| panic!("split delta has no new surface: {delta:?}"))
 }
 
-/// 다른 출력 프레임이 계속 오면 소켓 타임아웃이 발생하지 않을 수 있어 별도 경과 시간 제한을 둔다.
+/// 다른 출력 프레임이 계속 오면 읽기 타임아웃이 발생하지 않을 수 있어 별도 경과 시간 제한을 둔다.
 /// holder의 구조 요청도 IPC 요청처럼 journal commit을 거치므로 하네스의 응답 대기 상한을 쓴다.
 const STRUCTURAL_WAIT: Duration = common::RESPONSE_WAIT;
 
 /// 예상한 구조 프레임을 기다린다. 성공한 structural_result는 delta 앞에서 건너뛰고 다른 순서는 실패시킨다.
-fn next_structural(stream: &mut TcpStream, event: &str) -> Value {
+fn next_structural(stream: &mut attach_common::AttachStream, event: &str) -> Value {
     let deadline = Instant::now() + STRUCTURAL_WAIT;
+    // 기한 검사가 프레임 소비 앞에 있다. 기한 뒤 재읽기는 프레임 읽기 timeout 까지 막히는 읽기로 프레임을 하나 더
+    // 소비하게 되어 읽기 계약이 달라지므로 원래 루프를 둔다.
     loop {
         assert!(
             Instant::now() < deadline,
@@ -60,20 +62,40 @@ fn next_structural(stream: &mut TcpStream, event: &str) -> Value {
     }
 }
 
-fn structural_delta_until(stream: &mut TcpStream, until: Instant) -> Option<Value> {
-    while Instant::now() < until {
-        let (tag, payload) = read_frame(stream);
+fn structural_delta_until(
+    stream: &mut attach_common::AttachStream,
+    until: Instant,
+) -> Option<Value> {
+    // 링크가 Ping을 걸러 프레임이 없으면 읽기가 깨어나지 않는다. 읽기마다 남은 시간만 기다린다.
+    let found = loop {
+        let Some(left) = until
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+        else {
+            break None;
+        };
+        stream.set_read_timeout(Some(left)).expect("read timeout");
+        let (tag, payload) = match read_frame_result(stream) {
+            Ok(frame) => frame,
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut && !stream.has_ended() => {
+                break None;
+            }
+            Err(e) => panic!("structural delta read failed: {e:?}"),
+        };
         if tag != TAG_CONTROL {
             continue;
         }
         let v: Value = serde_json::from_slice(&payload).unwrap();
         match v.get("event").and_then(|e| e.as_str()) {
-            Some("structural_delta") => return Some(v),
+            Some("structural_delta") => break Some(v),
             Some("structural_result") => panic!("unexpected structural_result: {v:?}"),
             _ => continue,
         }
-    }
-    None
+    };
+    stream
+        .set_read_timeout(Some(FRAME_READ_TIMEOUT))
+        .expect("read timeout");
+    found
 }
 
 fn surface_ids(delta: &Value) -> Vec<u64> {
@@ -94,6 +116,8 @@ fn a_shell_exit_on_the_server_reaches_the_holder_as_a_delta() {
 
     // 셸이 아직 입력을 못 받을 수 있어 delta가 올 때까지 exit를 반복한다. 종료된 surface의 입력은 서버가 버린다.
     let deadline = Instant::now() + STRUCTURAL_WAIT;
+    // 기한 검사가 exit 재전송 앞에 있다. 기한 뒤 읽기는 exit 를 다시 써서 기다리던 delta 를 새로 만들 수 있고,
+    // 재전송 없이 delta 를 관측할 길이 없어 원래 루프를 둔다.
     let delta = loop {
         assert!(
             Instant::now() < deadline,
@@ -324,4 +348,44 @@ fn a_non_holder_cannot_kill_a_child_terminal_in_a_held_workspace() {
         r, held.surface_id,
         "holder 는 여전히 구조 변경을 forward 할 수 있어야 한다"
     );
+}
+
+#[test]
+fn only_the_final_surface_close_marks_the_workspace_closed() {
+    let server = common::shared();
+    let ws = server.create_workspace("close-surface-marker");
+    let mut stream = open_workspace_attach(server.port(), ws.id);
+    let second = split_and_read_new_surface(&mut stream, ws.surface_id);
+    for (op_id, surface, last) in [(2, second, false), (3, ws.surface_id, true)] {
+        write_control_frame(
+            &mut stream,
+            &json!({"event":"structural_op","op_id":op_id,"op":{"kind":"close_surface","surface_id":surface}}),
+        );
+        let result = next_structural(&mut stream, "structural_result");
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(result["op_id"], op_id);
+        assert_eq!(
+            result["workspace_closed"].as_bool().unwrap_or(false),
+            last,
+            "{result}"
+        );
+        if !last {
+            let delta = next_structural(&mut stream, "structural_delta");
+            assert_eq!(surface_ids(&delta), vec![ws.surface_id]);
+        }
+    }
+    let live = server.call("workspace.list", json!({}));
+    assert!(!live.as_array().unwrap().iter().any(|r| r["id"] == ws.id));
+}
+
+#[test]
+fn occupancy_rejections_identify_the_link_that_still_holds_the_row() {
+    let server = common::shared();
+    let ws = server.create_workspace("reconnect-owner");
+    let first = open_workspace_attach(server.port(), ws.id);
+    let mut second = attach_common::open_workspace_attach_no_read(server.port(), ws.id);
+    let error: Value =
+        serde_json::from_slice(&attach_common::read_control_frame(&mut second)).unwrap();
+    assert_eq!(error["reason"], "already_attached");
+    assert_eq!(error["holder"], first.client_id());
 }

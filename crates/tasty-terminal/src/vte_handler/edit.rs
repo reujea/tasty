@@ -84,6 +84,10 @@ impl TerminalState {
                     // primitive 는 커서 행을 `xpos..width` 로 자르므로 걸친 커서
                     // (`xpos == cols`)에서는 커서 행이 빈 구간이 된다 — 아래 행들은
                     // 이 한 줄이 지우고, 커서가 올라앉은 마지막 칸만 따로 찍는다.
+                    if (cx, cy) == (0, 0) {
+                        // 홈에서 지우면 화면 전체 초기화다.
+                        self.note_relayout();
+                    }
                     let mut changes = vec![Change::ClearToEndOfScreen(erase_color)];
                     if cx >= cols {
                         changes.extend(park_on_erased_last_cell(erase_attrs, cy, cols));
@@ -93,7 +97,11 @@ impl TerminalState {
                 }
                 EraseInDisplay::EraseToStartOfDisplay => {
                     let (cx, cy) = self.surface().cursor_position();
-                    let (cols, _rows) = self.surface().dimensions();
+                    let (cols, rows) = self.surface().dimensions();
+                    if cy + 1 >= rows && cx + 1 >= cols {
+                        // 마지막 칸까지 지우면 화면 전체 초기화다.
+                        self.note_relayout();
+                    }
                     let mut changes = Vec::new();
                     for row in 0..cy {
                         changes.push(Change::CursorPosition {
@@ -216,37 +224,20 @@ impl TerminalState {
                 if n == 0 {
                     return vec![];
                 }
-                let line = self.read_line_from_surface(cy, cx, cols);
-                // Skip n columns worth of characters (n is in cells, not chars)
+                self.note_relayout();
+                let mut kept = self.read_cells_from_surface(cy, cx, cols);
+                // Drop n columns worth of cells; a wide cell crossing the boundary goes whole.
                 let mut skip_cols = 0;
-                let mut skip_chars = 0;
-                for ch in line.chars() {
-                    if skip_cols >= n {
-                        break;
-                    }
-                    skip_cols += unicode_column_width(&ch.to_string(), None);
-                    skip_chars += 1;
-                }
-                let after: String = line.chars().skip(skip_chars).collect();
-                let after_width: usize = after
-                    .chars()
-                    .map(|c| unicode_column_width(&c.to_string(), None))
-                    .sum();
-                let mut text = after;
-                for _ in 0..remaining.saturating_sub(after_width) {
-                    text.push(' ');
-                }
-                vec![
-                    Change::CursorPosition {
-                        x: Position::Absolute(cx),
-                        y: Position::Absolute(cy),
-                    },
-                    Change::Text(text),
-                    Change::CursorPosition {
-                        x: Position::Absolute(cx),
-                        y: Position::Absolute(cy),
-                    },
-                ]
+                let skip_cells = kept
+                    .iter()
+                    .take_while(|(_, _, width)| {
+                        let skip = skip_cols < n;
+                        skip_cols += width;
+                        skip
+                    })
+                    .count();
+                kept.drain(..skip_cells);
+                self.rewrite_from_cursor(cx, cy, remaining, 0, kept)
             }
             Edit::InsertCharacter(n) => self.insert_blank_changes(n as usize),
             Edit::DeleteLine(n) => {
@@ -328,7 +319,7 @@ impl TerminalState {
     /// the right (ICH semantics). The cursor stays at its original position.
     /// Shared by the ICH edit op and by IRM (insert-mode) printing. Returns an
     /// empty change list when there is no room to shift.
-    pub(crate) fn insert_blank_changes(&self, n: usize) -> Vec<Change> {
+    pub(crate) fn insert_blank_changes(&mut self, n: usize) -> Vec<Change> {
         let (cx, cy) = self.surface().cursor_position();
         let (cols, _rows) = self.surface().dimensions();
         let remaining = cols.saturating_sub(cx);
@@ -336,32 +327,64 @@ impl TerminalState {
         if n == 0 {
             return vec![];
         }
-        let line = self.read_line_from_surface(cy, cx, cols);
-        // Insert n blank columns, then append existing content that fits
-        let mut text = " ".repeat(n);
+        self.note_relayout();
+        // Existing cells that still fit after the n blank columns; the rest fall off the edge.
         let mut used_cols = n;
-        for ch in line.chars() {
-            let w = unicode_column_width(&ch.to_string(), None);
-            if used_cols + w > remaining {
-                break;
+        let mut kept = self.read_cells_from_surface(cy, cx, cols);
+        let fitting = kept
+            .iter()
+            .take_while(|(_, _, width)| {
+                used_cols += width;
+                used_cols <= remaining
+            })
+            .count();
+        kept.truncate(fitting);
+        self.rewrite_from_cursor(cx, cy, remaining, n, kept)
+    }
+
+    /// Rewrite `span` columns from the cursor: `leading` erased cells, then `cells` with their own
+    /// attributes, then erased cells to the end of the span. The cursor and pen stay as they were.
+    fn rewrite_from_cursor(
+        &self,
+        cx: usize,
+        cy: usize,
+        span: usize,
+        leading: usize,
+        cells: Vec<(String, CellAttributes, usize)>,
+    ) -> Vec<Change> {
+        let cursor = Change::CursorPosition {
+            x: Position::Absolute(cx),
+            y: Position::Absolute(cy),
+        };
+        let erased = self.erase_attrs();
+        let mut changes = vec![cursor.clone()];
+        let mut run_attrs = erased.clone();
+        let mut run_text = " ".repeat(leading);
+        let mut used_cols = leading;
+        for (text, attrs, width) in cells {
+            if attrs != run_attrs {
+                flush_run(&mut changes, &run_attrs, &mut run_text);
+                run_attrs = attrs;
             }
-            text.push(ch);
-            used_cols += w;
+            run_text.push_str(&text);
+            used_cols += width;
         }
-        while used_cols < remaining {
-            text.push(' ');
-            used_cols += 1;
+        if used_cols < span && erased != run_attrs {
+            flush_run(&mut changes, &run_attrs, &mut run_text);
+            run_attrs = erased;
         }
-        vec![
-            Change::CursorPosition {
-                x: Position::Absolute(cx),
-                y: Position::Absolute(cy),
-            },
-            Change::Text(text),
-            Change::CursorPosition {
-                x: Position::Absolute(cx),
-                y: Position::Absolute(cy),
-            },
-        ]
+        run_text.push_str(&" ".repeat(span.saturating_sub(used_cols)));
+        flush_run(&mut changes, &run_attrs, &mut run_text);
+        changes.push(self.restore_pen());
+        changes.push(cursor);
+        changes
+    }
+}
+
+/// Queue `text` written with `attrs`, leaving `text` empty for the next run.
+fn flush_run(changes: &mut Vec<Change>, attrs: &CellAttributes, text: &mut String) {
+    if !text.is_empty() {
+        changes.push(Change::AllAttributes(attrs.clone()));
+        changes.push(Change::Text(std::mem::take(text)));
     }
 }

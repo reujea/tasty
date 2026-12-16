@@ -193,7 +193,7 @@ release IPC/CLI 에 창 전환 API 를 노출하지 않는다 — 전환은 무�
 | **Windows** | **미확인** | undecorated + `undecorated_shadow` 조합의 섀도/보더 잔상, 작업 표시줄 가림 여부. 해당 OS 없음 |
 | **macOS** | **미확인** | 신호등 풀스크린과의 상태 어긋남, 별도 Space 이동 애니메이션, fullscreen 창 위 모달 z-order. 해당 OS 없음. 코드는 `fullscreen()` 조회 분기로 대응해 두었고 위 표의 셋째 줄이 그 계약이다 |
 | **멀티 모니터** | **미확인** | 단일 모니터 환경이라 "창이 있는 모니터를 덮는가"·"두 모니터를 동시에 덮는가" 를 재현할 수 없다. 판정 수단으로 `debug.fullscreen.state` 가 덮고 있는 모니터의 이름·위치·크기·배율을 실어 돌려준다 — 멀티 모니터 환경 사용자가 그 출력을 실제 모니터와 대조할 수 있다 |
-| **DPI 가 다른 모니터로 전환** | **미확인** | 위와 같은 이유. `resync_scale_factor` → `update_grid_size` 경로는 무대 중 보류하도록 이미 구현돼 있다(위 "무대 중 동결되는 것") |
+| **DPI 가 다른 모니터로 전환** | **미확인** | 위와 같은 이유. `resync_default_grid` 경로(OS 배율 변경·배치 변경의 기본 격자 갱신)는 무대 중 보류하도록 이미 구현돼 있다(위 "무대 중 동결되는 것") |
 
 **무대 중 사용자가 창 fullscreen 을 직접 해제하면**(macOS 신호등 등) 무대는 그대로 남고 창만
 작아진다. 무대 rect 는 창 크기를 추종하므로 작아진 창을 그대로 채운다 — 의도한 동작이다.
@@ -203,7 +203,7 @@ release IPC/CLI 에 창 전환 API 를 노출하지 않는다 — 전환은 무�
 
 | 대상 | 무대 중 |
 |------|---------|
-| PTY grid(cols/rows) | **동결** — `handle_redraw` 의 `resize_all_terminals` 스킵. 창 크기가 바뀌어도 진입 시점 값 유지 |
+| PTY grid(cols/rows) | **동결** — `MainView::prepare_redraw` 의 `resize_all` 스킵. 창 크기가 바뀌어도 진입 시점 값 유지 |
 | 신규 터미널 기본 grid | DPI 변경 시 갱신을 **보류**했다가 무대를 나온 첫 프레임에 1 회 적용 |
 | swapchain 크기 | 따라간다(창을 안 따라가면 렌더가 깨진다) |
 | PTY 출력 처리 | 계속 |
@@ -233,16 +233,19 @@ wgpu 렌더 표면 **위**에 있다. 그리지 않아도 화면에 남으므로
 4단계 앞이 아니라 맨 앞인 이유: 무대는 뒤 콘텐츠와 로직상 무관하므로 뒤 콘텐츠의 어떤
 단축키도(double-tap 포함) 무대 중에 발화하면 안 된다.
 
-- **종료 키(기본 ESC)는 무대만 닫는다.** 4단계(`try_consume_escape_key`, settings 모달·
+- **종료 키(기본 ESC)는 무대만 닫는다.** 4단계(`apply_escape_key_event`, settings 모달·
   notifications 팝업 닫기)에 **도달하지 않는다** — 사용자 확정 계약이자 브라우저 Fullscreen
   API 와 같은 동작(UA 가 ESC 를 처리하고 페이지 `keydown` 으로 전파하지 않는다).
-- 그 외 키는 전부 무대가 소비한다 — 단축키(6단계)·vi copy-mode(7단계)·터미널
-  forward(9단계) 어디로도 내려가지 않는다.
+- 그 외 키는 무대가 소비한다 — 뒤 화면의 단축키(6단계)·vi copy-mode(7단계)·터미널
+  forward(9단계) 어디로도 내려가지 않는다. 예외는 무대가 쓰지 않는 키 가운데 Engine level 단축키
+  (level은 `key_level::KEYBINDING_LEVELS`)에 맞는 키다. 무대 노드의 키 경로는 engine 으로 바로 이어지므로
+  ([입력 계층의 키 입력 경로](../../architecture/input-layer.md#키-입력-경로)) 그 키는 단축키 단계로 넘어가고,
+  뒤 화면 범위의 단축키는 매칭하지 않는다. 판정의 정본은 `key_route::route_key`와 `key_nodes_tests.rs`의 무대 장면이다.
 - `record_typing` 도 돌지 않는다. 뒤 surface 에 타이핑이 기록되면 `tasty is-typing`
   판정이 오염된다.
 - 종료 키 판정은 `stage_exit_key_matches` **한 곳**에만 있고, 값은
   `KeybindingSettings.fullscreen_stage_exit`(4 프리셋 공통 기본값 `escape`)에서 읽는다 —
-  코드에 키 리터럴이 없다(CLAUDE.md 단축키 정책).
+  코드에 키 리터럴이 없다([키 매핑](../policies/key-mapping.md) "규칙 (필수)").
 - **그 조회는 무대 게이트 안에만 있다.** `stage_key_decision` 이 무대 비활성이면 판정 전에
   `PassThrough` 로 빠지므로, modifier 없는 기본값 ESC 가 평상시 ESC 동작(settings 모달·
   notifications 팝업 닫기, 터미널 `\x1b` 전달)을 훔칠 경로가 구조적으로 없다. 조회를 게이트
@@ -293,9 +296,9 @@ click-to-activate press 가드, OS 가장자리 리사이즈 양보, 링크 hove
 
 **1. 마우스 트래킹 앱은 release 보고를 못 받는다.** 트래킹 모드(1002/1003) 앱 위에서 버튼을
 누른 채 무대에 진입하면, 그 앱은 press 만 받고 release 를 영영 못 받는다 — 보고 경로가
-`mouse_overlay_open()` 뒤에 있기 때문이다. **호스트 쪽 상태는 안전하다**: 물리적 release 의
-`pop_report_button` 은 `handle_mouse_input` **맨 앞**(모든 게이트보다 앞)에 있어 무대 중에도
-`report_buttons_down` 이 정상적으로 비고, 무대를 나온 뒤 hover 가 드래그로 오인되지 않는다.
+`mouse_overlay_open()` 뒤에 있기 때문이다. **호스트 쪽 상태는 안전하다**: 물리적 release 는
+`handle_mouse_input` 의 무대·메뉴 게이트보다 앞에서 창의 포인터 잡기 표(`PointerGrabs`)에서 그 버튼의
+기록을 지우므로 무대 중에도 보고 대상이 정상적으로 비고, 무대를 나온 뒤 hover 가 드래그로 오인되지 않는다.
 남는 것은 앱 쪽 인식뿐이다.
 
 무대 고유 문제가 아니다 — settings 모달이 드래그 중에 열려도 같은 일이 생긴다

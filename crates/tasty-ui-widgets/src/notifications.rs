@@ -4,7 +4,11 @@ mod panel;
 mod summary;
 
 pub use panel::{NotificationAction, NotificationPanelState, notification_panel};
-pub use summary::{NotificationSummary, notification_summary};
+pub use summary::{
+    NotificationSummary, notification_summary, notification_summary_across,
+    notification_summary_across_width, notification_summary_block_height,
+    notification_summary_toward,
+};
 
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
@@ -70,6 +74,14 @@ pub struct NotificationLabels<'a> {
     pub less: &'a str,
 }
 
+/// The action column is reserved for unread rows even when there is no destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationJump {
+    Hidden,
+    Available,
+    Closed,
+}
+
 pub struct NotificationRow<'a> {
     pub id: u64,
     pub tone: NotificationTone,
@@ -77,7 +89,9 @@ pub struct NotificationRow<'a> {
     pub title: &'a str,
     pub body: &'a str,
     pub source: &'a str,
-    pub source_closed: bool,
+    /// Only this part of the source can lose its leading characters.
+    pub source_tail: Option<&'a str>,
+    pub jump: NotificationJump,
     pub time: &'a str,
 }
 
@@ -89,7 +103,7 @@ pub fn notification_item_expanded(
     labels: &NotificationLabels<'_>,
 ) -> Option<NotificationAction> {
     let width = LogicalPx(ui.available_width());
-    let plan = item::plan(ui, th, row, width, true, false);
+    let plan = item::plan(ui, th, row, labels, width, true, false);
     item::draw(ui, th, row, labels, &plan, true)
 }
 
@@ -102,9 +116,9 @@ fn counts(rows: &[NotificationRow<'_>]) -> [usize; 3] {
 }
 
 // The design caps the displayed count, not the stored or accessible count.
-fn count_label(count: usize) -> String {
-    if count > 99 {
-        "99+".into()
+pub(crate) fn count_label(count: usize) -> String {
+    if count > crate::tokens::COUNT_DISPLAY_MAX {
+        format!("{}+", crate::tokens::COUNT_DISPLAY_MAX)
     } else {
         count.to_string()
     }
@@ -125,26 +139,17 @@ fn badge_size(ui: &egui::Ui, th: &Theme, count: usize) -> egui::Vec2 {
     )
 }
 
-fn badges_size(ui: &egui::Ui, th: &Theme, counts: [usize; 3], vertical: bool) -> egui::Vec2 {
+fn badges_size(ui: &egui::Ui, th: &Theme, counts: [usize; 3]) -> egui::Vec2 {
     let sizes: Vec<_> = counts
         .into_iter()
         .filter(|n| *n > 0)
         .map(|n| badge_size(ui, th, n))
         .collect();
     let gaps = sizes.len().saturating_sub(1) as f32;
-    if vertical {
-        egui::vec2(
-            sizes.iter().map(|s| s.x).fold(0.0, f32::max),
-            sizes.iter().map(|s| s.y).sum::<f32>()
-                + gaps * th.notification_badge_stack_gap().value(),
-        )
-    } else {
-        egui::vec2(
-            sizes.iter().map(|s| s.x).sum::<f32>()
-                + gaps * th.notification_badge_group_gap().value(),
-            sizes.iter().map(|s| s.y).fold(0.0, f32::max),
-        )
-    }
+    egui::vec2(
+        sizes.iter().map(|s| s.x).sum::<f32>() + gaps * th.notification_badge_group_gap().value(),
+        sizes.iter().map(|s| s.y).fold(0.0, f32::max),
+    )
 }
 
 fn paint_badges(
@@ -153,7 +158,6 @@ fn paint_badges(
     rect: egui::Rect,
     counts: [usize; 3],
     labels: [&str; 3],
-    vertical: bool,
 ) {
     let mut pos = rect.min;
     for tone in [
@@ -166,12 +170,7 @@ fn paint_badges(
             continue;
         }
         let size = badge_size(ui, th, n);
-        let start = if vertical {
-            egui::pos2(rect.center().x - size.x * 0.5, pos.y)
-        } else {
-            pos
-        };
-        let badge = egui::Rect::from_min_size(start, size);
+        let badge = egui::Rect::from_min_size(pos, size);
         ui.painter()
             .rect_filled(badge, th.badge_size().value() * 0.5, tone.color(th));
         let glyph = th.notification_badge_glyph_size().value();
@@ -199,11 +198,7 @@ fn paint_badges(
             egui::Sense::hover(),
         )
         .on_hover_text(format!("{}: {n}", labels[tone.index()]));
-        if vertical {
-            pos.y += size.y + th.notification_badge_stack_gap().value();
-        } else {
-            pos.x += size.x + th.notification_badge_group_gap().value();
-        }
+        pos.x += size.x + th.notification_badge_group_gap().value();
     }
 }
 

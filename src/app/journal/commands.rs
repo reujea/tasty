@@ -16,9 +16,12 @@ mod headless;
 pub(crate) mod inbound;
 mod intents;
 pub(crate) mod live_resume;
+mod local;
 mod notification;
 mod replacement;
 mod scheduling;
+#[cfg(feature = "gui")]
+pub(in crate::app) mod session_route;
 pub(crate) mod split_floor;
 mod tab;
 #[cfg(feature = "gui")]
@@ -39,6 +42,14 @@ struct CategoryReservation {
     name: String,
 }
 
+#[cfg(feature = "gui")]
+#[derive(Clone)]
+pub(crate) enum CreatedStructure {
+    Tab { pane: u32, tab: u32 },
+    Pane { target: u32, pane: u32 },
+    Surface { surface: u32 },
+}
+
 /// Live View continuation, never serialized with a structural command or replayed response.
 #[derive(Clone)]
 pub(crate) struct IntentViewContinuation {
@@ -56,49 +67,15 @@ pub(crate) struct IntentViewContinuation {
     #[cfg(feature = "gui")]
     pub(crate) after_create: Option<crate::intent::CreateFollowup>,
     #[cfg(feature = "gui")]
-    pub(crate) tutorial: Option<create::TutorialCreated>,
+    pub(crate) created_structure: Option<CreatedStructure>,
     #[cfg(feature = "gui")]
     pub(crate) tutorial_preparation: Option<std::sync::Weak<()>>,
     #[cfg(feature = "gui")]
     pub(crate) tutorial_surface: Option<(u32, crate::runtime::surface_binding::SurfaceBinding)>,
 }
 
-/// 끝난 category 초기화와 그 뒤에 적용할 설정.
 #[cfg(feature = "gui")]
-pub(crate) struct SettingsCompletion {
-    pub(crate) generation: u64,
-    pub(crate) settings: Option<Box<crate::settings::Settings>>,
-    pub(crate) origin: crate::intent::IntentOrigin,
-    pub(crate) done: Option<crate::app::settings_change::SettingsDone>,
-    pub(crate) response: JsonRpcResponse,
-}
-
-#[cfg(feature = "gui")]
-impl SettingsCompletion {
-    /// 성공이면 적용할 설정과 결과를 기다리는 요청을 돌려준다. 초기화가 실패했으면 설정을 적용하지 않고
-    /// 기다리는 요청에 거절을 넣은 뒤, 공통 오류 보고에 쓸 출처와 사유를 돌려준다.
-    pub(crate) fn into_settings(
-        self,
-    ) -> Result<
-        (
-            crate::settings::Settings,
-            crate::intent::IntentOrigin,
-            Option<crate::app::settings_change::SettingsDone>,
-        ),
-        (crate::intent::IntentOrigin, String),
-    > {
-        if let Some(error) = self.response.error {
-            if let Some(done) = self.done {
-                done.finish(crate::app::settings_change::SettingsOutcome::Rejected(
-                    format!("category reset failed: {}", error.message),
-                ));
-            }
-            return Err((self.origin, error.message));
-        }
-        let settings = *self.settings.expect("successful settings continuation");
-        Ok((settings, self.origin, self.done))
-    }
-}
+pub(crate) use view_completion::SettingsCompletion;
 
 #[allow(clippy::large_enum_variant)] // reason: 처리 중 요청만 담는 맵이라 MAX_PENDING(64)으로 상한이 걸려 있다 — 낭비는 몇 KB로 묶이고 Box 는 요청마다 붙는다
 enum Reply {
@@ -113,6 +90,8 @@ enum Reply {
     #[cfg(feature = "gui")]
     Settings {
         settings: Option<Box<crate::settings::Settings>>,
+        /// 접수 때 사용자가 바꾼 플러그인 키. 기동 맞춤이 `settings` 에 잇지 않는다.
+        user_plugin_keys: crate::app::plugin_settings_conform::EditedPluginKeys,
         generation: u64,
         origin: crate::intent::IntentOrigin,
         /// 이 설정 변경을 기다리는 요청. 결과는 `finish_settings_results`가 넣는다.
@@ -253,6 +232,8 @@ pub(super) struct Commands {
     completed_live: Vec<(live_resume::Resume, JsonRpcResponse)>,
     completed_remote: Vec<(inbound::RemoteReply, JsonRpcResponse)>,
     completed_host_events: Vec<(EngineId, notification::Notification)>,
+    /// 플러그인의 spawn·respawn 이 확정한 세션. 예산 장부에 알린 뒤 비운다.
+    opened_sessions: Vec<crate::app::session_budget::OpenedSession>,
     #[cfg(feature = "gui")]
     settings_generation: u64,
     #[cfg(feature = "gui")]
@@ -358,6 +339,7 @@ impl Commands {
             #[cfg(feature = "gui")]
             Reply::Settings {
                 settings,
+                user_plugin_keys,
                 generation,
                 origin,
                 done,
@@ -370,6 +352,7 @@ impl Commands {
                 self.completed_settings.push(SettingsCompletion {
                     generation,
                     settings,
+                    user_plugin_keys,
                     origin,
                     done,
                     response,
@@ -412,19 +395,18 @@ impl Commands {
     }
 }
 
-/// A host-converted method inside a plugin namespace. The GUI host admits it directly and never
-/// sends it to the namespace owner: the conversion waits for that owner's worker to acknowledge
-/// the old surface's destruction, and a worker relaying the request back through `host.call`
-/// cannot answer until its call times out.
+/// 파일 변환은 기존 화면의 해제 응답을 기다리므로 GUI 호스트가 직접 처리한다.
 pub(crate) fn host_converts(method: &str) -> bool {
-    cfg!(feature = "gui") && method == "image.open"
+    cfg!(feature = "gui") && method == "surface.file.open"
 }
 
 pub(crate) fn handles(method: &str) -> bool {
-    tasty_ipc::method_meta::has_structure_journal_contract(method)
+    // 창이 없는 빌드에서는 엔진 라우터가 지원하지 않는 파일 변환을 거절한다.
+    (cfg!(feature = "gui") || method != "surface.file.open")
+        && tasty_ipc::method_meta::has_structure_journal_contract(method)
 }
 
-fn handles_request(request: &JsonRpcRequest) -> bool {
+pub(in crate::app) fn handles_request(request: &JsonRpcRequest) -> bool {
     handles(&request.method)
         || (request.method == "terminal.respawn"
             && request.params.get("cwd").is_some_and(|cwd| cwd.is_string()))
@@ -680,6 +662,36 @@ impl JournalApplication {
             .collect()
     }
 
+    /// 아직 끝나지 않은 요청의 메서드와 인자. 접수 순서다. App 시험이 무엇을 들였는지 본다.
+    #[cfg(all(test, feature = "gui", target_os = "linux"))]
+    pub(crate) fn pending_requests(&self) -> Vec<(String, serde_json::Value)> {
+        self.commands
+            .pending
+            .values()
+            .map(|pending| {
+                (
+                    pending.request.method.clone(),
+                    pending.request.params.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// 아직 끝나지 않은 intent 요청의 메서드와 출처. 접수 순서다.
+    #[cfg(all(test, feature = "gui", target_os = "linux"))]
+    pub(crate) fn pending_intent_origins(&self) -> Vec<(String, crate::intent::IntentOrigin)> {
+        self.commands
+            .pending
+            .values()
+            .filter_map(|pending| match &pending.reply {
+                Reply::Intent { origin, .. } => {
+                    Some((pending.request.method.clone(), origin.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn requests_needing_resolution(&self) -> Vec<(u64, JsonRpcRequest)> {
         self.commands
             .pending
@@ -795,7 +807,7 @@ impl JournalApplication {
             pending.request.method.as_str(),
             "workspace.update"
                 | "workspace.move"
-                | "intent.workspace-mapping"
+                | "intent.remote-row"
                 | "intent.workspace-rename"
                 | "intent.tab-name"
                 | "intent.tab-move"
@@ -906,7 +918,7 @@ impl JournalApplication {
         manager: Option<&crate::plugin::PluginManager>,
     ) -> bool {
         // This runs only after namespace routing; a host conversion is never sent to its owner.
-        if !handles_request(request) && !host_converts(&request.method) {
+        if !handles_request(request) {
             return false;
         }
         if !manager.is_some_and(|manager| manager.plugin_call_is_current(call)) {
@@ -922,24 +934,6 @@ impl JournalApplication {
             },
             crate::ipc::handler::idempotency::caller_scope(caller),
             "plugin",
-        );
-        true
-    }
-
-    #[cfg(feature = "gui")]
-    pub(crate) fn admit_host_fallback_ipc(
-        &mut self,
-        command: &crate::ipc::server::IpcCommand,
-        caller: &crate::ipc::caller::CallerContext,
-    ) -> bool {
-        if !host_converts(&command.request.method) {
-            return false;
-        }
-        self.admit_request(
-            &command.request,
-            Reply::Ipc(command.response_tx.clone()),
-            crate::ipc::handler::idempotency::caller_scope(caller),
-            "ipc",
         );
         true
     }
@@ -1042,7 +1036,14 @@ mod close_pause_tests;
 #[cfg(test)]
 mod close_remote_tests;
 #[cfg(test)]
+mod remote_cwd_tests;
+// The selection follows a completed intent only in the GUI; headless keeps no View activation.
+#[cfg(all(test, feature = "gui"))]
+mod remote_selection_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "gui"))]
+mod window_input_tests;
 
 // Stream JSON through a hash so raw terminal input is never retained as a command digest.
 fn request_digest(request: &JsonRpcRequest) -> Vec<u8> {

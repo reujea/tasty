@@ -7,6 +7,7 @@ use egui::{Context, Event, Pos2, Rect, Vec2};
 use tasty_plugin_manifest::{PopupContribute, PopupRendering, PopupScopeDecl, PopupSizeHint};
 
 use super::draw_plugin_popups;
+use crate::adapters::ui::popup::PopupScope;
 use crate::plugin::PluginManager;
 use crate::plugin::manifest::PopupAnchor;
 
@@ -30,7 +31,6 @@ fn manager_with_popup() -> PluginManager {
             popup_id: "file-open".into(),
             contribute: PopupContribute {
                 id: "file-open".into(),
-                trigger: tasty_plugin_manifest::PopupTrigger::Ipc,
                 size_hint: Some(PopupSizeHint {
                     width: 400,
                     height: 200,
@@ -39,9 +39,9 @@ fn manager_with_popup() -> PluginManager {
                 scope: PopupScopeDecl::Window,
                 dismiss_on_outside_click: true,
                 rendering: PopupRendering::EguiMesh,
+                layout: Default::default(),
             },
             z_seq: 1,
-            scope_surface: None,
         },
     );
     mgr
@@ -68,7 +68,7 @@ fn frame(
             None,
         );
     });
-    state.plugin_popup_hittest.first().map(|o| o.rect)
+    state.popup_paint.plugin.boxes.first().map(|o| o.rect)
 }
 
 fn press(pos: Pos2) -> Event {
@@ -83,6 +83,10 @@ fn press(pos: Pos2) -> Event {
 #[test]
 fn a_press_inside_the_popup_records_it_and_a_hover_does_not() {
     let (mut state, mut engine_session) = crate::state::tests::test_state();
+    // 창 범위 팝업은 이 창에 결속해야 그려진다.
+    state
+        .popups
+        .mount_plugin_for_test(POPUP, PopupScope::Window);
     let engine = engine_session.borrow_mut();
     let mgr = manager_with_popup();
     let ctx = Context::default();
@@ -110,12 +114,11 @@ fn a_press_inside_the_popup_records_it_and_a_hover_does_not() {
         &mgr,
         vec![Event::PointerMoved(inside), press(inside)],
     );
-    assert_eq!(
+    assert!(
         state
             .plugin_popup_user_activated
-            .get(&POPUP)
-            .map(String::as_str),
-        Some(PLUGIN),
+            .reader()
+            .confirmed(PLUGIN, POPUP),
         "팝업 내부의 버튼 누름이 활성화로 기록되지 않았다"
     );
 }
@@ -123,6 +126,10 @@ fn a_press_inside_the_popup_records_it_and_a_hover_does_not() {
 #[test]
 fn a_closed_popup_loses_its_record() {
     let (mut state, mut engine_session) = crate::state::tests::test_state();
+    // 창 범위 팝업은 이 창에 결속해야 그려진다.
+    state
+        .popups
+        .mount_plugin_for_test(POPUP, PopupScope::Window);
     let engine = engine_session.borrow_mut();
     let mgr = manager_with_popup();
     let ctx = Context::default();
@@ -136,7 +143,12 @@ fn a_closed_popup_loses_its_record() {
         &mgr,
         vec![Event::PointerMoved(inside), press(inside)],
     );
-    assert!(state.plugin_popup_user_activated.contains_key(&POPUP));
+    assert!(
+        state
+            .plugin_popup_user_activated
+            .reader()
+            .confirmed(PLUGIN, POPUP)
+    );
 
     // 실제 닫기 처리 대신 인스턴스를 지워 다음 렌더 프레임이 보는 상태를 만든다.
     let mgr = manager();

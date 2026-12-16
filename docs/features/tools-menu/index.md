@@ -8,7 +8,7 @@
 
 ## 목적
 
-[사이드바](../sidebar/index.md) 의 **도구 버튼**이 여는 메뉴. 빌트인 + 플러그인 기여 도구 항목을 한곳에 모아 실행 진입점을 제공한다. 각 항목의 세부 동작은 해당 기능 문서에서 설명한다.
+[사이드바](../sidebar/index.md)와 [상단바·하단바](../top-bottom-bars/index.md) 도구 모음의 **도구 버튼**(Tools)이 여는 메뉴. 빌트인 + 플러그인 기여 도구 항목을 한곳에 모아 실행 진입점을 제공한다. 각 항목의 세부 동작은 해당 기능 문서에서 설명한다.
 
 ## 내부 동작
 
@@ -20,41 +20,46 @@
   - Remote connections → 원격 접속 popup
   - Presets → 레이아웃 프리셋 창
   - Tutorial → 튜토리얼 토픽 popup
-  - Task DAGs → DAG 목록 popup (**workspace 스코프** — 아래 참조)
+  - Workflows → workflow 목록 popup (**workspace 스코프** — 아래 참조)
   - Open File → 네이티브 파일 피커
-- **플러그인 기여 항목**: 활성 + `ui.tool_item` 권한을 grant 받은 plugin 이 `[[contributes.tool]]` 로 선언한 항목. `MainViewState::tool_registry` 에 동기화된다.
+- **플러그인 기여 항목**: 활성 plugin 이 `[[contributes.tool]]` 로 선언한 항목. `MainViewState::tool_registry` 에 동기화된다.
 
 ### 레이아웃 / 크기
 
 빌트인 섹션 + (둘 다 있으면 구분선) + 플러그인 섹션. 메뉴 높이는 **현재 등록된 항목 수로 매 프레임 동적 계산**(`tools_menu_sizer`). 높이는 위아래 안쪽 여백 `popup-content-margin` 둘, 행 높이 `menu-item-height` × 항목 수, 구분선 여백의 합이며 여분을 더하지 않는다. 그래서 위아래 여백이 같다.
 
-### 항목 실행 (`invoke_tool`)
+### 항목 실행 (`run_tool`)
 
-- **빌트인**: 해당 popup 을 연다 (`BuiltinAction::OpenPopup` — 중앙 정렬 + 포커스). 대상 스코프를 여는 시점에야 아는 항목은 `BuiltinAction::OpenWorkspacePopup` 으로 갈라져 `OpenPopupMode::WithScope(PopupScope::Workspace(활성 workspace ID))` 를 주입한다(현재 Task DAGs 하나). 별도 winit 창(`OpenWindow`)·파일 피커(`OpenFilePicker`)도 각각 자기 분기를 쓴다.
+- **빌트인**: 해당 popup 을 연다 (`BuiltinAction::OpenPopup` — 중앙 정렬 + 포커스). 대상 스코프를 여는 시점에야 아는 항목은 `BuiltinAction::OpenWorkspacePopup` 으로 갈라져 `OpenRequest::new(id, PopupScope::Workspace(활성 workspace ID)).centered().focused()` 로 연다(현재 Workflows 하나). 별도 winit 창(`OpenWindow`)·파일 피커(`OpenFilePicker`)도 각각 자기 분기를 쓴다.
 - **플러그인**: `ToolAction` 종류별 — 이벤트 발생 또는 `<plugin_id>/<popup_id>` 형식 popup open (활성 surface 의 상속 cwd 를 실어 전달).
+- **실행 대상**: 플러그인 항목의 대상 surface 는 누른 시점에 정한다(`MainViewState::command_surface_target`). 실행할 때 포커스를 다시 읽지 않는다.
+- **생성 대기 중인 항목**: mirror workspace 에서 새 탭·분할 결과를 기다리는 초안이 선택돼 있으면 그 초안이 대상이다. popup 을 여는 항목(`surface`·`window` 선언 모두)은 활성이고, 누르면 초안에 걸어 두었다가 생성된 surface 를 대상으로 연다. 대기 중 사용자가 다른 surface 를 골라도 생성된 surface 에서 연다. 같은 초안에 건 명령은 누른 순서대로 실행한다. 요청이 실패하거나 연결 세대가 끝나거나 기준 surface 가 사라지거나 합쳐진 결과에서 생성 surface 를 하나로 정할 수 없으면 실행하지 않고 info 로그만 남긴다. 실행 직전에 생성된 surface 가 이미 닫혔어도 같다. `event` 항목은 대상 surface 를 쓰지 않으므로 바로 실행한다. `open_surface` 항목은 pane 에 탭을 여는 명령이라 구조 명령과 같이 판정한다. 새 탭·surface 분할 초안이면 초안이 기댄 기존 pane 에 바로 열고(cwd 원본은 누른 때 초안 뒤 탭에서 골라져 있던 surface), 새 pane 초안이면 걸어 두었다가 생성된 surface 의 pane 에 연다([attach 동작](../../dev-guide/attach-behavior.md)). 초안이 이미 끝났으면 열지도 알리지도 않는다. 보관과 정산은 `state::attach_pending::deferred`, 실행은 `tools_menu::run_deferred_tools`(App 의 팝업 열기 단계가 팝업 요청을 꺼내기 전에 부른다)다.
+- **대상 없는 플러그인 항목**: 대상 surface 도 생성 대기 초안도 없으면 `surface` 범위로 선언한 popup 을 여는 항목은 숨기지 않고 비활성으로 그리며 눌러도 열지 않는다. 판정은 `tools_menu::tool_action_blocked` 하나이고 `debug.tool.invoke`(`-32602`), plugin 명령 단축키(경고 로그, 키는 다음 처리자로 넘긴다), 명령 팔레트(아래)가 같은 판정을 쓴다.
 
 ## 인터페이스
 
-- **사용자**: 사이드바 도구 버튼 클릭 → 메뉴 표시, 항목 클릭 → 실행.
+- **사용자**: 사이드바 또는 상·하 바의 도구 버튼 클릭 → 메뉴 표시, 항목 클릭 → 실행.
 - **각 항목은 그 기능으로 연결**:
   - Command palette → [`features/command-palette/`](../command-palette/index.md)
   - Listening ports → [`features/listening-ports/`](../listening-ports/index.md)
   - Remote connections → [`features/remote-profiles/`](../remote-profiles/index.md)
   - Presets → [`features/layout-presets/`](../layout-presets/index.md)
   - Tutorial → [`features/tutorial/`](../tutorial/index.md)
-  - Task DAGs → [`features/agent-collaboration/screens/dag-list-popup.md`](../agent-collaboration/screens/dag-list-popup.md)
+  - Workflows → [`features/agent-collaboration/screens/workflow-list-popup.md`](../agent-collaboration/screens/workflow-list-popup.md)
   - Open File → [`features/native-file-picker/`](../native-file-picker/index.md)
-  - 플러그인 기여 도구 → **[번들 플러그인 문서](../../plugins/index.md)** (예: [clipboard-viewer](../../plugins/clipboard-viewer/index.md) · [git-viewer](../../plugins/git-viewer/index.md)). 이 메뉴 문서에는 항목을 나열하지 않는다 — 공식 플러그인 메뉴는 해당 플러그인 쪽에서 다룬다.
+  - 플러그인 기여 도구 → **[번들 플러그인 문서](../../plugins/index.md)** (예: [clipboard-viewer](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/docs/plugins/clipboard-viewer/index.md) · [git-viewer](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/docs/plugins/git-viewer/index.md)). 이 메뉴 문서에는 항목을 나열하지 않는다 — 공식 플러그인 메뉴는 해당 플러그인 쪽에서 다룬다.
 
 ## 비-목표
 
 - 각 도구 항목의 *내용/동작* — 메뉴는 목록 + 실행 진입점만. 내용은 각 기능 문서.
-- 플러그인 도구의 기여/권한 메커니즘 — `features/plugin-system/` 영역.
+- 플러그인 도구의 기여 메커니즘 — `features/plugin-system/` 영역.
 
 ## Acceptance Criteria
 
-- 사이드바 도구 버튼 클릭 시 빌트인 7개(Command palette / Listening ports / Remote connections / Presets / Tutorial / Task DAGs / Open File)가 표시된다.
-- `ui.tool_item` 권한을 가진 활성 플러그인의 기여 항목이 빌트인 아래 구분선과 함께 추가된다.
+- 사이드바 도구 버튼 클릭 시 빌트인 7개(Command palette / Listening ports / Remote connections / Presets / Tutorial / Workflows / Open File)가 표시된다.
+- Given 상단바의 Tools 항목 When 누른다 Then 메뉴가 항목 아래에 항목 왼쪽 끝을 맞춰 열린다. 하단바에서는 항목 위에 열리고, 위쪽 자리가 모자라면 항목 아래에 열린다.
+- Given 상단바에서 연 메뉴 When 그 상단바를 접거나 그 바의 위젯 목록을 바꾼다 Then 메뉴가 닫힌다.
+- 활성 플러그인이 `[[contributes.tool]]` 로 선언한 항목이 빌트인 아래 구분선과 함께 추가된다.
 - 항목 클릭 시 해당 popup(빌트인) 또는 plugin action(플러그인)이 실행된다.
 - 등록 항목 수에 따라 메뉴 높이가 달라진다.
 - 메뉴 폭은 가장 넓은 항목 라벨에 행 패딩(`menu-item-padding-x` 양쪽), 안쪽 고리(`popup-content-margin` 양쪽), 테두리를 더한 값이다. 테두리를 포함해 `tools-menu-min-width`(160)보다 좁아지지 않고 `tools-menu-max-width`(240)보다 넓어지지 않는다.
@@ -65,7 +70,8 @@
 
 ## 구현
 
-- `src/adapters/ui/tools_menu.rs` — `BUILTIN_TOOLS`, `draw_tools_menu`, `invoke_tool`, `tools_menu_sizer`.
+- `src/adapters/ui/tools_menu.rs` — `BUILTIN_TOOLS`, `draw_tools_menu`, `run_tool`(입력 시점 대상으로 실행하거나 초안에 걸어 둔다), `invoke_tool_on`, `run_deferred_tools`, `tools_menu_sizer`.
+- `src/state/attach_pending/deferred.rs` — 생성 대기 초안에 건 명령의 보관과 정산(`DeferredCommands`), 명령 대상(`CommandSurfaceTarget`).
 - `src/adapters/ui/sidebar/tools.rs` — `open_tools_menu` (도구 버튼 → 메뉴 popup). 열기 전에 `measure_on_open`으로 폭을 재고, 그리는 동안에도 매 프레임 다시 재어 플러그인 항목 변화를 따른다. 폭 계산은 `tasty-ui-widgets`의 `fit_menu_width`, 행은 `menu_item`을 갤러리와 함께 쓴다. 라벨 말줄임은 공용 행이 처리한다.
 - 플러그인 항목: `MainViewState::tool_registry` (plugin `[[contributes.tool]]` 동기화).
 
@@ -73,14 +79,26 @@
 
 화면정의서 — **도구 메뉴 화면**.
 
-- **트리거 위치**: [사이드바](../sidebar/index.md#화면) 하단 **도구 버튼**
+- **트리거 위치**: 도구 모음의 **Tools** 항목. 도구 모음은 [사이드바](../sidebar/index.md#화면)(왼쪽·오른쪽)와 [상단바·하단바](../top-bottom-bars/index.md#화면) 어디에든 놓이고 놓인 자리는 `[bars]` 설정이 정한다. 기본 배치는 왼쪽 사이드바 맨 아래의 도구 모음 1이다
 - **시각 소스**: tasty-page `vendor/ui_kits/terminal/overlays/tools_menu.jsx`
 
 아래에서는 메뉴의 배치를 설명한다. 항목별 동작은 연결된 기능 문서를 참고한다.
 
 ### 트리거
 
-사이드바 하단 **도구 버튼** 클릭 → 버튼 위치에 메뉴 popup 이 뜬다.
+사이드바 하단 **도구 버튼**이나 상·하 바 도구 모음의 **Tools** 항목 클릭 → 버튼 옆에 메뉴 popup 이 뜬다. 도구 버튼은 드롭다운 항목이라 라벨 뒤에
+`chevronDown`(`toolbar-dropdown-glyph-size`)이 붙고, 메뉴가 열린 동안 그 항목만 누른 바탕으로 남는다.
+
+- **자리**: 정본 키트 `placeDropdown`(`vendor/ui_kits/terminal/bay.jsx`, 본체 `tasty_sidebar::place_dropdown`)을 따른다.
+  사이드바에서는 항목 위에 열고, 왼쪽 사이드바는 항목 왼쪽 끝, 오른쪽 사이드바는 항목 오른쪽 끝에 맞춘다. 상단바에서는
+  항목 아래에, 하단바에서는 항목 위에 열고 둘 다 항목 왼쪽 끝에 맞춘다. 상단바가 아닌 바(사이드바·하단바)에서 위로 열
+  자리가 타이틀바 아래 창(room) 위 끝을 넘으면 항목 아래로 연다. 맞춤과 간격은 테두리를 포함한 메뉴 바깥 사각형으로 잰다.
+- **room 안**: 그다음 `keepInRoom`으로 축마다 따로 room 안에 둔다. room보다 큰 메뉴만 그 축에서 room 크기로
+  줄고, 줄어든 본문은 세로로 스크롤한다.
+- **매 프레임**: 열 때 한 번이 아니라 매 프레임 그 프레임의 항목 자리·지금 항목으로 잰 크기·창 크기로 다시 놓는다
+  (`sidebar::tools::follow_tools_anchor`, 팝업 입력 판정보다 앞). 메뉴를 연 바가 숨거나 꺼지거나 다른 변으로 옮겨지면
+  메뉴를 닫는다. 그 바의 유효 위젯 목록이 열 때와 달라져도 닫는다. 목록 위치만으로는 앞 위젯이 지워졌을 때 메뉴가
+  다른 도구 모음으로 옮겨 붙기 때문이다. 목록이 같고 바 스크롤·창 크기로 항목 자리만 바뀌면 메뉴가 따라 움직인다.
 
 ### 레이아웃
 
@@ -91,7 +109,7 @@
 │ Remote connections       │  → remote_tool
 │ Presets                  │  → preset
 │ Tutorial                 │  → tutorial
-│ Task DAGs                │  → dag-list (workspace 스코프)
+│ Workflows                │  → workflow-list (workspace 스코프)
 │ Open File                │  → file-picker
 ├─────────────────────────┤  (빌트인 ↔ 플러그인 구분선)
 │ Clipboard Viewer         │  → (플러그인 기여)
@@ -107,10 +125,10 @@
   - **Remote connections** — 원격 접속 도구를 연다. → [`features/remote-profiles/`](../remote-profiles/index.md)
   - **Presets** — 레이아웃 프리셋 창을 연다. → [`features/layout-presets/`](../layout-presets/index.md)
   - **Tutorial** — 튜토리얼 토픽 popup 을 연다. → [`features/tutorial/`](../tutorial/index.md)
-  - **Task DAGs** — 활성 워크스페이스의 DAG 목록 popup 을 연다. → [`features/agent-collaboration/`](../agent-collaboration/index.md)
+  - **Workflows** — 활성 워크스페이스의 workflow 목록 popup 을 연다. → [`features/agent-collaboration/`](../agent-collaboration/index.md)
   - **Open File** — 네이티브 파일 피커를 연다. → [`features/native-file-picker/`](../native-file-picker/index.md)
 - **구분선** — 빌트인과 플러그인 항목 사이 (둘 다 있을 때만).
-- **플러그인 기여 항목** — `ui.tool_item` 권한 플러그인이 추가한 항목 (예: Clipboard Viewer). **이 문서엔 항목을 나열하지 않는다** — 공식(번들) 플러그인 메뉴는 [번들 플러그인 문서](../../plugins/index.md)에서 다룬다.
+- **플러그인 기여 항목** — 활성 플러그인이 `[[contributes.tool]]` 로 추가한 항목 (예: Clipboard Viewer). **이 문서엔 항목을 나열하지 않는다** — 공식(번들) 플러그인 메뉴는 [번들 플러그인 문서](../../plugins/index.md)에서 다룬다.
 
 ### 상태별 시각
 

@@ -1,18 +1,18 @@
 name: Cross-platform Check
 
-# Windows·Linux 컴파일과 테스트를 실행한다. Windows ARM64는 컴파일만 검사한다. macOS 잡은 crossplatform-check-macos.yml에 있다.
+# Windows·Linux 컴파일과 테스트를 실행한다. Android는 터미널 코어와 attach 프로토콜 컴파일만 검사한다. macOS 잡은 crossplatform-check-macos.yml에 있다. ARM64(Linux·Windows) 검사는 release.yml의 빌드에서만 한다(docs/dev-guide/ci-gates.md#arm64-잡은-릴리스에서만).
 on:
   push:
-    branches: [main]
+    branches: [develop, release, main]
     # 문서만 바뀐 push는 생략한다. 문서 검사는 doc-guards.yml에서 실행한다.
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
   pull_request:
-    branches: [main]
+    branches: [develop, release, main]
   workflow_dispatch:
 
-# main push는 실행 중인 run을 취소하지 않는다. 잡이 push 간격보다 길어 취소하면 끝까지 가는 run이 없다.
+# 브랜치(develop·release·main) push는 실행 중인 run을 취소하지 않는다. 잡이 push 간격보다 길어 취소하면 끝까지 가는 run이 없다.
 # 대기 run은 새 push가 대신하므로 대기열은 쌓이지 않는다. PR은 최신 커밋만 보면 되므로 취소한다.
 # 러너가 offline일 수 있는 macOS 잡은 이 그룹을 붙잡지 않도록 별도 워크플로로 나눴다.
 # 기준: docs/dev-guide/ci-gates.md#연속-push와-실행-취소
@@ -23,10 +23,29 @@ concurrency:
 jobs:
   check-windows:
     runs-on: [self-hosted, Windows]
-    # 실측 최대 13.7분 × 3. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 45
+    # 실측 최대 33.9분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    timeout-minutes: 170
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: false
+
+      # 빌드 캐시(루트 target)를 남기고 나머지 미추적·무시 파일을 지운다. 그날 첫 잡이거나 디스크 여유가 부족하면 target도 지운다.
+      # 기준: docs/dev-guide/ci-gates.md#러너의-빌드-캐시
+      # shell: bash는 잡의 PATH에서 bash를 찾는다. WSL bash가 잡히지 않도록 git 옆의 Git Bash를 직접 부른다.
+      - name: prepare the working tree (build cache)
+        id: prepare
+        shell: pwsh
+        run: |
+          $gitRoot = Split-Path (Split-Path (Get-Command git -ErrorAction Stop).Source -Parent) -Parent
+          $bash = @(
+            (Join-Path $gitRoot 'bin\bash.exe'),
+            (Join-Path (Split-Path $gitRoot -Parent) 'bin\bash.exe'),
+            'C:\Program Files\Git\bin\bash.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $bash) { throw "Git Bash not found next to $gitRoot" }
+          & $bash scripts/ci-prepare-workspace.sh
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # 재사용하는 러너에는 이전 CRLF 파일이 남을 수 있다. 문자열 기반 소스 검사가
       # 줄바꿈 차이로 실패하지 않도록 필요한 경우에만 다시 체크아웃한다.
@@ -50,31 +69,52 @@ jobs:
 
       # 앞 스텝이 실패해도 Clippy를 실행할 수 있도록 설치 스텝에도 같은 조건을 둔다.
       - name: ensure clippy component
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         shell: pwsh
         run: rustup component add clippy
 
       # CRLF 정규화 실패는 Rust 컴파일을 막지 않으므로 Clippy는 계속 실행한다.
-      # 기존 warning을 모두 오류로 바꾸지 않고 deny 수준의 오류만 차단한다.
+      # -D warnings로 workspace 멤버의 warn 수준 rustc·Clippy lint도 오류로 올린다. 그 경고 0이 통과 조건이다.
+      # Cargo 자체 메시지(future-incompat 보고, build script의 cargo:warning)는 실패로 바뀌지 않는다.
       - name: cargo clippy
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         shell: pwsh
-        run: cargo clippy --workspace --all-targets --locked
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # GUI 기능을 끈 Windows 조합의 Clippy다. Windows에서만 컴파일되는 headless 코드는 Linux headless Clippy에 보이지 않는다.
+      # 같은 target/debug를 쓰지만 feature 집합이 달라 Cargo가 산출물을 따로 둔다. 기준은 위 스텝과 같은 -D warnings다.
+      - name: cargo clippy (headless)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
+
+      # debug_assertions가 꺼진 Windows gui 코드의 Clippy다. cfg(all(windows, not(debug_assertions))) 아래 코드의 진단과
+      # Windows에서 debug 빌드에만 호출처가 있는 정의의 미사용 진단은 다른 조합의 Clippy에 보이지 않는다.
+      # target/release를 쓰므로 이 잡의 다른 cargo 스텝(target/debug)의 산출물을 건드리지 않는다. 기준은 -D warnings다.
+      - name: cargo clippy (release)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets --release --locked -- -D warnings
+
+      # GUI 기능을 끈 Windows 조합의 release Clippy다. cfg(all(windows, not(debug_assertions))) 아래 headless 코드와
+      # Windows headless에서 debug 빌드에만 호출처가 있는 정의의 진단은 위 세 Clippy에 보이지 않는다. 이 스텝이 없으면
+      # 태그 release의 build-windows(headless ZIP)가 처음 빌드한다. 위 스텝과 같은 target/release를 쓰지만 feature 집합이 달라 Cargo가 산출물을 따로 둔다.
+      - name: cargo clippy (headless, release)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets --no-default-features --release --locked -- -D warnings
 
       # Windows 전용 분기와 플랫폼 의존 동작을 검사한다.
       # --no-fail-fast로 한 테스트 바이너리가 실패해도 나머지 결과를 수집한다.
-      # GUI 통합 테스트는 데스크톱 세션을 요구하므로 아래에서 대상 패키지를 따로 지정한다.
+      # 문서·소스 가드 패키지의 단위 시험은 아래 패키지 전체 실행에서 한 번 돌린다.
       - name: cargo test (unit)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         shell: pwsh
-        run: cargo test --workspace --lib --bins --locked --no-fail-fast
+        run: cargo test --workspace --exclude tasty-doc-guards --lib --bins --locked --no-fail-fast
 
-      # 화면 없이 실행할 수 있는 공유 메모리·문서 검사 패키지의 통합 테스트만 실행한다.
-      # Windows의 핸들 전달과 경로 구분자는 Linux 실행 결과로 검증할 수 없다.
-      # GUI를 사용하는 루트 통합 테스트는 여기에 포함하지 않는다.
       # 문서 검사의 design_source_* 시험은 dtcg/SOURCE 커밋의 tasty-page가 필요하다.
-      - name: cargo test (windows integration — shm · doc-guards)
-        if: ${{ !cancelled() }}
+      - name: Fetch the recorded tasty-page commit
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         shell: pwsh
         run: |
           $commit = (Get-Content crates/tasty-design-tokens/dtcg/SOURCE -Raw).Trim()
@@ -87,12 +127,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "git config failed" }
           git -C $dir config core.eol lf
           if ($LASTEXITCODE -ne 0) { throw "git config failed" }
-          git -C $dir fetch -q --depth 1 https://github.com/zilhak/tasty-page.git $commit
+          git -C $dir fetch -q --depth 1 https://github.com/tasty-terminal/tasty-page.git $commit
           if ($LASTEXITCODE -ne 0) { throw "tasty-page fetch failed" }
           git -C $dir checkout -q --detach FETCH_HEAD
           if ($LASTEXITCODE -ne 0) { throw "tasty-page checkout failed" }
-          $env:TASTY_PAGE_DIR = $dir
-          cargo test -p tasty-shm -p tasty-doc-guards --locked --no-fail-fast
+          Add-Content -Path $env:GITHUB_ENV -Value "TASTY_PAGE_DIR=$dir" -Encoding utf8
+
+      # 정본 준비에 실패해도 단위 시험 등 나머지 결과를 수집한다.
+      # 공유 메모리 패키지는 workspace 선택과 별도의 Windows 의존성 feature 조합도 실행한다.
+      - name: cargo test (windows integration — shm · doc-guards)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        shell: pwsh
+        run: cargo test -p tasty-shm -p tasty-doc-guards --locked --no-fail-fast
 
       # 데스크톱 세션을 조사하는 참고 정보이며 실패해도 잡을 중단하지 않는다.
       # Windows Forms의 창 생성 성공만으로 winit/wgpu 실행을 보장하지 않는다.
@@ -116,35 +162,32 @@ jobs:
             "window: FAILED — $($_.Exception.Message)"
           }
 
-  # Windows ARM64 타깃 컴파일을 검사한다. 기존 Windows x64 러너에서 교차 컴파일하며
-  # 테스트 실행과 링크·패키징은 포함하지 않는다. C 의존성은 MSVC ARM64 빌드 도구로 컴파일한다.
-  check-windows-arm64:
-    runs-on: [self-hosted, Windows]
-    # check-windows 대리 실측 최대 13.7분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 70
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: ensure aarch64-pc-windows-msvc target
-        shell: pwsh
-        run: rustup target add aarch64-pc-windows-msvc
-
-      - name: cargo check (windows arm64)
-        shell: pwsh
-        run: cargo check --workspace --all-targets --target aarch64-pc-windows-msvc --locked
-
-  # GUI 기능을 끈 빌드와 테스트를 검사한다. 같은 러너에서 GUI 단위 테스트도 실행한다.
+  # GUI 기능을 끈 빌드와 전체 시험을 검사한다.
   check-headless:
-    runs-on: [self-hosted, Linux, X64]
-    # 실측 최대 15.7분 × 3. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 50
+    runs-on: [X64-check]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    # 분할 뒤 잡별 실측을 모을 때까지 종전 통합 잡의 상한을 쓴다. 기준은 docs/dev-guide/ci-gates.md#잡-시간-상한이다.
+    timeout-minutes: 115
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: false
+
+      # 빌드 캐시(루트 target)를 남기고 나머지 미추적·무시 파일을 지운다. 그날 첫 잡이거나 디스크 여유가 부족하면 target도 지운다.
+      # 기준: docs/dev-guide/ci-gates.md#러너의-빌드-캐시
+      - name: prepare the working tree (build cache)
+        id: prepare
+        shell: bash
+        run: bash scripts/ci-prepare-workspace.sh
 
       - name: Setup PATH
         run: |
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          # 시험·xvfb-run의 임시 파일을 러너가 잡마다 비우는 잡 임시 폴더에 둔다. 기준: docs/dev-guide/ci-gates.md#잡-임시-폴더
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       # 시험 하나가 node 로 WebView 판정 스크립트를 실행한다(src/host_api/webview/same_document.rs).
       # 러너 머신에는 node 가 없다. 기준: docs/dev-guide/ci-gates.md#단위-시험의-node
@@ -153,7 +196,13 @@ jobs:
           node-version: '22'
 
       - name: cargo check (headless)
-        run: cargo check --workspace --no-default-features --locked
+        run: cargo check --workspace --exclude tasty-gallery --no-default-features --locked
+
+      # 번들 플러그인이 필요한 통합 시험(e2e·attach·plugin disable 등)을 위해 공식 플러그인을 받아
+      # target/debug/builtin-plugins에 놓는다. 잠금 파일의 릴리스 산출물이다.
+      # 기준: docs/dev-guide/ci-gates.md#번들-플러그인-준비
+      - name: stage official plugins
+        run: bash scripts/stage-dev-plugins.sh --profile debug
 
       # headless 전용 구현과 IPC·attach·PTY 통합 경로를 검사한다.
       # GUI 전용 gui_tests 타깃은 Cargo의 required-features로 제외된다.
@@ -166,33 +215,147 @@ jobs:
         run: |
           TASTY_PAGE_DIR="$(bash scripts/fetch-design-source.sh "$RUNNER_TEMP/tasty-page")"
           export TASTY_PAGE_DIR
-          cargo test --workspace --no-default-features --locked --no-fail-fast
+          cargo test --workspace --exclude tasty-gallery --no-default-features --locked --no-fail-fast
+
+      # 호스트 시험 픽스처가 잠금 파일의 릴리스 산출물과 바이트로 같은지 본다. 같은 version의 재발행도 잡는다.
+      # stage official plugins 단계가 채운 받기 캐시를 SHA-256 확인 뒤 재사용하므로 다시 받지 않는다.
+      # headless 시험 뒤에 두어 픽스처가 어긋나도 호스트 시험 결과를 볼 수 있게 하고, 앞 단계가 실패해도 돈다.
+      # 기준: docs/dev-guide/plugin-packaging.md#호스트-시험-픽스처
+      - name: check official plugin fixtures
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: bash scripts/sync-official-plugin-fixtures.sh --check --shared-cache
 
       # 기본 feature의 Clippy에서는 제외되는 headless 전용 코드도 검사한다.
+      # -D warnings로 workspace 멤버의 rustc·Clippy lint 경고도 실패로 본다(Cargo 자체 메시지는 제외).
       - name: cargo clippy (headless)
-        if: ${{ !cancelled() }}
-        run: cargo clippy --workspace --all-targets --no-default-features --locked
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: cargo clippy --workspace --exclude tasty-gallery --all-targets --no-default-features --locked -- -D warnings
 
-      # Linux의 GUI 개발 빌드를 컴파일하고 단위 테스트를 실행한다.
-      # release 검사와는 debug_assertions 조건이 다르며 통합 테스트는 포함하지 않는다.
-      # 앞 스텝이 실패해도 이 조합의 결과를 얻기 위해 !cancelled()를 사용한다.
-      # 잡 이름은 외부의 required status check에서 참조할 수 있어 유지한다.
-      # gui 조합의 단위 시험 중 winit EventLoop를 X11로 만드는 시험(app::shutdown_machine)은
-      # 디스플레이가 없으면 XOpenDisplayFailed로 실패하므로 스텝 전체를 Xvfb 안에서 실행한다.
-      # 기준과 확인 절차는 docs/dev-guide/ci-gates.md의 gui 단위 단계 절에 있다.
-      - name: cargo test (linux, gui, unit)
+      # debug_assertions가 꺼진 headless 코드의 Clippy다. debug 핸들러만 쓰는 정의의 미사용 진단은 debug 조합 Clippy에 보이지 않고, -D warnings로 실패시키는 것은 이 스텝뿐이다.
+      # target/release를 쓰므로 이 잡의 다른 cargo 스텝(target/debug)의 산출물을 건드리지 않는다. 기준은 -D warnings다.
+      - name: cargo clippy (headless, release)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: cargo clippy --workspace --exclude tasty-gallery --all-targets --no-default-features --release --locked -- -D warnings
+
+      # 실패 원인을 조사할 때도 필요하므로 앞 스텝의 실패와 관계없이 진단한다.
+      # 디스크·도구 상태 출력에 실패해도 컴파일·테스트 결과를 바꾸지 않는다.
+      # release Clippy 스텝은 target/release를, 다른 cargo 스텝은 target/debug를 쓰므로 프로필별 크기도 낸다.
+      # 잡 끝 시점의 크기이며 잡 중 최고 사용량은 아니다.
+      - name: disk (diagnostic)
         if: ${{ !cancelled() }}
+        continue-on-error: true
         run: |
-          command -v xvfb-run || { echo "이 러너에 xvfb-run이 없어 gui 단위 시험을 실행할 수 없습니다."; exit 1; }
-          env -u WAYLAND_DISPLAY xvfb-run -a --server-args="-screen 0 1920x1080x24" \
-            cargo test --workspace --lib --bins --locked --no-fail-fast
+          df -h .
+          du -sh target 2>/dev/null || echo "target 없음"
+          for d in target/debug target/release; do
+            if [ -d "$d" ]; then du -sh "$d" || echo "$d 크기를 읽지 못함"; else echo "$d 없음"; fi
+          done
+          du -sh ~/.cargo 2>/dev/null || true
+
+  # Linux 기본 feature의 lint와 Xvfb 시험을 검사한다.
+  check-linux-gui:
+    runs-on: [X64-check]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    # 분할 뒤 잡별 실측을 모을 때까지 종전 통합 잡의 상한을 쓴다. 기준은 docs/dev-guide/ci-gates.md#잡-시간-상한이다.
+    timeout-minutes: 115
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+
+      # 빌드 캐시(루트 target)를 남기고 나머지 미추적·무시 파일을 지운다. 그날 첫 잡이거나 디스크 여유가 부족하면 target도 지운다.
+      # 기준: docs/dev-guide/ci-gates.md#러너의-빌드-캐시
+      - name: prepare the working tree (build cache)
+        id: prepare
+        shell: bash
+        run: bash scripts/ci-prepare-workspace.sh
+
+      - name: Setup PATH
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          # 시험·xvfb-run의 임시 파일을 러너가 잡마다 비우는 잡 임시 폴더에 둔다. 기준: docs/dev-guide/ci-gates.md#잡-임시-폴더
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      # 시험 하나가 node 로 WebView 판정 스크립트를 실행한다(src/host_api/webview/same_document.rs).
+      # 러너 머신에는 node 가 없다. 기준: docs/dev-guide/ci-gates.md#단위-시험의-node
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # GUI 단위·통합 시험용 번들을 이 러너의 target/debug/builtin-plugins에 놓는다.
+      # 기준은 docs/dev-guide/ci-gates.md#번들-플러그인-준비다.
+      - name: stage official plugins
+        run: bash scripts/stage-dev-plugins.sh --profile debug
+
+      # 갤러리는 wgpu를 직접 쓴다. 패키지를 지목해 본체 GUI가 켜는 의존 feature 없이도 검사한다.
+      - name: cargo check (linux, gallery)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        shell: bash
+        run: cargo check -p tasty-gallery --no-default-features --locked
+
+      - name: cargo clippy (linux, gallery)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        shell: bash
+        run: cargo clippy -p tasty-gallery --all-targets --no-default-features --locked -- -D warnings
+
+      - name: cargo clippy (linux, gallery, release)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        shell: bash
+        run: cargo clippy -p tasty-gallery --all-targets --no-default-features --release --locked -- -D warnings
+
+      # 타깃 옵션 없이 lib·bin·통합 시험과 doctest를 함께 실행한다.
+      - name: cargo test (linux, gallery)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        shell: bash
+        run: cargo test -p tasty-gallery --no-default-features --locked --no-fail-fast
+
+      # 한 단계가 두 프로세스 그룹을 소유한다. 첫 단위 시험 실행이 보인 뒤에 Clippy를 시작한다.
+      - name: run cargo GUI checks (Linux)
+        id: gui-checks
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: exec python3 scripts/ci-linux-gui-checks.py
+
+      - name: cargo clippy (linux, gui)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          CHECK_RC: ${{ steps.gui-checks.outputs.clippy_rc }}
+        run: |
+          cat "$RUNNER_TEMP/gui-clippy.log"
+          printf 'Clippy exit status: %s\n' "${CHECK_RC:-unavailable}"
+          test "$CHECK_RC" = 0
+
+      - name: cargo test (linux, gui, unit)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          CHECK_RC: ${{ steps.gui-checks.outputs.unit_rc }}
+        run: |
+          cat "$RUNNER_TEMP/gui-unit.log"
+          printf 'GUI unit exit status: %s\n' "${CHECK_RC:-unavailable}"
+          test "$CHECK_RC" = 0
+
+      # 위 gui 단위 스텝의 Xvfb 출력을 거르지 않고 전부 출력한다(xauth 오류도 이 파일에 들어간다).
+      # xvfb-run이 끝나면 서버도 끝나므로 서버 상태 대신 xvfb-run 판과 로그를 남긴다.
+      - name: xvfb (diagnostic)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          xvfb-run --help 2>&1 | sed -n '1,3p' || true
+          dpkg -l xvfb 2>/dev/null | tail -1 || true
+          if [ -s "$RUNNER_TEMP/xvfb-gui-unit.log" ]; then
+            cat "$RUNNER_TEMP/xvfb-gui-unit.log"
+          else
+            echo "Xvfb 로그 없음(파일이 없거나 비어 있음)"
+          fi
 
       # headless 조합에서 컴파일하지 않는 창 소유권 테스트를 전용 Xvfb에서 실행한다.
       # 아직 관측용이므로 실패해도 잡을 중단하지 않는다. 이 스텝의 결과를 따로 확인한다.
       # 차단 검사로 바꾸려면 CI에서 연속 통과할 횟수를 정하고 실제 결과를 확인한다.
       # 기준과 확인 절차는 docs/dev-guide/ci-gates.md에 기록한다.
       - name: cargo test (linux, gui, e2e — 관측용)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         continue-on-error: true
         run: |
           command -v xvfb-run || { echo "이 러너에 xvfb-run이 없어 GUI 테스트를 실행할 수 없습니다."; exit 1; }
@@ -202,37 +365,41 @@ jobs:
             sh -c 'TASTY_E2E_DISPLAY="$DISPLAY" cargo test --workspace --locked --no-fail-fast \
               --test e2e_tests -- multi_window_owner_routing --exact'
 
-      # markdown 주소창이 WebKitGTK에서 실제로 상단에 붙는지 getBoundingClientRect로 잰다(Linux 전용).
-      # 시험은 #[ignore]라 위 gui 유닛 단계에서는 실행되지 않고 여기서 이름으로 지목한다.
-      # e2e 단계와 같은 이유로 아직 관측용이다. 승격 기준은 docs/dev-guide/ci-gates.md에 있다.
-      - name: cargo test (linux, gui, webview layout — 관측용)
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: |
-          command -v xvfb-run || { echo "이 러너에 xvfb-run이 없어 webview 레이아웃 시험을 실행할 수 없습니다."; exit 1; }
-          env -u WAYLAND_DISPLAY xvfb-run -a --server-args="-screen 0 1920x1080x24" \
-            cargo test -p tasty-plugin-markdown --locked --no-fail-fast -- --ignored --exact \
-              render::webview_layout_tests::address_bar_stays_on_top_in_webkitgtk
-
-      # 실패 원인을 조사할 때도 필요하므로 앞 스텝의 실패와 관계없이 진단한다.
-      # 디스크·도구 상태 출력에 실패해도 컴파일·테스트 결과를 바꾸지 않는다.
+      # 시험 실패 시에도 이 러너의 디스크와 Xvfb 상태를 남긴다.
       - name: disk (diagnostic)
         if: ${{ !cancelled() }}
         continue-on-error: true
         run: |
           df -h .
           du -sh target 2>/dev/null || echo "target 없음"
+          for d in target/debug target/release; do
+            if [ -d "$d" ]; then du -sh "$d" || echo "$d 크기를 읽지 못함"; else echo "$d 없음"; fi
+          done
           du -sh ~/.cargo 2>/dev/null || true
           command -v xvfb-run || echo "xvfb-run 없음"
 
   # Linux GUI release 설정을 컴파일한다. debug_assertions가 꺼진 코드를 확인한다.
-  # cargo check이므로 테스트 실행, 코드 생성·LTO, 배포 패키지 검사는 포함하지 않는다.
+  # GUI 전체를 check하고 셀 렌더러의 GPU 코드는 release Clippy로 검사한다.
+  # 시험 실행, 코드 생성·LTO, 배포 패키지 검사는 포함하지 않는다.
   check-release:
-    runs-on: [self-hosted, Linux, X64]
-    # 실측 최대 1.7분 × 3. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    # 두 Linux 주 검사에 먼저 배정 기회를 준다. headless 실패 뒤에도 검사한다.
+    needs: check-headless
+    if: ${{ !cancelled() }}
+    # x86_64 호스트에서 gui release 컴파일만 검사한다.
+    runs-on: [X64-check]
+    # 실측 최대 2.9분 × 3. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: false
+
+      # 빌드 캐시(루트 target)를 남기고 나머지 미추적·무시 파일을 지운다. 그날 첫 잡이거나 디스크 여유가 부족하면 target도 지운다.
+      # 기준: docs/dev-guide/ci-gates.md#러너의-빌드-캐시
+      - name: prepare the working tree (build cache)
+        id: prepare
+        shell: bash
+        run: bash scripts/ci-prepare-workspace.sh
 
       - name: Setup PATH
         run: |
@@ -241,3 +408,40 @@ jobs:
 
       - name: cargo check (gui, release)
         run: cargo check --workspace --release --locked
+
+      - name: cargo clippy (cell renderer, gui, release)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: cargo clippy -p tasty-cell-renderer --features gpu --all-targets --release --locked -- -D warnings
+
+  # Android(aarch64-linux-android) 타깃에서 터미널 코어(tasty-terminal·tasty-terminal-link)와 attach 프로토콜(tasty-attach-protocol)이 컴파일되는지 검사한다.
+  # 세 크레이트의 Android 컴파일 실패를 검출한다. 현재 의존 그래프는 NDK 없이 검사된다.
+  # 링크·실행과 다른 크레이트의 Android 컴파일은 검사하지 않는다.
+  check-android:
+    # release 검사와 함께 headless가 끝난 뒤부터 배정할 수 있다.
+    needs: check-headless
+    if: ${{ !cancelled() }}
+    runs-on: [X64-check]
+    # 실측 최대 1.7분(arm64 러너, x64 러너 1.2분) × 3. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+
+      # 빌드 캐시(루트 target)를 남기고 나머지 미추적·무시 파일을 지운다. 그날 첫 잡이거나 디스크 여유가 부족하면 target도 지운다.
+      # 기준: docs/dev-guide/ci-gates.md#러너의-빌드-캐시
+      - name: prepare the working tree (build cache)
+        id: prepare
+        shell: bash
+        run: bash scripts/ci-prepare-workspace.sh
+
+      - name: Setup PATH
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: ensure aarch64-linux-android target
+        run: rustup target add aarch64-linux-android
+
+      - name: cargo check (android, terminal core, attach protocol)
+        run: cargo check -p tasty-terminal -p tasty-terminal-link -p tasty-attach-protocol --target aarch64-linux-android --locked

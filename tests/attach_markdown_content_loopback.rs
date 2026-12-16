@@ -7,7 +7,6 @@
 mod attach_common;
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use attach_common::{
@@ -19,24 +18,19 @@ use serde_json::{Value, json};
 
 const DOC_BODY: &str = "# remote doc\n\n원격에서만 존재하는 문서다.\n";
 
-/// 같은 프로세스의 반복 호출도 구분하도록 임시 경로에 단조 카운터를 넣는다. 호출자가 정리한다.
-fn write_doc(tag: &str) -> std::path::PathBuf {
+/// 문서 파일과 그 폴더의 소유 객체. 앞 값이 drop될 때(단언 실패·panic 포함) 폴더째 지워진다.
+fn write_doc(tag: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     write_doc_with_body(tag, DOC_BODY)
 }
 
-fn write_doc_with_body(tag: &str, body: &str) -> std::path::PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "tasty_md_content_loopback_{tag}_{}_{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    // 이유: 이전 임시 디렉터리가 있으면 정리를 시도한다.
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("README.md");
+fn write_doc_with_body(tag: &str, body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("tasty_md_content_loopback_{tag}_"))
+        .tempdir()
+        .unwrap();
+    let file = dir.path().join("README.md");
     std::fs::write(&file, body).unwrap();
-    file
+    (dir, file)
 }
 
 fn open_markdown_surface(server: &TastyInstance, workspace_id: u64, file: &std::path::Path) -> u64 {
@@ -66,6 +60,8 @@ fn attach_when_descriptor_has_file(
 ) -> (AttachStream, Value) {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut last = None;
+    // 읽기마다 새 연결 handshake 로 점유를 얻는다. 기한 뒤 읽기는 원래 루프가 만들지 않던 새 연결이 되고,
+    // descriptor 는 handshake 로만 보이므로 연결 없이 관측할 길이 없어 원래 루프를 둔다.
     while Instant::now() < deadline {
         if let Some((stream, descriptor)) =
             try_open_workspace_attach_stream(server.port(), workspace_id)
@@ -90,7 +86,7 @@ fn attach_when_descriptor_has_file(
 fn markdown_surface_is_sent_as_its_own_role_with_the_remote_path() {
     let server = common::shared();
     let ws = server.create_workspace("md-content-role");
-    let file = write_doc("role");
+    let (_owned, file) = write_doc("role");
     let surface_id = open_markdown_surface(server, ws.id, &file);
 
     let (_stream, entry) = attach_when_descriptor_has_file(server, ws.id, surface_id);
@@ -108,14 +104,13 @@ fn markdown_surface_is_sent_as_its_own_role_with_the_remote_path() {
     );
 
     // 이유: 결과 확인 뒤 임시 디렉터리 삭제 실패는 무시한다.
-    let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
 #[test]
 fn markdown_content_request_round_trips_over_attach_channel() {
     let server = common::shared();
     let ws = server.create_workspace("md-content-round-trip");
-    let file = write_doc("roundtrip");
+    let (_owned, file) = write_doc("roundtrip");
     let surface_id = open_markdown_surface(server, ws.id, &file);
 
     let (mut stream, _entry) = attach_when_descriptor_has_file(server, ws.id, surface_id);
@@ -141,14 +136,13 @@ fn markdown_content_request_round_trips_over_attach_channel() {
     assert_eq!(result["truncated"], false);
 
     // 이유: 결과 확인 뒤 임시 디렉터리 삭제 실패는 무시한다.
-    let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
 #[test]
 fn markdown_content_request_reports_a_reason_for_a_missing_file() {
     let server = common::shared();
     let ws = server.create_workspace("md-content-missing");
-    let file = write_doc("missing");
+    let (_owned, file) = write_doc("missing");
     let surface_id = open_markdown_surface(server, ws.id, &file);
 
     let (mut stream, _entry) = attach_when_descriptor_has_file(server, ws.id, surface_id);
@@ -174,7 +168,6 @@ fn markdown_content_request_reports_a_reason_for_a_missing_file() {
     );
 
     // 이유: 결과 확인 뒤 임시 디렉터리 삭제 실패는 무시한다.
-    let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
 /// 점유 없는 클라이언트의 원문 조회가 거절되는지 확인한다(docs/features/remote-attach/index.md).
@@ -210,7 +203,7 @@ fn markdown_content_over_budget_arrives_truncated_instead_of_killing_the_session
     let server = common::shared();
     let ws = server.create_workspace("md-content-truncated");
     let body = "\"".repeat(RAW_QUOTES);
-    let file = write_doc_with_body("truncated", &body);
+    let (_owned, file) = write_doc_with_body("truncated", &body);
     let surface_id = open_markdown_surface(server, ws.id, &file);
 
     let (mut stream, _entry) = attach_when_descriptor_has_file(server, ws.id, surface_id);
@@ -271,7 +264,6 @@ fn markdown_content_over_budget_arrives_truncated_instead_of_killing_the_session
     );
 
     // 이유: 결과 확인 뒤 임시 디렉터리 삭제 실패는 무시한다.
-    let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
 /// 같은 engine의 다른 workspace만 점유한 클라이언트도 문서 원문을 조회할 수 있어야 한다. 대상 workspace holder로 제한된 인가가 아니다(docs/features/remote-attach/index.md).
@@ -280,7 +272,7 @@ fn markdown_content_request_is_authorized_engine_wide_not_per_workspace() {
     let server = common::shared();
     let doc_ws = server.create_workspace("md-content-engine-wide-doc");
     let held_ws = server.create_workspace("md-content-engine-wide-held");
-    let file = write_doc("engine-wide");
+    let (_owned, file) = write_doc("engine-wide");
     let surface_id = open_markdown_surface(server, doc_ws.id, &file);
 
     // 문서 경로가 담긴 snapshot을 받은 뒤 그 workspace의 점유를 놓고 다른 workspace만 점유한다.
@@ -288,6 +280,7 @@ fn markdown_content_request_is_authorized_engine_wide_not_per_workspace() {
     drop(probe);
 
     let deadline = Instant::now() + Duration::from_secs(20);
+    // 읽기마다 새 연결 handshake 로 점유를 얻는다. 기한 뒤 읽기를 관측만으로 할 길이 없어 원래 루프를 둔다.
     let mut stream = loop {
         if let Some((s, _)) = try_open_workspace_attach_stream(server.port(), held_ws.id) {
             break s;
@@ -320,5 +313,4 @@ fn markdown_content_request_is_authorized_engine_wide_not_per_workspace() {
     );
 
     // 이유: 결과 확인 뒤 임시 디렉터리 삭제 실패는 무시한다.
-    let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }

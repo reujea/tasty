@@ -1,7 +1,11 @@
 //! 원격 프로필·Attach·Passkey를 편집한다. CLI·IPC와 같은 저장 로직을 사용한다.
 //! tasty-attach 프로필은 Attach 탭에서만 다루며 SSH 프로필 참조 또는 직접 입력을 지원한다.
 
+#[cfg(test)]
+mod fade_tests;
 mod forms;
+#[cfg(test)]
+mod hint_color_tests;
 mod receipts;
 mod reveal;
 #[cfg(test)]
@@ -42,16 +46,10 @@ use tasty_ui_widgets::{
 
 pub const REMOTE_TOOL_POPUP_ID: &str = "remote_tool";
 
-/// 헤더·본문의 좌측 안쪽 여백. 디자인 전사값 14 로 4px 그리드 밖이다
-/// (`spacing_md`=12 와 2px 차). `egui::Margin` 필드가 `i8` 이라 타입을 맞춰 둔다.
-const PANEL_PAD_L: i8 = 14;
-/// 헤더 상하 여백. 디자인 전사값 11 로 그리드 밖이다(`spacing_md`=12 와 1px 차).
-const HEADER_PAD_Y: i8 = 11;
-/// 본문 상단 여백. 디자인 전사값 10 으로 그리드 밖이다(하단은 `spacing_sm`=8 로
-/// 비대칭 — 디자인 전사 그대로다).
-const CONTENT_PAD_TOP: i8 = 10;
-/// 헤더 아이템 가로 간격. 디자인 전사값 9 로 그리드 밖이다(`spacing_sm`=8 과 1px 차).
-const HEADER_GAP_X: LogicalPx = LogicalPx(9.0);
+/// 헤더 왼쪽과 본문 좌우 안쪽 여백(정본 `--tasty-remote-pad-x`). `egui::Margin` 필드가 `i8` 이라 타입을 맞춘다.
+fn panel_pad_x(th: &Theme) -> i8 {
+    th.remote_pad_x().value() as i8
+}
 
 const KNOWN_TYPES: &[&str] = &["ssh", "smb", "http"];
 
@@ -278,37 +276,33 @@ pub fn on_close_remote_tool_popup(
 }
 
 /// PopupDef.draw_fn 진입점.
-pub fn draw_remote_tool_popup(
+pub(super) fn draw_remote_tool_popup(
     ui: &mut egui::Ui,
-    state: &mut MainViewState,
-    _engine: &crate::runtime::engine_read::EngineRead<'_>,
+    view: std::sync::Weak<()>,
+    cx: &mut super::PopupCx<'_>,
 ) -> PopupAction {
+    let instance = cx.instance;
     let th = theme::theme();
+    let pen = Pen { th: &th, instance };
     let ctx = ui.ctx().clone();
     let mut st = read_ui(&ctx);
 
-    st.view = state.webview_identity.clone();
+    st.view = view;
 
     let mut profiles = RemoteProfiles::load();
     let passkeys = Passkeys::load();
 
-    // Escape: Form/Confirm 은 뒤로, List 면 닫기.
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        // 드롭다운이 열려 있으면 Escape로 드롭다운만 닫는다.
-        if ctx.memory(|m| m.is_popup_open(egui::Id::new(FILTER_POPUP_ID))) {
-            ctx.memory_mut(|m| m.close_popup());
-            write_ui(&ctx, st);
-            return PopupAction::None;
-        }
-        let sub = match st.tab {
-            Tab::Profiles => &mut st.profile_view,
-            Tab::Attach => &mut st.attach_view,
-            Tab::Passkeys => &mut st.passkey_view,
-        };
-        if *sub == Sub::List {
-            clear_ui(&ctx);
-            return PopupAction::Close;
-        }
+    // Escape: Form/Confirm 은 목록으로 돌아간다. 자식 드롭다운이 열려 있으면 읽지 않는다(그 Esc 는 드롭다운이 닫는다).
+    // 목록의 Esc 는 읽지 않는다. 중앙 단계가 선언대로 닫는다.
+    let sub = match st.tab {
+        Tab::Profiles => &mut st.profile_view,
+        Tab::Attach => &mut st.attach_view,
+        Tab::Passkeys => &mut st.passkey_view,
+    };
+    if *sub != Sub::List
+        && !super::child_popup_open(&ctx, instance)
+        && cx.keys.consume(super::keys::BasicKey::Escape)
+    {
         *sub = Sub::List;
         write_ui(&ctx, st);
         return PopupAction::None;
@@ -321,14 +315,7 @@ pub fn draw_remote_tool_popup(
     ui.spacing_mut().item_spacing.y = 0.0;
     let sep = egui::Stroke::new(th.border_width.value(), th.border_strong());
 
-    let header_ir = egui::Frame::NONE
-        .inner_margin(egui::Margin {
-            left: PANEL_PAD_L,
-            right: th.spacing_md.value() as i8,
-            top: HEADER_PAD_Y,
-            bottom: HEADER_PAD_Y,
-        })
-        .show(ui, |ui| draw_header(ui, &th));
+    let header_ir = draw_header_band(ui, &th);
     if header_ir.inner {
         close = true;
     }
@@ -359,9 +346,9 @@ pub fn draw_remote_tool_popup(
         egui::Margin::ZERO
     } else {
         egui::Margin {
-            left: PANEL_PAD_L,
-            right: PANEL_PAD_L,
-            top: CONTENT_PAD_TOP,
+            left: panel_pad_x(&th),
+            right: panel_pad_x(&th),
+            top: th.remote_content_pad_top().value() as i8,
             bottom: th.spacing_sm.value() as i8,
         }
     };
@@ -370,8 +357,8 @@ pub fn draw_remote_tool_popup(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = saved_spacing;
             match st.tab {
-                Tab::Profiles => draw_profiles_tab(ui, &th, &mut st, &mut profiles, &passkeys),
-                Tab::Attach => draw_attach_tab(ui, &th, &mut st, &mut profiles, &passkeys),
+                Tab::Profiles => draw_profiles_tab(ui, pen, &mut st, &mut profiles, &passkeys),
+                Tab::Attach => draw_attach_tab(ui, pen, &mut st, &mut profiles, &passkeys),
                 Tab::Passkeys => draw_passkeys_tab(ui, &th, &mut st, &passkeys),
             }
         });
@@ -398,9 +385,9 @@ fn scroll_list_with_fade<R>(
         .drag_to_scroll(false)
         .show(ui, add_contents);
     let (up, down) = fade_edges(
-        out.state.offset.y,
-        out.content_size.y,
-        out.inner_rect.height(),
+        LogicalPx(out.state.offset.y),
+        LogicalPx(out.content_size.y),
+        LogicalPx(out.inner_rect.height()),
     );
     if up {
         paint_edge_fade(ui, th, out.inner_rect, FadeEdge::Top);
@@ -412,11 +399,10 @@ fn scroll_list_with_fade<R>(
 }
 
 /// `(위쪽 페이드, 아래쪽 페이드)` 판정. 위/아래로 각각 남은 스크롤 여지가 있는지만 본다.
-fn fade_edges(offset: f32, content_h: f32, view_h: f32) -> (bool, bool) {
+fn fade_edges(offset: LogicalPx, content_h: LogicalPx, view_h: LogicalPx) -> (bool, bool) {
     // 끝부분의 반올림 오차로 페이드가 남지 않도록 여유를 둔다.
     const EPS: LogicalPx = LogicalPx(1.0);
-    let max_offset = (LogicalPx(content_h) - LogicalPx(view_h)).max(LogicalPx(0.0));
-    let offset = LogicalPx(offset);
+    let max_offset = (content_h - view_h).max(LogicalPx(0.0));
     (offset > EPS, offset < max_offset - EPS)
 }
 
@@ -428,28 +414,41 @@ enum FadeEdge {
 }
 
 /// 위·아래 페이드가 겹치지 않도록 각각 뷰포트 높이의 절반으로 제한한다.
-fn fade_height(max: f32, view_h: f32) -> f32 {
+fn fade_height(max: LogicalPx, view_h: LogicalPx) -> LogicalPx {
     max.min(view_h * 0.5)
 }
 
 /// 정점 색을 보간한 메시로 페이드를 그린다. Color32는 premultiplied이므로
 /// 불투명 배경색과 TRANSPARENT 사이를 보간한다.
 fn paint_edge_fade(ui: &egui::Ui, th: &Theme, rect: egui::Rect, edge: FadeEdge) {
-    let height = fade_height(th.spacing_xl.value(), rect.height());
+    let height = fade_height(th.spacing_xl, LogicalPx(rect.height()));
     let (solid_y, clear_y) = match edge {
-        FadeEdge::Top => (rect.top(), rect.top() + height),
-        FadeEdge::Bottom => (rect.bottom(), rect.bottom() - height),
+        FadeEdge::Top => (LogicalPx(rect.top()), LogicalPx(rect.top()) + height),
+        FadeEdge::Bottom => (LogicalPx(rect.bottom()), LogicalPx(rect.bottom()) - height),
     };
     let solid: egui::Color32 = th.bg_panel().into();
     let clear = egui::Color32::TRANSPARENT;
     let mut mesh = egui::epaint::Mesh::default();
-    mesh.colored_vertex(egui::pos2(rect.left(), solid_y), solid);
-    mesh.colored_vertex(egui::pos2(rect.right(), solid_y), solid);
-    mesh.colored_vertex(egui::pos2(rect.left(), clear_y), clear);
-    mesh.colored_vertex(egui::pos2(rect.right(), clear_y), clear);
+    mesh.colored_vertex(egui::pos2(rect.left(), solid_y.value()), solid);
+    mesh.colored_vertex(egui::pos2(rect.right(), solid_y.value()), solid);
+    mesh.colored_vertex(egui::pos2(rect.left(), clear_y.value()), clear);
+    mesh.colored_vertex(egui::pos2(rect.right(), clear_y.value()), clear);
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(2, 1, 3);
     ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// 헤더 구역: 위아래 `spacing_md`, 왼쪽 `remote_pad_x`, 오른쪽 `spacing_md` 여백 안에 헤더 줄을 그린다.
+/// 닫기를 눌렀으면 inner가 true다.
+fn draw_header_band(ui: &mut egui::Ui, th: &Theme) -> egui::InnerResponse<bool> {
+    egui::Frame::NONE
+        .inner_margin(egui::Margin {
+            left: panel_pad_x(th),
+            right: th.spacing_md.value() as i8,
+            top: th.spacing_md.value() as i8,
+            bottom: th.spacing_md.value() as i8,
+        })
+        .show(ui, |ui| draw_header(ui, th))
 }
 
 fn draw_header(ui: &mut egui::Ui, th: &Theme) -> bool {
@@ -459,12 +458,12 @@ fn draw_header(ui: &mut egui::Ui, th: &Theme) -> bool {
     ui.horizontal(|ui| {
         // 폰트의 실제 높이가 디자인 헤더보다 낮아 최소 높이와 보더 여유를 확보한다.
         ui.set_min_height(th.remote_tool_header_min_height().value());
-        ui.spacing_mut().item_spacing.x = HEADER_GAP_X.value();
+        ui.spacing_mut().item_spacing.x = th.spacing_sm.value();
         ui.add(icons::TERMINAL_PROMPT.image(th.icon_glyph_size_md.value(), th.text_muted().into()));
         ui.label(
             egui::RichText::new(t("remote_tool.heading"))
                 .color(th.text_primary())
-                .size(th.font_size_heading.value())
+                .size(th.font_size_max.value())
                 .strong(),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -522,14 +521,15 @@ fn draw_tab_bar(ui: &mut egui::Ui, th: &Theme, st: &mut UiState, x_range: egui::
 
 fn draw_profiles_tab(
     ui: &mut egui::Ui,
-    th: &Theme,
+    pen: Pen<'_>,
     st: &mut UiState,
     profiles: &mut RemoteProfiles,
     passkeys: &Passkeys,
 ) {
+    let th = pen.th;
     match st.profile_view.clone() {
-        Sub::List => draw_profile_list(ui, th, st, profiles, passkeys),
-        Sub::Form => draw_profile_form(ui, th, st, passkeys),
+        Sub::List => draw_profile_list(ui, pen, st, profiles, passkeys),
+        Sub::Form => draw_profile_form(ui, pen, st, passkeys),
         Sub::ConfirmDelete(name) => {
             if let Some(act) = draw_confirm_delete(
                 ui,
@@ -551,11 +551,12 @@ fn draw_profiles_tab(
 
 fn draw_profile_list(
     ui: &mut egui::Ui,
-    th: &Theme,
+    pen: Pen<'_>,
     st: &mut UiState,
     profiles: &RemoteProfiles,
     passkeys: &Passkeys,
 ) {
+    let th = pen.th;
     let ctx = ui.ctx().clone();
     let protocols = protocol_set(&profiles.profiles);
     let applied_hidden = read_filter(&ctx);
@@ -566,7 +567,7 @@ fn draw_profile_list(
         add_clicked = add_button(ui, th, t("remote_tool.profile_add")).clicked();
         if protocols.len() >= 2 {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                new_filter = draw_protocol_filter(ui, th, st, &protocols, &applied_hidden);
+                new_filter = draw_protocol_filter(ui, pen, st, &protocols, &applied_hidden);
             });
         }
     });
@@ -610,7 +611,7 @@ fn draw_profile_list(
                     ui,
                     msg,
                     th.text_muted(),
-                    th.font_size_body.value(),
+                    th.font_size_body,
                     false,
                     true,
                     TextWrap::None,
@@ -693,11 +694,12 @@ fn draw_local_ssh_section(
 /// 공용 위젯을 사용하며 열기·초안 초기화·닫기·영역 보고는 이 함수에서 처리한다.
 fn draw_protocol_filter(
     ui: &mut egui::Ui,
-    th: &Theme,
+    pen: Pen<'_>,
     st: &mut UiState,
     protocols: &[String],
     applied_hidden: &HashSet<String>,
 ) -> Option<HashSet<String>> {
+    let Pen { th, instance } = pen;
     let popup_id = egui::Id::new(FILTER_POPUP_ID);
     let total = protocols.len();
     let active_hidden = protocols
@@ -735,6 +737,7 @@ fn draw_protocol_filter(
         apply: t("remote_tool.filter_apply"),
         unknown: t("remote_tool.filter_unknown"),
         unknown_hint: t("remote_tool.type_unknown_hint"),
+        empty: t("remote_tool.filter_empty"),
     };
     let mut applied: Option<HashSet<String>> = None;
     // 본문의 구획이 프레임 끝까지 닿도록 popup 프레임의 안쪽 여백을 없앤다. 래퍼에도 둘레 0 을 넘긴다.
@@ -766,7 +769,7 @@ fn draw_protocol_filter(
         });
     });
     // 부모 밖으로 나온 드롭다운도 안쪽 클릭으로 인식하도록 영역을 보고한다.
-    super::report_dropdown_overlay(ui, REMOTE_TOOL_POPUP_ID, FILTER_POPUP_ID, popup_id);
+    super::report_dropdown_overlay(ui, instance, FILTER_POPUP_ID, popup_id);
     if applied.is_some() {
         ui.memory_mut(|m| m.close_popup());
     }
@@ -792,7 +795,7 @@ fn draw_profile_row(
     let disabled = ssh.as_ref().map(|v| v.is_disabled()).unwrap_or(false);
     let detecting_now = detecting == Some(p.name.as_str());
     let kind_chip = if is_builtin_kind(&p.kind) || KNOWN_TYPES.contains(&p.kind.as_str()) {
-        RemoteRowChip::Tag(&p.kind)
+        RemoteRowChip::TagMono(&p.kind)
     } else {
         RemoteRowChip::Warn {
             text: &p.kind,
@@ -818,10 +821,10 @@ fn draw_profile_row(
                 ui,
                 &profile_summary(p),
                 th.text_muted(),
-                th.font_size_caption.value(),
+                th.font_size_caption,
                 true,
                 false,
-                TextWrap::Truncate(w),
+                TextWrap::Truncate(LogicalPx(w)),
             );
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = th.spacing_sm.value();
@@ -831,7 +834,7 @@ fn draw_profile_row(
                             ui,
                             &format!("passkey: {pr}"),
                             th.text_muted(),
-                            th.font_size_caption.value(),
+                            th.font_size_caption,
                             false,
                         );
                         if !passkey_names.contains(pr) {
@@ -848,7 +851,7 @@ fn draw_profile_row(
                             ui,
                             "passkey: —",
                             th.text_muted(),
-                            th.font_size_caption.value(),
+                            th.font_size_caption,
                             false,
                         );
                     }
@@ -858,16 +861,16 @@ fn draw_profile_row(
                         ui,
                         &format!("shell: {}", v.shell()),
                         th.text_muted(),
-                        th.font_size_caption.value(),
+                        th.font_size_caption,
                         false,
                     );
                     if detecting_now {
-                        ui.add(egui::Spinner::new().size(th.font_size_caption.value()));
+                        ui.add(egui::Spinner::new().size(th.remote_detect_spinner_size().value()));
                         selectable_label(
                             ui,
                             t("remote_tool.detecting"),
                             th.text_muted(),
-                            th.font_size_caption.value(),
+                            th.font_size_caption,
                             false,
                         );
                     } else if disabled {
@@ -875,7 +878,7 @@ fn draw_profile_row(
                             ui,
                             t("remote_tool.detect_failed"),
                             th.accent_danger_raised(),
-                            th.font_size_caption.value(),
+                            th.font_size_caption,
                             false,
                         );
                     }
@@ -1022,7 +1025,8 @@ fn edit_form(
     (do_save, do_cancel)
 }
 
-fn draw_profile_form(ui: &mut egui::Ui, th: &Theme, st: &mut UiState, passkeys: &Passkeys) {
+fn draw_profile_form(ui: &mut egui::Ui, pen: Pen<'_>, st: &mut UiState, passkeys: &Passkeys) {
+    let th = pen.th;
     // 폼은 스크롤 본문과 고정 푸터를 나누고 자체 여백을 적용한다.
     let (do_save, do_cancel) = edit_form(
         ui,
@@ -1039,7 +1043,7 @@ fn draw_profile_form(ui: &mut egui::Ui, th: &Theme, st: &mut UiState, passkeys: 
                     t("remote_tool.profile_form_add")
                 },
                 th.text_primary(),
-                th.font_size_body.value(),
+                th.font_size_body,
                 false,
             );
             ui.add_space(th.spacing_md.value());
@@ -1056,31 +1060,34 @@ fn draw_profile_form(ui: &mut egui::Ui, th: &Theme, st: &mut UiState, passkeys: 
             form_row(ui, th, t("remote_tool.field_type"), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = th.spacing_xs.value();
-                    let combo_w = th.item_height_interactive.value();
+                    let combo_w = th.item_height_interactive;
                     let edit_w =
-                        (ui.available_width() - combo_w - ui.spacing().item_spacing.x).max(0.0);
+                        (ui.available_width() - combo_w.value() - ui.spacing().item_spacing.x)
+                            .max(0.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut f.kind)
-                            .desired_width(edit_w)
+                            .margin(edit_margin())
+                            .desired_width(edit_inner_width(LogicalPx(edit_w)).value())
                             .font(egui::TextStyle::Monospace),
                     );
-                    tasty_egui_theme::with_popover_frame(ui, th, |ui| {
-                        egui::ComboBox::from_id_salt("remote_tool.type_suggest")
-                            .selected_text("▾")
-                            .width(combo_w)
-                            .show_ui(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                for kt in KNOWN_TYPES {
-                                    tasty_ui_widgets::menu_option_value(
-                                        ui,
-                                        th,
-                                        &mut f.kind,
-                                        (*kt).to_string(),
-                                        kt,
-                                    );
-                                }
-                            })
-                    });
+                    combo(
+                        ui,
+                        pen,
+                        "remote_tool.type_suggest",
+                        "",
+                        Some(combo_w),
+                        |ui| {
+                            for kt in KNOWN_TYPES {
+                                tasty_ui_widgets::menu_option_value(
+                                    ui,
+                                    th,
+                                    &mut f.kind,
+                                    (*kt).to_string(),
+                                    kt,
+                                );
+                            }
+                        },
+                    );
                 });
             });
             if unknown {
@@ -1111,8 +1118,8 @@ fn draw_profile_form(ui: &mut egui::Ui, th: &Theme, st: &mut UiState, passkeys: 
                     "us-east",
                     false,
                 );
-                shell_row(ui, th, "remote_tool.shell", &mut f.shell);
-                passkey_dropdown_row(ui, th, &mut f.passkey_ref, passkeys);
+                shell_row(ui, pen, "remote_tool.shell", &mut f.shell);
+                passkey_dropdown_row(ui, pen, &mut f.passkey_ref, passkeys);
                 if f.shell == "auto" {
                     indented_hint(
                         ui,
@@ -1139,14 +1146,14 @@ fn draw_profile_form(ui: &mut egui::Ui, th: &Theme, st: &mut UiState, passkeys: 
                     "lab",
                     false,
                 );
-                passkey_dropdown_row(ui, th, &mut f.passkey_ref, passkeys);
+                passkey_dropdown_row(ui, pen, &mut f.passkey_ref, passkeys);
                 ui.add_space(th.spacing_xs.value());
                 ui.horizontal(|ui| {
                     selectable_label(
                         ui,
                         t("remote_tool.fields_section"),
                         th.text_muted(),
-                        th.font_size_caption.value(),
+                        th.font_size_caption,
                         true,
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1164,8 +1171,9 @@ fn draw_profile_form(ui: &mut egui::Ui, th: &Theme, st: &mut UiState, passkeys: 
                         ui.spacing_mut().item_spacing.x = th.spacing_sm.value();
                         ui.add(
                             egui::TextEdit::singleline(k)
-                                .desired_width(LABEL_COL_WIDTH.value())
-                                .hint_text("key")
+                                .margin(edit_margin())
+                                .desired_width(edit_inner_width(LABEL_COL_WIDTH).value())
+                                .hint_text(tasty_egui_theme::hint_text(th, "key"))
                                 .font(egui::TextStyle::Monospace),
                         );
                         let btn_w = th.item_height_interactive.value();
@@ -1173,8 +1181,9 @@ fn draw_profile_form(ui: &mut egui::Ui, th: &Theme, st: &mut UiState, passkeys: 
                             (ui.available_width() - btn_w - ui.spacing().item_spacing.x).max(0.0);
                         ui.add(
                             egui::TextEdit::singleline(v)
-                                .desired_width(val_w)
-                                .hint_text("value")
+                                .margin(edit_margin())
+                                .desired_width(edit_inner_width(LogicalPx(val_w)).value())
+                                .hint_text(tasty_egui_theme::hint_text(th, "value"))
                                 .font(egui::TextStyle::Monospace),
                         );
                         if ghost_button(ui, th, "×").clicked() {
@@ -1203,44 +1212,35 @@ fn draw_profile_form(ui: &mut egui::Ui, th: &Theme, st: &mut UiState, passkeys: 
     }
 }
 
-fn passkey_dropdown_row(ui: &mut egui::Ui, th: &Theme, value: &mut String, passkeys: &Passkeys) {
+fn passkey_dropdown_row(ui: &mut egui::Ui, pen: Pen<'_>, value: &mut String, passkeys: &Passkeys) {
+    let th = pen.th;
     form_row(ui, th, t("remote_tool.field_passkey"), |ui| {
         let sel = if value.is_empty() {
             t("remote_tool.passkey_none").to_string()
         } else {
             value.clone()
         };
-        tasty_egui_theme::with_popover_frame(ui, th, |ui| {
-            egui::ComboBox::from_id_salt("remote_tool.passkey_ref")
-                .selected_text(sel)
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    tasty_ui_widgets::menu_option_value(
-                        ui,
-                        th,
-                        value,
-                        String::new(),
-                        t("remote_tool.passkey_none"),
-                    );
-                    for k in &passkeys.passkeys {
-                        tasty_ui_widgets::menu_option_value(ui, th, value, k.name.clone(), &k.name);
-                    }
-                })
+        combo(ui, pen, "remote_tool.passkey_ref", sel, None, |ui| {
+            let none = t("remote_tool.passkey_none");
+            tasty_ui_widgets::menu_option_value(ui, th, value, String::new(), none);
+            for k in &passkeys.passkeys {
+                tasty_ui_widgets::menu_option_value(ui, th, value, k.name.clone(), &k.name);
+            }
         });
     });
 }
 
 fn draw_attach_tab(
     ui: &mut egui::Ui,
-    th: &Theme,
+    pen: Pen<'_>,
     st: &mut UiState,
     profiles: &mut RemoteProfiles,
     passkeys: &Passkeys,
 ) {
+    let th = pen.th;
     match st.attach_view.clone() {
         Sub::List => draw_attach_list(ui, th, st, profiles),
-        Sub::Form => draw_attach_form(ui, th, st, profiles, passkeys),
+        Sub::Form => draw_attach_form(ui, pen, st, profiles, passkeys),
         Sub::ConfirmDelete(name) => {
             if let Some(act) = draw_confirm_delete(
                 ui,
@@ -1282,7 +1282,7 @@ fn draw_attach_list(ui: &mut egui::Ui, th: &Theme, st: &mut UiState, profiles: &
                 ui,
                 t("remote_tool.attach_empty"),
                 th.text_muted(),
-                th.font_size_body.value(),
+                th.font_size_body,
                 false,
                 true,
                 TextWrap::None,
@@ -1364,10 +1364,10 @@ fn draw_attach_row(
                     ui,
                     &target,
                     th.text_muted(),
-                    th.font_size_caption.value(),
+                    th.font_size_caption,
                     true,
                     false,
-                    TextWrap::Truncate((w - missing_w).max(0.0)),
+                    TextWrap::Truncate(LogicalPx((w - missing_w).max(0.0))),
                 );
                 if missing {
                     warn_badge(
@@ -1384,14 +1384,14 @@ fn draw_attach_row(
                     ui,
                     &format!("tasty: {}", v.remote_tasty()),
                     th.text_muted(),
-                    th.font_size_caption.value(),
+                    th.font_size_caption,
                     false,
                 );
                 selectable_label(
                     ui,
                     &format!("port: {}", v.port_mode()),
                     th.text_muted(),
-                    th.font_size_caption.value(),
+                    th.font_size_caption,
                     false,
                 );
             });
@@ -1463,11 +1463,12 @@ pub(crate) fn form_from_attach(p: &RemoteProfile) -> AttachForm {
 
 fn draw_attach_form(
     ui: &mut egui::Ui,
-    th: &Theme,
+    pen: Pen<'_>,
     st: &mut UiState,
     profiles: &mut RemoteProfiles,
     passkeys: &Passkeys,
 ) {
+    let th = pen.th;
     let (do_save, do_cancel) = edit_form(
         ui,
         th,
@@ -1483,7 +1484,7 @@ fn draw_attach_form(
                     t("remote_tool.attach_form_add")
                 },
                 th.text_primary(),
-                th.font_size_body.value(),
+                th.font_size_body,
                 false,
             );
             ui.add_space(th.spacing_md.value());
@@ -1496,7 +1497,7 @@ fn draw_attach_form(
                 th,
                 t("remote_tool.field_name"),
                 &mut f.name,
-                "gb10",
+                "host",
                 false,
             );
             text_row(
@@ -1530,34 +1531,27 @@ fn draw_attach_form(
                     } else {
                         f.ssh_ref.clone()
                     };
-                    tasty_egui_theme::with_popover_frame(ui, th, |ui| {
-                        egui::ComboBox::from_id_salt("remote_tool.attach_ssh_ref")
-                            .selected_text(sel)
-                            .width(ui.available_width())
-                            .show_ui(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                for sp in profiles.profiles.iter().filter(|sp| sp.kind == "ssh") {
-                                    let display = match &sp.label {
-                                        Some(l) if !l.is_empty() => {
-                                            format!("{} ({})", sp.name, l)
-                                        }
-                                        _ => sp.name.clone(),
-                                    };
-                                    tasty_ui_widgets::menu_option_value(
-                                        ui,
-                                        th,
-                                        &mut f.ssh_ref,
-                                        sp.name.clone(),
-                                        &display,
-                                    );
-                                }
-                            })
+                    combo(ui, pen, "remote_tool.attach_ssh_ref", sel, None, |ui| {
+                        for sp in profiles.profiles.iter().filter(|sp| sp.kind == "ssh") {
+                            let display = match &sp.label {
+                                Some(l) if !l.is_empty() => format!("{} ({})", sp.name, l),
+                                _ => sp.name.clone(),
+                            };
+                            let name = sp.name.clone();
+                            tasty_ui_widgets::menu_option_value(
+                                ui,
+                                th,
+                                &mut f.ssh_ref,
+                                name,
+                                &display,
+                            );
+                        }
                     });
                 });
             } else {
                 connection_rows(ui, th, &mut f.host, &mut f.user, &mut f.port);
-                shell_row(ui, th, "remote_tool.attach_shell", &mut f.shell);
-                passkey_dropdown_row(ui, th, &mut f.passkey_ref, passkeys);
+                shell_row(ui, pen, "remote_tool.attach_shell", &mut f.shell);
+                passkey_dropdown_row(ui, pen, &mut f.passkey_ref, passkeys);
             }
 
             ui.add_space(th.spacing_xs.value());
@@ -1565,7 +1559,7 @@ fn draw_attach_form(
                 ui,
                 t("remote_tool.remote_tasty_section"),
                 th.text_muted(),
-                th.font_size_caption.value(),
+                th.font_size_caption,
                 true,
             );
             text_row(
@@ -1577,22 +1571,12 @@ fn draw_attach_form(
                 true,
             );
             form_row(ui, th, t("remote_tool.field_port_mode"), |ui| {
-                tasty_egui_theme::with_popover_frame(ui, th, |ui| {
-                    egui::ComboBox::from_id_salt("remote_tool.attach_port_mode")
-                        .selected_text(f.port_mode.clone())
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            for m in PORT_MODES {
-                                tasty_ui_widgets::menu_option_value(
-                                    ui,
-                                    th,
-                                    &mut f.port_mode,
-                                    (*m).to_string(),
-                                    m,
-                                );
-                            }
-                        })
+                let sel = f.port_mode.clone();
+                combo(ui, pen, "remote_tool.attach_port_mode", sel, None, |ui| {
+                    for m in PORT_MODES {
+                        let mode = (*m).to_string();
+                        tasty_ui_widgets::menu_option_value(ui, th, &mut f.port_mode, mode, m);
+                    }
                 });
             });
             text_row(
@@ -1669,7 +1653,7 @@ fn draw_passkey_list(ui: &mut egui::Ui, th: &Theme, st: &mut UiState, passkeys: 
             ui,
             error,
             th.accent_danger_raised(),
-            th.font_size_caption.value(),
+            th.font_size_caption,
             false,
         );
     }
@@ -1680,7 +1664,7 @@ fn draw_passkey_list(ui: &mut egui::Ui, th: &Theme, st: &mut UiState, passkeys: 
                 ui,
                 t("remote_tool.passkey_empty"),
                 th.text_muted(),
-                th.font_size_body.value(),
+                th.font_size_body,
                 false,
                 true,
                 TextWrap::None,
@@ -1770,7 +1754,7 @@ fn draw_passkey_row(
 ) -> Option<PasskeyRowAction> {
     let mut out = None;
     let kind_chip = if KNOWN_PASSKEY_KINDS.contains(&k.kind.as_str()) {
-        RemoteRowChip::Tag(&k.kind)
+        RemoteRowChip::TagMono(&k.kind)
     } else {
         RemoteRowChip::Warn {
             text: &k.kind,
@@ -1793,10 +1777,10 @@ fn draw_passkey_row(
                 ui,
                 &format!("{} · {}", k.kind, val),
                 th.text_muted(),
-                th.font_size_caption.value(),
+                th.font_size_caption,
                 true,
                 false,
-                TextWrap::Truncate(w),
+                TextWrap::Truncate(LogicalPx(w)),
             );
         },
         |ui| {
@@ -1848,7 +1832,7 @@ fn draw_passkey_form(ui: &mut egui::Ui, th: &Theme, st: &mut UiState) {
                     t("remote_tool.passkey_form_add")
                 },
                 th.text_primary(),
-                th.font_size_body.value(),
+                th.font_size_body,
                 false,
             );
             ui.add_space(th.spacing_md.value());
@@ -1865,19 +1849,13 @@ fn draw_passkey_form(ui: &mut egui::Ui, th: &Theme, st: &mut UiState) {
             });
             form_row(ui, th, t("remote_tool.field_value"), |ui| {
                 if f.kind == "inline" {
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::multiline(&mut f.value)
-                                .desired_rows(3)
-                                .hint_text(t("remote_tool.value_inline_hint")),
-                        )
-                        .changed();
+                    changed |= passkey_value_area(ui, th, &mut f.value);
                 } else {
                     changed |= ui
                         .add(
                             egui::TextEdit::singleline(&mut f.value)
                                 .desired_width(f32::INFINITY)
-                                .hint_text("~/.ssh/id_ed25519"),
+                                .hint_text(tasty_egui_theme::hint_text(th, "~/.ssh/id_ed25519")),
                         )
                         .changed();
                 }
@@ -1889,7 +1867,7 @@ fn draw_passkey_form(ui: &mut egui::Ui, th: &Theme, st: &mut UiState) {
                 ui,
                 t("remote_tool.passkey_value_note"),
                 th.text_muted(),
-                th.font_size_caption.value(),
+                th.font_size_caption,
                 false,
             );
             if let Some(err) = &st.kerr {
@@ -1897,7 +1875,7 @@ fn draw_passkey_form(ui: &mut egui::Ui, th: &Theme, st: &mut UiState) {
                     ui,
                     err,
                     th.accent_danger_raised(),
-                    th.font_size_caption.value(),
+                    th.font_size_caption,
                     false,
                 );
             }
@@ -1928,11 +1906,11 @@ fn draw_confirm_delete(
         ui,
         &format!("{}: \"{name}\"?", noun),
         th.text_primary(),
-        th.font_size_body.value(),
+        th.font_size_body,
         false,
     );
     if let Some(h) = hint {
-        selectable_label(ui, h, th.text_muted(), th.font_size_caption.value(), false);
+        selectable_label(ui, h, th.text_muted(), th.font_size_caption, false);
     }
     ui.add_space(th.spacing_sm.value());
     ui.horizontal(|ui| {
@@ -1968,20 +1946,57 @@ fn connection_rows(
 }
 
 /// 원격 셸을 고르는 행.
-fn shell_row(ui: &mut egui::Ui, th: &Theme, salt: &'static str, shell: &mut String) {
+fn shell_row(ui: &mut egui::Ui, pen: Pen<'_>, salt: &'static str, shell: &mut String) {
+    let th = pen.th;
     form_row(ui, th, t("remote_tool.field_shell"), |ui| {
-        tasty_egui_theme::with_popover_frame(ui, th, |ui| {
-            egui::ComboBox::from_id_salt(salt)
-                .selected_text(shell.clone())
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for sh in SHELLS {
-                        tasty_ui_widgets::menu_option_value(ui, th, shell, (*sh).to_string(), sh);
-                    }
-                })
+        let sel = shell.clone();
+        combo(ui, pen, salt, sel, None, |ui| {
+            for sh in SHELLS {
+                tasty_ui_widgets::menu_option_value(ui, th, shell, (*sh).to_string(), sh);
+            }
         });
     });
+}
+
+/// 폼 그리기가 함께 넘기는 테마와 이 팝업 인스턴스(자식 드롭다운 등록 키).
+#[derive(Clone, Copy)]
+struct Pen<'a> {
+    th: &'a Theme,
+    instance: super::PopupInstanceId,
+}
+
+/// 팝오버 테두리의 폼 ComboBox(목록 줄 간격 0, 폭이 없으면 남은 폭)를 그리고 그 목록을 그 인스턴스의 자식 드롭다운으로 등록한다. egui
+/// 0.31은 목록의 popup id를 버튼 id의 `with("popup")`에 둔다(`ComboBox::is_open`이 같은 규칙으로 읽는다). 등록 키는
+/// ComboBox salt다.
+fn combo(
+    ui: &mut egui::Ui,
+    pen: Pen<'_>,
+    salt: &'static str,
+    selected: impl Into<egui::WidgetText>,
+    width: Option<LogicalPx>,
+    items: impl FnOnce(&mut egui::Ui),
+) {
+    let width = width.map_or_else(|| ui.available_width(), |w| w.value());
+    let combo = tasty_egui_theme::with_popover_frame(ui, pen.th, |ui| {
+        egui::ComboBox::from_id_salt(salt)
+            .selected_text(selected)
+            .truncate()
+            .width(width)
+            .show_ui(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                items(ui);
+            })
+    });
+    super::report_dropdown_overlay(ui, pen.instance, salt, combo.response.id.with("popup"));
+}
+
+// TextEdit의 desired_width는 안쪽 글자 폭이다. 나란히 놓는 칸은 양쪽 여백을 먼저 뺀다.
+fn edit_margin() -> egui::Margin {
+    use tasty_ui_widgets::tokens::{STRUCT_GAP_2, STRUCT_GAP_4};
+    tasty_ui_widgets::margin_sym(STRUCT_GAP_4, STRUCT_GAP_2)
+}
+fn edit_inner_width(outer: LogicalPx) -> LogicalPx {
+    (outer - LogicalPx(edit_margin().sum().x)).max(LogicalPx(0.))
 }
 
 /// 입력의 무한 폭이 라벨을 밀어내지 않도록 라벨 고정 폭과 남은 입력 폭을 직접 나눈다.
@@ -1992,6 +2007,57 @@ fn form_row(ui: &mut egui::Ui, th: &Theme, label: &str, add_input: impl FnOnce(&
         add_input(ui);
     });
 }
+
+/// inline passkey 값 칸. code_area와 같은 방식으로 Input 칸 모양을 칠한다: input-bg 채움, input-border
+/// 테두리, 포커스면 input-border-focus 테두리와 바깥 링. 글자는 상자 안쪽 spacing-sm에서 시작한다.
+fn passkey_value_area(ui: &mut egui::Ui, th: &Theme, value: &mut String) -> bool {
+    let bed = ui.painter().add(egui::Shape::Noop);
+    // 갤러리 secret_area처럼 글자는 채움 상자 안쪽 spacing-sm에서 시작한다.
+    let margin = egui::Margin::same(th.spacing_sm.value() as i8);
+    let resp = ui.add(
+        egui::TextEdit::multiline(value)
+            .id(ui.make_persistent_id(PASSKEY_VALUE_ID))
+            .frame(false)
+            .margin(margin)
+            .desired_rows(3)
+            .hint_text(tasty_egui_theme::hint_text(
+                th,
+                t("remote_tool.value_inline_hint"),
+            )),
+    );
+    // TextEdit은 여백을 뺀 글자 칸을 응답 rect로 돌려준다. 칸 모양은 여백까지 품은 바깥 상자에 그린다.
+    let field = resp.rect + margin;
+    let radius = th.corner_radius.value();
+    ui.painter().set(
+        bed,
+        egui::epaint::RectShape::filled(field, radius, th.input_bg().to_egui()),
+    );
+    let focused = resp.has_focus();
+    let edge = if focused {
+        th.input_border_focus()
+    } else {
+        th.input_border()
+    };
+    ui.painter().rect_stroke(
+        field,
+        radius,
+        egui::Stroke::new(th.border_width.value(), edge.to_egui()),
+        egui::StrokeKind::Inside,
+    );
+    if focused {
+        tasty_ui_widgets::paint_field_ring(
+            ui.painter(),
+            th,
+            field,
+            radius,
+            th.input_border_focus().to_egui(),
+        );
+    }
+    resp.changed()
+}
+
+/// inline passkey 값 칸의 TextEdit id 소금.
+const PASSKEY_VALUE_ID: &str = "remote_tool_passkey_value";
 
 /// 입력 행. placeholder는 host·port·경로 등의 기술 예시이며 번역하지 않는다.
 fn text_row(
@@ -2006,7 +2072,7 @@ fn text_row(
     form_row(ui, th, label, |ui| {
         let mut edit = egui::TextEdit::singleline(value)
             .desired_width(f32::INFINITY)
-            .hint_text(placeholder);
+            .hint_text(tasty_egui_theme::hint_text(th, placeholder));
         if mono {
             edit = edit.font(egui::TextStyle::Monospace);
         }
@@ -2022,8 +2088,7 @@ const LABEL_COL_WIDTH: LogicalPx = LogicalPx(112.0);
 /// 디자인 `marginLeft: 124px`.
 const HINT_INDENT: LogicalPx = LABEL_COL_WIDTH.plus(LogicalPx(12.0));
 
-// Label의 가로 드래그 선택을 보완하기 위해 TextEdit을 사용한다.
-// interactive(false)는 선택도 막으므로 편집 결과를 버리는 임시 버퍼를 매 프레임 전달한다.
+// 아래 글자는 공용 selectable_text(선택·복사만 되는 표시 텍스트)로 그린다.
 // RichText에서 스타일을 다시 꺼낼 수 없어 스타일 값을 별도 인자로 받는다.
 
 /// 공통 고정 폭으로 오른쪽 정렬하는 폼 라벨.
@@ -2036,10 +2101,10 @@ fn field_label(ui: &mut egui::Ui, th: &Theme, label: &str) {
                 ui,
                 label,
                 th.text_muted(),
-                th.font_size_body.value(),
+                th.font_size_body,
                 false,
                 false,
-                TextWrap::Truncate(LABEL_COL_WIDTH.value()),
+                TextWrap::Truncate(LABEL_COL_WIDTH),
             );
         },
     );
@@ -2059,7 +2124,7 @@ fn indented_hint(
             ui,
             text,
             color,
-            th.font_size_caption.value(),
+            th.font_size_caption,
             false,
             italic,
             TextWrap::Wrap,
@@ -2085,11 +2150,78 @@ pub(crate) fn accept_detection(
     true
 }
 
-#[cfg(test)]
 // 테스트는 의도적으로 무시하는 결과가 많아 let _ 사유 검사에서 제외한다.
 #[allow(clippy::let_underscore_must_use)]
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// inline passkey 값 칸은 Input 칸 모양이다: 쉴 때 input-bg 채움과 input-border 테두리, 포커스면
+    /// input-border-focus 테두리와 바깥 링.
+    #[test]
+    fn the_inline_passkey_value_takes_the_input_field_look() {
+        for th in crate::painted_test_support::themes() {
+            assert_ne!(th.input_border(), th.input_border_focus());
+            for focus in [false, true] {
+                let ctx = egui::Context::default();
+                let mut first = true;
+                let p = crate::painted_test_support::paint_ctx(&ctx, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if focus && first {
+                            let id = ui.make_persistent_id(PASSKEY_VALUE_ID);
+                            ui.memory_mut(|m| m.request_focus(id));
+                        }
+                        first = false;
+                        let mut value = String::new();
+                        passkey_value_area(ui, &th, &mut value);
+                    });
+                });
+                let bed = p
+                    .shapes
+                    .iter()
+                    .find_map(|s| match s {
+                        egui::Shape::Rect(r) if r.fill == th.input_bg().to_egui() => Some(r.rect),
+                        _ => None,
+                    })
+                    .expect("input-bg 채움");
+                let inside = egui::StrokeKind::Inside;
+                let want = if focus {
+                    // 포커스는 input-border-focus 테두리와 그 바깥 링 둘이다.
+                    let f = th.input_border_focus().to_egui();
+                    vec![(inside, f), (egui::StrokeKind::Outside, f)]
+                } else {
+                    vec![(inside, th.input_border().to_egui())]
+                };
+                assert_eq!(p.strokes_on(bed), want, "focus={focus}");
+            }
+        }
+    }
+
+    /// 값 칸의 글자는 채움 상자 안쪽 spacing-sm에서 시작한다(갤러리 secret_area와 같은 들임).
+    #[test]
+    fn the_inline_passkey_value_text_is_inset_by_spacing_sm() {
+        for th in crate::painted_test_support::themes() {
+            let inset = th.spacing_sm.value();
+            assert!(inset > 1.0);
+            let p = crate::painted_test_support::paint(|ui| {
+                let mut value = String::new();
+                passkey_value_area(ui, &th, &mut value);
+            });
+            let bed = p
+                .shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Rect(r) if r.fill == th.input_bg().to_egui() => Some(r.rect),
+                    _ => None,
+                })
+                .expect("input-bg 채움");
+            let hint = p.text_rect(t("remote_tool.value_inline_hint"));
+            assert!(
+                hint.left() >= bed.left() + inset - 0.5 && hint.top() >= bed.top() + inset - 0.5,
+                "hint {hint:?} bed {bed:?} inset {inset}"
+            );
+        }
+    }
 
     fn prof(name: &str, kind: &str) -> RemoteProfile {
         RemoteProfile::new(name, kind)
@@ -2177,7 +2309,7 @@ mod tests {
             alias: alias.into(),
             source: std::path::PathBuf::from("/home/u/.ssh/config"),
             hostname: hostname.map(str::to_string),
-            user: Some("zilhak".into()),
+            user: Some("maya".into()),
             port,
         }
     }
@@ -2206,7 +2338,8 @@ mod tests {
             out.clear();
             let full = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    draw_profile_list(ui, &th, st, profiles, &passkeys);
+                    let instance = crate::adapters::ui::popup::PopupInstanceId(1);
+                    draw_profile_list(ui, Pen { th: &th, instance }, st, profiles, &passkeys);
                 });
             });
             for shape in full.shapes.iter() {
@@ -2228,100 +2361,12 @@ mod tests {
         }
     }
 
-    /// 헤드리스로 목록 스크롤 영역을 한 프레임 그리고, 칠해진 Mesh 개수를 센다.
-    /// 가장자리 페이드는 이 파일에서 Mesh 를 쓰는 유일한 지점이라 개수가 곧 페이드 수다.
-    fn painted_fades(view_h: f32, rows: usize) -> usize {
-        let ctx = egui::Context::default();
-        let th = theme::theme();
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(400.0, view_h),
-            )),
-            ..Default::default()
-        };
-        let full = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                scroll_list_with_fade(ui, &th, |ui| {
-                    for i in 0..rows {
-                        ui.label(format!("row {i}"));
-                    }
-                });
-            });
-        });
-        let mut n = 0;
-        for shape in full.shapes.iter() {
-            count_mesh(&shape.shape, &mut n);
-        }
-        n
-    }
-
-    fn count_mesh(shape: &egui::epaint::Shape, n: &mut usize) {
-        match shape {
-            egui::epaint::Shape::Mesh(_) => *n += 1,
-            egui::epaint::Shape::Vec(v) => {
-                for s in v {
-                    count_mesh(s, n);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    #[test]
-    fn fade_edges_none_when_content_fits() {
-        assert_eq!(fade_edges(0.0, 100.0, 200.0), (false, false));
-    }
-
-    #[test]
-    fn fade_edges_bottom_only_at_top_of_overflowing_list() {
-        assert_eq!(fade_edges(0.0, 900.0, 200.0), (false, true));
-    }
-
-    #[test]
-    fn fade_edges_both_when_scrolled_to_middle() {
-        assert_eq!(fade_edges(350.0, 900.0, 200.0), (true, true));
-    }
-
-    #[test]
-    fn fade_edges_top_only_at_bottom_of_list() {
-        assert_eq!(fade_edges(700.0, 900.0, 200.0), (true, false));
-    }
-
-    #[test]
-    fn fade_edges_keeps_both_just_inside_the_epsilon_band() {
-        assert_eq!(fade_edges(698.5, 900.0, 200.0), (true, true));
-        assert_eq!(fade_edges(1.5, 900.0, 200.0), (true, true));
-    }
-
-    #[test]
-    fn fade_height_is_capped_at_half_the_viewport() {
-        assert_eq!(fade_height(24.0, 400.0), 24.0);
-        assert_eq!(fade_height(24.0, 40.0), 20.0);
-        assert_eq!(fade_height(24.0, 0.0), 0.0);
-    }
-
-    #[test]
-    fn fade_edges_tolerates_subpixel_overshoot() {
-        assert_eq!(fade_edges(699.6, 900.0, 200.0), (true, false));
-    }
-
-    #[test]
-    fn short_list_paints_no_fade() {
-        assert_eq!(painted_fades(400.0, 2), 0);
-    }
-
-    #[test]
-    fn overflowing_list_paints_bottom_fade() {
-        assert_eq!(painted_fades(120.0, 40), 1);
-    }
-
     #[test]
     fn import_prefill_puts_alias_in_host_and_leaves_user_port_empty() {
-        let f = import_prefill("gx10");
+        let f = import_prefill("devbox");
         assert_eq!(f.kind, "ssh");
-        assert_eq!(f.name, "gx10"); // 기본값 = alias (폼에서 바꿀 수 있다)
-        assert_eq!(f.host, "gx10"); // alias 그대로 — 값 펼치기 없음
+        assert_eq!(f.name, "devbox"); // 기본값 = alias (폼에서 바꿀 수 있다)
+        assert_eq!(f.host, "devbox"); // alias 그대로 — 값 펼치기 없음
         assert_eq!(f.shell, "auto");
         assert!(f.user.is_empty());
         assert!(f.port.is_empty());
@@ -2333,9 +2378,9 @@ mod tests {
     #[test]
     fn already_imported_alias_is_detected_by_host_field() {
         let mut profiles = RemoteProfiles::default();
-        profiles.upsert(RemoteProfile::new("my-gpu", "ssh").with_field("host", "gx10"));
+        profiles.upsert(RemoteProfile::new("my-gpu", "ssh").with_field("host", "devbox"));
         profiles.upsert(RemoteProfile::new("other", "smb").with_field("host", "bastion"));
-        assert_eq!(imported_as(&profiles, "gx10"), Some("my-gpu"));
+        assert_eq!(imported_as(&profiles, "devbox"), Some("my-gpu"));
         assert_eq!(imported_as(&profiles, "bastion"), None);
     }
 
@@ -2343,7 +2388,7 @@ mod tests {
     fn local_target_hint_falls_back_to_alias_and_dash() {
         let hint = |hostname: Option<&str>, user: Option<&str>, port: Option<u16>| {
             local_target_hint(&SshConfigHost {
-                alias: "gx10".into(),
+                alias: "devbox".into(),
                 source: std::path::PathBuf::from("/home/u/.ssh/config"),
                 hostname: hostname.map(str::to_string),
                 user: user.map(str::to_string),
@@ -2357,9 +2402,9 @@ mod tests {
         assert_eq!(hint(Some("10.0.0.5"), None, Some(2200)), "10.0.0.5:2200");
         assert_eq!(hint(Some("10.0.0.5"), Some("maya"), None), "maya@10.0.0.5");
         assert_eq!(hint(Some("10.0.0.5"), None, None), "10.0.0.5");
-        assert_eq!(hint(None, Some("maya"), Some(22)), "maya@gx10:22");
-        assert_eq!(hint(None, None, Some(22)), "gx10:22");
-        assert_eq!(hint(None, Some("maya"), None), "maya@gx10");
+        assert_eq!(hint(None, Some("maya"), Some(22)), "maya@devbox:22");
+        assert_eq!(hint(None, None, Some(22)), "devbox:22");
+        assert_eq!(hint(None, Some("maya"), None), "maya@devbox");
         assert_eq!(hint(None, None, None), "—");
     }
 
@@ -2383,12 +2428,12 @@ mod tests {
         let mut profiles = RemoteProfiles::default();
         profiles.upsert(RemoteProfile::new("my-gpu", "ssh").with_field("host", "other"));
         let mut st = UiState {
-            local: Some(cache(vec![host("gx10", Some("10.0.0.5"), Some(2200))])),
+            local: Some(cache(vec![host("devbox", Some("10.0.0.5"), Some(2200))])),
             ..Default::default()
         };
         let texts = painted_text(&profiles, &mut st, &["ssh"]);
         assert!(
-            texts.iter().any(|s| s.contains("gx10")),
+            texts.iter().any(|s| s.contains("devbox")),
             "필터가 로컬 섹션까지 가렸다: {texts:?}"
         );
         assert!(
@@ -2405,12 +2450,12 @@ mod tests {
         crate::i18n::init("en");
         let profiles = RemoteProfiles::default();
         let mut st = UiState {
-            local: Some(cache(vec![host("gx10", Some("10.0.0.5"), Some(2200))])),
+            local: Some(cache(vec![host("devbox", Some("10.0.0.5"), Some(2200))])),
             ..Default::default()
         };
         let texts = painted_text(&profiles, &mut st, &[]);
         assert!(
-            texts.iter().any(|s| s.contains("gx10")),
+            texts.iter().any(|s| s.contains("devbox")),
             "프로필 0 건에서 early return 해 로컬 섹션이 사라졌다: {texts:?}"
         );
         assert!(
@@ -2582,5 +2627,439 @@ mod tests {
         assert!(!is_unknown_kind("ssh")); // builtin
         assert!(!is_unknown_kind("smb")); // builtin
         assert!(!is_unknown_kind("http")); // KNOWN_TYPES
+    }
+
+    // ---- 팝업 층 Esc(T-4a3-5b·22·23). 창의 Esc 판정을 거친 Esc 로 팝업 층을 그린다. ----
+
+    use crate::adapters::ui::popup::window_input_test_support::{
+        layer_click, layer_escape, layer_frame, painted_at,
+    };
+
+    /// remote_tool 을 키 주인으로 열고 프로필 추가 양식까지 들어간다.
+    fn remote_tool_form(
+        ctx: &egui::Context,
+        state: &mut MainViewState,
+        engine: &crate::runtime::engine_read::EngineRead<'_>,
+    ) -> super::super::PopupInstanceId {
+        crate::i18n::init("en");
+        for def in super::super::defs::all_defs() {
+            state.popups.register_def(def, 1.0);
+        }
+        let iid = state
+            .popups
+            .open_request(
+                &crate::intent::OpenRequest::new(
+                    REMOTE_TOOL_POPUP_ID,
+                    crate::model::popup_kind::PopupScope::Window,
+                )
+                .centered()
+                .focused(),
+                true,
+            )
+            .expect("remote_tool opens");
+        layer_frame(ctx, state, engine, Vec::new());
+        let texts = layer_frame(ctx, state, engine, Vec::new());
+        let add = painted_at(&texts, t("remote_tool.profile_add")).expect("추가 버튼");
+        layer_click(ctx, state, engine, add.center());
+        assert_eq!(read_ui(ctx).profile_view, Sub::Form, "양식이다");
+        iid
+    }
+
+    fn tool_open(state: &MainViewState, iid: super::super::PopupInstanceId) -> bool {
+        state.popups.instance(iid).is_some_and(|p| p.open)
+    }
+
+    /// T-4a3-5b: Given 프로필 양식을 보는 키 주인 remote_tool, When Esc 가 오면, Then 목록으로 돌아가고 열린 채다.
+    #[test]
+    fn escape_on_a_form_returns_to_the_list() {
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let ctx = egui::Context::default();
+        let iid = remote_tool_form(&ctx, &mut state, &read);
+        layer_escape(&ctx, &mut state, &read);
+        assert_eq!(read_ui(&ctx).profile_view, Sub::List, "목록으로 돌아간다");
+        assert!(tool_open(&state, iid), "열린 채다");
+    }
+
+    /// T-4a3-22: Given 양식의 패스키 ComboBox 가 열려 있을 때(egui 목록이 열렸다), When Esc 가 오면, Then ComboBox 만
+    /// 닫히고 양식은 그대로다.
+    #[test]
+    fn escape_closes_only_the_open_combo_on_a_form() {
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let ctx = egui::Context::default();
+        let iid = remote_tool_form(&ctx, &mut state, &read);
+        let texts = layer_frame(&ctx, &mut state, &read, Vec::new());
+        let combo = painted_at(&texts, t("remote_tool.passkey_none")).expect("패스키 ComboBox");
+        let button = super::super::window_input_test_support::click_widget_at(&ctx, combo.center())
+            .expect("패스키 ComboBox 버튼");
+        layer_click(&ctx, &mut state, &read, combo.center());
+        assert!(
+            egui::ComboBox::is_open(&ctx, button),
+            "패스키 목록이 열렸다"
+        );
+        let texts = layer_escape(&ctx, &mut state, &read);
+        assert!(!egui::ComboBox::is_open(&ctx, button), "ComboBox 가 닫힌다");
+        assert!(
+            painted_at(&texts, t("remote_tool.field_passkey")).is_some(),
+            "그 패스에 양식이 그려졌다"
+        );
+        assert_eq!(read_ui(&ctx).profile_view, Sub::Form, "양식은 그대로다");
+        assert!(tool_open(&state, iid));
+    }
+
+    /// 양식의 패스키 ComboBox 를 연 키 주인 remote_tool. (인스턴스, ComboBox 버튼 id).
+    fn remote_tool_with_open_combo(
+        ctx: &egui::Context,
+        state: &mut MainViewState,
+        read: &crate::runtime::engine_read::EngineRead<'_>,
+    ) -> (super::super::PopupInstanceId, egui::Id) {
+        use crate::adapters::ui::popup::window_input_test_support::click_widget_at;
+        let iid = remote_tool_form(ctx, state, read);
+        let texts = layer_frame(ctx, state, read, Vec::new());
+        let combo = painted_at(&texts, t("remote_tool.passkey_none")).expect("패스키 ComboBox");
+        let button = click_widget_at(ctx, combo.center()).expect("패스키 ComboBox 버튼");
+        layer_click(ctx, state, read, combo.center());
+        assert!(egui::ComboBox::is_open(ctx, button), "패스키 목록이 열렸다");
+        assert!(state.popups.is_instance_focused(iid));
+        (iid, button)
+    }
+
+    /// Given 양식의 패스키 ComboBox 가 열린 키 주인 remote_tool, When 수식키 없는 Esc 가 오면(사건 입구 하네스), Then 그 Esc
+    /// 는 ComboBox 가 받으므로 사건 시점에 remote_tool 의 포커스를 풀지 않는다.
+    #[test]
+    fn an_escape_with_the_dropdown_open_keeps_the_popup_focused() {
+        use crate::adapters::ui::popup::window_input_test_support::WindowInput;
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let ctx = egui::Context::default();
+        let (iid, _) = remote_tool_with_open_combo(&ctx, &mut state, &read);
+        let mut input = WindowInput::default();
+        input.escape(&ctx, &mut state, &read, true);
+        assert!(state.popups.is_instance_focused(iid), "ComboBox 가 받는다");
+    }
+
+    /// Given 양식의 패스키 ComboBox 가 열린 키 주인 remote_tool, When 그리기 전에 수식키 없는 Esc 가 두 번 오면(사건 입구
+    /// 하네스), Then 첫 Esc 를 ComboBox 가 받았으므로 둘째 Esc 는 본문 Esc 라 사건 시점에 remote_tool 의 포커스를 푼다.
+    #[test]
+    fn the_second_escape_of_a_batch_after_the_dropdown_releases_the_popup() {
+        use crate::adapters::ui::popup::window_input_test_support::WindowInput;
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let ctx = egui::Context::default();
+        let (iid, _) = remote_tool_with_open_combo(&ctx, &mut state, &read);
+        let mut input = WindowInput::default();
+        input.escape(&ctx, &mut state, &read, true);
+        input.escape(&ctx, &mut state, &read, true);
+        assert!(
+            !state.popups.is_instance_focused(iid),
+            "둘째 Esc 는 본문 Esc 다"
+        );
+    }
+
+    /// Given 양식의 패스키 ComboBox 가 열린 키 주인 remote_tool, When 그리기 전에 수식키 없는 Esc 가 두 번 한 묶음으로
+    /// 오면(사건 입구 하네스), Then 패스가 Esc 마다 나뉘어 첫 패스는 ComboBox 만 닫고, 둘째 Esc 는 본문이 받아 양식을
+    /// 목록으로 돌린다(하위 화면 복귀). 팝업은 열린 채다.
+    #[test]
+    fn two_escapes_in_one_batch_close_the_dropdown_then_leave_the_form() {
+        use crate::adapters::ui::popup::window_input_test_support::{WindowInput, click_widget_at};
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let ctx = egui::Context::default();
+        let iid = remote_tool_form(&ctx, &mut state, &read);
+        let texts = layer_frame(&ctx, &mut state, &read, Vec::new());
+        let combo = painted_at(&texts, t("remote_tool.passkey_none")).expect("패스키 ComboBox");
+        let button = click_widget_at(&ctx, combo.center()).expect("패스키 ComboBox 버튼");
+        layer_click(&ctx, &mut state, &read, combo.center());
+        assert!(
+            egui::ComboBox::is_open(&ctx, button),
+            "패스키 목록이 열렸다"
+        );
+        let mut input = WindowInput::default();
+        input.escape(&ctx, &mut state, &read, true);
+        input.escape(&ctx, &mut state, &read, true);
+        let screen = crate::model::PhysicalRect {
+            x: crate::model::PhysicalPx(0.0),
+            y: crate::model::PhysicalPx(0.0),
+            width: crate::model::PhysicalPx(1600.0),
+            height: crate::model::PhysicalPx(900.0),
+        };
+        let mut passes = Vec::new();
+        loop {
+            let (_, output) = input.run_pass(
+                &mut state,
+                &ctx,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0)),
+                &mut crate::gfx::gpu::text_selection::HeldPastes::default(),
+                &mut |_| {},
+                |ctx, state| {
+                    crate::adapters::ui::draw_popups(ctx, state, &read, &[], screen, 1.0);
+                },
+            );
+            drop(output);
+            passes.push((
+                egui::ComboBox::is_open(&ctx, button),
+                read_ui(&ctx).profile_view,
+            ));
+            if input.is_empty() || passes.len() > 4 {
+                break;
+            }
+        }
+        assert_eq!(
+            passes,
+            [(false, Sub::Form), (false, Sub::List)],
+            "Esc 마다 한 패스: ComboBox 가 닫히고 다음 패스에 양식이 목록으로 돌아간다"
+        );
+        assert!(tool_open(&state, iid), "팝업은 열린 채다");
+    }
+
+    /// T-4a3-23: Given 프로토콜 두 개 이상인 목록의 프로토콜 필터가 열려 있을 때, When Esc 가 오면, Then 필터만 닫히고
+    /// 팝업은 열린 채다. 목록은 디스크의 프로필 대신 시험 프로필로 그린다(본문은 시험 정의 팝업이 `draw_profile_list`
+    /// 를 부른다).
+    #[test]
+    fn escape_closes_only_the_protocol_filter() {
+        use super::super::{PopupAction, PopupState};
+        const LIST: &str = "remote_tool_filter_test";
+        crate::i18n::init("en");
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        state.popups.register(PopupState::new(
+            LIST,
+            "test",
+            egui::vec2(560.0, 420.0),
+            crate::model::popup_kind::PopupScope::Window,
+        ));
+        let iid = state
+            .popups
+            .open_request(
+                &crate::intent::OpenRequest::new(
+                    LIST,
+                    crate::model::popup_kind::PopupScope::Window,
+                )
+                .centered()
+                .focused(),
+                true,
+            )
+            .expect("test popup opens");
+        let profiles = RemoteProfiles {
+            version: 1,
+            profiles: vec![prof("a", "ssh"), prof("b", "http")],
+        };
+        let passkeys = Passkeys::default();
+        let th = theme::theme();
+        let mut st = UiState::default();
+        let ctx = egui::Context::default();
+        let filter = egui::Id::new(FILTER_POPUP_ID);
+        let pass = |state: &mut MainViewState, st: &mut UiState, events: Vec<egui::Event>| {
+            state
+                .popups
+                .begin_key_pass(ctx.input(|i| i.key_down(egui::Key::Escape)));
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            drop(ctx.run(raw, |ctx| {
+                let press = super::super::frame::frame_press(ctx, state, &read, None);
+                state.popups.prepare_frame_for_draw(ctx, None);
+                state.normalize_focus(&read);
+                state.decide_frame_key_owner(None);
+                let mut popups =
+                    std::mem::replace(&mut state.popups, crate::adapters::ui::PopupManager::new());
+                let result = popups.draw_routed(
+                    ctx,
+                    &mut |cx, ui| {
+                        draw_profile_list(
+                            ui,
+                            Pen {
+                                th: &th,
+                                instance: cx.instance,
+                            },
+                            st,
+                            &profiles,
+                            &passkeys,
+                        );
+                        PopupAction::None
+                    },
+                    None,
+                    &crate::adapters::ui::input::edit_key::EditBindings::default(),
+                    &[],
+                    press.as_ref(),
+                );
+                state.popups = popups;
+                for (i, a) in result.actions {
+                    if let PopupAction::CloseBy(r) = a {
+                        state.popups.close_instance(i, r);
+                    }
+                }
+            }));
+            state.close_input_pass(&ctx);
+        };
+        pass(&mut state, &mut st, Vec::new());
+        ctx.memory_mut(|m| m.open_popup(filter));
+        pass(&mut state, &mut st, Vec::new());
+        pass(&mut state, &mut st, Vec::new());
+        assert!(ctx.memory(|m| m.is_popup_open(filter)), "필터가 열려 있다");
+        assert!(
+            super::super::child_popup_open(&ctx, iid),
+            "필터가 그 인스턴스의 열린 자식이다"
+        );
+        let mut events = vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        assert!(
+            crate::adapters::ui::popup::window_input_test_support::window_escape_step(
+                &mut state,
+                &read,
+                &mut events,
+                false
+            )
+        );
+        pass(&mut state, &mut st, events);
+        assert!(!ctx.memory(|m| m.is_popup_open(filter)), "필터가 닫힌다");
+        assert!(tool_open(&state, iid), "팝업은 열린 채다");
+    }
+
+    /// 헤더 구역과 헤더 줄만 따로 그려 둘의 사각형과 도형을 돌려준다. 두 번 그려 글자 배치를 확정한다.
+    fn painted_header() -> (egui::Rect, egui::Rect, Vec<egui::epaint::Shape>) {
+        let ctx = egui::Context::default();
+        let th = theme::theme();
+        let (mut band, mut row) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let full = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        band = draw_header_band(ui, &th).response.rect;
+                        row = ui.scope(|ui| draw_header(ui, &th)).response.rect;
+                    });
+            });
+            shapes.clear();
+            for clipped in full.shapes {
+                flatten(clipped.shape, &mut shapes);
+            }
+        }
+        (band, row, shapes)
+    }
+
+    #[test]
+    fn narrow_remote_form_keeps_the_type_selector_inside_the_padding() {
+        let th = theme::theme();
+        for width in [390.0, 410.0, 480.0, 520.0] {
+            let mut bounds = egui::Rect::NOTHING;
+            let mut state = UiState::default();
+            state.pform.kind = "ssh".into();
+            let painted = crate::painted_test_support::paint(|ui| {
+                let slot = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, 600.));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slot));
+                child.set_clip_rect(slot);
+                let ui = &mut child;
+                bounds = draw_header_band(ui, &th).response.rect;
+                let instance = crate::adapters::ui::popup::PopupInstanceId(1);
+                draw_profile_form(
+                    ui,
+                    Pen { th: &th, instance },
+                    &mut state,
+                    &Passkeys::default(),
+                );
+            });
+            let y = painted.text_rect("ssh").center().y;
+            let edge = painted
+                .shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Rect(r)
+                        if r.rect.y_range().contains(y) && r.rect.width() < width * 0.5 =>
+                    {
+                        Some(r.rect.right())
+                    }
+                    _ => None,
+                })
+                .max_by(f32::total_cmp)
+                .expect("종류 선택 버튼");
+            let gap = bounds.right() - edge;
+            assert!((bounds.width() - width).abs() < 1.0);
+            assert!((gap - th.spacing_lg.value()).abs() < 1.0);
+        }
+    }
+
+    fn flatten(shape: egui::epaint::Shape, out: &mut Vec<egui::epaint::Shape>) {
+        match shape {
+            egui::epaint::Shape::Vec(v) => {
+                for s in v {
+                    flatten(s, out);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+
+    /// 헤더 구역은 헤더 줄 위아래에 `spacing_md` 를 둔다.
+    #[test]
+    fn the_header_band_pads_the_row_by_space_md_above_and_below() {
+        let th = theme::theme();
+        let (band, row, _) = painted_header();
+        let pad = th.spacing_md.value();
+        assert!(
+            (band.height() - row.height() - 2.0 * pad).abs() < 0.5,
+            "헤더 구역 {band:?} 높이가 헤더 줄 {row:?} 높이 + spacing_md {pad} × 2 가 아니다"
+        );
+    }
+
+    /// 헤더 아이콘과 제목 사이는 `spacing_sm` 이다. 아이콘은 `icon_glyph_size_md` 정사각형으로 자리를 잡는다.
+    #[test]
+    fn the_header_title_sits_space_sm_after_the_icon() {
+        let th = theme::theme();
+        let (band, _, shapes) = painted_header();
+        let heading = t("remote_tool.heading");
+        let title = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::epaint::Shape::Text(t) if t.galley.text() == heading => Some(t),
+                _ => None,
+            })
+            .expect("헤더 제목 글자 도형이 없다");
+        let icon_right = band.left() + th.remote_pad_x().value() + th.icon_glyph_size_md.value();
+        let gap = title.pos.x + title.galley.rect.left() - icon_right;
+        assert!(
+            (gap - th.spacing_sm.value()).abs() < 0.5,
+            "아이콘 오른쪽 {icon_right} 과 제목 사이 {gap} 가 spacing_sm 이 아니다"
+        );
+    }
+
+    /// 헤더 제목은 정본 `remote_tool.jsx` 처럼 `font_size_max` 로 그린다.
+    #[test]
+    fn the_header_title_is_drawn_at_font_size_max() {
+        let th = theme::theme();
+        let (_, _, shapes) = painted_header();
+        let heading = t("remote_tool.heading");
+        let size = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::epaint::Shape::Text(t) if t.galley.text() == heading => {
+                    Some(t.galley.job.sections[0].format.font_id.size)
+                }
+                _ => None,
+            })
+            .expect("헤더 제목 글자 도형이 없다");
+        assert_eq!(
+            size,
+            th.font_size_max.value(),
+            "제목 글자 크기 {size} 가 font_size_max 가 아니다"
+        );
     }
 }

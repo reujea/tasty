@@ -117,8 +117,10 @@ fn accepts_minimal_valid() {
     assert_eq!(m.id, "com.example.x");
 }
 
+/// 옛 매니페스트에 남은 `permissions` 줄은 다른 미지 키처럼 무시한다. 알 수 없는 토큰이 있어도
+/// 설치·로드를 거절하지 않는다.
 #[test]
-fn rejects_unknown_permission() {
+fn leftover_permissions_line_is_ignored() {
     let s = r#"
         manifest_version = 1
         id = "com.example.x"
@@ -130,29 +132,8 @@ fn rejects_unknown_permission() {
         type = "process"
         command = "x"
     "#;
-    let err = parse(s).unwrap_err().to_string();
-    assert!(err.contains("unknown permission"), "got: {err}");
-}
-
-#[test]
-fn parsed_permissions_returns_enum_set() {
-    let s = r#"
-        manifest_version = 1
-        id = "com.example.x"
-        name = "X"
-        version = "0.1"
-        api_version = "1"
-        permissions = ["fs.read", "surface.write", "notification"]
-        [entry]
-        type = "process"
-        command = "x"
-    "#;
-    let m = parse(s).expect("should parse");
-    let perms = m.parsed_permissions().expect("should resolve");
-    assert!(perms.contains(&Permission::FsRead));
-    assert!(perms.contains(&Permission::SurfaceWrite));
-    assert!(perms.contains(&Permission::Notification));
-    assert_eq!(perms.len(), 3);
+    let m = parse(s).expect("a leftover permissions line must not fail the manifest");
+    assert_eq!(m.id, "com.example.x");
 }
 
 #[test]
@@ -167,7 +148,6 @@ fn accepts_full_manifest() {
         description = "File explorer"
         homepage = "https://example.com"
         api_version = "1"
-        permissions = ["fs.read", "surface.read"]
 
         [entry]
         type = "process"
@@ -188,7 +168,6 @@ fn accepts_full_manifest() {
     let m = parse(s).expect("should parse");
     assert_eq!(m.surface_kinds.len(), 1);
     assert_eq!(m.surface_kinds[0].kind, "explorer");
-    assert_eq!(m.permissions.len(), 2);
     assert_eq!(m.contributes.commands.len(), 1);
     // binding_mode 미지정 → Independent 기본값
     assert_eq!(
@@ -470,58 +449,6 @@ fn command_action_invalid_event_key_rejected() {
 }
 
 #[test]
-fn command_action_open_popup_requires_ui_popup_permission() {
-    let s = r#"
-        manifest_version = 1
-        id = "com.example.x"
-        name = "X"
-        version = "0.1"
-        api_version = "1"
-        [entry]
-        type = "process"
-        command = "x"
-        [[contributes.commands]]
-        id = "x.foo"
-        title_i18n_key = "x.foo"
-        default_keybinding = "ctrl+shift+g"
-        [contributes.commands.action]
-        kind = "open_popup"
-        popup_id = "com.example.x/main"
-    "#;
-    let err = parse(s).unwrap_err().to_string();
-    assert!(err.contains("'ui.popup'"), "got: {err}");
-}
-
-#[test]
-fn command_action_open_popup_unknown_popup_ref_rejected() {
-    let s = r#"
-        manifest_version = 1
-        id = "com.example.x"
-        name = "X"
-        version = "0.1"
-        api_version = "1"
-        permissions = ["ui.popup"]
-        [entry]
-        type = "process"
-        command = "x"
-        [[contributes.commands]]
-        id = "x.foo"
-        title_i18n_key = "x.foo"
-        default_keybinding = "ctrl+shift+g"
-        [contributes.commands.action]
-        kind = "open_popup"
-        popup_id = "com.example.x/ghost"
-
-        [[contributes.popup]]
-        id = "main"
-        [contributes.popup.trigger]
-        kind = "ipc"
-    "#;
-    let err = parse(s).unwrap_err().to_string();
-    assert!(err.contains("unknown popup"), "got: {err}");
-}
-
-#[test]
 fn command_action_open_popup_known_ref_accepted() {
     let s = r#"
         manifest_version = 1
@@ -529,7 +456,6 @@ fn command_action_open_popup_known_ref_accepted() {
         name = "X"
         version = "0.1"
         api_version = "1"
-        permissions = ["ui.popup"]
         [entry]
         type = "process"
         command = "x"
@@ -541,10 +467,6 @@ fn command_action_open_popup_known_ref_accepted() {
         kind = "open_popup"
         popup_id = "com.example.x/main"
 
-        [[contributes.popup]]
-        id = "main"
-        [contributes.popup.trigger]
-        kind = "ipc"
     "#;
     let m = parse(s).expect("should parse");
     assert!(matches!(
@@ -707,6 +629,39 @@ fn manifest_ipc_method_outside_namespace_rejected() {
     assert!(err.contains("not declared"), "got: {err}");
 }
 
+/// 본체는 `[contributes.settings_check]` 표를 읽지 않는다. 이 표가 있는 매니페스트도 그대로 읽히고,
+/// 표 안의 namespace 가 자기 것이 아니어도 거절하지 않는다.
+#[test]
+fn a_manifest_that_still_declares_the_removed_settings_check_table_parses() {
+    let m = parse(
+        r#"
+        manifest_version = 1
+        id = "com.example.codex"
+        name = "Codex"
+        version = "0.1.0"
+        api_version = "1"
+
+        [entry]
+        type = "process"
+        command = "x"
+
+        [[contributes.ipc_namespace]]
+        prefix = "codex"
+
+        [contributes.settings_check]
+        namespace = "claude"
+    "#,
+    )
+    .unwrap();
+    let prefixes: Vec<&str> = m
+        .contributes
+        .ipc_namespace
+        .iter()
+        .map(|ns| ns.prefix.as_str())
+        .collect();
+    assert_eq!(prefixes, ["codex"]);
+}
+
 #[test]
 fn manifest_cli_ipc_method_no_prefix_rejected() {
     let s = r#"
@@ -819,25 +774,6 @@ fn permission_ipc_invoke_reserved_prefix_rejected() {
 }
 
 #[test]
-fn manifest_accepts_ipc_invoke_permission() {
-    let s = r#"
-        manifest_version = 1
-        id = "com.example.codex-helper"
-        name = "Helper"
-        version = "0.1.0"
-        api_version = "1"
-        permissions = ["ipc.invoke:codex", "surface.read"]
-        [entry]
-        type = "process"
-        command = "x"
-    "#;
-    let m = parse(s).expect("should parse");
-    let perms = m.parsed_permissions().expect("resolve");
-    assert!(perms.contains(&Permission::IpcInvoke("codex".into())));
-    assert!(perms.contains(&Permission::SurfaceRead));
-}
-
-#[test]
 fn lang_dir_custom() {
     let s = r#"
         manifest_version = 1
@@ -859,7 +795,7 @@ fn lang_dir_custom() {
 fn bundled_image_plugin_manifest_validates() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
-        .join("tasty-plugin-image");
+        .join("tasty-test-support/fixtures/official-plugins/com.tasty.image");
     let m = Manifest::load(&path).expect("image plugin manifest should load");
     assert_eq!(m.id, "com.tasty.image");
     assert_eq!(m.surface_kinds.len(), 1);
@@ -880,7 +816,7 @@ fn bundled_image_plugin_manifest_validates() {
 fn bundled_claude_plugin_manifest_validates() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
-        .join("tasty-plugin-claude");
+        .join("tasty-test-support/fixtures/official-plugins/com.tasty.claude");
     let m = Manifest::load(&path).expect("claude plugin manifest should load");
     assert_eq!(m.id, "com.tasty.claude");
     // Claude Code 세션 변수는 Claude 플러그인이 선언한다. 사용자 설정은 선언하지 않는다.
@@ -914,7 +850,7 @@ fn bundled_claude_plugin_manifest_validates() {
 fn bundled_codex_plugin_manifest_validates() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
-        .join("tasty-plugin-codex");
+        .join("tasty-test-support/fixtures/official-plugins/com.tasty.codex");
     let m = Manifest::load(&path).expect("codex plugin manifest should load");
     assert_eq!(m.id, "com.tasty.codex");
     // 대화마다 바뀌는 thread ID만 지우고 사용자 설정 CODEX_HOME은 남긴다.
@@ -929,10 +865,19 @@ fn bundled_codex_plugin_manifest_validates() {
     assert_eq!(ctx.id_env, "CODEX_THREAD_ID");
     assert_eq!(ctx.id_format, crate::CallerIdFormat::Uuid);
     assert_eq!(ctx.id_field, "thread_id");
-    assert_eq!(ctx.path_env.len(), 1);
+    // 계정별 home 을 가리려고 CODEX_HOME 과 사용자 홈 두 가지를 함께 받는다.
+    let paths: Vec<_> = ctx
+        .path_env
+        .iter()
+        .map(|p| (p.env.as_str(), p.field.as_str()))
+        .collect();
     assert_eq!(
-        (ctx.path_env[0].env.as_str(), ctx.path_env[0].field.as_str()),
-        ("CODEX_HOME", "codex_home")
+        paths,
+        [
+            ("CODEX_HOME", "codex_home"),
+            ("HOME", "home"),
+            ("USERPROFILE", "userprofile")
+        ]
     );
     assert_eq!(ctx.executable.as_deref(), Some("codex"));
     assert!(ctx.suppress_env_surface);
@@ -943,7 +888,7 @@ fn bundled_codex_plugin_manifest_validates() {
 fn bundled_claude_requires_the_codex_caller_context() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
-        .join("tasty-plugin-claude");
+        .join("tasty-test-support/fixtures/official-plugins/com.tasty.claude");
     let m = Manifest::load(&path).expect("claude plugin manifest should load");
     assert_eq!(m.contributes.requires_caller_context, ["codex"]);
     assert!(m.contributes.caller_context.is_empty());
@@ -1678,7 +1623,6 @@ fn extends_skeleton(extra: &str) -> String {
             name = "Ext"
             version = "0.1.0"
             api_version = "1"
-            permissions = ["ext:com.tasty.clipboard"]
             [entry]
             type = "process"
             command = "x"
@@ -1731,7 +1675,6 @@ fn extends_rejects_self_target() {
         name = "Ext"
         version = "0.1.0"
         api_version = "1"
-        permissions = ["ext:com.example.ext"]
         [entry]
         type = "process"
         command = "x"
@@ -1773,7 +1716,6 @@ fn extends_rejects_mismatched_api_version() {
         name = "Ext"
         version = "0.1.0"
         api_version = "1"
-        permissions = ["ext:com.tasty.clipboard"]
         [entry]
         type = "process"
         command = "x"
@@ -1867,26 +1809,6 @@ fn extends_rejects_transform_without_modifies() {
 }
 
 #[test]
-fn extends_requires_ext_permission_in_manifest() {
-    // skeleton에는 ext:com.tasty.clipboard 권한이 들어 있다. 그걸 빼면 거부되어야.
-    let s = extends_skeleton(
-        r#"
-            [[extends.pre_ipc]]
-            method = "clipboard.add"
-            modifies = ["entry"]
-            mode = "transform"
-            timeout_ms = 100
-        "#,
-    )
-    .replace(
-        "permissions = [\"ext:com.tasty.clipboard\"]",
-        "permissions = []",
-    );
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("ext:com.tasty.clipboard"), "got: {err}");
-}
-
-#[test]
 fn ext_permission_token_parses() {
     assert_eq!(
         Permission::from_token("ext:com.tasty.clipboard"),
@@ -1910,7 +1832,6 @@ fn tool_skeleton(extra: &str) -> String {
         name = "Tooly"
         version = "0.1.0"
         api_version = "1"
-        permissions = ["ui.tool_item"]
         [entry]
         type = "process"
         command = "tooly"
@@ -1958,21 +1879,6 @@ fn tool_open_surface_must_reference_declared_kind() {
         err.contains("not declared in this plugin's [[surface_kinds]]"),
         "got: {err}"
     );
-}
-
-#[test]
-fn tool_requires_ui_tool_item_permission() {
-    let s = tool_skeleton(
-        r#"
-            [[contributes.tool]]
-            id = "open-search"
-            label_i18n_key = "tooly.tool.open_search"
-            action = { kind = "event", event_key = "tooly.search_requested" }
-        "#,
-    )
-    .replace("permissions = [\"ui.tool_item\"]", "permissions = []");
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("ui.tool_item"), "got: {err}");
 }
 
 #[test]
@@ -2034,146 +1940,6 @@ fn memory_permission_tokens_parse() {
     assert_eq!(Permission::MemoryWrite.as_token(), "memory.write");
 }
 
-fn popup_skeleton(extra: &str) -> String {
-    format!(
-        r#"
-        manifest_version = 1
-        id = "com.example.popper"
-        name = "Popper"
-        version = "0.1.0"
-        api_version = "1"
-        permissions = ["ui.popup"]
-        event_publish = ["com.example.popper.search_requested"]
-        [entry]
-        type = "process"
-        command = "popper"
-        [contributes]
-        {extra}
-        "#,
-    )
-}
-
-#[test]
-fn popup_event_trigger_parses_with_defaults() {
-    let s = popup_skeleton(
-        r#"
-            [[contributes.popup]]
-            id = "search"
-            trigger = { kind = "event", event_key = "com.example.popper.search_requested" }
-        "#,
-    );
-    let m = parse(&s).expect("popup with event trigger should parse");
-    assert_eq!(m.contributes.popup.len(), 1);
-    let p = &m.contributes.popup[0];
-    assert_eq!(p.id, "search");
-    match &p.trigger {
-        PopupTrigger::Event { event_key } => {
-            assert_eq!(event_key, "com.example.popper.search_requested")
-        }
-        other => panic!("expected event trigger, got {other:?}"),
-    }
-    assert_eq!(p.anchor, PopupAnchor::ScreenCenter);
-    // scope 필드가 없는 기존 매니페스트는 window 로 읽힌다 — 하위 호환의 자리.
-    assert_eq!(p.scope, PopupScopeDecl::Window);
-    assert!(p.dismiss_on_outside_click);
-    assert!(p.size_hint.is_none());
-}
-
-#[test]
-fn popup_scope_surface_parses() {
-    let s = popup_skeleton(
-        r#"
-            [[contributes.popup]]
-            id = "search"
-            trigger = { kind = "ipc" }
-            scope = "surface"
-        "#,
-    );
-    let m = parse(&s).expect("popup with surface scope should parse");
-    assert_eq!(m.contributes.popup[0].scope, PopupScopeDecl::Surface);
-}
-
-#[test]
-fn popup_scope_rejects_unknown_kind() {
-    // host 전용 스코프(pane/tab/workspace)는 plugin 선언에 열려 있지 않다.
-    let s = popup_skeleton(
-        r#"
-            [[contributes.popup]]
-            id = "search"
-            trigger = { kind = "ipc" }
-            scope = "pane"
-        "#,
-    );
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("scope") || err.contains("pane"), "got: {err}");
-}
-
-#[test]
-fn popup_ipc_trigger_with_size_and_anchor() {
-    let s = popup_skeleton(
-        r#"
-            [[contributes.popup]]
-            id = "panel"
-            trigger = { kind = "ipc" }
-            size_hint = { width = 480, height = 360 }
-            anchor = "cursor"
-            dismiss_on_outside_click = false
-        "#,
-    );
-    let m = parse(&s).expect("popup with ipc trigger should parse");
-    let p = &m.contributes.popup[0];
-    assert!(matches!(p.trigger, PopupTrigger::Ipc));
-    assert_eq!(p.anchor, PopupAnchor::Cursor);
-    assert!(!p.dismiss_on_outside_click);
-    let sz = p.size_hint.expect("size_hint set");
-    assert_eq!(sz.width, 480);
-    assert_eq!(sz.height, 360);
-}
-
-#[test]
-fn popup_requires_ui_popup_permission() {
-    let s = popup_skeleton(
-        r#"
-            [[contributes.popup]]
-            id = "search"
-            trigger = { kind = "ipc" }
-        "#,
-    )
-    .replace("permissions = [\"ui.popup\"]", "permissions = []");
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("ui.popup"), "got: {err}");
-}
-
-#[test]
-fn popup_id_must_be_unique() {
-    let s = popup_skeleton(
-        r#"
-            [[contributes.popup]]
-            id = "dup"
-            trigger = { kind = "ipc" }
-            [[contributes.popup]]
-            id = "dup"
-            trigger = { kind = "ipc" }
-        "#,
-    );
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("declared twice"), "got: {err}");
-}
-
-#[test]
-fn popup_size_hint_zero_rejected() {
-    let s = popup_skeleton(
-        r#"
-            [[contributes.popup]]
-            id = "search"
-            trigger = { kind = "ipc" }
-            size_hint = { width = 0, height = 360 }
-        "#,
-    );
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("size_hint"), "got: {err}");
-}
-
 fn banner_skeleton(extra: &str) -> String {
     format!(
         r#"
@@ -2182,7 +1948,6 @@ fn banner_skeleton(extra: &str) -> String {
         name = "Notifier"
         version = "0.1.0"
         api_version = "1"
-        permissions = ["ui.banner"]
         [entry]
         type = "process"
         command = "notifier"
@@ -2193,98 +1958,9 @@ fn banner_skeleton(extra: &str) -> String {
 }
 
 #[test]
-fn banner_ipc_trigger_parses_with_defaults() {
-    let s = banner_skeleton(
-        r#"
-            [[contributes.banner]]
-            id = "sync-status"
-            trigger = { kind = "ipc" }
-        "#,
-    );
-    let m = parse(&s).expect("banner with ipc trigger should parse");
-    assert_eq!(m.contributes.banner.len(), 1);
-    let b = &m.contributes.banner[0];
-    assert_eq!(b.id, "sync-status");
-    assert!(matches!(b.trigger, BannerTrigger::Ipc));
-    assert_eq!(b.scope, BannerScopeDecl::Surface);
-    assert_eq!(b.rendering, BannerRendering::EguiMesh);
-    assert!(b.ttl_seconds.is_none());
-    assert!(b.size_hint.is_none());
-}
-
-#[test]
-fn banner_with_ttl_and_size_hint() {
-    let s = banner_skeleton(
-        r#"
-            [[contributes.banner]]
-            id = "sync-status"
-            trigger = { kind = "ipc" }
-            ttl_seconds = 6
-            size_hint = { height = 64 }
-        "#,
-    );
-    let m = parse(&s).expect("banner with ttl/size should parse");
-    let b = &m.contributes.banner[0];
-    assert_eq!(b.ttl_seconds, Some(6));
-    assert_eq!(b.size_hint.expect("size_hint set").height, 64);
-}
-
-#[test]
-fn banner_requires_ui_banner_permission() {
-    let s = banner_skeleton(
-        r#"
-            [[contributes.banner]]
-            id = "sync-status"
-            trigger = { kind = "ipc" }
-        "#,
-    )
-    .replace("permissions = [\"ui.banner\"]", "permissions = []");
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("ui.banner"), "got: {err}");
-}
-
-#[test]
-fn banner_id_must_be_unique() {
-    let s = banner_skeleton(
-        r#"
-            [[contributes.banner]]
-            id = "dup"
-            trigger = { kind = "ipc" }
-            [[contributes.banner]]
-            id = "dup"
-            trigger = { kind = "ipc" }
-        "#,
-    );
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("declared twice"), "got: {err}");
-}
-
-#[test]
-fn banner_zero_ttl_rejected() {
-    let s = banner_skeleton(
-        r#"
-            [[contributes.banner]]
-            id = "sync-status"
-            trigger = { kind = "ipc" }
-            ttl_seconds = 0
-        "#,
-    );
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("ttl_seconds"), "got: {err}");
-}
-
-#[test]
-fn banner_zero_height_rejected() {
-    let s = banner_skeleton(
-        r#"
-            [[contributes.banner]]
-            id = "sync-status"
-            trigger = { kind = "ipc" }
-            size_hint = { height = 0 }
-        "#,
-    );
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("height"), "got: {err}");
+fn legacy_banner_blocks_are_ignored_like_unknown_contributions() {
+    let s = banner_skeleton("[[contributes.banner]]\nid='old'\nttl_seconds=0");
+    parse(&s).expect("runtime declarations are independent of the old block");
 }
 
 #[test]
@@ -2386,7 +2062,7 @@ fn hook_handler_handle_token_bad_scope_rejected() {
     assert!(Permission::from_token(&format!("hook_handler.handle:{too_long}")).is_none());
 }
 
-fn detector_skeleton(perms: &str, extra: &str) -> String {
+fn detector_skeleton(extra: &str) -> String {
     format!(
         r#"
         manifest_version = 1
@@ -2394,7 +2070,6 @@ fn detector_skeleton(perms: &str, extra: &str) -> String {
         name = "PDF"
         version = "0.1"
         api_version = "1"
-        permissions = [{perms}]
         [entry]
         type = "process"
         command = "x"
@@ -2404,9 +2079,8 @@ fn detector_skeleton(perms: &str, extra: &str) -> String {
 }
 
 #[test]
-fn detector_define_token_required_for_new_id() {
+fn new_detector_id_is_accepted() {
     let s = detector_skeleton(
-        r#""file_handler.define""#,
         r#"
             [[contributes.detector]]
             id = "pdf"
@@ -2415,14 +2089,12 @@ fn detector_define_token_required_for_new_id() {
             values = ["pdf"]
         "#,
     );
-    parse(&s).expect("with file_handler.define should accept new detector");
+    parse(&s).expect("a new detector id should be accepted");
 }
 
 #[test]
-fn hook_handler_contribute_requires_define() {
-    // define 권한 없이 [[contributes.hook_handler]] → reject.
+fn hook_handler_contribute_is_accepted() {
     let s = detector_skeleton(
-        r#""#,
         r#"
             [[contributes.hook_handler]]
             id = "notify"
@@ -2433,31 +2105,12 @@ fn hook_handler_contribute_requires_define() {
             calls = [{ method = "notification.create", params = { body = "hi" } }]
         "#,
     );
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("hook_handler.define"), "got: {err}");
-}
-
-#[test]
-fn hook_handler_contribute_with_define_ok() {
-    let s = detector_skeleton(
-        r#""hook_handler.define""#,
-        r#"
-            [[contributes.hook_handler]]
-            id = "notify"
-            source = "webhook"
-            priority = 100
-            [contributes.hook_handler.action]
-            kind = "ipc_sequence"
-            calls = [{ method = "notification.create", params = { body = "hi" } }]
-        "#,
-    );
-    parse(&s).expect("with hook_handler.define should accept hook handler");
+    parse(&s).expect("a hook handler should be accepted");
 }
 
 #[test]
 fn hook_handler_contribute_bad_id_rejected() {
     let s = detector_skeleton(
-        r#""hook_handler.define""#,
         r#"
             [[contributes.hook_handler]]
             id = "Bad_Id"
@@ -2478,7 +2131,6 @@ fn hook_handler_contribute_bad_id_rejected() {
 #[test]
 fn hook_handler_contribute_duplicate_id_rejected() {
     let s = detector_skeleton(
-        r#""hook_handler.define""#,
         r#"
             [[contributes.hook_handler]]
             id = "notify"
@@ -2502,25 +2154,8 @@ fn hook_handler_contribute_duplicate_id_rejected() {
 }
 
 #[test]
-fn detector_without_define_or_extend_rejected() {
-    let s = detector_skeleton(
-        r#""#,
-        r#"
-            [[contributes.detector]]
-            id = "pdf"
-            [[contributes.detector.rule]]
-            kind = "extension"
-            values = ["pdf"]
-        "#,
-    );
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("file_handler.define") || err.contains("file_handler.extend"));
-}
-
-#[test]
 fn detector_reserved_id_rejected_for_plugin() {
     let s = detector_skeleton(
-        r#""file_handler.define""#,
         r#"
             [[contributes.detector]]
             id = "$mything"
@@ -2533,40 +2168,10 @@ fn detector_reserved_id_rejected_for_plugin() {
 }
 
 #[test]
-fn handler_requires_handle_permission() {
-    let s = detector_skeleton(
-        r#""file_handler.define", "surface.write""#,
-        r#"
-            [[surface_kinds]]
-            kind = "pdf_view"
-            display_name_i18n_key = "x"
-
-            [[contributes.detector]]
-            id = "pdf"
-            [[contributes.detector.rule]]
-            kind = "extension"
-            values = ["pdf"]
-
-            [[contributes.handler]]
-            id = "viewer"
-            detector = "pdf"
-            priority = 100
-            [contributes.handler.action]
-            kind = "open_surface"
-            surface_kind = "pdf_view"
-        "#,
-    );
-    // permissions 에 file_handler.handle:pdf 가 없으므로 reject
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("file_handler.handle:pdf"), "got: {err}");
-}
-
-#[test]
 #[ignore = "production validation 미구현 — handler.action.surface_kind 가 plugin 의 surface_kinds 와 cross-ref 되지 않음. validator 추가 후 ignore 해제."]
 fn handler_open_surface_cross_ref() {
     // surface_kind 가 plugin 자체에 없으면 reject
     let s = detector_skeleton(
-        r#""file_handler.define", "file_handler.handle:pdf", "surface.write""#,
         r#"
             [[contributes.detector]]
             id = "pdf"
@@ -2590,7 +2195,6 @@ fn handler_open_surface_cross_ref() {
 #[ignore = "production validation 미구현 — PluginHandlerActionDecl 가 'system' kind 를 silently accept. 별 PluginHandlerAction enum (System 제외) 분리 후 ignore 해제."]
 fn handler_system_kind_rejected_in_plugin() {
     let s = detector_skeleton(
-        r#""file_handler.define", "file_handler.handle:pdf""#,
         r#"
             [[contributes.detector]]
             id = "pdf"
@@ -2668,7 +2272,7 @@ fn surface_kind_default_colors_invalid_hex_rejected() {
     assert!(m.is_err());
 }
 
-fn window_skeleton(perms: &str, extra: &str) -> String {
+fn window_skeleton(extra: &str) -> String {
     format!(
         r#"
         manifest_version = 1
@@ -2676,7 +2280,6 @@ fn window_skeleton(perms: &str, extra: &str) -> String {
         name = "WinApp"
         version = "0.1.0"
         api_version = "1"
-        permissions = [{perms}]
         [entry]
         type = "process"
         command = "winapp"
@@ -2689,7 +2292,6 @@ fn window_skeleton(perms: &str, extra: &str) -> String {
 #[test]
 fn window_contribute_parses_with_defaults() {
     let s = window_skeleton(
-        r#""window.spawn""#,
         r#"
             [[contributes.window]]
             id = "editor"
@@ -2707,7 +2309,6 @@ fn window_contribute_parses_with_defaults() {
 #[test]
 fn window_contribute_with_size_and_multi_instance() {
     let s = window_skeleton(
-        r#""window.spawn""#,
         r#"
             [[contributes.window]]
             id = "editor"
@@ -2725,23 +2326,8 @@ fn window_contribute_with_size_and_multi_instance() {
 }
 
 #[test]
-fn window_contribute_requires_permission() {
-    let s = window_skeleton(
-        "",
-        r#"
-            [[contributes.window]]
-            id = "editor"
-            display_name_i18n_key = "winapp.editor"
-        "#,
-    );
-    let err = parse(&s).unwrap_err().to_string();
-    assert!(err.contains("window.spawn"), "got: {err}");
-}
-
-#[test]
 fn window_contribute_id_must_be_unique() {
     let s = window_skeleton(
-        r#""window.spawn""#,
         r#"
             [[contributes.window]]
             id = "dup"
@@ -2758,7 +2344,6 @@ fn window_contribute_id_must_be_unique() {
 #[test]
 fn window_contribute_id_format_validated() {
     let s = window_skeleton(
-        r#""window.spawn""#,
         r#"
             [[contributes.window]]
             id = "Bad-Id"
@@ -2772,7 +2357,9 @@ fn window_contribute_id_format_validated() {
 #[test]
 fn example_markdown_plugin_manifest_parses() {
     // 실제 번들 Markdown 매니페스트의 호환성을 검사한다.
-    let text = include_str!("../../tasty-plugin-markdown/tasty-plugin.toml");
+    let text = include_str!(
+        "../../tasty-test-support/fixtures/official-plugins/com.tasty.markdown/tasty-plugin.toml"
+    );
     let m = parse(text).expect("example markdown manifest should parse and validate");
     assert_eq!(m.id, "com.tasty.markdown");
     assert_eq!(m.surface_kinds.len(), 1);
@@ -2803,7 +2390,6 @@ fn settings_pages_with_font_override_parses() {
         name = "Markdown"
         version = "0.1.0"
         api_version = "1"
-        permissions = ["ui.settings_page"]
         [entry]
         type = "process"
         command = "x"
@@ -2855,7 +2441,6 @@ fn settings_items_manifest(items: &str) -> String {
         name = "X"
         version = "0.1.0"
         api_version = "1"
-        permissions = ["ui.settings_page"]
         [entry]
         type = "process"
         command = "x"
@@ -2931,11 +2516,13 @@ fn settings_pages_toggle_select_number_parse() {
             min,
             max,
             suffix_key,
+            integer,
             ..
         } => {
-            assert_eq!(*default, 100.0);
-            assert_eq!(*min, Some(50.0));
-            assert_eq!(*max, Some(200.0));
+            assert!(!integer, "an undeclared integer reads false");
+            assert_eq!(default.value(), 100.0);
+            assert_eq!(min.map(DeclaredNumber::value), Some(50.0));
+            assert_eq!(max.map(DeclaredNumber::value), Some(200.0));
             assert_eq!(suffix_key.as_deref(), Some("x.percent"));
         }
         other => panic!("expected Number, got {other:?}"),
@@ -2985,6 +2572,142 @@ fn settings_pages_number_min_gt_max_rejected() {
     assert!(err.to_string().contains("min"), "unexpected error: {err}");
 }
 
+/// `kind = "number"` 항목 하나(`id = "count"`)에 주어진 키 줄을 붙인다.
+fn number_item_manifest(keys: &str) -> String {
+    settings_items_manifest(&format!(
+        r#"
+        [[contributes.settings_pages.items]]
+        kind = "number"
+        id = "count"
+        label_key = "x.count"
+        storage_key = "count"
+{keys}
+        "#
+    ))
+}
+
+fn number_item_integer(m: &Manifest) -> bool {
+    match &m.contributes.settings_pages[0].items[0] {
+        SettingsItemDecl::Number { integer, .. } => *integer,
+        other => panic!("expected number, got {other:?}"),
+    }
+}
+
+#[test]
+fn settings_pages_number_integer_flag_is_read() {
+    let m = parse(&number_item_manifest(
+        "        integer = true\n        default = 3\n        min = 1",
+    ))
+    .expect("valid integer number");
+    assert!(number_item_integer(&m));
+}
+
+#[test]
+fn settings_pages_number_without_integer_reads_false() {
+    let m = parse(&number_item_manifest("        default = 6.5")).expect("valid number");
+    assert!(!number_item_integer(&m));
+    let explicit = parse(&number_item_manifest(
+        "        integer = false\n        default = 6.5",
+    ))
+    .expect("valid number");
+    assert!(!number_item_integer(&explicit));
+}
+
+/// 정수 선언의 `default`·`min`·`max` 를 TOML 실수 꼴로 적으면 값이 정수여도 검증이 기존 꼴 문구로 거절한다.
+#[test]
+fn settings_pages_number_integer_rejects_float_literals() {
+    let cases = [
+        ("default = 12.0", "default (12.0)"),
+        ("default = 6.5", "default (6.5)"),
+        ("default = 1e3", "default (1000.0)"),
+        ("default = 0\n        min = -0.5", "min (-0.5)"),
+        ("default = 3\n        min = 1.0", "min (1.0)"),
+        ("default = 3\n        max = 10.5", "max (10.5)"),
+        ("default = nan", "default (NaN)"),
+        ("default = inf", "default (inf)"),
+        ("default = 3\n        min = -inf", "min (-inf)"),
+        ("default = 3\n        max = inf", "max (inf)"),
+        ("default = 3\n        min = nan", "min (NaN)"),
+    ];
+    for (keys, field) in cases {
+        let s = number_item_manifest(&format!("        integer = true\n        {keys}"));
+        let err = parse(&s).expect_err(keys).to_string();
+        assert!(
+            err.contains("contributes.settings_pages 'x' item 'count': integer number")
+                && err.contains(field)
+                && err.contains("must be a TOML integer"),
+            "{keys}: unexpected error: {err}"
+        );
+    }
+}
+
+/// TOML 정수 꼴만 쓴 정수 선언(경계 생략, 큰 정수 포함)은 통과한다. 같은 실수 꼴 선언도 `integer` 가 없으면 통과한다.
+#[test]
+fn settings_pages_number_integer_accepts_integer_literals() {
+    for keys in [
+        "",
+        "default = 3",
+        "default = 3\n        min = 1",
+        "default = -2\n        min = -5\n        max = 0",
+        "default = 9007199254740993",
+    ] {
+        let s = number_item_manifest(&format!("        integer = true\n        {keys}"));
+        let m = parse(&s).unwrap_or_else(|e| panic!("{keys}: {e}"));
+        assert!(number_item_integer(&m), "{keys}");
+    }
+    for keys in [
+        "default = 12.0",
+        "default = 6.5",
+        "default = 0.0\n        min = -0.5",
+        "default = 3.0\n        max = 10.5",
+        "default = 3.0\n        max = 1e308",
+    ] {
+        parse(&number_item_manifest(&format!("        {keys}")))
+            .unwrap_or_else(|e| panic!("{keys}: {e}"));
+    }
+}
+
+/// 정수 선언의 경계·`default` 는 적은 정수 그대로 읽고 정확히 비교한다. f64 로는 같은 수가 되는 역전된
+/// 선언(2^53+1 > 2^53)을 거절하고, 같은 값을 정수 선언 없이 적으면 지금처럼 f64 로 비교해 통과한다.
+#[test]
+fn settings_pages_integer_declaration_compares_exact_integers() {
+    let inverted = "default = 9007199254740992\n        min = 9007199254740993\n        max = 9007199254740992";
+    let err = parse(&number_item_manifest(&format!(
+        "        integer = true\n        {inverted}"
+    )))
+    .expect_err("inverted exact integers")
+    .to_string();
+    assert!(
+        err.contains("number min (9007199254740993) > max (9007199254740992)"),
+        "unexpected error: {err}"
+    );
+    parse(&number_item_manifest(&format!("        {inverted}")))
+        .expect("without integer the values compare as f64");
+    let above = "default = 9007199254740993\n        max = 9007199254740992";
+    let err = parse(&number_item_manifest(&format!(
+        "        integer = true\n        {above}"
+    )))
+    .expect_err("default above max")
+    .to_string();
+    assert!(err.contains("default (9007199254740993) > max"), "{err}");
+    let m = parse(&number_item_manifest(
+        "        integer = true\n        default = 0\n        max = -9007199254740993",
+    ))
+    .expect_err("default above a negative max")
+    .to_string();
+    assert!(m.contains("default (0) > max (-9007199254740993)"), "{m}");
+    let m = parse(&number_item_manifest(
+        "        integer = true\n        default = -9007199254740993\n        min = -9223372036854775808\n        max = -9007199254740993",
+    ))
+    .expect("exact bounds");
+    let rule = m.contributes.settings_pages[0].items[0]
+        .integer_rule()
+        .expect("integer rule");
+    assert_eq!(rule.min, Some(i64::MIN));
+    assert_eq!(rule.max, Some(-9_007_199_254_740_993));
+    assert_eq!(rule.conform(0), -9_007_199_254_740_993);
+}
+
 #[test]
 fn settings_pages_invalid_storage_key_rejected() {
     let s = settings_items_manifest(
@@ -3004,28 +2727,6 @@ fn settings_pages_invalid_storage_key_rejected() {
 }
 
 #[test]
-fn settings_pages_requires_ui_permission() {
-    let s = r#"
-        manifest_version = 1
-        id = "com.tasty.markdown"
-        name = "Markdown"
-        version = "0.1.0"
-        api_version = "1"
-        permissions = []
-        [entry]
-        type = "process"
-        command = "x"
-
-        [[contributes.settings_pages]]
-        id = "markdown"
-        title_key = "settings.subtab.markdown"
-        category = "appearance"
-    "#;
-    let err = parse(s).unwrap_err().to_string();
-    assert!(err.contains("ui.settings_page"), "got: {err}");
-}
-
-#[test]
 fn settings_category_plugin_deserializes() {
     let cat: SettingsCategory =
         serde_json::from_str(r#""plugin""#).expect("\"plugin\" should deserialize");
@@ -3040,7 +2741,6 @@ fn settings_pages_with_plugin_category_parses() {
         name = "X"
         version = "0.1"
         api_version = "1"
-        permissions = ["ui.settings_page"]
         [entry]
         type = "process"
         command = "x"
@@ -3281,7 +2981,6 @@ fn required_params_must_match_required_preset_field() {
 #[test]
 fn window_contribute_zero_default_size_rejected() {
     let s = window_skeleton(
-        r#""window.spawn""#,
         r#"
             [[contributes.window]]
             id = "editor"
@@ -3324,6 +3023,44 @@ fn auto_wait_decl_parses_with_defaults() {
     assert_eq!(aw.no_wait_field, "no_wait");
     assert_eq!(aw.timeout_field, "timeout");
     assert!(aw.map_from_request.is_empty());
+}
+
+#[test]
+fn rejects_output_on_a_subcommand_that_polls() {
+    let manifest = |extra: &str| {
+        format!(
+            r#"
+        manifest_version = 1
+        id = "com.example.x"
+        name = "X"
+        version = "0.1"
+        api_version = "1"
+        [entry]
+        type = "process"
+        command = "x"
+
+        [[contributes.ipc_namespace]]
+        prefix = "ex"
+
+        [[contributes.cli]]
+        name = "ex"
+        subcommands = [
+          {{ name = "list", ipc_method = "ex.list", args = "g", output = "child_table"{extra} }},
+        ]
+
+        [contributes.cli.arg_groups.g]
+    "#
+        )
+    };
+    let plain = parse(&manifest("")).expect("output alone is valid");
+    assert_eq!(
+        plain.contributes.cli[0].subcommands[0].output,
+        Some(CliOutputDecl::ChildTable)
+    );
+    let polling =
+        r#", polling = { state_field = "state", terminal_states = ["idle"], interval_ms = 500 }"#;
+    let err = parse(&manifest(polling)).unwrap_err().to_string();
+    assert!(err.contains("output"), "got: {err}");
 }
 
 #[test]

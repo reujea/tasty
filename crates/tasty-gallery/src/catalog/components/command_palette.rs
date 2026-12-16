@@ -14,6 +14,39 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
         palette_card_state(ui, theme, BoxEdge::NORMAL, true);
     });
 
+    spec::stage(ui, theme, StageVariant::Column, |ui| {
+        let reason = crate::i18n::t("command_palette.unavailable_no_surface");
+        let paint = |ui: &mut egui::Ui, rect: egui::Rect, c: egui::Color32| {
+            icons::TERMINAL.image(rect.height(), c).paint_at(ui, rect)
+        };
+        kit::frame_card_edge(
+            ui,
+            theme,
+            theme.palette_width(),
+            kit::raised_fill(theme),
+            BoxEdge::NORMAL,
+            |ui| {
+                let disabled = menu_item_kbd(
+                    ui,
+                    theme,
+                    Some(&paint),
+                    "New Terminal",
+                    &["Ctrl", "T"],
+                    MenuItemVariant::Normal,
+                    false,
+                    false,
+                );
+                tasty_ui_widgets::hover_tooltip_toward(
+                    ui,
+                    theme,
+                    &disabled,
+                    reason,
+                    tasty_ui_widgets::TooltipPlacement::Right,
+                );
+                row(ui, theme, icons::SETTINGS, "Settings", &["Ctrl", ","], true);
+            },
+        );
+    });
     spec::meta(
         ui,
         theme,
@@ -88,6 +121,55 @@ pub fn palette_card(ui: &mut egui::Ui, theme: &Theme, edge: BoxEdge) {
 }
 
 fn palette_card_state(ui: &mut egui::Ui, theme: &Theme, edge: BoxEdge, focused: bool) {
+    palette_card_rows(
+        ui,
+        theme,
+        edge,
+        focused,
+        "",
+        &[
+            PaletteRow {
+                glyph: icons::TERMINAL,
+                label: "New Terminal",
+                keys: &["Ctrl", "T"],
+            },
+            PaletteRow {
+                glyph: icons::SPLIT,
+                label: "Split Pane Vertical",
+                keys: &["Ctrl", "D"],
+            },
+            PaletteRow {
+                glyph: icons::PORT,
+                label: "Toggle Theme (Mocha / Latte)",
+                keys: &[],
+            },
+            PaletteRow {
+                glyph: icons::SETTINGS,
+                label: "Settings",
+                keys: &["Ctrl", ","],
+            },
+        ],
+        Some(0),
+    );
+}
+
+/// 팔레트 카드의 명령 행 하나. `keys`가 비면 키캡을 그리지 않는다.
+pub(crate) struct PaletteRow<'a> {
+    pub(crate) glyph: MockGlyph,
+    pub(crate) label: &'a str,
+    pub(crate) keys: &'a [&'a str],
+}
+
+/// 검색 필드에 `query`를 넣은 팔레트 카드. `rows`는 그 검색에 남은 행이고 `active`는 강조한 행이다.
+pub(crate) fn palette_card_rows(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    edge: BoxEdge,
+    focused: bool,
+    query: &str,
+    rows: &[PaletteRow<'_>],
+    active: Option<usize>,
+) {
     kit::frame_card_edge(
         ui,
         theme,
@@ -96,7 +178,7 @@ fn palette_card_state(ui: &mut egui::Ui, theme: &Theme, edge: BoxEdge, focused: 
         edge,
         |ui| {
             kit::region_sym(ui, theme.spacing_md, theme.spacing_md, |ui| {
-                let mut query = String::new();
+                let mut query = query.to_owned();
                 tasty_ui_widgets::Input::new()
                     .ground(tasty_ui_widgets::Ground::Raised)
                     .placeholder(crate::i18n::t("command_palette.placeholder"))
@@ -109,38 +191,9 @@ fn palette_card_state(ui: &mut egui::Ui, theme: &Theme, edge: BoxEdge, focused: 
             kit::hsep(ui, theme);
 
             kit::region_sym(ui, theme.spacing_sm, theme.spacing_sm, |ui| {
-                row(
-                    ui,
-                    theme,
-                    icons::TERMINAL,
-                    "New Terminal",
-                    &["Ctrl", "T"],
-                    true,
-                );
-                row(
-                    ui,
-                    theme,
-                    icons::SPLIT,
-                    "Split Pane Vertical",
-                    &["Ctrl", "D"],
-                    false,
-                );
-                row(
-                    ui,
-                    theme,
-                    icons::PORT,
-                    "Toggle Theme (Mocha / Latte)",
-                    &[],
-                    false,
-                );
-                row(
-                    ui,
-                    theme,
-                    icons::SETTINGS,
-                    "Settings",
-                    &["Ctrl", ","],
-                    false,
-                );
+                for (i, r) in rows.iter().enumerate() {
+                    row(ui, theme, r.glyph, r.label, r.keys, active == Some(i));
+                }
             });
             kit::hsep(ui, theme);
 

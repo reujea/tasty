@@ -2,7 +2,7 @@
 use crate::app::command::{ConvertSurfaceTarget, DomainIntent};
 use serde::{Deserialize, Serialize};
 
-/// CLI가 상대 `file`과 함께 보내는 호출자 폴더의 키.
+/// CLI가 상대 파일·폴더와 함께 보내는 호출자 폴더의 키.
 const FILE_BASE_KEY: &str = "file_base";
 
 /// 상대 `file`을 호출자 폴더 기준 절대 경로로 바꾸고 기준 키를 지운다. `local`이 거짓이면 file은
@@ -11,24 +11,40 @@ pub(super) fn resolve_relative_file(params: &mut serde_json::Value, local: bool)
     let Some(object) = params.as_object_mut() else {
         return;
     };
-    let Some(base) = object.remove(FILE_BASE_KEY) else {
-        return;
-    };
-    let (true, Some(base)) = (local, base.as_str()) else {
-        return;
-    };
-    let Some(file) = object.get("file").and_then(|file| file.as_str()) else {
-        return;
-    };
-    if file.is_empty() || std::path::Path::new(file).is_absolute() {
+    let base = object.remove(FILE_BASE_KEY);
+    if !local {
         return;
     }
-    // components는 `./a.md`의 `.`을 없앤다. 그대로 두면 폴더와 최근 파일 경로에 `.`이 남는다.
-    let path: std::path::PathBuf = std::path::Path::new(base).join(file).components().collect();
-    object.insert(
-        "file".into(),
-        serde_json::Value::from(path.to_string_lossy().into_owned()),
-    );
+    let base = base
+        .as_ref()
+        .and_then(|v| v.as_str())
+        .map(std::path::Path::new);
+    let extra = match object.get("type").and_then(|v| v.as_str()) {
+        Some("explorer") => Some("path"),
+        Some("html") => Some("url"),
+        _ => None,
+    };
+    for key in std::iter::once("file").chain(extra) {
+        let Some(file) = object.get(key).and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if file.is_empty()
+            || std::path::Path::new(file).is_absolute()
+            || key == "url"
+                && (file.contains("://") || file.starts_with("about:") || file.starts_with("data:"))
+        {
+            continue;
+        }
+        let resolved = match base {
+            Some(dir) => tasty_utils::path_resolve::resolve_path_against(file, dir),
+            None => tasty_utils::path_resolve::resolve_path(file),
+        };
+        if let Ok(path) = resolved
+            && let Some(path) = path.to_str()
+        {
+            object.insert(key.into(), serde_json::Value::from(path));
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -60,6 +76,58 @@ pub(super) enum Destination {
         surface: u32,
         respawn: bool,
     },
+}
+
+/// 생성 요청의 cwd 상속 원본. 원격 holder 요청만 `View` 외의 값을 가진다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CwdSource {
+    /// 이 인스턴스 View의 선택을 이 인스턴스의 `inherit_cwd` 설정으로 상속한다. 로컬 요청의 규칙이며,
+    /// 원격 요청이 기준을 싣지 않았을 때의 fallback이다.
+    View,
+    /// 요청이 지목한 surface의 실행 시점 cwd. 요청자가 이미 상속을 판단했으므로 이 인스턴스의 설정으로 막지 않는다.
+    Surface(u32),
+    /// 상속하지 않는다. View 선택도 쓰지 않는다.
+    NoInherit,
+}
+
+impl CwdSource {
+    /// 원격 요청이 실은 값. 모르는 값은 접수 단계에서 거절했으므로 여기 오지 않는다.
+    pub fn of_remote(value: Option<&tasty_ipc::stream::InheritCwd>) -> Self {
+        use tasty_ipc::stream::InheritCwd;
+        match value {
+            Some(InheritCwd::Surface(surface)) => CwdSource::Surface(*surface),
+            Some(InheritCwd::NoInherit | InheritCwd::Unknown(_)) => CwdSource::NoInherit,
+            None => CwdSource::View,
+        }
+    }
+}
+
+/// 원격 요청이 명시한 상속 원본의 cwd. 로컬 상속과 같이 `local_surface_cwd`로 읽는다(비터미널은
+/// `source_cwd`). 모르면 None이고 그 뒤로는 kind 기본 규칙이다. 규칙은 `workspace.create`와 같다.
+pub(super) fn named_source_cwd(
+    engine: &crate::runtime::engine_access::EngineRef<'_>,
+    surface: u32,
+) -> Option<std::path::PathBuf> {
+    crate::ipc::handler::workspace::named_source_cwd(engine, surface).flatten()
+}
+
+/// View가 pane에서 고른 탭의 선택 surface. 기록이 없거나 낡았으면 첫 탭·첫 surface다.
+pub(super) fn selected_in_view(
+    core: &crate::core::CoreState,
+    view: &crate::runtime::journal_product::CompletionView,
+    pane: u32,
+) -> Option<u32> {
+    let pane = core.find_pane_by_id(pane)?;
+    let tab = view
+        .selected_tabs
+        .get(&pane.id)
+        .and_then(|id| pane.tabs.iter().find(|tab| tab.id == *id))
+        .or_else(|| pane.tabs.first())?;
+    view.selected_surfaces
+        .get(&tab.id)
+        .copied()
+        .filter(|id| tab.contains_surface(*id))
+        .or_else(|| tab.first_surface_id())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -99,6 +167,7 @@ impl Spec {
                 name,
                 surface_params,
                 activate,
+                ..
             } => (
                 Destination::Tab {
                     pane: *pane_id,
@@ -115,6 +184,7 @@ impl Spec {
                 cwd,
                 kind,
                 surface_params,
+                ..
             } => (
                 Destination::Pane {
                     target: *target_pane_id,
@@ -174,6 +244,7 @@ impl Spec {
         request: &crate::ipc::protocol::JsonRpcRequest,
         engine: &crate::runtime::engine_access::EngineRef<'_>,
         view: &crate::runtime::journal_product::CompletionView,
+        source: CwdSource,
     ) -> Result<Self, crate::ipc::protocol::JsonRpcResponse> {
         use crate::ipc::{handler::params, protocol::JsonRpcResponse};
         let id = serde_json::Value::Null;
@@ -188,40 +259,40 @@ impl Spec {
             .get("cwd")
             .and_then(|value| value.as_str())
             .map(std::path::PathBuf::from);
-        let selected = |pane: u32| {
-            engine
-                .find_pane_by_id(pane)
-                .and_then(|pane| {
-                    view.selected_tabs
-                        .get(&pane.id)
-                        .and_then(|id| pane.tabs.iter().find(|tab| tab.id == *id))
-                        .or_else(|| pane.tabs.first())
-                })
-                .and_then(|tab| {
-                    view.selected_surfaces
-                        .get(&tab.id)
-                        .copied()
-                        .filter(|id| tab.contains_surface(*id))
-                        .or_else(|| tab.first_surface_id())
-                })
-        };
-        let inherit = |surface: Option<u32>| {
-            if engine.runtime.settings.general.inherit_cwd {
-                surface.and_then(|surface| engine.local_surface_cwd(surface))
-            } else {
-                None
+        let selected = |pane: u32| selected_in_view(engine.core, view, pane);
+        // `selected`는 View 규칙의 상속 원본이다. 원격 요청이 원본을 정했으면 그 값만 쓴다.
+        let inherit = |selected: Option<u32>| match source {
+            CwdSource::View if engine.runtime.settings.general.inherit_cwd => {
+                selected.and_then(|surface| engine.local_surface_cwd(surface))
             }
+            CwdSource::View | CwdSource::NoInherit => None,
+            CwdSource::Surface(surface) => named_source_cwd(engine, surface),
         };
         let (destination, cwd) = match request.method.as_str() {
-            "image.open" => {
+            "surface.file.open" => {
                 let surface = params::require_u32(&input, "surface_id", &id)?;
                 let path = input
                     .get("path")
                     .and_then(|value| value.as_str())
                     .ok_or_else(|| bad("Missing required 'path' parameter".into()))?
                     .to_owned();
-                kind = "image".into();
-                input = serde_json::json!({"file":path});
+                if path.is_empty() {
+                    return Err(bad("Empty file path".into()));
+                }
+                kind = input
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| bad("Missing required 'kind' parameter".into()))?
+                    .to_owned();
+                if !engine
+                    .runtime
+                    .surface_registry
+                    .get_live(&kind)
+                    .is_some_and(|def| def.opens_file())
+                {
+                    return Err(bad(format!("Surface kind '{kind}' does not accept a file")));
+                }
+                input = serde_json::json!({"file":path,"file_base":input.get(FILE_BASE_KEY)});
                 (
                     Destination::Convert {
                         surface,
@@ -367,6 +438,7 @@ impl Spec {
                 selected(*pane).is_some_and(|surface| engine.is_mirror_surface(surface))
             }
             Destination::Surface { target, .. } => engine.is_mirror_surface(*target),
+            Destination::Convert { surface, .. } => engine.is_mirror_surface(*surface),
             _ => false,
         };
         resolve_relative_file(&mut input, !mirror);
@@ -389,6 +461,28 @@ mod tests {
     }
 
     #[test]
+    fn creation_resolves_kind_specific_local_paths_without_rewriting_mirrors_or_urls() {
+        for (kind, key) in [("explorer", "path"), ("html", "url")] {
+            let mut local = json!({"type":kind,key:"docs/file","file_base":base()});
+            let mut mirror = local.clone();
+            resolve_relative_file(&mut local, true);
+            resolve_relative_file(&mut mirror, false);
+            assert_eq!(local[key], json!(base().join("docs").join("file")));
+            assert_eq!(mirror, json!({"type":kind,key:"docs/file"}));
+        }
+        for url in [
+            "https://example.org/a",
+            "file:///a",
+            "about:blank",
+            "data:text/plain,a",
+        ] {
+            let mut params = json!({"type":"html","url":url,"file_base":base()});
+            resolve_relative_file(&mut params, true);
+            assert_eq!(params, json!({"type":"html","url":url}));
+        }
+    }
+
+    #[test]
     fn a_relative_file_resolves_against_the_caller_folder() {
         for (file, expected) in [
             ("a.md", base().join("a.md")),
@@ -402,14 +496,17 @@ mod tests {
     }
 
     #[test]
-    fn an_absolute_file_or_a_missing_base_stays_unchanged() {
+    fn an_absolute_file_is_kept_and_a_missing_base_uses_launch_dir() {
         let absolute = base().join("a.md");
         let mut params = json!({"file": absolute, "file_base": "/elsewhere"});
         resolve_relative_file(&mut params, true);
         assert_eq!(params, json!({"file": absolute}));
         let mut params = json!({"file": "a.md"});
         resolve_relative_file(&mut params, true);
-        assert_eq!(params, json!({"file": "a.md"}));
+        assert_eq!(
+            params,
+            json!({"file": tasty_utils::path_resolve::resolve_path("a.md").unwrap()})
+        );
     }
 
     /// mirror 대상의 file은 원격 경로이고 기준 키는 이쪽 폴더라 원격에 보내지 않는다.
@@ -427,6 +524,50 @@ mod tests {
             selected_tabs: Default::default(),
             selected_surfaces: Default::default(),
         }
+    }
+
+    #[test]
+    fn file_open_uses_a_live_file_kind_and_the_targets_path_base() {
+        use crate::runtime::surface_registry::{KindSource, test_definition};
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let mut engine = session.borrow_mut();
+        let mirror = crate::state::tests::add_mirror_test_workspace(&mut state, &mut engine);
+        let local = engine
+            .core
+            .local_workspaces()
+            .first()
+            .unwrap()
+            .all_surface_ids()[0];
+        let mut viewer = test_definition("third-party-reader");
+        viewer.source = KindSource::Plugin("org.example.reader".into());
+        viewer.capabilities.mirror_content = true;
+        engine.runtime.surface_registry.register(viewer);
+        let open = |surface: u32, kind: &str, path: &str| {
+            let request = serde_json::from_value(json!({
+                "jsonrpc":"2.0","method":"surface.file.open","id":1,
+                "params":{"surface_id":surface,"kind":kind,"path":path,"file_base":base()}
+            }))
+            .unwrap();
+            Spec::from_public(&request, &engine.as_ref(), &view(), super::CwdSource::View)
+        };
+        for (surface, expected) in [
+            (local, json!(base().join("a.txt"))),
+            (mirror, json!("a.txt")),
+        ] {
+            let spec = open(surface, "third-party-reader", "a.txt").unwrap();
+            assert_eq!(spec.kind, "third-party-reader");
+            assert!(
+                matches!(spec.destination,Destination::Convert{surface:target,respawn:false} if target == surface)
+            );
+            assert_eq!(spec.params, json!({"file":expected}));
+        }
+        assert!(open(local, "terminal", "a.txt").is_err());
+        assert!(open(local, "third-party-reader", "").is_err());
+        engine
+            .runtime
+            .surface_registry
+            .withdraw_plugin("org.example.reader");
+        assert!(open(local, "third-party-reader", "a.txt").is_err());
     }
 
     /// 대상이 어느 workspace에 있는지로 file을 바꿀지 정한다.
@@ -452,7 +593,9 @@ mod tests {
                 },
             }))
             .expect("request");
-            let spec = Spec::from_public(&request, &engine.as_ref(), &view()).expect("spec");
+            let spec =
+                Spec::from_public(&request, &engine.as_ref(), &view(), super::CwdSource::View)
+                    .expect("spec");
             assert!(matches!(spec.destination, Destination::Surface { .. }));
             assert_eq!(spec.params["file"], expected, "surface {surface}");
             assert!(spec.params.get("file_base").is_none());

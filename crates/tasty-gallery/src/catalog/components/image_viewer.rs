@@ -47,8 +47,6 @@ const FLOAT_W: LogicalPx = LogicalPx(96.0);
 const FLOAT_H: LogicalPx = LogicalPx(64.0);
 
 // 아래 값은 시안 `plugins.jsx` 의 이미지 상태 Stage 와 `ExpState` 칸 치수다. 대응 토큰이 없다.
-/// 시안 상태 칸 줄 최대 폭(`maxWidth: 760`).
-const STATE_ROW_W: LogicalPx = LogicalPx(760.0);
 /// 시안 상태 격자 열 수(`gridTemplateColumns: repeat(3, …)`).
 const STATE_GRID_COLUMNS: usize = 3;
 /// 시안 상태 칸 높이(`ExpState` 의 `height: 180`).
@@ -215,7 +213,9 @@ fn draw_states(ui: &mut egui::Ui, theme: &Theme) {
             // 시안의 3열 격자(`repeat(3, minmax(0, 1fr))`, gap 12). 한 줄에 다섯 칸을 넣지 않는다.
             let gap = theme.spacing_md.value();
             let cols = STATE_GRID_COLUMNS as f32;
-            let w = (STATE_ROW_W.value() - gap * (cols - 1.0)) / cols;
+            // 격자 폭은 image-state-specimen-grid-width 토큰이다.
+            let grid_w = theme.image_state_specimen_grid_width().value();
+            let w = (grid_w - gap * (cols - 1.0)) / cols;
             for row in CANVAS_STATES.chunks(STATE_GRID_COLUMNS) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
@@ -792,7 +792,7 @@ fn paint_bar(ui: &mut egui::Ui, theme: &Theme) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         // 오른쪽부터 역순: − · % · + · Fit.
         ui.spacing_mut().item_spacing.x = ZOOM_GROUP_GAP.value();
-        icon_button(ui, theme, icons::MINUS, true);
+        step_button(ui, theme, icons::MINUS, true, true);
         let (pct, _) = ui.allocate_exact_size(
             egui::vec2(theme.image_zoom_min_width().value(), PAINT_SEP_H.value()),
             egui::Sense::hover(),
@@ -804,7 +804,7 @@ fn paint_bar(ui: &mut egui::Ui, theme: &Theme) {
             egui::FontId::monospace(theme.image_zoom_font_size().value()),
             theme.text_muted().to_egui(),
         );
-        icon_button(ui, theme, icons::PLUS, true);
+        step_button(ui, theme, icons::PLUS, true, true);
         Button::new("Fit")
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
@@ -902,7 +902,7 @@ fn popup(
                     bottom: gap.value() as i8,
                 },
                 |ui| {
-                    // 시안 제목은 14 / semibold 다. egui 에 semibold 글꼴이 없어 굵기는 재현하지 않는다.
+                    // 시안 제목은 14 / semibold 다. 굵은 UI family(`tasty-ui-bold`, D2Coding Bold)는 등록돼 있지만 이 자리는 regular라 굵기는 재현하지 않는다.
                     ui.label(
                         egui::RichText::new(title)
                             .size(theme.image_popup_title_font_size().value())
@@ -946,7 +946,11 @@ fn popup(
 
 /// 크기 sm IconButton에 tasty-icons 글리프를 그린다.
 fn icon_button(ui: &mut egui::Ui, theme: &Theme, icon: icons::Icon, enabled: bool) {
+    step_button(ui, theme, icon, enabled, false);
+}
+fn step_button(ui: &mut egui::Ui, theme: &Theme, icon: icons::Icon, enabled: bool, stepper: bool) {
     IconButton::new()
+        .stepper(stepper)
         .size(ControlSize::Sm)
         .enabled(enabled)
         .show(ui, theme, &|ui, rect, c| {

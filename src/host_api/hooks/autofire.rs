@@ -74,14 +74,16 @@ fn read_approved(
     name: &str,
     entry: &tasty_settings::ScriptEntry,
 ) -> Result<String, SystemNotice> {
-    let source = std::fs::read_to_string(&entry.path).map_err(|e| {
-        tracing::warn!(
-            target: "tasty_lua",
-            "autofire '{event}': script read failed {}: {e}",
-            entry.path.display()
-        );
-        autofire_notice(event, name, AutofireProblem::ReadFailed(&e.to_string()))
-    })?;
+    let source = tasty_settings::ScriptEntry::resolve_path(&entry.path)
+        .and_then(std::fs::read_to_string)
+        .map_err(|e| {
+            tracing::warn!(
+                target: "tasty_lua",
+                "autofire '{event}': script read failed {}: {e}",
+                entry.path.display()
+            );
+            autofire_notice(event, name, AutofireProblem::ReadFailed(&e.to_string()))
+        })?;
     if tasty_settings::hash_bytes(source.as_bytes()) != entry.sha256 {
         tracing::warn!(
             target: "tasty_lua",
@@ -168,12 +170,15 @@ mod tests {
 
     use super::*;
 
-    fn temp_script(tag: &str, content: &str) -> (PathBuf, String) {
-        let dir = std::env::temp_dir().join(format!("tasty-autofire-{}-{tag}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("s.lua");
+    /// 스크립트 경로와 해시, 그 파일을 담는 폴더. 폴더는 drop될 때(단언 실패·panic 포함) 지워진다.
+    fn temp_script(tag: &str, content: &str) -> (PathBuf, String, tempfile::TempDir) {
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("tasty-autofire-{tag}-"))
+            .tempdir()
+            .unwrap();
+        let path = dir.path().join("s.lua");
         std::fs::write(&path, content).unwrap();
-        (path, tasty_settings::hash_bytes(content.as_bytes()))
+        (path, tasty_settings::hash_bytes(content.as_bytes()), dir)
     }
 
     fn registry_with(path: PathBuf, sha256: String, event: &str) -> ScriptRegistry {
@@ -227,7 +232,7 @@ mod tests {
     #[test]
     fn dispatch_runs_matching_script_then_reentry_suppresses() {
         let engine = tasty_lua::LuaEngine::new().expect("init");
-        let (path, hash) = temp_script("run", "local x = 1");
+        let (path, hash, _dir) = temp_script("run", "local x = 1");
         let reg = registry_with(path, hash, "window.create.post");
         let mut guard = AutofireGuard::new();
         let mut runs = LuaRuns::default();
@@ -272,7 +277,7 @@ mod tests {
     #[test]
     fn a_failing_autofire_reports_a_warning_and_the_next_trigger_still_runs() {
         let engine = tasty_lua::LuaEngine::new().expect("init");
-        let (path, hash) = temp_script("boom", "error('boom')");
+        let (path, hash, _dir) = temp_script("boom", "error('boom')");
         let reg = registry_with(path, hash, "workspace.create.post");
         let mut guard = AutofireGuard::new();
         let mut runs = LuaRuns::default();
@@ -311,7 +316,7 @@ mod tests {
     fn a_rejected_autofire_keeps_the_reentry_guard_balanced() {
         let engine = tasty_lua::LuaEngine::with_deadline(std::time::Duration::from_millis(300))
             .expect("init");
-        let (path, hash) = temp_script("rejected", "local x = 1");
+        let (path, hash, _dir) = temp_script("rejected", "local x = 1");
         let reg = registry_with(path, hash, "workspace.create.post");
         let mut guard = AutofireGuard::new();
         let mut runs = LuaRuns::default();
@@ -335,10 +340,13 @@ mod tests {
             "거절된 token도 한 번 해제된다"
         );
 
-        // 큐가 빌 때까지 기다린 뒤 두 checkpoint로 그 완료를 인정한다.
-        while engine.eval("return 0").is_err() {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        // 큐가 빌 때까지 기다린 뒤 두 checkpoint로 그 완료를 인정한다. 진행 중 작업 수는 새 작업을
+        // 넣지 않는 읽기라, 큐에 든 채 돌아오지 않는 호출 없이 기한에 끝난다.
+        let emptied = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        assert!(
+            tasty_utils::test_wait::holds_by(emptied, || engine.pending_jobs() == 0),
+            "job 큐가 5초 안에 비지 않았다"
+        );
         engine.drain_run_outcomes();
         guard.checkpoint();
         guard.checkpoint();
@@ -352,12 +360,16 @@ mod tests {
 
         // 재시도가 접수된 뒤, 그 완료를 인정하기 전에 같은 이벤트가 다시 오면 억제해야 한다.
         let retried = guard.submitted;
-        dispatch_now(
+        let accepted = dispatch_now(
             Some(&engine),
             &reg,
             &mut guard,
             &mut runs,
             "workspace.create.post",
+        );
+        assert!(
+            accepted.is_empty(),
+            "재시도는 거절이나 억제 없이 접수된다: {accepted:?}"
         );
         assert_eq!(guard.submitted, retried + 1, "재시도는 실행된다");
         let notices = dispatch_now(
@@ -373,12 +385,30 @@ mod tests {
             "실행 중인 재시도 동안은 억제한다"
         );
         assert_eq!(notices.len(), 1, "억제 경고가 하나 남는다");
+
+        // 접수는 큐에 넣은 것까지만 말한다. worker가 재시도를 실행해 결과를 돌려주는지는 여기서 본다.
+        // 앞선 결과는 위에서 비웠고 그 뒤 접수된 실행은 재시도 하나뿐이다. 꺼낸 결과는 비워지므로 모아 둔다.
+        let mut outcomes = Vec::new();
+        let answered = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        assert!(
+            tasty_utils::test_wait::holds_by(answered, || {
+                outcomes.extend(engine.drain_run_outcomes());
+                !outcomes.is_empty()
+            }),
+            "재시도의 결과가 5초 안에 오지 않았다"
+        );
+        assert_eq!(outcomes.len(), 1, "재시도의 결과 하나만 온다");
+        assert!(
+            outcomes[0].result.is_ok(),
+            "재시도는 성공한다: {:?}",
+            outcomes[0].result
+        );
     }
 
     #[test]
     fn dispatch_blocks_on_tofu_mismatch() {
         let engine = tasty_lua::LuaEngine::new().expect("init");
-        let (path, _real) = temp_script("tofu", "local x = 1");
+        let (path, _real, _dir) = temp_script("tofu", "local x = 1");
         let stale = tasty_settings::hash_bytes(b"original content");
         let reg = registry_with(path, stale.clone(), "window.create.post");
         let mut guard = AutofireGuard::new();
@@ -411,7 +441,7 @@ mod tests {
     #[test]
     fn a_missing_script_file_reports_a_read_warning() {
         let engine = tasty_lua::LuaEngine::new().expect("init");
-        let (path, hash) = temp_script("gone", "local x = 1");
+        let (path, hash, _dir) = temp_script("gone", "local x = 1");
         std::fs::remove_file(&path).unwrap();
         let reg = registry_with(path, hash, "tab.create.post");
         let mut guard = AutofireGuard::new();
@@ -431,7 +461,7 @@ mod tests {
 
     #[test]
     fn a_missing_engine_reports_instead_of_skipping_silently() {
-        let (path, hash) = temp_script("noengine", "local x = 1");
+        let (path, hash, _dir) = temp_script("noengine", "local x = 1");
         let reg = registry_with(path, hash, "tab.create.post");
         let mut guard = AutofireGuard::new();
         let mut runs = LuaRuns::default();
@@ -443,7 +473,7 @@ mod tests {
     #[test]
     fn dispatch_ignores_unbound_event() {
         let engine = tasty_lua::LuaEngine::new().expect("init");
-        let (path, hash) = temp_script("unbound", "local x = 1");
+        let (path, hash, _dir) = temp_script("unbound", "local x = 1");
         let reg = registry_with(path, hash, "window.create.post");
         let mut guard = AutofireGuard::new();
         let mut runs = LuaRuns::default();

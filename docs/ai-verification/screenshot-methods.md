@@ -7,9 +7,9 @@
 | 찍으려는 것 | `ui.screenshot`(CLI `tasty screenshot`) | OS 화면 캡처 |
 |---|---|---|
 | terminal surface | **있다** — `--surface` 로 grid 크기 오프스크린, `--window` 로도 | 있다 |
-| host egui(chrome · explorer · dag_graph · empty) | **있다** — `--window` | 있다 |
+| host egui(chrome · explorer · workflow_graph · empty) | **있다** — `--window` | 있다 |
 | 별도 winit 창(설정 · plugin · preset · 종료 확인) | **있다** — `--window <id>` 명시 | 있다 |
-| plugin egui-mesh(image · mesh_demo surface · popup · banner) | **있다** — `--window` | 미측정 (surface 축만 쟀다) |
+| plugin egui-mesh(image surface · popup · banner) | **있다** — `--window` | 미측정 (surface 축만 쟀다) |
 | **native WebView(markdown · html)** | **없다** — host chrome 만 나온다 | **있다 — 여기뿐** |
 | `tasty-gallery` | 없다(갤러리는 IPC 가 없다) | `TASTY_GALLERY_SHOT` env GPU 캡처 — 아래 |
 | 셸 설정 모드 등 IPC 를 못 쓰는 상태 | 없다 | 있다 |
@@ -30,6 +30,8 @@ GPU 창에서 검게 나온다고 알려져 있고, 이 실측은 그 조건이 
     grid 크기(cols×rows)에 캡처한다. 배경 탭·다른 workspace·비-focus 창의 surface 도 찍히며
     swapchain/present/가시 프레임/focus 를 전혀 건드리지 않는다(`pending_surface_screenshot`
     → `GpuState::capture_surface_to_png`). 소유 창은 surface_id 로 자동 해소(창별 CoreState 순회).
+    창 크기나 배율 변경 직후의 렌더링을 비교할 때는 창을 먼저 캡처한다. surface 캡처는 공유 렌더러의 투영 행렬을
+    오프스크린 크기에 맞춘 뒤 창 크기로 되돌리므로, 잘못된 초기 행렬을 바로잡아 증상을 가릴 수 있다.
     **터미널만 지원**(v1). egui 패널(explorer/markdown/image/html)·plugin·webview surface 는
     범위 밖 — 명확한 에러 반환. **거절됐다고 그 화면을 못 찍는 것이 아니다** — 위 표대로
     비-terminal surface 는 `--window` 로, webview 는 OS 화면 캡처로 찍는다.
@@ -52,7 +54,7 @@ tasty screenshot --path /abs/win.png --window 2
 
 **명시한 `--window <id>` 는 모든 창을 가리킬 수 있다** — main 창뿐 아니라 설정 · 플러그인 ·
 종료 확인 모달과 preset 창까지. 별도 winit 창으로 뜨는 UI 를 자동 시각 검증할 수 있어야
-디자인 정합 확인이 사람 눈에 의존하지 않는다. 하드웨어 GPU가 붙은 X 서버에서는 캡처가 검게 나올 수 있으므로 실제 결과를 확인한다. 아래 Xvfb 관측을 모든 환경에 적용하지 않는다.
+디자인 정합 확인이 사람 눈에 의존하지 않는다. 하드웨어 GPU가 붙은 X 서버에서는 캡처가 검게 나올 수 있으므로 실제 결과를 확인한다. 아래 Xvfb 관측을 모든 환경에 적용하지 않는다. X11 OS 캡처가 검게 나오면 Tasty가 그린 창은 `tasty screenshot --window <id>`(swapchain readback)로 찍는다. native WebView는 그 캡처에 담기지 않으므로 OS 캡처를 쓴다.
 
 경계는 **창의 종류가 아니라 두 가지 다른 축**에 있다 (근거·기각 대안·재검토 조건:
 이 문서).
@@ -81,15 +83,15 @@ tasty screenshot --path /abs/win.png --window 2
 | 렌더 경로 | 무엇이 그것으로 그려지나 | `ui.screenshot --window` | OS 화면 캡처 |
 |---|---|---|---|
 | GPU 셰이더 | `terminal` | 콘텐츠 나옴 | 콘텐츠 나옴 |
-| host egui | `empty` · `explorer` · `dag_graph` · chrome 전부 · 별도 winit 창(설정·plugin·preset·종료 확인) | 콘텐츠 나옴 | 콘텐츠 나옴 |
-| plugin egui-mesh | `image` · `mesh_demo` surface, plugin popup, plugin banner | 콘텐츠 나옴 | surface 확인. popup·banner는 미측정 |
+| host egui | `empty` · `explorer` · `workflow_graph` · chrome 전부 · 별도 winit 창(설정·plugin·preset·종료 확인) | 콘텐츠 나옴 | 콘텐츠 나옴 |
+| plugin egui-mesh | `image` surface, plugin popup, plugin banner | 콘텐츠 나옴 | surface 확인. popup·banner는 미측정 |
 | **native WebView** | **`markdown` · `html`** | **안 나옴** — 아래 chrome 만 | 콘텐츠 나옴 |
 
 **webview 만 갈리는 이유는 환경이 아니라 구조다.** `ui.screenshot` 은 wgpu swapchain 을
 readback 하는데(`gfx/gpu/screenshot.rs`), native WebView overlay 는 그 swapchain 이 아니라
 **별개의 OS 자식 창**이다(Linux 는 X11 자식 창 안의 GTK 창 — `host_api/webview/linux.rs`).
 readback 이 그 자리에서 읽는 것은 overlay 아래에 host 가 그려 둔 chrome
-(`adapters/ui/surface/webview_chrome.rs`)이다. 페이지를 불러온 surface 는 boundary 상태라
+(`adapters/ui/surface/webview_chrome.rs`가 공용 `tasty_ui_widgets::webview_page_tile`로 그린다)이다. 페이지를 불러온 surface 는 boundary 상태라
 캡처에는 **글리프·라벨·URL 없는 빈 타일**(`bg-panel` + 1px 테두리)만 담긴다. 빈 타일은
 WebView 렌더링 실패를 뜻하지 않는다.
 
@@ -202,33 +204,27 @@ macOS에서도 기록한 PID와 이번 실행 기록, 실행 파일 경로로 �
 
 ### 측정 전에 — 대상 바이너리가 최신인지 확인한다 (plugin)
 
-루트의 `cargo build`만으로 플러그인 실행 파일이 다시 만들어지지는 않는다. `cargo build --workspace` 또는 `cargo build -p tasty-plugin-<name>`으로 해당 바이너리를 빌드한다.
+루트의 `cargo build`만으로 플러그인 실행 파일이 다시 만들어지지는 않는다. 공식 플러그인은 `just build-plugins`가 `target/<profile>/builtin-plugins/<id>/`에 놓는다. 기본은 잠금 파일의 릴리스 산출물이고, 플러그인 코드를 고친 검증은 공식 플러그인 레포 체크아웃에서 `--from-checkout`으로 빌드해 놓는다(호스트 계약도 바꿨다면 `--with-local-tasty`, [build.md](../dev-guide/build.md#plugin-빌드--스테이징)).
 
-여기에 스테이징이 겹친다. host 는 **debug 빌드에서 부팅할 때만** `copy_if_newer` 로
-`target/debug/builtin-plugins/` 를 갱신한다. release/dist 는 빌드 단계에서 스테이징한다. 모든 프로필은 번들에서 `<TASTY_HOME>/plugins/` 로
-sync 한다(`crates/tasty-host-plugin/src/builtin.rs`). debug 스테이징 판정(`copy_if_newer`)은
-**mtime 우선**이다(번들 → 홈 sync 는 내용 판정이다) — src 가 새것이면 내용을 안 보고 옮기고, dest 가 새것이면 내용을 안 보고
-건너뛰며, **시각이 같을 때만 내용을 본다.** 그래서 "시각이 같아 조용히 건너뛴다" 는 갈래는
-닫혔지만, **dest 가 더 새것인데 내용이 다른 경우**(src 가 `cp -p` 복원 등으로 더 옛 시각을 달고
-바뀐 경우)는 여전히 못 본다.
+여기에 스테이징이 겹친다. host 는 부팅할 때 번들을 갱신하지 않고 스테이징한 그대로 쓴다. 모든 프로필은 번들에서 `<TASTY_HOME>/plugins/` 로
+sync 한다(`crates/tasty-host-plugin/src/builtin.rs`). 이 sync 는 버전이 같으면 내용으로 판정하고 mtime 은 보지 않는다.
 빌드하지 않은 바이너리는 스테이징이 정상이어도 이전 코드다. 빌드 완료와 스테이징 완료를 따로 확인한다.
+시험 통과는 플러그인 실행 파일 빌드와 번들 준비를 대신하지 않는다. 플러그인 실행 파일을 실행하는 검증은 그 실행 파일을 명시적으로 빌드한 뒤 한다. 다시 빌드됐는지는 `Compiling` 줄이 아니라 소스, 빌드 전 실행 파일, 빌드 후 실행 파일의 mtime 세 값으로 판정한다.
 
 빌드나 스테이징이 빠지면 이전 플러그인을 실행해 변경 결과를 잘못 판단할 수 있다. 플러그인 바이너리와 번들 사본을 모두 확인한다.
 
-기동 전에 다음 중 하나를 돌린다:
+기동 전에 돌린다:
 
 ```bash
-PROFILE=debug just build-plugins        # 정식 절차 — 빌드 + 스테이징까지
-cargo build --workspace                 # 최소한 이것 (스테이징은 부팅이 한다)
+PROFILE=debug just build-plugins                  # 릴리스 산출물로 공식 플러그인
+PROFILE=debug just build-plugins --from-checkout  # 고친 공식 플러그인을 옆 체크아웃에서 빌드
 ```
 
-확인은 mtime·크기 비교가 제일 싸다. **묻는 것은 "스테이징이 반영했나" 가 아니라
-"빌드가 산출물을 다시 만들었나" 다** — 산출물이 소스보다 뒤면 만들어진 것이고, 그 뒤는
-부팅이 위 판정으로 옮긴다:
+확인은 번들 사본과 원본의 sha256 비교가 제일 확실하다. 받은 산출물은 캐시의 압축 파일에서 풀린 것이고, 체크아웃 빌드는 그 레포의 `target/<profile>/` 실행 파일이 원본이다:
 
 ```bash
-ls -la target/debug/tasty-plugin-<name> \
-       target/debug/builtin-plugins/<manifest-id>/tasty-plugin-<name>
+sha256sum target/debug/builtin-plugins/<manifest-id>/tasty-plugin-<name> \
+          ../tasty-official-plugins/target/debug/tasty-plugin-<name>
 ```
 
 ### Xvfb 에서 실제 입력(휠·클릭)을 굴릴 때
@@ -278,7 +274,7 @@ X 리소스 id 대역도 갈린다 — main 창은 winit 의 연결(예 `0x2xxxx
 된다 — X11 기본 포커스 모델(PointerRoot)에서는 **포인터가 얹힌 창이 입력을 받으므로**
 activate 없이 절대 좌표로 `mousemove` 한 뒤 `click` 하면 그대로 전달된다. (데스크톱 X 서버의
 재현 절차가 activate 를 요구하는 것은 그쪽에 WM 이 있기 때문이고, 그 단계를 Xvfb 에 그대로
-옮기면 실패를 오진하게 된다.)
+옮기면 실패를 오진하게 된다.) 반대로 WM 이 있는 데스크톱 세션(xrdp GNOME 등)에서는 `xdotool windowactivate --sync <wid>` 로 창을 활성화한 뒤 `mousemove`·`click` 한다. 활성화 없이 보낸 이벤트는 winit 에 닿지 않았다.
 
 **4. 캡처 전에 포인터를 한 번 움직여 재렌더를 유발한다.** 부팅 동안에는 `about_to_wait` 가
 `WaitUntil(+16ms)` 로 스스로 프레임을 돌리지만(`src/app/boot_machine.rs`), **부팅이 끝나면
@@ -307,7 +303,7 @@ PointerRoot 모델이 구해 주는 것은 **포인터**뿐이다. 클릭만으�
 
 **호스트 단축키(`xdotool key alt+w` 등)도 같다.** 포커스를 준 뒤에는 클릭한 surface 에
 `xdotool key` 로 보낸 단축키가 `KeybindingSettings` 경로로 처리된다. 포커스를 빼면
-WebView surface(html·markdown)와 Tasty 가 그리는 surface(터미널·image 같은 egui-mesh·DAG)의
+WebView surface(html·markdown)와 Tasty 가 그리는 surface(터미널·image 같은 egui-mesh·workflow)의
 결과가 갈린다. PointerRoot 에서 키는 포인터 아래 X 창으로 가는데 WebView 는 자기 X 창이라 키를
 받아 호스트로 넘기고, Tasty 가 그리는 surface 는 포커스 없는 main 창이라 키를 받지 못한다.
 그래서 "markdown 은 닫히는데 image 는 안 닫힌다" 같은 surface 종류별 결함처럼 보인다. 포커스를
@@ -318,9 +314,12 @@ WebView surface(html·markdown)와 Tasty 가 그리는 surface(터미널·image 
 직접 주입한다(`tasty debug inject egui-text`). 설정 같은 별도 창은 `--window-id <id>` 로
 그 창을 지목한다(창 ID는 위 "모달 창의 ID 를 얻는 법"). 그 창의 입력칸 포커스·토글·버튼 클릭은
 `xdotool` 대신 `tasty debug inject egui-mouse --window-id <id> --fx .. --fy ..`(창 기준 정규화
-좌표)로, Enter·Backspace 는 `egui-key --window-id <id>` 로 넣는다. 창 ID 를 얻는 것부터 입력까지
+좌표)로, Enter·Backspace 는 `egui-key --window-id <id>` 로 넣는다. 복사·잘라내기·붙여넣기와 전체 선택은
+`egui-key --modifiers command --key C`처럼 수식 키를 함께 준다(debug-ipc.md "편집 키 조합 재현"). 창 ID 를 얻는 것부터 입력까지
 debug IPC 만으로 끝나므로 X11 이 아닌 환경에서도 같은 절차다. 절차·거절 조건은
 [debug-ipc.md](../dev-guide/debug-ipc.md) "문자 주입은 키 주입과 다른 채널이다" 가 정본이다.
+
+설정 창의 좁은 숫자 칸은 좌우 여백을 피하고 칸 중앙이나 숫자 위를 누른다. `debug windows`의 `inner_size`와 캡처 크기를 대조하고, 앱이 그린 제목 줄이 있으면 그 높이를 포함해 좌표를 정규화한다. OS 창 포커스가 없을 때는 입력 전후의 표시값으로 편집 여부를 판단한다.
 
 그 밖에 이 조합에서 지키는 것:
 
@@ -329,6 +328,8 @@ debug IPC 만으로 끝나므로 X11 이 아닌 환경에서도 같은 절차다
   남지 않아 기준 자체가 무력해진다.
 - **`xvfb-run` 의 `$!` 는 래퍼 PID 다.** 그것만 죽이면 안의 tasty 가 고아로 남는다 —
   포트 파일이 생긴 뒤 위 1 번과 같은 방식으로 호스트 PID 를 따로 잡아 **둘 다** 정리한다.
+- `xdotool click 4`·`click 5`(X11 합성 휠 버튼) 한 번은 winit `MouseWheel` 이벤트 2개가 된다. 스크롤 양을 클릭 수로 환산할 때 이 배수를 넣는다.
+- 캡처 A/B 는 BASE 소스 → 빌드 → 캡처, HEAD 복원 → 빌드 → 캡처 순서다. 파일만 되돌리고 다시 빌드하지 않으면 여전히 BASE 바이너리의 그림이다. 캡처마다 실행 파일의 mtime 을 확인한다.
 - 스크롤 결과 판정은 스크린샷 **픽셀 diff** 로 한다(`ImageChops.difference(...).getbbox()`).
   "달라 보인다" 로 멈추지 말고, **수정을 되돌린 빌드로 같은 절차를 한 번 더 돌려** 그 쪽에서
   `bbox=None` 이 나오는 것까지 확인하면 인과가 닫힌다.
@@ -341,8 +342,9 @@ debug IPC 만으로 끝나므로 X11 이 아닌 환경에서도 같은 절차다
   **settle 은 프레임 수지 시간이 아니다**(`plan.frame >= 4`) — 벽시계로 도는 애니메이션은 이 대기로 가라앉지 않는다(아래 절).
 - `idx` 는 **페이지(Category) index**(0-base, `catalog::pages()` 순서 = Foundations 0 · Components 1 · Icons 2 · Overlays 3 · Layouts 4 · Plugins 5 · Chrome 6).
 - `@<y>` 는 본문 **스크롤 오프셋(px)** 이다. 한 페이지에 섹션이 여러 개 쌓이면 상단 뷰포트만으로는 아래쪽 specimen 을 찍을 수 없으므로 그 자리로 강제 스크롤한다 — 임시 섹션을 꽂았다 되돌리는 우회가 필요 없다. 정확한 y 를 모르면 여러 오프셋을 한 배치로 훑고 맞는 컷을 고른다.
-- 창 크기는 `TASTY_GALLERY_SIZE=<w>x<h>` 로 덮어쓴다(기본 1100×720). 문서 컬럼이 최대 1080 이라 기본 창에서는 우측이 잘린다 — specimen 전폭을 담으려면 넓혀서 찍는다.
+- 창 크기는 `TASTY_GALLERY_SIZE=<w>x<h>` 로 덮어쓴다(기본 1100×720). 문서 컬럼이 최대 1080 이라 기본 창에서는 우측이 잘린다 — specimen 전폭을 담으려면 넓혀서 찍는다. Xvfb 에서 찍을 때는 Xvfb 화면도 그 창보다 크게 띄운다(예: `Xvfb :NN -screen 0 1900x1100x24` 에 `TASTY_GALLERY_SIZE=1900x1100`). 화면이 창보다 좁으면 카드가 잘린다.
 - 시작 테마는 `TASTY_GALLERY_THEME=mocha|latte` 로 고른다(대소문자 무시, 기본 Mocha). 모르는 값은 경고 로그를 남기고 Mocha 로 시작한다. 툴바의 Theme 세그먼트를 누른 것과 같으며, 테마를 고정해 그리는 예제(Latte 전용 카드 등)는 이 값과 관계없다.
+- 표본 언어와 라벨 글꼴은 `TASTY_LOCALE=<언어 코드>`로 고른다. 값이 없으면 `en`이다. 단위 시험은 이 값과 관계없이 `en`으로 그린다.
 - 갤러리는 캡처 후 스스로 종료하므로 `timeout` 불필요(macOS 엔 `timeout` 명령도 없다).
 
 ```bash
@@ -350,9 +352,9 @@ B="${TMPDIR:-/tmp}/tasty-shots"; mkdir -p "$B"
 # 여러 페이지 한 방에 (init 1회): idx 1=Components(Button·Badge·MenuItem…), 3=Overlays, 6=Chrome
 TASTY_GALLERY_SHOT="1:$B/components.png,3:$B/overlays.png,6:$B/chrome.png" ./target/debug/tasty-gallery
 
-# 페이지 중간 섹션(Layouts 페이지의 Task DAG)을 전폭으로
+# 페이지 중간 섹션(Layouts 페이지의 Workflows)을 전폭으로
 TASTY_GALLERY_SIZE=1360x1000 \
-  TASTY_GALLERY_SHOT="4@5200:$B/dag-canvas.png,4@11000:$B/dag-surface.png" ./target/debug/tasty-gallery
+  TASTY_GALLERY_SHOT="4@5200:$B/workflow-canvas.png,4@11000:$B/workflow-surface.png" ./target/debug/tasty-gallery
 
 # 같은 페이지를 Latte 로
 TASTY_GALLERY_THEME=latte TASTY_GALLERY_SHOT="3:$B/overlays-latte.png" ./target/debug/tasty-gallery

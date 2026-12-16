@@ -166,9 +166,16 @@ impl ScriptRegistry {
     }
 }
 
+impl ScriptEntry {
+    /// 승인과 단축키·자동 실행에서 같은 파일을 연다. 설정의 원문은 보존한다.
+    pub fn resolve_path(path: &Path) -> std::io::Result<PathBuf> {
+        tasty_utils::path_resolve::resolve_native_path(path).map_err(std::io::Error::other)
+    }
+}
+
 /// 파일 내용의 SHA256 을 hex 문자열로 계산. **엔트리 파일만** 해시한다.
 pub fn hash_file(path: &Path) -> std::io::Result<String> {
-    let bytes = std::fs::read(path)?;
+    let bytes = std::fs::read(ScriptEntry::resolve_path(path)?)?;
     Ok(hash_bytes(&bytes))
 }
 
@@ -198,12 +205,20 @@ mod tests {
 
     #[test]
     fn hash_file_reads_content() {
-        let dir = std::env::temp_dir().join(format!("tasty-script-hash-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).ok();
-        let path = dir.join("s.lua");
+        let dir = tempfile::Builder::new()
+            .prefix("tasty-script-hash-")
+            .tempdir()
+            .unwrap();
+        let path = dir.path().join("s.lua");
         std::fs::write(&path, b"abc").unwrap();
         assert_eq!(hash_file(&path).unwrap(), hash_bytes(b"abc"));
-        std::fs::remove_dir_all(&dir).ok();
+        use tasty_utils::path_resolve::{
+            LaunchDir, pop_launch_dir_override, push_launch_dir_override,
+        };
+        push_launch_dir_override(LaunchDir::Known(dir.path().to_owned()));
+        let relative = hash_file(Path::new("s.lua"));
+        pop_launch_dir_override();
+        assert_eq!(relative.unwrap(), hash_bytes(b"abc"));
     }
 
     #[test]

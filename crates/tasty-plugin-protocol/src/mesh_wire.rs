@@ -13,10 +13,7 @@ use egui::epaint::{
     Vertex,
 };
 
-/// 와이어 매직 — `b"TMSH"` (Tasty MeSH).
-const MAGIC: [u8; 4] = *b"TMSH";
-/// 와이어 포맷 버전. 레이아웃을 바꾸면 +1.
-const WIRE_VERSION: u16 = 1;
+use crate::mesh_clip::{MAGIC, WIRE_VERSION};
 
 /// 디코드한 paint 출력. 인코드 입력과 동형이되 Callback primitive 는 제거돼 있다.
 ///
@@ -543,6 +540,42 @@ mod tests {
                 primitive: Primitive::Mesh(sample_mesh(TextureId::User(42))),
             },
         ]
+    }
+
+    #[test]
+    fn mirror_compaction_matches_the_visible_mesh_and_keeps_texture_updates() {
+        let visible = sample_primitives();
+        let mut oversized = visible.clone();
+        let Primitive::Mesh(mesh) = &mut oversized[0].primitive else {
+            unreachable!()
+        };
+        let mut outside = mesh.clone();
+        outside.translate(egui::vec2(-400., 0.));
+        let mut right = mesh.clone();
+        right.translate(egui::vec2(400., 0.));
+        outside.append(mesh.clone());
+        outside.append(right);
+        *mesh = outside;
+        let textures = sample_textures_delta();
+        let bytes = encode_paint(&oversized, &textures, 1.5);
+        let compact = crate::mesh_clip::compact_paint(&bytes, 150).unwrap();
+        assert_eq!(compact, encode_paint(&visible, &textures, 1.5));
+        assert!(crate::mesh_clip::compact_paint(&bytes, bytes.len()).is_none());
+        assert!(crate::mesh_clip::compact_paint(&bytes[..100], 1).is_none());
+    }
+
+    #[test]
+    fn mirror_compaction_retains_crossing_triangles_and_scissor_rounding() {
+        let mut paint = sample_primitives();
+        paint[0].clip_rect = Rect::from_min_max(Pos2::new(3., 0.), Pos2::new(5., 10.));
+        let Primitive::Mesh(mesh) = &mut paint[0].primitive else {
+            unreachable!()
+        };
+        let mut near = mesh.clone();
+        near.translate(egui::vec2(5.25, 0.));
+        mesh.append(near);
+        let bytes = encode_paint(&paint, &TexturesDelta::default(), 2.);
+        assert!(crate::mesh_clip::compact_paint(&bytes, 1).is_none());
     }
 
     fn sample_textures_delta() -> TexturesDelta {

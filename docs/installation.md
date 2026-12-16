@@ -1,16 +1,18 @@
 # 설치
 
-Tasty는 GitHub Releases 에서 OS·아키텍처·설치 형태별 산출물로 배포된다. 자동 설치 스크립트나 패키지 매니저 통합은 제공하지 않는다 — 모든 설치는 [릴리스 페이지](https://github.com/zilhak/tasty/releases)에서 직접 받는다.
+Tasty는 GitHub Releases 에서 OS·아키텍처·설치 형태별 산출물로 배포된다. 자동 설치 스크립트나 패키지 매니저 통합은 제공하지 않는다 — 모든 설치는 [릴리스 페이지](https://github.com/tasty-terminal/tasty/releases)에서 직접 받는다.
 
 ## 산출물 매트릭스
+
+Linux 산출물은 형식과 아키텍처(x86_64·aarch64)에 관계없이 glibc 2.39 이상이 필요하다([Linux](#linux)).
 
 | OS | 아키텍처 | 산출물 | 비고 |
 |----|---------|--------|------|
 | Linux | x86_64 | `tasty-{ver}-linux-x64.tar.gz` | 동적 링크 · glibc/freetype/fontconfig/GTK 등 시스템 라이브러리 필요 |
-| Linux | x86_64 | `tasty_{ver}-1_amd64.deb` | Debian/Ubuntu/Mint |
-| Linux | x86_64 | `tasty-{ver}-1.x86_64.rpm` | Fedora/RHEL/openSUSE |
-| Linux | x86_64 | `Tasty-{ver}-x86_64.AppImage` | 의존 라이브러리를 묶은 단일 파일 |
-| Linux | aarch64 | `tasty-{ver}-linux-arm64.tar.gz` / `_arm64.deb` / `.aarch64.rpm` / `-aarch64.AppImage` | ARM64 |
+| Linux | x86_64 | `tasty_{ver}-1_amd64.deb` | Ubuntu 24.04+ / Linux Mint 22+ / Debian 13+ |
+| Linux | x86_64 | `tasty-{ver}-1.x86_64.rpm` | Fedora 40+ / openSUSE Leap 16.0+ / Tumbleweed |
+| Linux | x86_64 | `Tasty-{ver}-x86_64.AppImage` | 라이브러리 일부를 묶은 단일 파일. glibc는 시스템 것을 쓴다 |
+| Linux | aarch64 | `tasty-{ver}-linux-arm64.tar.gz` / `_arm64.deb` / `.aarch64.rpm` / `-aarch64.AppImage` | ARM64. 형식별 조건은 x86_64와 같다 |
 | macOS | arm64 | `Tasty-{ver}-macos-arm64.dmg` | App Bundle 드래그 설치 (Apple Silicon 전용) |
 | Windows | x86_64 | `tasty-{ver}-windows-x64.zip` | 바이너리만 압축 |
 | Windows | x86_64 | `tasty-{ver}-windows-x64.msi` | 시작 메뉴/제거 등록 인스톨러 |
@@ -19,14 +21,23 @@ Tasty는 GitHub Releases 에서 OS·아키텍처·설치 형태별 산출물로 
 | Windows | x86_64 | `tasty-headless-{ver}-windows-x64.zip` | 헤드리스 빌드 |
 | Windows | ARM64 | `tasty-{ver}-windows-arm64.zip` / `.msi` / `tasty-headless-{ver}-windows-arm64.zip` | 지원 대상([플랫폼 원칙](principles/platform-and-compatibility.md)). 0.12.2 보다 새 릴리스부터 포함한다. Windows ARM 기기에서 설치·실행은 미측정([릴리스](dev-guide/release.md#windows-arm64)). 0.12.2 이하의 x64 산출물을 Windows ARM 기기에서 실행하는 것도 확인하지 않았다 |
 
+## 첫 실행과 플러그인 설치
+
+설정 파일이 없는 GUI 환경에서는 [첫 실행 설정](features/settings/index.md#첫-실행-설정)이 열린다. 배포 패키지에 동봉된 플러그인 중 설치할 항목을 선택한다. 모두 해제하면 운영체제 인증 없이 다음 단계로 넘어간다. 나중에 도구 메뉴나 설정의 일반 탭에서 마법사를 다시 열 수 있다.
+
+배포 빌드는 부팅할 때 사용자 폴더의 플러그인을 자동으로 설치하거나 교체하지 않는다. 설치·업데이트·제거에는 운영체제 승인이 필요하다. 이전 설치에 승인 기록이 없거나 파일이 바뀌면 플러그인 창의 **확인 필요**에서 출처와 파일을 검토하거나 원본으로 재설치한다. 헤드리스에서의 설치와 복구는 [설치 승인과 실행 전 대조](features/plugin-system/index.md#설치-승인과-실행-전-대조)를 참고한다.
+
 ## Linux
 
 ```bash
-# .deb (Debian/Ubuntu/Mint)
+# .deb (Ubuntu 24.04+ / Linux Mint 22+ / Debian 13+)
 sudo apt install ./tasty_{ver}-1_amd64.deb      # 또는 dpkg -i + apt-get install -f
 
-# .rpm (Fedora/RHEL/openSUSE)
+# .rpm (Fedora 40+)
 sudo dnf install ./tasty-{ver}-1.x86_64.rpm
+
+# .rpm (openSUSE Leap 16.0+ / Tumbleweed)
+sudo zypper install ./tasty-{ver}-1.x86_64.rpm
 
 # .AppImage (설치 없이 실행)
 chmod +x Tasty-{ver}-x86_64.AppImage && ./Tasty-{ver}-x86_64.AppImage
@@ -37,11 +48,16 @@ tar -xzf tasty-{ver}-linux-x64.tar.gz && ./tasty-linux-x64/tasty
 ```
 
 - `.deb`/`.rpm`: `tasty` 가 PATH 등록 + 데스크톱 메뉴 아이콘 등록. 의존성은 패키지 메타데이터(`libfreetype6`/`libfontconfig1`/`libgtk-3`/`libwebkit2gtk-4.1` 등)로 자동 분석. GPU 가속(Vulkan)은 `libvulkan1`/`vulkan-loader` 를 Recommends 로만 요구 — 없어도 설치·실행은 되고 소프트웨어 렌더러로 fallback 한다. `zenity` 도 deb·rpm 모두 Recommends 다 — 두 번째 실행이 실행 중 Tasty에 요청을 넘기지 못했을 때의 메시지 상자(rfd)가 쓰며, 없으면 데스크톱 알림으로 대신한다. 데스크톱 항목은 `StartupNotify=true` 라 실행기가 활성화 토큰을 넘긴다.
-- `.AppImage`: 필요한 라이브러리를 번들. 데스크톱 메뉴 등록은 수동(`appimaged` 또는 `.desktop` 을 `~/.local/share/applications/`).
+- `.AppImage`: 실행에 쓰는 라이브러리 일부를 번들하고 glibc는 시스템 것을 쓴다. 데스크톱 메뉴 등록은 수동(`appimaged` 또는 `.desktop` 을 `~/.local/share/applications/`).
 - `.tar.gz`: PATH·메뉴 등록 사용자 직접. 편한 등록을 원하면 `.deb`/`.rpm`/`.AppImage` 권장. 필요 `.so` 가
   없으면 실행 전 `tasty` wrapper 가 감지해 안내 후 종료한다(`tasty.bin` 이 실제 바이너리).
-- **최소 glibc**: 빌드 환경(Ubuntu 24.04, glibc 2.39)보다 오래된 배포판(Ubuntu 20.04/Debian 11 등)은
-  `tasty: /lib/x86_64-linux-gnu/libc.so.6: version 'GLIBC_2.39' not found` 로 실행이 안 될 수 있다.
+  wrapper 는 자기 링크를 끝까지 풀어 원래 폴더의 `tasty.bin` 을 실행하므로, `~/.local/bin/tasty` 처럼 PATH 폴더에
+  wrapper 를 가리키는 심볼릭 링크를 두고 실행해도 된다.
+- **최소 glibc**: 모든 Linux 산출물(deb·rpm·AppImage·tar.gz, x86_64·aarch64)은 빌드 환경(Ubuntu 24.04)의 glibc 2.39 이상이 필요하다.
+  표에 없는 배포판에도 같은 조건이 적용되고, deb·rpm은 배포판 저장소가 필요한 라이브러리를 제공해야 설치된다.
+  RHEL 10은 glibc 2.39라 조건을 충족하지만 기본 저장소에 rpm이 요구하는 WebKitGTK가 없다.
+  Ubuntu 22.04, Debian 12, RHEL 9, openSUSE Leap 15.6은 glibc가 낮아 패키지 설치 중 glibc 의존성 오류가 나거나
+  실행할 때 `GLIBC_2.39 not found`가 난다. glibc 버전은 `ldd --version` 출력 첫 줄로 확인한다.
   구배포판 지원을 위한 별도 빌드는 제공하지 않는다 — 필요하면 소스 빌드([dev-guide/build](dev-guide/build.md)).
 - **최소 WebKitGTK**: HTML·Markdown 뷰어가 WebKitGTK 2.40 API를 사용한다(`Cargo.toml`의 `webkit2gtk` feature `v2_40`). 빌드 기준인 Ubuntu 24.04의 `libwebkit2gtk-4.1`은 이를 만족한다(2026-09-29 Ubuntu 24.04 arm64에서 2.50.4 확인).
 
@@ -55,7 +71,7 @@ tar -xzf tasty-{ver}-linux-x64.tar.gz && ./tasty-linux-x64/tasty
 xattr -dr com.apple.quarantine /Applications/Tasty.app
 ```
 
-Tasty는 이 속성을 스스로 지우지 않는다. 기본 제공 플러그인은 부팅 때 앱 번들에서 `~/.tasty/plugins`로 복사되며 복사본이 번들 파일의 속성을 그대로 가질 수 있다. 기본 제공 플러그인이 실행되지 않으면 플러그인 로그(`tasty plugin logs <id>`)를 확인하고, 필요하면 사용자가 직접 앱과 복사본의 속성을 지운다(`xattr -dr com.apple.quarantine ~/.tasty/plugins`).
+Tasty는 이 속성을 스스로 지우지 않는다. 기본 제공 플러그인은 설치를 승인하면 앱 번들에서 `~/.tasty/plugins`로 복사되며 복사본이 번들 파일의 속성을 그대로 가질 수 있다. 기본 제공 플러그인이 실행되지 않으면 플러그인 로그(`tasty plugin logs <id>`)를 확인하고, 필요하면 사용자가 직접 앱과 복사본의 속성을 지운다(`xattr -dr com.apple.quarantine ~/.tasty/plugins`).
 
 ## Windows
 
@@ -71,11 +87,23 @@ Authenticode 서명이 없어 첫 실행 시 "Windows의 PC 보호" 경고가 �
 
 ### 제거 (.msi)
 
-"설정 > 앱" 또는 제어판 > 프로그램 제거에서 Tasty 를 제거한다(`msiexec /x` 등록됨). 제거 시:
+"설정 > 앱 > 설치된 앱" 또는 제어판 > 프로그램 제거에서 tasty 를 제거한다. 설정 앱 목록의 **제거** 는 Windows 기본 동작대로 체크박스 화면 없이 진행 표시만 띄우고(기본 UI 제거, `msiexec /qb /x`) 사용자 데이터(`~/.tasty/`)를 남긴다. 제어판 **제거** 버튼이 어느 화면을 여는지는 확인하지 않았다. 어느 경로든 체크박스를 켜지 않으면 데이터는 남는다.
 
-- `Program Files\tasty\` 의 바이너리·플러그인 일체, 시작 메뉴 바로가기, PATH 항목이 정리된다.
-- **사용자 데이터(`~/.tasty/`)도 함께 전부 삭제된다** — config·세션·테마·런타임이 복사한 플러그인 사본까지 모두. 정책상 완전 제거를 기본으로 한다(잔존 플러그인 사본이 재설치 시 trust 를 깨뜨리는 문제 방지). 보존하려면 제거 전에 `~/.tasty/` 를 백업한다.
-- **업그레이드(같은 제품 재설치)는 `~/.tasty/` 를 보존한다** — 데이터 삭제는 진짜 제거(`REMOVE="ALL"`)일 때만 일어난다.
+설정과 기록까지 지우려면 설정 앱 목록의 **수정** 을 누르거나 `.msi` 파일을 다시 실행한 뒤 **Remove** 를 고른다. 이 제거 화면에 설정과 기록을 함께 지우는 체크박스가 있고 기본은 꺼짐이다. 체크박스 아래 설명 문단이 지우는 범위와 시점, 남는 것을 영어로 알려 준다.
+
+- `Program Files\tasty\` 의 바이너리·플러그인 일체, 시작 메뉴 바로가기, PATH 항목은 항상 정리된다.
+- **체크박스를 끈 채 제거하면 사용자 데이터(`~/.tasty/`)가 남는다.** 나중에 다시 설치하면 설정과 기록을 그대로 쓴다.
+- 데이터를 남기면 `~/.tasty/plugins/`의 설치본과 `plugin-approvals/`의 승인 기록, `plugins.toml`의 제거 기록도 유지된다. 앱을 다시 설치해도 기존 플러그인은 자동으로 교체되지 않는다. 동봉된 버전으로 업데이트하려면 `tasty plugin upgrade-builtins`를 실행한다. 동일하거나 더 낮은 버전으로 교체하려면 대상 버전을 확인한 뒤 `--force`를 사용한다.
+- **체크박스를 켜고 제거할 때만 `~/.tasty/` 를 지운다.** 지우는 시점은 제거가 성공한 뒤다. 제거가 실패하거나 취소되면 데이터는 남는다.
+- 파일이 사용 중이라 일부를 지우지 못해도 제거는 성공하고, 폴더가 남았다는 메시지 상자가 뜬다. 실행 중인 Tasty 가 있으면 데이터베이스와 플러그인 사본 등이 남을 수 있으니 Tasty 를 닫고 다시 지운다.
+- **체크박스 화면이 없는 제거는 데이터를 지우지 않는다.** 설정 앱 목록의 **제거** 는 진행 표시만 띄우는 기본 UI 제거(`msiexec /qb /x {제품 코드}`)이고, `msiexec /x {제품 코드} /qn` 과 `winget uninstall --silent` 는 화면 없는 제거다. 어느 쪽도 체크박스를 거치지 않으며 프로퍼티로도 삭제를 켤 수 없다.
+- **업그레이드와 복구는 `~/.tasty/` 를 건드리지 않는다.**
+
+삭제 범위는 제거를 실행한 Windows 사용자의 `%USERPROFILE%\.tasty` 하나다. `TASTY_HOME` 으로 옮긴 데이터, 다른 Windows 사용자의 데이터, `~/.claude/settings.json` 과 `~/.codex/config.toml` 의 Tasty 훅은 지우지 않는다.
+
+이 동작은 이 체크박스가 들어간 버전을 설치한 뒤부터 적용된다. 제거는 설치된 제품의 MSI 가 수행하므로, 그 전 버전을 업그레이드 없이 바로 제거하면 예전처럼 `~/.tasty/` 가 삭제된다. 먼저 새 버전으로 업그레이드하면 데이터가 보존된다. 그 뒤에도 체크박스는 설정 앱의 **수정** → **Remove**, `.msi` 재실행의 **Remove**, 전체 UI 제거(`msiexec /x {제품 코드}`)에서만 나온다. 설정 앱의 **제거**(`msiexec /qb /x`)와 `/qn` 에는 체크박스가 없고 데이터를 남긴다.
+
+복구와 변경도 앱 목록의 **수정** 이나 `.msi` 재실행으로 한다. 앱 목록에는 Windows Installer 가 등록한 기본 항목이 그대로 보인다.
 
 > `.zip` 은 설치 개념이 없으므로 압축 해제한 폴더를 지우면 끝. 단 `~/.tasty/` 사용자 데이터는 수동 삭제해야 한다.
 

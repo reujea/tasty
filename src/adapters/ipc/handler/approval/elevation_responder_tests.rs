@@ -1,5 +1,6 @@
-//! 권한 상승 요청은 사용자(GUI·Local caller)만 종결한다. `Approval` 권한을 가진 agent·plugin 이
+//! 권한 상승 요청은 사용자(GUI·Local caller)만 종결한다. `Approval` 권한을 가진 agent 도
 //! 다른 agent 의 요청을 승인·거절·취소하거나, 다른 agent 를 대상으로 요청을 만들 수 없다.
+//! plugin 호출자는 토큰 없이 plugin_callable 여부만 검사받으며, 역시 요청을 승인할 수 없다.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -73,7 +74,6 @@ fn agent(id: &str) -> CallerContext {
 fn plugin() -> CallerContext {
     CallerContext::Plugin {
         plugin_id: "com.example.approver".into(),
-        permissions: Arc::new(approval_holder()),
     }
 }
 
@@ -92,10 +92,10 @@ fn request_permission(
     caller: &CallerContext,
     params: serde_json::Value,
 ) -> JsonRpcResponse {
-    let (mut state, mut session) = crate::state::tests::test_state();
+    let (state, mut session) = crate::state::tests::test_state();
     let mut engine = session.borrow_mut();
     let mut scope = crate::ipc::request_scope::RequestScope::capture(
-        &mut state,
+        &state,
         engine.core,
         #[cfg(feature = "gui")]
         None,
@@ -321,4 +321,40 @@ fn agents_still_answer_ordinary_approvals() {
         json!({"id": id}),
     );
     assert!(response.error.is_none(), "{response:?}");
+}
+
+/// 권한 상승 요청의 승인 알림은 요청 문맥에 대상이 없어 활성 workspace에 놓일 뿐이다. GUI 빌드만
+/// 승인 알림을 만든다.
+#[cfg(feature = "gui")]
+#[test]
+fn an_elevation_notice_is_only_placed_on_the_active_workspace() {
+    let _home = crate::test_support::TastyHomeGuard::new();
+    let mut core = core();
+    let (mut state, mut session) = crate::state::tests::test_state();
+    let mut engine = session.borrow_mut();
+    let mut scope = crate::ipc::request_scope::RequestScope::capture(&state, engine.core, None);
+    let response = crate::adapters::ipc::handler::session::handle_request_permission(
+        &mut core,
+        &mut scope,
+        &mut engine,
+        &agent(OTHER),
+        json!(1),
+        &json!({"permission": PERMISSION}),
+    );
+    assert!(response.error.is_none(), "{response:?}");
+    scope.finish().apply(&mut state, engine.core);
+    let belongings: Vec<_> = state
+        .pending_intents
+        .iter()
+        .filter_map(|intent| match &intent.body {
+            crate::intent::Intent::Domain(
+                crate::app::command::DomainIntent::PushNotification { belonging, .. },
+            ) => Some(*belonging),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        belongings,
+        [crate::app::command::NotificationBelonging::Placed]
+    );
 }

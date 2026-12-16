@@ -1,6 +1,5 @@
 //! 점유된 원격 workspace의 파일·Git·문서 조회와 응답 바이트 예산.
 
-use super::is_attach_content_allowed;
 #[cfg(feature = "gui")]
 use crate::model::SurfaceId;
 use crate::runtime::engine_access::{EngineMut, EngineRef};
@@ -10,7 +9,7 @@ use tasty_ipc::stream_hub::PushResult;
 use tasty_ipc::stream_hub::StreamHub;
 
 /// 이 engine의 workspace를 하나라도 점유한 client의 디렉터리 조회를 처리한다.
-/// plugin IPC의 FsRead 검사는 적용하지 않으며 경로를 점유 workspace 내부로 제한하지 않는다.
+/// Agent IPC의 FsRead 토큰 검사는 적용하지 않으며 경로를 점유 workspace 내부로 제한하지 않는다.
 pub(crate) fn handle_list_dir_request(
     engine: &mut EngineMut<'_>,
     hub: &StreamHub,
@@ -385,13 +384,10 @@ const MARKDOWN_CHANGED_EVENT: &str = "markdown_changed";
 pub(crate) fn notify_markdown_changed(
     attach: &crate::core::attach::OccupancyRegistry,
     remote: &crate::remote::state::RemoteState,
-    kind: &str,
-    plugin_id: &str,
+    capabilities: crate::runtime::surface_registry::KindCapabilities,
     surface_id: SurfaceId,
 ) -> usize {
-    let allowed = is_attach_content_allowed(kind, plugin_id)
-        || (kind == "html" && plugin_id == "com.tasty.html");
-    if !allowed {
+    if !(capabilities.mirror_content || capabilities.mirror_viewer) {
         return 0;
     }
     let Some(hub) = remote.notifier() else {
@@ -433,7 +429,12 @@ fn markdown_content_for_request(
     let (kind, plugin_id, file) = surface
         .attach_content_info()
         .ok_or_else(|| "surface does not carry content".to_string())?;
-    if !is_attach_content_allowed(kind, plugin_id) {
+    if !engine
+        .runtime
+        .surface_registry
+        .owner_capabilities(kind, plugin_id)
+        .mirror_content
+    {
         return Err(format!("surface kind '{kind}' is not content-mirrored"));
     }
     let Some(path) = file else {
@@ -570,6 +571,12 @@ mod markdown_content_tests {
 mod markdown_changed_tests {
     use super::notify_markdown_changed;
     use crate::core::attach::OccupancyRegistry;
+    use crate::runtime::surface_registry::KindCapabilities;
+
+    /// 아무것도 선언하지 않은 kind가 등록 때 받는 능력.
+    fn caps(kind: &str, plugin: &str) -> KindCapabilities {
+        KindCapabilities::resolve(&Default::default(), kind, plugin)
+    }
     use tasty_ipc::stream::StreamTag;
     use tasty_ipc::stream_hub::StreamHub;
 
@@ -597,7 +604,7 @@ mod markdown_changed_tests {
         reg.acquire_workspace(300, &[30], &[30], a).unwrap();
 
         assert_eq!(
-            notify_markdown_changed(&reg, &remote, "markdown", "com.tasty.markdown", 11),
+            notify_markdown_changed(&reg, &remote, caps("markdown", "com.tasty.markdown"), 11),
             2
         );
         assert_eq!(changed_surface_id(&rx_a.try_recv().unwrap()), Some(11));
@@ -611,7 +618,7 @@ mod markdown_changed_tests {
             "점유하지 않은 client 에는 가지 않는다"
         );
         assert_eq!(
-            notify_markdown_changed(&reg, &remote, "html", "com.tasty.html", 11),
+            notify_markdown_changed(&reg, &remote, caps("html", "com.tasty.html"), 11),
             2
         );
         assert_eq!(changed_surface_id(&rx_a.try_recv().unwrap()), Some(11));
@@ -630,21 +637,71 @@ mod markdown_changed_tests {
         let mut remote = crate::remote::state::RemoteState::new();
         remote.set_notifier(hub);
         assert_eq!(
-            notify_markdown_changed(&reg, &remote, "markdown", "com.tasty.markdown", 11),
+            notify_markdown_changed(&reg, &remote, caps("markdown", "com.tasty.markdown"), 11),
             0
         );
         assert!(rx.try_recv().is_err());
 
         reg.acquire_workspace(100, &[10], &[10, 11], a).unwrap();
         assert_eq!(
-            notify_markdown_changed(&reg, &remote, "html", "com.thirdparty.html", 11),
+            notify_markdown_changed(&reg, &remote, caps("html", "com.thirdparty.html"), 11),
             0
         );
         assert_eq!(
-            notify_markdown_changed(&reg, &remote, "markdown", "com.thirdparty.markdown", 11),
+            notify_markdown_changed(
+                &reg,
+                &remote,
+                caps("markdown", "com.thirdparty.markdown"),
+                11
+            ),
             0
         );
         assert!(rx.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+mod content_request_tests {
+    use super::markdown_content_for_request;
+
+    /// 원문 제공은 소유 plugin이 `mirror_content`를 선언한 kind에만 한다. id 접두사는 보지 않는다.
+    #[test]
+    fn a_declared_third_party_kind_serves_its_file_like_markdown() {
+        let waker: tasty_terminal::Waker = std::sync::Arc::new(|| {});
+        let mut session =
+            crate::runtime::engine_session::EngineSession::new(80, 24, waker).expect("engine");
+        let mut engine = session.borrow_mut();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "body").unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        for (sid, kind, mirror_content) in [(11, "notes", true), (12, "plainweb", false)] {
+            let decl = serde_json::from_value(serde_json::json!({
+                "kind": kind, "display_name_i18n_key": "surface.kind.markdown",
+                "rendering": "webview", "mirror_content": mirror_content,
+            }))
+            .unwrap();
+            let registry = &engine.runtime.surface_registry;
+            crate::plugin_bridge::remote_kind::register_remote_kind(
+                registry,
+                "com.example.docs",
+                &decl,
+                tx.clone(),
+            );
+            let def = registry.get_live(kind).unwrap();
+            let surface = (def.create)(sid, None, &serde_json::json!({ "file": file }))
+                .unwrap()
+                .publish()
+                .unwrap();
+            engine.install_surface_object_in_new_leaf(sid, surface);
+        }
+        let (served, source, truncated) =
+            markdown_content_for_request(&engine.as_ref(), 11).expect("declared kind");
+        assert_eq!(
+            (served.as_str(), source.as_str(), truncated),
+            (file.to_str().unwrap(), "body", false)
+        );
+        assert!(markdown_content_for_request(&engine.as_ref(), 12).is_err());
     }
 }
 

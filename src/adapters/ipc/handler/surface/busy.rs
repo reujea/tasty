@@ -65,7 +65,6 @@ mod tests {
     fn plugin(plugin_id: &str) -> tasty_ipc::caller::CallerContext {
         tasty_ipc::caller::CallerContext::Plugin {
             plugin_id: plugin_id.to_string(),
-            permissions: std::sync::Arc::new(std::collections::HashSet::new()),
         }
     }
 
@@ -84,14 +83,22 @@ mod tests {
     }
 
     fn add_plugin_surface(e: &mut crate::runtime::engine_access::EngineMut<'_>, sid: u32) {
-        e.runtime.surfaces.insert(
+        e.install_surface_object_in_new_leaf(
             sid,
-            Box::new(crate::plugin_bridge::remote_surface::RemoteSurface::new(
-                sid,
-                "agent_session",
-                "com.example.chat".into(),
-                "chat".into(),
-            )),
+            Box::new(
+                crate::plugin_bridge::remote_surface::RemoteSurface::new(
+                    sid,
+                    "agent_session",
+                    "com.example.chat".into(),
+                    "chat".into(),
+                )
+                .with_capabilities(
+                    crate::runtime::surface_registry::KindCapabilities::undeclared(
+                        "agent_session",
+                        "com.example.chat",
+                    ),
+                ),
+            ),
         );
     }
 

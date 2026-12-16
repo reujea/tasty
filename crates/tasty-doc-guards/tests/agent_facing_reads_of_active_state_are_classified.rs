@@ -40,6 +40,7 @@ const AGENT_FACING: &[&str] = &[
     "src/app/dispatch_domain.rs",
     "src/app/dispatch_domain/",
     "src/file/identify_worker.rs",
+    "src/file/dispatch.rs",
     "src/adapters/ipc/request_scope.rs",
     "src/app/journal/commands.rs",
     "src/app/journal/commands/",
@@ -67,6 +68,8 @@ enum Kind {
     IdResolved,
     /// 기존 target 생략 호환 규칙에만 쓰는 명령 기본 문맥이다.
     CompatibilityDefault,
+    /// 호출자가 대상 종류로 포커스 창을 명시했다. 요청 시점에 한 번 결정하고, 포커스 창이 없으면 오류다.
+    ExplicitFocusTarget,
     /// 권한·상한 정책을 적용할 워크스페이스다. 요청 대상을 고르는 값은 아니다.
     PolicyScope,
     /// 기록·알림·승인의 기본 워크스페이스. 호출자가 생략하면 활성 워크스페이스를 쓴다.
@@ -94,12 +97,6 @@ const ROSTER: &[(&str, Kind, usize, &str)] = &[
         "호출자가 지정한 pane 안의 selected tab을 원 CWD 상속 입력으로 고정하며 전역 workspace 선택으로 바꾸지 않는다",
     ),
     (
-        "src/app/journal/commands/child.rs",
-        IdResolved,
-        1,
-        "명시 workspace와 pane으로 찾은 부모 생성 위치의 선택 tab에서 CWD를 상속한다",
-    ),
-    (
         "src/app/journal/commands/assembly.rs",
         IdResolved,
         1,
@@ -108,26 +105,32 @@ const ROSTER: &[(&str, Kind, usize, &str)] = &[
     (
         "src/app/journal/commands/view_completion.rs",
         CompatibilityDefault,
-        1,
-        "preset.apply의 target pane 생략 호환값을 원 engine 문맥에서 고정한다. 명시 target의 owner 해소를 대체하지 않는다",
+        2,
+        "workspace.create의 cwd 상속과 preset.apply의 target pane 생략 호환값을 원 engine 문맥에서 고정한다. 명시 target의 owner 해소를 대체하지 않는다",
     ),
     (
         "src/app/journal/commands/headless.rs",
         CompatibilityDefault,
-        1,
-        "headless preset의 target pane 생략 호환값이며 로컬 GUI View를 새로 만들어 선택하지 않는다",
-    ),
-    (
-        "src/app/creation_intent.rs",
-        UserOrigin,
-        1,
-        "origin.is_user() 안에서 선택된 attach 임시 영역의 불가능한 조작만 거절한다. 에이전트 대상을 현재 선택으로 바꾸지 않는다",
+        2,
+        "headless workspace의 cwd 상속과 preset의 target pane 생략 호환값이며 로컬 GUI View를 새로 만들어 선택하지 않는다",
     ),
     (
         "src/app/creation_intent.rs",
         CompatibilityDefault,
-        5,
-        "기존 target 없는 View intent의 preset 또는 생성 입력을 현재 명령 문맥의 ID로 고정한다. 외부 구조 IPC는 별도 journal resolver를 거친다",
+        1,
+        "target pane 없는 preset 적용 intent만 현재 명령 문맥의 pane으로 채운다. 분할·새 탭·복원·새 workspace는 입력 때 대상을 싣고, 외부 구조 IPC는 별도 journal resolver를 거친다",
+    ),
+    (
+        "src/file/dispatch.rs",
+        CompatibilityDefault,
+        2,
+        "결과 자리(result_place)를 정하지 않은 파일 요청만 처리할 때 선택 pane과 surface에 열고, 로컬 파일이면 활성 workspace가 mirror인지 보아 열 수 없으면 새 로컬 workspace에 연다. 입력이 pane을 정했으면 활성 workspace 대신 그 pane의 workspace를 보고(mirror면 로컬 파일은 새 로컬 workspace), 새 로컬 workspace를 정했으면 그것을 쓴다",
+    ),
+    (
+        "src/file/dispatch.rs",
+        Attribution,
+        1,
+        "핸들러 선택창을 귀속할 workspace의 기본값이다. 요청 출처 surface가 있으면 그 surface의 workspace로 바꾸며 결과를 열 자리는 고르지 않는다",
     ),
     (
         "src/adapters/ipc/handler.rs",
@@ -150,8 +153,8 @@ const ROSTER: &[(&str, Kind, usize, &str)] = &[
     (
         "src/adapters/ipc/request_scope.rs",
         CompatibilityDefault,
-        3,
-        "호환 workspace 및 surface snapshot과 index accessor 선언이다. 실제 대상 선택은 각 method의 기존 기본값 규칙을 따른다",
+        10,
+        "게이트가 활성 workspace ID를 보관하고 실행 시 인덱스로 찾는다. 요청 문맥의 workspace 조회도 이를 사용한다. journal_targets의 workspace·pane·tab·surface 선택은 preset 및 workspace cwd의 생략값을 정한다",
     ),
     (
         "src/adapters/ipc/request_scope.rs",
@@ -164,6 +167,18 @@ const ROSTER: &[(&str, Kind, usize, &str)] = &[
         Report,
         2,
         "모든 engine의 현재 navigation과 active workspace를 Lua 읽기 snapshot tree에 보고한다",
+    ),
+    (
+        "src/app/dispatch/plugin_popup_ipc.rs",
+        ExplicitFocusTarget,
+        1,
+        "popup.show 의 target 이 focused_window 일 때만 포커스 창이 있는지 본다. 생략 기본값은 없다",
+    ),
+    (
+        "src/app/dispatch/surface_popups.rs",
+        PolicyScope,
+        2,
+        "요청한 레이아웃 노드가 보이는지와 plugin이 연 팝업에 포커스를 줄지를 판단한다. 팝업을 그릴 창과 surface 는 요청이 지목한 surface 로 이미 정했고 이 값으로 고르지 않는다",
     ),
     (
         "src/app/dispatch/plugin_ipc.rs",
@@ -256,16 +271,10 @@ const ROSTER: &[(&str, Kind, usize, &str)] = &[
         "호출자가 ws 를 안 주면 채울 기본값 — 이벤트를 어디 것으로 셀지의 문제다",
     ),
     (
-        "src/adapters/ipc/handler/telemetry/anomaly.rs",
-        Attribution,
-        1,
-        "이상 판정이 볼 워크스페이스 스코프. 대상 선택이 아니라 표본의 귀속이다",
-    ),
-    (
         "src/adapters/ipc/handler/telemetry/cap.rs",
         Attribution,
-        2,
-        "상한 계산에서 사용량을 집계할 워크스페이스를 정한다. 요청의 실행 대상은 바꾸지 않는다.",
+        1,
+        "사용량 상한 승인 요청에 표시할 작업 공간을 기록한다. 경고 알림은 엔진에 직접 저장한다.",
     ),
     (
         "src/adapters/ipc/handler/debug_state.rs",

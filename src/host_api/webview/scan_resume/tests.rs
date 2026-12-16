@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use tasty_model::html_script::HtmlScriptState;
+use tasty_html_script::HtmlScriptState;
 
 use super::*;
 
@@ -12,36 +12,28 @@ struct Doc {
     state: Arc<Mutex<HtmlScriptState>>,
     dir: std::path::PathBuf,
     url: String,
-}
-
-impl Drop for Doc {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.dir) {
-            tracing::warn!("temp dir cleanup failed: {e}");
-        }
-    }
+    /// `dir`을 소유한다. 문서를 쓰기 전에 잡아 준비 도중 panic해도 지워진다.
+    _owned: tempfile::TempDir,
 }
 
 fn wait<T>(mut f: impl FnMut() -> Option<T>) -> T {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        if let Some(v) = f() {
-            return v;
-        }
-        assert!(std::time::Instant::now() < deadline, "timed out");
-        std::thread::yield_now();
-    }
+    let mut value = None;
+    let held = tasty_utils::test_wait::holds_by_every(deadline, std::time::Duration::ZERO, |_| {
+        value = f();
+        value.is_some()
+    });
+    assert!(held, "timed out");
+    value.unwrap()
 }
 
 /// 허용한 로컬 문서 하나를 화면에 둔 게이트.
 fn allowed_doc(tag: &str) -> Doc {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "tasty-scan-resume-{tag}-{}-{n}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("dir");
+    let owned = tempfile::Builder::new()
+        .prefix(&format!("tasty-scan-resume-{tag}-"))
+        .tempdir()
+        .expect("dir");
+    let dir = owned.path().to_path_buf();
     let path = dir.join("doc.html");
     std::fs::write(&path, "<script>a()</script>").expect("write");
     let url = format!("file://{}", path.to_string_lossy().replace('\\', "/"));
@@ -66,6 +58,7 @@ fn allowed_doc(tag: &str) -> Doc {
         state,
         dir,
         url,
+        _owned: owned,
     }
 }
 

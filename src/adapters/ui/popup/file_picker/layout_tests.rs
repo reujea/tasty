@@ -5,14 +5,21 @@ const CONFIRM: &str = "CONFIRM-LABEL";
 const CANCEL: &str = "CANCEL-LABEL";
 
 /// 메인 피커 PopupDef 대로(셸 타이틀바 유무 포함) 만든 같은 크기의 popup.
-fn picker_state(size: egui::Vec2) -> crate::adapters::ui::popup::PopupState {
+pub(super) fn picker_state(size: egui::Vec2) -> crate::adapters::ui::popup::PopupState {
     let def = crate::adapters::ui::popup::defs::find(FILE_PICKER_POPUP_ID)
         .expect("file picker PopupDef 가 등록돼 있어야 한다");
-    crate::adapters::ui::popup::PopupState::new(FILE_PICKER_POPUP_ID, "t", size)
-        .with_headless(def.headless)
+    let mut popup = crate::adapters::ui::popup::PopupState::declared(
+        FILE_PICKER_POPUP_ID,
+        "t",
+        &def.decl,
+        def.drag_region,
+        crate::model::popup_kind::PopupScope::Window,
+    );
+    popup.size = size;
+    popup
 }
 
-fn deep_crumbs(depth: usize, seg: &str) -> Vec<CrumbView> {
+pub(super) fn deep_crumbs(depth: usize, seg: &str) -> Vec<CrumbView> {
     let mut out = vec![CrumbView { label: "/".into() }];
     out.extend((1..depth).map(|i| CrumbView {
         label: format!("{seg}-{i:02}"),
@@ -119,18 +126,120 @@ fn painted_frames_filtered(
     filters: &[String],
 ) -> (egui::Rect, Vec<egui::epaint::ClippedShape>) {
     let th = crate::theme::theme();
+    painted_frames_themed(
+        &th,
+        popup,
+        (crumbs, mode, entries, selection),
+        frames,
+        events,
+        filters,
+    )
+}
+
+/// [`painted_frames_filtered`] 를 호출자가 준 Theme(배율 포함)으로 그린다.
+pub(super) fn painted_frames_themed(
+    th: &Theme,
+    popup: &crate::adapters::ui::popup::PopupState,
+    (crumbs, mode, entries, selection): (
+        &[CrumbView],
+        FilePickerMode<'_>,
+        &[FilePickerEntryView],
+        &str,
+    ),
+    frames: usize,
+    events: &dyn Fn(usize, egui::Rect) -> Vec<egui::Event>,
+    filters: &[String],
+) -> (egui::Rect, Vec<egui::epaint::ClippedShape>) {
+    painted_frames_tweaked(
+        th,
+        popup,
+        (crumbs, mode, entries, selection),
+        frames,
+        events,
+        filters,
+        &|_| {},
+    )
+}
+
+/// 글자를 비운 props(경로·필터 없음, 목록 Loaded). 키 몫 판정처럼 그리지 않는 시험이 쓴다.
+pub(super) fn bare_props<'a>(
+    th: &'a Theme,
+    entries: &'a [FilePickerEntryView],
+    selected: &'a [String],
+    mode: FilePickerMode<'a>,
+) -> FilePickerProps<'a> {
+    FilePickerProps {
+        theme: th,
+        remote_host: None,
+        unnamed_host_label: "",
+        crumbs: &[],
+        state: FpViewState::Loaded,
+        entries,
+        selected,
+        focus_row: None,
+        ring: false,
+        up_enabled: true,
+        scroll_to: None,
+        mode,
+        title_label: "",
+        name_field_label: "",
+        name_placeholder: "",
+        cancel_label: "",
+        confirm_label: "",
+        overwrite_warning: "",
+        hidden_folders_one: "",
+        hidden_folders_many: "",
+        folder_not_save_target: "",
+        folder_open_enters: "",
+        empty_label: "",
+        loading_label: "",
+        loading_body_local: "",
+        loading_body_remote: "",
+        error_perm_title: "",
+        error_perm_retry: "",
+        error_conn_title: "",
+        error_conn_reconnect: "",
+        col_name: "",
+        col_size: "",
+        col_modified: "",
+        filters: &[],
+        filter_showing: "",
+    }
+}
+
+/// [`painted_frames_themed`] 에서 그리기 전에 `tweak` 으로 props 를 고친다(행 포커스·링).
+pub(super) fn painted_frames_tweaked(
+    th: &Theme,
+    popup: &crate::adapters::ui::popup::PopupState,
+    (crumbs, mode, entries, selection): (
+        &[CrumbView],
+        FilePickerMode<'_>,
+        &[FilePickerEntryView],
+        &str,
+    ),
+    frames: usize,
+    events: &dyn Fn(usize, egui::Rect) -> Vec<egui::Event>,
+    filters: &[String],
+    tweak: &dyn Fn(&mut FilePickerProps<'_>),
+) -> (egui::Rect, Vec<egui::epaint::ClippedShape>) {
     let ctx = egui::Context::default();
+    // 행 글리프는 SVG 이미지다. 로더가 없으면 텍스처 사각형이 그려지지 않는다.
+    egui_extras::install_image_loaders(&ctx);
     let content = popup.content_rect();
     let selected = vec![selection.to_string()];
-    let props = FilePickerProps {
-        theme: &th,
+    let mut props = FilePickerProps {
+        theme: th,
         remote_host: None,
+        unnamed_host_label: "",
         crumbs,
         state: FpViewState::Loaded,
         entries,
         selected: &selected,
+        focus_row: None,
+        ring: false,
+        up_enabled: true,
+        scroll_to: None,
         mode,
-        owns_escape: false,
         title_label: "title",
         name_field_label: "File name",
         name_placeholder: "placeholder",
@@ -155,6 +264,7 @@ fn painted_frames_filtered(
         filters,
         filter_showing: "Showing {list}",
     };
+    tweak(&mut props);
     let mut out = Vec::new();
     // 첫 프레임은 폰트가 확정되지 않아 galley 가 비는 경우가 있어 두 번 이상 돈다.
     for frame in 0..frames {
@@ -178,7 +288,14 @@ fn painted_frames_filtered(
                     ui.set_min_size(content.size());
                     ui.set_max_size(content.size());
                     ui.set_clip_rect(content);
-                    draw_file_picker_view(ui, &props);
+                    // 키를 받지 않는 통로다(폴더 키 없음).
+                    let mut keys = crate::adapters::ui::popup::keys::PopupKeys::new(
+                        ctx,
+                        false,
+                        crate::adapters::ui::popup::PopupKeyboard::Text,
+                        &crate::adapters::ui::input::edit_key::EditBindings::default(),
+                    );
+                    draw_file_picker_view(ui, &props, &mut keys);
                 });
         });
         out = full.shapes;
@@ -279,13 +396,14 @@ fn the_path_bar_band_is_filled_edge_to_edge_with_bg_sidebar() {
 /// 같은 뷰를 쓰는 설정 창 파일 선택기도 셸 공통 여백 없이 띠가 창 끝까지 닿는다.
 #[test]
 fn the_settings_chooser_path_bar_band_is_filled_edge_to_edge() {
-    let popup = crate::adapters::ui::popup::PopupState::new(
-        crate::view::settings::ui::file_chooser::FILE_CHOOSER_POPUP_ID,
-        "t",
-        egui::vec2(640.0, 480.0),
-    )
-    .with_headless(true);
-    assert_path_band_is_full_width(&popup);
+    let id = crate::adapters::ui::popup::file_picker::FILE_PICKER_POPUP_ID;
+    let mut popups = crate::adapters::ui::popup::PopupManager::new();
+    crate::view::settings::ui::file_chooser::register(&mut popups);
+    let popup = popups
+        .get_mut(id)
+        .expect("설정 창 파일 선택기가 등록돼 있어야 한다");
+    popup.size = egui::vec2(640.0, 480.0);
+    assert_path_band_is_full_width(popup);
 }
 
 fn assert_path_band_is_full_width(popup_state: &crate::adapters::ui::popup::PopupState) {
@@ -593,7 +711,7 @@ fn every_section_starts_on_the_fp_inset_start_column() {
 }
 
 /// 칠해진 텍스트 하나의 사각형과 글꼴 크기.
-fn text_shape(shapes: &[egui::epaint::ClippedShape], label: &str) -> (egui::Rect, f32) {
+pub(super) fn text_shape(shapes: &[egui::epaint::ClippedShape], label: &str) -> (egui::Rect, f32) {
     let hits: Vec<_> = shapes
         .iter()
         .filter_map(|c| match &c.shape {

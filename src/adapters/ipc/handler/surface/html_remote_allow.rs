@@ -3,13 +3,14 @@
 //! 원격 안내의 허용 버튼과 같은 `HtmlScriptState::allow_remote_current`로 문서 단위 허용을 남기고
 //! 재로드를 요청한다. 스크립트 허용과 따로 기록하며 서로를 바꾸지 않는다. 대상은 surface ID로만 받고
 //! 포커스·선택·활성 탭·안내 표지는 바꾸지 않는다. 조회한 문서와 허용할 문서가 달라지는 경쟁은
-//! `surface.html_script` 응답의 `url`·`fingerprint`로 막는다(docs/surfaces/html/index.md).
+//! `surface.script_gate` 응답의 `url`·`fingerprint`로 막는다(docs/surfaces/html/index.md). 지문 없는
+//! `http(s)` 페이지는 `url`로만 확인하고, `fingerprint`를 주면 다른 문서로 보고 거절한다.
 
 use serde_json::{Value, json};
+use tasty_html_script::{AllowError, HtmlScriptState, RemoteAllowError};
 use tasty_ipc::protocol::JsonRpcResponse;
-use tasty_model::html_script::{AllowError, HtmlScriptState, RemoteAllowError};
 
-use super::html_script::find_html;
+use super::html_script::{find_html, script_gate};
 use super::html_script_allow::{
     DOCUMENT_CHANGED, HTML_SCRIPT_ALLOW_REFUSED, document_args, document_changed, document_json,
 };
@@ -67,7 +68,7 @@ pub(crate) fn handle_html_remote_allow(
         Ok(args) => args,
         Err(e) => return e,
     };
-    let (surface_id, rs) = match find_html(engine, &id, params) {
+    let (surface_id, rs) = match find_html(engine, &id, params, script_gate) {
         Ok(found) => found,
         Err(e) => return e,
     };

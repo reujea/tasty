@@ -1,5 +1,5 @@
 //! HTML surface의 스크립트 차단 안내 배너와 탭 스트립 마커.
-//! 배너는 inset 배치로 그리므로 WebView를 덮지 않는다. 문자열은 호출자가 주입한다.
+//! 배너는 WebView 위에 떠 있다. 문자열은 호출자가 주입한다.
 //! 상자 경계는 셸 > 행 [글리프 | 본문 | 액션] + 우상단 절대 위치 닫기 슬롯이다.
 //! 좁은 surface에서는 액션이 본문 왼쪽 가장자리에 맞춰 다음 줄로 내려간다.
 
@@ -48,6 +48,8 @@ pub struct HtmlScriptBannerView<'a> {
 /// 그린 카드 영역과 이번 프레임의 클릭.
 pub struct HtmlScriptBannerOutput {
     pub rect: egui::Rect,
+    /// 액션 자리(버튼, 재로드 중에는 스피너와 라벨). 비활성 버튼의 툴팁을 연 채로 보여 줄 때 기준이 된다.
+    pub action_rect: egui::Rect,
     pub hovered: bool,
     pub allow_clicked: bool,
     pub dismiss_clicked: bool,
@@ -106,14 +108,16 @@ fn draw_action(
     theme: &Theme,
     view: &HtmlScriptBannerView<'_>,
     rect: egui::Rect,
-) -> bool {
+) -> (bool, egui::Rect) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     match view.state {
-        HtmlScriptBannerState::Blocked => Button::new(view.action)
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Sm)
-            .show(&mut child, theme)
-            .clicked(),
+        HtmlScriptBannerState::Blocked => {
+            let resp = Button::new(view.action)
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
+                .show(&mut child, theme);
+            (resp.clicked(), resp.rect)
+        }
         HtmlScriptBannerState::Loading => {
             // 전환은 잉크만 바뀐다. 지연이나 유예 없이 로드 시작부터 commit까지 비활성이다.
             let resp = Button::new(view.action)
@@ -127,7 +131,7 @@ fn draw_action(
                     .id_source(resp.id)
                     .show(ui, theme, resp.rect);
             }
-            false
+            (false, resp.rect)
         }
         HtmlScriptBannerState::Reloading => {
             let spin = theme.icon_glyph_size_sm.value();
@@ -147,19 +151,19 @@ fn draw_action(
                 egui::FontId::proportional(theme.banner_body_font_size().value()),
                 theme.banner_body_fg().to_egui(),
             );
-            false
+            (false, rect)
         }
     }
 }
 
-/// 행 내용을 그리고 액션 클릭 여부를 돌려준다. `ui`는 셸 안쪽 여백을 뺀 영역이다.
+/// 행 내용을 그리고 액션 클릭 여부와 액션 자리를 돌려준다. `ui`는 셸 안쪽 여백을 뺀 영역이다.
 fn draw_row(
     ui: &mut egui::Ui,
     theme: &Theme,
     view: &HtmlScriptBannerView<'_>,
     glyph_icon: tasty_icons::Icon,
     glyph_color: egui::Color32,
-) -> bool {
+) -> (bool, egui::Rect) {
     // 오른쪽은 닫기 슬롯 몫을 비운다. 셸이 이미 좌우 padding을 넣었으므로 그 몫은 뺀다.
     let reserve =
         (theme.icon_button_size_sm().value() + theme.spacing_sm.value() + theme.spacing_xs.value()
@@ -194,7 +198,23 @@ fn draw_row(
         theme.banner_body_fg().to_egui(),
         body_w,
     );
-    let text_h = title.size().y + text_gap + body.size().y;
+    let copy_h = title.size().y + text_gap + body.size().y;
+    let spin = theme.icon_glyph_size_sm.value();
+    let offset = spin + theme.spacing_sm.value();
+    let loading = (view.state == HtmlScriptBannerState::Loading).then(|| {
+        text_galley(
+            ui,
+            theme,
+            view.loading_tooltip,
+            theme.banner_body_font_size().value(),
+            theme.banner_body_fg().to_egui(),
+            (body_w - offset).max(0.0),
+        )
+    });
+    let text_h = copy_h
+        + loading
+            .as_ref()
+            .map_or(0.0, |line| text_gap + line.size().y.max(spin));
 
     let first_line_h = (glyph + nudge).max(text_h);
     let (row_h, text_y, action_pos) = if view.narrow {
@@ -234,12 +254,22 @@ fn draw_row(
         egui::Color32::PLACEHOLDER,
     );
 
+    if let Some(line) = loading {
+        let top = row.top() + text_y + copy_h + text_gap;
+        let bounds = egui::Rect::from_min_size(egui::pos2(text_x, top), egui::vec2(spin, spin));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
+        Spinner::new().size(spin).show(&mut child, theme);
+        ui.painter().galley(
+            egui::pos2(text_x + offset, top),
+            line,
+            egui::Color32::PLACEHOLDER,
+        );
+    }
     let action_rect = egui::Rect::from_min_size(row.min + action_pos, action);
     draw_action(ui, theme, view, action_rect)
 }
 
-/// 스크립트 차단 안내 배너를 현재 `ui` 폭에 맞춰 그린다. inset 배치는 호출자가
-/// [`crate::inset_banner_zone`]과 [`crate::inset_content_rect`]로 정한다.
+/// 스크립트 차단 안내 배너를 현재 `ui` 폭에 맞춰 그린다.
 pub fn html_script_banner(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -264,8 +294,9 @@ pub(crate) fn html_notice_banner(
     glyph_color: egui::Color32,
 ) -> HtmlScriptBannerOutput {
     let mut allow_clicked = false;
+    let mut action_rect = egui::Rect::NOTHING;
     let rect = banner_shell(ui, theme, 1.0, |ui| {
-        allow_clicked = draw_row(ui, theme, view, glyph, glyph_color);
+        (allow_clicked, action_rect) = draw_row(ui, theme, view, glyph, glyph_color);
     });
     let hovered = view.force_hover || ui.rect_contains_pointer(rect);
     let mut dismiss_clicked = false;
@@ -289,6 +320,7 @@ pub(crate) fn html_notice_banner(
     }
     HtmlScriptBannerOutput {
         rect,
+        action_rect,
         hovered,
         allow_clicked,
         dismiss_clicked,
@@ -305,7 +337,8 @@ pub enum HtmlScriptMarkerKind {
 }
 
 /// 마커를 `html_script_marker_hit` 정사각 칸 가운데에 그린다. hover 때 `tooltip`을 보인다.
-/// Blocked 마커만 클릭을 받고 hover 채움을 가진다. Allowed 마커는 툴팁만 있다.
+/// Blocked 마커만 클릭을 받고 hover 채움을 가진다. Allowed 마커는 툴팁만 있다. 마커는 pane 탭 줄에 놓이고 그 줄은
+/// 키보드 정지점이 아니므로 포인터 클릭만 받는다.
 /// 툴팁은 탭 스트립 규칙([`Tooltip::placement_clear_of_native`])으로 `native` 영역을 피해 배치한다.
 /// `cell`은 마커가 든 탭 칸이며 위·아래가 모두 막혔을 때 스트립 안 후보의 기준이 된다.
 pub fn html_script_marker(
@@ -322,7 +355,7 @@ pub fn html_script_marker(
         HtmlScriptMarkerKind::Blocked => (
             tasty_icons::LOCK,
             theme.html_script_marker_fg(),
-            egui::Sense::click(),
+            egui::Sense::CLICK,
         ),
         HtmlScriptMarkerKind::Allowed => (
             tasty_icons::SCRIPT,
@@ -442,6 +475,7 @@ mod tests {
     fn loading_draws_allow_in_the_disabled_box_instead_of_the_banner_box() {
         for narrow in [false, true] {
             let (theme, shapes) = banner_shapes(HtmlScriptBannerState::Loading, narrow);
+            assert!(shapes.iter().any(|shape| matches!(shape,egui::Shape::Text(text) if text.galley.text()=="Available when the document finishes loading")), "loading explanation must be visible without hover, narrow={narrow}");
             let disabled_bg = theme.button_disabled_bg().to_egui();
             let disabled_border = theme.button_disabled_border().to_egui();
             assert!(

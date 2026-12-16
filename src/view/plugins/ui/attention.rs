@@ -1,4 +1,4 @@
-//! 서명·권한·실행 오류로 확인이 필요한 플러그인과 가능한 조치를 표시한다.
+//! 서명·실행 오류로 확인이 필요한 플러그인과 가능한 조치를 표시한다.
 
 use crate::i18n::t;
 use crate::theme;
@@ -9,21 +9,33 @@ use tasty_type_geometry::length::LogicalPx;
 const ATTN_PRIMITIVE_12: LogicalPx = LogicalPx(12.0);
 
 use super::{AttentionEntry, AttentionKind, PluginsAction, PluginsSnapshot, PluginsUiState};
-use tasty_ui_widgets::tokens::{PLUGIN_LIST_ROW_HEIGHT, STRUCT_GAP_2};
+use tasty_ui_widgets::tokens::PLUGIN_LIST_ROW_HEIGHT;
 use tasty_ui_widgets::{
     PluginAttentionBarAction, PluginAttentionBarView, PluginAttentionRowView,
     PluginFingerprintLineView, PluginIdentityView, PluginMetaView, PluginTrustKind,
-    PluginUninstallConfirmView, is_web_homepage, margin_all, margin_sym,
-    paint_plugin_attention_row, plugin_attention_bar, plugin_detail_bar_height,
-    plugin_detail_desc_hidden, plugin_detail_description, plugin_detail_identity,
-    plugin_fingerprint_line, plugin_folder_path, plugin_mono_header, plugin_reserved_id_banner,
-    plugin_signature_invalid_detail, plugin_trust_box, plugin_uninstall_confirm_bar,
-    plugin_uninstall_confirm_bar_height, vspace,
+    PluginUninstallConfirmView, is_web_homepage, margin_all, paint_plugin_attention_row,
+    plugin_attention_bar, plugin_detail_bar_height, plugin_detail_desc_hidden,
+    plugin_detail_description, plugin_detail_identity, plugin_fingerprint_line, plugin_folder_path,
+    plugin_label_header, plugin_reserved_id_banner, plugin_signature_invalid_detail,
+    plugin_trust_box, plugin_uninstall_confirm_bar, plugin_uninstall_confirm_bar_height, vspace,
 };
 
 /// 사유별 (라벨 키, 설명 키). 색은 `AttentionKind::is_danger` 로 분기.
 fn reason_text(kind: AttentionKind) -> (&'static str, &'static str) {
+    use tasty_host_plugin::install_approval::record::Problem;
     match kind {
+        AttentionKind::ApprovalRequired(Problem::Missing) => (
+            "plugins.attn_no_approval_label",
+            "plugins.attn_no_approval_blurb",
+        ),
+        AttentionKind::ApprovalRequired(Problem::Changed) => (
+            "plugins.attn_files_changed_label",
+            "plugins.attn_files_changed_blurb",
+        ),
+        AttentionKind::ApprovalRequired(Problem::Damaged) => (
+            "plugins.attn_record_damaged_label",
+            "plugins.attn_record_damaged_blurb",
+        ),
         AttentionKind::UnknownKey => (
             "plugins.attn_unknown_key_label",
             "plugins.attn_unknown_key_blurb",
@@ -31,10 +43,6 @@ fn reason_text(kind: AttentionKind) -> (&'static str, &'static str) {
         AttentionKind::SignatureInvalid => (
             "plugins.attn_sig_invalid_label",
             "plugins.attn_sig_invalid_blurb",
-        ),
-        AttentionKind::PermissionsChanged => (
-            "plugins.attn_perm_changed_label",
-            "plugins.attn_perm_changed_blurb",
         ),
         AttentionKind::HealthError => ("plugins.attn_health_label", "plugins.attn_health_blurb"),
         AttentionKind::ReservedId => (
@@ -44,12 +52,13 @@ fn reason_text(kind: AttentionKind) -> (&'static str, &'static str) {
     }
 }
 
-/// 라벨과 상태 문구의 색. 예약 id 는 Latte mantle 대비 때문에 raised 잉크다.
+/// 라벨·배너 제목·상태 문구의 색. Latte mantle 대비 때문에 모든 사유가 raised 잉크다.
+/// 점·선택 가장자리·배너 tint 는 `sev_color` 를 쓴다.
 fn sev_ink(th: &theme::Theme, kind: AttentionKind) -> egui::Color32 {
-    if kind == AttentionKind::ReservedId {
+    if kind.is_danger() {
         egui::Color32::from(th.accent_danger_raised())
     } else {
-        sev_color(th, kind)
+        egui::Color32::from(th.accent_warning_raised())
     }
 }
 
@@ -83,8 +92,9 @@ pub(super) fn draw_attention_tab(
     }
 
     egui::SidePanel::left("plugins_attention_list")
-        .exact_width(th.plugins_side_panel_width().value())
+        .exact_width(th.plugins_attention_list_width().value())
         .resizable(false)
+        .frame(super::list::list_panel_frame(ctx))
         .show(ctx, |ui| {
             vspace(ui, th.spacing_sm);
             if items.is_empty() {
@@ -122,7 +132,9 @@ pub(super) fn draw_attention_tab(
                             ui_state.cancel_remove_confirm();
                             ui_state.attention_selected = Some(entry.key());
                         }
-                        vspace(ui, STRUCT_GAP_2);
+                        // 행 사이는 정본 `plugins-list-row-gap` 이다. 세로 item_spacing 이 이미 들어가므로
+                        // 그 나머지만 더한다.
+                        vspace(ui, super::list::list_row_gap_rest(ui, &th));
                     }
                 });
         });
@@ -146,6 +158,46 @@ pub(super) fn draw_attention_tab(
 
     // Installed 와 같이 액션 바는 상세 열의 여백 밖, 열 폭 전체로 열 아래 끝에 붙는다.
     // 키보드 초점 순서가 화면 순서(본문 → 바)를 따르도록 같은 패널 안에서 본문을 먼저 만든다.
+    let recovery = matches!(entry.kind, AttentionKind::ApprovalRequired(_))
+        || (!cfg!(debug_assertions) && entry.kind == AttentionKind::SignatureInvalid);
+    if ui_state
+        .approve_current
+        .as_ref()
+        .is_some_and(|(id, digest)| id != &entry.id || digest != &entry.manifest_sha256)
+    {
+        ui_state.approve_current = None;
+    }
+    let confirming_files = ui_state.approve_current.is_some();
+    let recovery_bar = tasty_ui_widgets::PluginRecoveryBar {
+        title: if confirming_files {
+            t("plugins.attn_approve_title")
+        } else {
+            t("plugins.attn_not_started")
+        },
+        note: if ui_state.add_in_flight {
+            t("plugin_auth.waiting")
+        } else if confirming_files {
+            t("plugins.attn_approve_note")
+        } else {
+            t("plugins.attn_recover_note")
+        },
+        secondary: if confirming_files {
+            Some(t("button.cancel"))
+        } else if entry.kind == AttentionKind::SignatureInvalid {
+            None
+        } else {
+            Some(t("plugins.attn_approve_files"))
+        },
+        primary: if confirming_files {
+            t("plugins.attn_approve")
+        } else if entry.builtin {
+            t("plugins.attn_reinstall")
+        } else {
+            t("plugins.attn_reinstall_pick")
+        },
+        confirming: confirming_files,
+        busy: ui_state.add_in_flight,
+    };
     let panel_frame = egui::Frame::central_panel(&ctx.style());
     let margin = panel_frame.inner_margin;
     let confirming = entry.folder.is_some() && ui_state.confirm_remove_folder == entry.folder;
@@ -169,6 +221,7 @@ pub(super) fn draw_attention_tab(
             // 확인 바는 글에 따라 커지고 좁으면 줄이 나뉜다. 본문은 그 높이를 뺀 나머지다.
             let bar_h = match &confirm_view {
                 Some(view) => plugin_uninstall_confirm_bar_height(ui, &th, view, full.width()),
+                None if recovery => recovery_bar.height(&th),
                 None => plugin_detail_bar_height(&th),
             };
             let split = full.max.y - bar_h;
@@ -186,7 +239,29 @@ pub(super) fn draw_attention_tab(
             let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(
                 egui::Rect::from_min_max(egui::pos2(full.min.x, split), full.max),
             ));
-            if let Some(view) = &confirm_view {
+            if recovery {
+                use tasty_ui_widgets::PluginRecoveryClick;
+                match recovery_bar.show(&mut bar_ui, &th) {
+                    PluginRecoveryClick::Secondary if confirming_files => {
+                        ui_state.approve_current = None
+                    }
+                    PluginRecoveryClick::Secondary => {
+                        ui_state.approve_current =
+                            Some((entry.id.clone(), entry.manifest_sha256.clone()))
+                    }
+                    PluginRecoveryClick::Primary if confirming_files => {
+                        ui_state.add_in_flight = true;
+                        actions.push(PluginsAction::RegisterUnverified {
+                            id: entry.id.clone(),
+                            manifest_sha256: entry.manifest_sha256.clone(),
+                        });
+                    }
+                    PluginRecoveryClick::Primary => {
+                        super::add::begin_reinstall(ui_state, snapshot, &entry)
+                    }
+                    PluginRecoveryClick::None => {}
+                }
+            } else if let Some(view) = &confirm_view {
                 draw_remove_confirm(&mut bar_ui, &th, view, ui_state, actions);
             } else {
                 draw_action_bar(&mut bar_ui, &th, &entry, ui_state, actions);
@@ -225,7 +300,7 @@ fn draw_empty_state(ui: &mut egui::Ui, th: &theme::Theme) {
         vspace(ui, th.spacing_xs);
         ui.label(
             egui::RichText::new(t("plugins.attn_empty_body"))
-                .size(ATTN_PRIMITIVE_12.value())
+                .size(th.font_size_term_sm.value())
                 .color(egui::Color32::from(th.text_muted())),
         );
     });
@@ -289,7 +364,9 @@ fn draw_detail(
                 plugin_detail_description(ui, th, &entry.description);
             }
 
-            if entry.kind == AttentionKind::ReservedId {
+            if entry.kind == AttentionKind::ReservedId
+                || matches!(entry.kind, AttentionKind::ApprovalRequired(_))
+            {
                 plugin_reserved_id_banner(ui, th, t(label_key), t(blurb_key));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = inner_gap;
@@ -334,7 +411,7 @@ fn draw_detail(
                         egui::RichText::new(t(label_key))
                             .strong()
                             .size(th.font_size_body.value())
-                            .color(color),
+                            .color(sev_ink(th, entry.kind)),
                     );
                     vspace(ui, th.spacing_xs);
                     ui.label(
@@ -356,7 +433,7 @@ fn unverified_kind(entry: &AttentionEntry) -> Option<PluginTrustKind> {
     let by_reason = match entry.kind {
         AttentionKind::UnknownKey => PluginTrustKind::UnknownKey,
         AttentionKind::SignatureInvalid => PluginTrustKind::SignatureError,
-        AttentionKind::PermissionsChanged
+        AttentionKind::ApprovalRequired(_)
         | AttentionKind::HealthError
         | AttentionKind::ReservedId => return None,
     };
@@ -374,64 +451,19 @@ pub(super) fn unverified_cause_key(kind: PluginTrustKind) -> &'static str {
     match kind {
         PluginTrustKind::UnknownKey => "plugins.trust_cause_unknown_key",
         PluginTrustKind::MissingPubkey => "plugins.trust_cause_missing_pubkey",
+        PluginTrustKind::Unsigned if !cfg!(debug_assertions) => "plugins.artifact_uncertified",
         PluginTrustKind::Unsigned => "plugins.trust_cause_unsigned",
         _ => "plugins.trust_cause_signature_error",
     }
 }
 
-/// 사유별 추가 정보 — 권한 diff / 서명 지문 / health 상세.
+/// 사유별 추가 정보 — 서명 지문 / health 상세.
 fn draw_reason_detail(ui: &mut egui::Ui, th: &theme::Theme, entry: &AttentionEntry) {
-    // 디자인 `Mono` 머리글(대문자 mono micro · text-muted · letter-spacing-caps).
-    let mono_header = |ui: &mut egui::Ui, key: &str| plugin_mono_header(ui, th, t(key));
+    // 디자인 `Mono` 머리글(대문자 font-label micro · text-muted · letter-spacing-caps).
+    let label_header = |ui: &mut egui::Ui, key: &str| plugin_label_header(ui, th, t(key));
     match entry.kind {
-        AttentionKind::PermissionsChanged => {
-            mono_header(ui, "plugins.attn_permission_changes");
-            vspace(ui, th.spacing_xs);
-            for p in &entry.permissions_added {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("+")
-                            .monospace()
-                            .strong()
-                            .color(egui::Color32::from(th.accent_success_raised())),
-                    );
-                    ui.label(
-                        egui::RichText::new(p)
-                            .monospace()
-                            .size(ATTN_PRIMITIVE_12.value()),
-                    );
-                    ui.label(
-                        egui::RichText::new(t("plugins.attn_newly_requested"))
-                            .size(th.font_size_caption.value())
-                            .color(egui::Color32::from(th.text_muted())),
-                    );
-                });
-            }
-            for p in &entry.permissions_removed {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("−")
-                            .monospace()
-                            .strong()
-                            .color(egui::Color32::from(th.text_muted())),
-                    );
-                    ui.label(
-                        egui::RichText::new(p)
-                            .monospace()
-                            .size(ATTN_PRIMITIVE_12.value())
-                            .strikethrough()
-                            .color(egui::Color32::from(th.text_muted())),
-                    );
-                    ui.label(
-                        egui::RichText::new(t("plugins.attn_no_longer_used"))
-                            .size(th.font_size_caption.value())
-                            .color(egui::Color32::from(th.text_muted())),
-                    );
-                });
-            }
-        }
         AttentionKind::UnknownKey | AttentionKind::SignatureInvalid => {
-            mono_header(ui, "plugins.attn_signature");
+            label_header(ui, "plugins.attn_signature");
             vspace(ui, th.spacing_xs);
             // 서명 무효는 fingerprint가 가리킬 서명 자체가 깨졌으므로 줄을 두지 않고
             // 고정 설명과 실패 원인을 둔다.
@@ -446,26 +478,17 @@ fn draw_reason_detail(ui: &mut egui::Ui, th: &theme::Theme, entry: &AttentionEnt
                 fingerprint_line(ui, th, fp);
             }
         }
+        AttentionKind::ApprovalRequired(_) => {
+            if entry.unverified.is_some() {
+                ui.label(t("setup.plugin_uncertified_note"));
+            } else {
+                ui.label(t("setup.plugin_certified"));
+            }
+        }
         AttentionKind::HealthError => {
-            if let Some(detail) = &entry.health_detail {
-                mono_header(ui, "plugins.attn_error");
-                vspace(ui, th.spacing_xs);
-                egui::Frame::new()
-                    .fill(egui::Color32::from(th.bg_panel()))
-                    .stroke(egui::Stroke::new(
-                        th.border_width.value(),
-                        th.separator.to_egui_premultiplied(),
-                    ))
-                    .corner_radius(th.corner_radius.value())
-                    .inner_margin(margin_sym(th.spacing_md, th.spacing_sm))
-                    .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(detail)
-                                .monospace()
-                                .size(ATTN_PRIMITIVE_12.value())
-                                .color(egui::Color32::from(th.accent_danger_raised())),
-                        );
-                    });
+            // 오류 본문이 아니라 로그 위치를 Folder 와 같은 muted·선택 가능 mono 로 보인다.
+            if let Some(log_path) = &entry.health_detail {
+                plugin_folder_path(ui, th, t("plugins.attn_error"), log_path);
             }
         }
         AttentionKind::ReservedId => {
@@ -503,13 +526,12 @@ fn draw_action_bar(
         "plugins.attn_needs_review"
     };
     let action = match entry.kind {
-        AttentionKind::PermissionsChanged => Some(PluginAttentionBarAction::Reapprove(t(
-            "plugins.attn_reapprove",
-        ))),
+        AttentionKind::ApprovalRequired(_) => None,
         AttentionKind::HealthError => {
             Some(PluginAttentionBarAction::Configure(t("plugins.configure")))
         }
         // 누르기 전에는 등록하지 않는다. 행을 골라도 이 버튼으로 포커스를 옮기지 않는다.
+        AttentionKind::SignatureInvalid if entry.unverified != Some("unsigned") => None,
         AttentionKind::UnknownKey | AttentionKind::SignatureInvalid => Some(
             PluginAttentionBarAction::RegisterAnyway(t("plugins.attn_register_anyway")),
         ),
@@ -535,15 +557,12 @@ fn draw_action_bar(
     }
     if clicked {
         actions.push(match entry.kind {
-            AttentionKind::PermissionsChanged => PluginsAction::Reapprove {
+            AttentionKind::ApprovalRequired(_)
+            | AttentionKind::UnknownKey
+            | AttentionKind::SignatureInvalid => PluginsAction::RegisterUnverified {
                 id: entry.id.clone(),
+                manifest_sha256: entry.manifest_sha256.clone(),
             },
-            AttentionKind::UnknownKey | AttentionKind::SignatureInvalid => {
-                PluginsAction::RegisterUnverified {
-                    id: entry.id.clone(),
-                    manifest_sha256: entry.manifest_sha256.clone(),
-                }
-            }
             AttentionKind::HealthError | AttentionKind::ReservedId => PluginsAction::OpenSettings,
         });
     }

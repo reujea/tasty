@@ -1,11 +1,17 @@
 //! 플러그인의 egui Context로 그린 결과를 공유 버퍼로 전달한다.
 //! 호스트의 set_context 입력을 받아 egui 실행, tessellation과 mesh 인코딩을 한다.
-//! 출력 해시가 직전과 같으면 송신을 생략하되 전체 텍스처 복구 요청은 처리한다.
+//! 출력 해시와 IME 위치가 직전과 같으면 송신을 생략하되 전체 텍스처 복구 요청은 처리한다.
 //!
 //! Context와 폰트 atlas는 플러그인 소유다. 호스트와 글꼴을 맞추려면
 //! context().set_fonts로 같은 폰트를 설치한다.
 
+mod clock;
+pub mod edit;
 mod input;
+#[cfg(test)]
+mod press_look_tests;
+#[cfg(test)]
+mod time_tests;
 use input::build_raw_input;
 #[cfg(test)]
 use input::{
@@ -31,7 +37,7 @@ use tasty_plugin_protocol::{
 };
 
 #[cfg(any(unix, windows))]
-use tasty_plugin_protocol::{PluginEvent, SharedBufferId};
+use tasty_plugin_protocol::{CopyTargetWire, PluginEvent, SharedBufferId};
 
 #[cfg(any(unix, windows))]
 use crate::error::PluginError;
@@ -39,6 +45,22 @@ use crate::error::PluginError;
 use crate::host::HostHandle;
 #[cfg(any(unix, windows))]
 use crate::shared_buffer::SharedBuffer;
+
+/// 한 패스의 복사 결과를 호스트 선택 복사와 같은 규칙으로 고른다. 마지막 CopyText 값
+/// (빈 문자열 포함)을 고르고, deprecated `copied_text` 가 비어 있지 않으면 그 값을 쓴다.
+fn pick_copied_text(output: &egui::PlatformOutput) -> Option<String> {
+    let mut copied = output.commands.iter().rev().find_map(|c| match c {
+        OutputCommand::CopyText(text) => Some(text.clone()),
+        _ => None,
+    });
+    // reason: egui 0.31 still fills the deprecated field for older callers; the host reads it too.
+    #[allow(deprecated)]
+    let legacy = &output.copied_text;
+    if !legacy.is_empty() {
+        copied = Some(legacy.clone());
+    }
+    copied
+}
 
 /// egui 사각형을 좌상단 좌표와 너비·높이로 옮긴다.
 fn rect_wire(r: Rect) -> RectWire {
@@ -53,8 +75,11 @@ fn rect_wire(r: Rect) -> RectWire {
 /// Surface, Popup, Banner가 공유하는 egui 렌더 상태와 버퍼 전송 기능.
 struct EguiMeshCore {
     ctx: Context,
-    /// 직전 frame 에 인코드한 mesh 바이트의 해시. 같으면 정적 화면으로 보고 송신 생략.
+    /// 직전 frame 에 인코드한 mesh 바이트의 해시. 이 값과 IME 위치가 모두 같으면 송신 생략.
     last_hash: Option<u64>,
+    /// 직전에 보낸 frame 의 IME 위치. 그림이 같아도 입력칸 포커스가 바뀌면 frame 을 보내
+    /// 호스트의 `ime_cursor` 캐시를 갱신한다.
+    last_sent_ime: Option<ImeCursorWire>,
     /// 직전 set_context 의 렌더 컨텍스트(geom/ppp/theme). out-of-band 상태 변경 뒤
     /// [`repaint_last`](Self::repaint_last)가 **빈 입력**으로 재-run 할 때 재사용한다.
     /// 첫 set_context 도착 전엔 `None` — 그 때 repaint 는 no-op.
@@ -74,11 +99,19 @@ struct EguiMeshCore {
     buffer: Option<SharedBuffer>,
     /// egui가 요청한 다음 렌더링 지연. 호스트에 갱신 요청을 보내는 데 쓴다.
     pending_self_repaint: Option<Duration>,
-    /// 직전 렌더에서 나온 첫 번째 비어 있지 않은 CopyText 값.
-    /// 호출자가 가져가 OS 클립보드에 기록할 수 있다.
+    /// 직전 렌더의 복사 결과. 마지막 CopyText 값(빈 문자열 포함)이고, deprecated
+    /// `copied_text` 가 비어 있지 않으면 그 값이다([`pick_copied_text`]).
+    /// paint·repaint_last 가 호스트에 알리며 소비하고, run_frame 만 쓰는 호출자는
+    /// take_copied_text 로 꺼낸다.
     last_copied_text: Option<String>,
     /// 직전 렌더의 IME 위젯 위치. 콘텐츠 영역의 논리 좌표로 호스트에 전달한다.
     last_ime_cursor: Option<ImeCursorWire>,
+    /// 아직 보내지 않은 편집 요청 회신. paint·repaint_last 가 프레임 생략과 관계없이 보낸다.
+    edit_outcomes: Vec<edit::EditOutcome>,
+    /// egui 패스 밖에서 플러그인이 알린 편집 결과. 다음 렌더의 요청 패스가 쓴다.
+    reported_edits: edit::Reported,
+    /// egui에 넘길 프레임 시각. 호스트가 시각을 보내지 않으면 플러그인 단조 시계로 채운다.
+    clock: clock::FrameClock,
 }
 
 /// 한 번의 렌더가 만든 송신 후보 frame — 인코드된 mesh 바이트 + full 마킹.
@@ -116,6 +149,7 @@ impl EguiMeshCore {
         Self {
             ctx,
             last_hash: None,
+            last_sent_ime: None,
             last_ctx: None,
             tex_state: BTreeMap::new(),
             frame_seq: 0,
@@ -124,6 +158,9 @@ impl EguiMeshCore {
             pending_self_repaint: None,
             last_copied_text: None,
             last_ime_cursor: None,
+            edit_outcomes: Vec::new(),
+            reported_edits: edit::Reported::default(),
+            clock: clock::FrameClock::new(),
         }
     }
 
@@ -149,8 +186,16 @@ impl EguiMeshCore {
             focused: raw_input.focused,
             theme: theme.cloned(),
         });
-        let raw = build_raw_input(width_px, height_px, ppp, raw_input);
-        self.render(raw, need_full, run_ui)
+        let mut raw = build_raw_input(width_px, height_px, ppp, raw_input);
+        // 시각은 편집 요청으로 패스를 나누기 전에 한 번 정한다. 나뉜 패스는 같은 시각을 쓴다.
+        raw.time = Some(self.clock.frame_time(raw_input.time));
+        let passes = if edit::edit_requests(raw_input).next().is_none() {
+            vec![edit::Pass { raw, edit: None }]
+        } else {
+            raw.events.clear();
+            edit::split_passes(raw, raw_input)
+        };
+        self.render(passes, need_full, run_ui)
     }
 
     /// 캐시한 크기·배율·포커스로 다시 그리되 사용자 이벤트는 넣지 않는다.
@@ -164,8 +209,9 @@ impl EguiMeshCore {
             focused,
             ..Default::default()
         };
-        let raw = build_raw_input(width_px, height_px, ppp, &wire);
-        self.render(raw, false, run_ui)
+        let mut raw = build_raw_input(width_px, height_px, ppp, &wire);
+        raw.time = Some(self.clock.frame_time(wire.time));
+        self.render(vec![edit::Pass { raw, edit: None }], false, run_ui)
     }
 
     /// 직전 set_context 의 theme 스냅샷. plugin 의 재-paint closure 가 캐시된 theme 으로
@@ -184,24 +230,61 @@ impl EguiMeshCore {
         self.last_copied_text.take()
     }
 
+    /// 직전 렌더의 복사 결과가 있으면 호스트에 [`PluginEvent::CopyText`] 로 알리고 소비한다.
+    /// 화면이 바뀌지 않는 복사는 프레임 송신이 생략되므로 생략 판정 전에 부른다.
+    #[cfg(any(unix, windows))]
+    fn notify_copied_text(
+        &mut self,
+        host: &HostHandle,
+        target: CopyTargetWire,
+    ) -> Result<(), PluginError> {
+        let Some(text) = self.take_copied_text() else {
+            return Ok(());
+        };
+        host.notify(&PluginEvent::CopyText { target, text })
+    }
+
     /// 직전 렌더의 IME 커서 위치를 복사한다. 송신을 생략해도 최신 렌더 값을 유지한다.
     fn ime_cursor(&self) -> Option<ImeCursorWire> {
         self.last_ime_cursor
     }
 
-    /// 렌더링과 인코딩 후 출력 해시를 비교한다. 같으면 None을 반환한다.
+    /// 렌더링과 인코딩 후 출력 해시와 IME 위치를 비교한다. 둘 다 같으면 None을 반환한다.
     /// need_full이면 해시 비교로 생략하지 않고 누적 텍스처 전체를 넣는다.
+    /// 편집 요청이 있으면 패스를 여럿 돌린다([`edit`]). 그림·IME·다음 렌더 요청은 마지막 패스의 것이고
+    /// 텍스처 변경은 모든 패스의 것을 순서대로 합친다.
     fn render(
         &mut self,
-        raw: RawInput,
+        passes: Vec<edit::Pass>,
         need_full: bool,
-        run_ui: impl FnMut(&Context),
+        mut run_ui: impl FnMut(&Context),
     ) -> Option<MeshFrame> {
-        let full = self.ctx.run(raw, run_ui);
-        self.last_copied_text = full.platform_output.commands.iter().find_map(|c| match c {
-            OutputCommand::CopyText(text) if !text.is_empty() => Some(text.clone()),
-            _ => None,
-        });
+        let mut textures_delta = TexturesDelta::default();
+        let mut copied_text = None;
+        let mut last = None;
+        for pass in passes {
+            if let Some((edit_id, request)) = &pass.edit {
+                edit::begin(&self.ctx, *edit_id, request);
+            }
+            let mut full = self.ctx.run(pass.raw, &mut run_ui);
+            let copied = pick_copied_text(&full.platform_output);
+            match &pass.edit {
+                Some((edit_id, request)) => {
+                    let reported = self.reported_edits.take(*edit_id);
+                    let outcome = edit::finish(&self.ctx, *edit_id, request, copied, reported);
+                    self.edit_outcomes.push(outcome);
+                }
+                None if copied.is_some() => copied_text = copied,
+                None => {}
+            }
+            let delta = std::mem::take(&mut full.textures_delta);
+            self.accumulate_textures(&delta);
+            textures_delta.append(delta);
+            last = Some(full);
+        }
+        self.reported_edits.clear();
+        let full = last?;
+        self.last_copied_text = copied_text;
         self.last_ime_cursor = full.platform_output.ime.map(|ime| ImeCursorWire {
             rect: rect_wire(ime.rect),
             cursor_rect: rect_wire(ime.cursor_rect),
@@ -213,8 +296,8 @@ impl EguiMeshCore {
             .map(|v| v.repaint_delay)
             .filter(|d| *d < Duration::MAX);
         let primitives = self.ctx.tessellate(full.shapes, full.pixels_per_point);
-        // 이 frame 의 delta 를 누적 상태에 먼저 반영한다 — full 재구성은 항상 최신 상태 기준.
-        let naturally_full = self.accumulate_textures(&full.textures_delta);
+        // delta 는 위에서 누적 상태에 먼저 반영했다 — full 재구성은 항상 최신 상태 기준.
+        let naturally_full = self.covers_texture_state(&textures_delta);
         let (bytes, full_textures) = if need_full {
             (
                 encode_paint(
@@ -226,16 +309,18 @@ impl EguiMeshCore {
             )
         } else {
             (
-                encode_paint(&primitives, &full.textures_delta, full.pixels_per_point),
+                encode_paint(&primitives, &textures_delta, full.pixels_per_point),
                 naturally_full,
             )
         };
 
         let hash = hash_bytes(&bytes);
-        if !need_full && self.last_hash == Some(hash) {
+        if !need_full && self.last_hash == Some(hash) && self.last_sent_ime == self.last_ime_cursor
+        {
             return None;
         }
         self.last_hash = Some(hash);
+        self.last_sent_ime = self.last_ime_cursor;
         Some(MeshFrame {
             bytes,
             full_textures,
@@ -267,6 +352,22 @@ impl EguiMeshCore {
         for id in &delta.free {
             self.tex_state.remove(id);
         }
+        self.covers_texture_state(delta)
+    }
+
+    /// 편집 요청 없는 입력 하나로 렌더한다.
+    #[cfg(test)]
+    fn render_raw(
+        &mut self,
+        raw: RawInput,
+        need_full: bool,
+        run_ui: impl FnMut(&Context),
+    ) -> Option<MeshFrame> {
+        self.render(vec![edit::Pass { raw, edit: None }], need_full, run_ui)
+    }
+
+    /// `delta` 가 누적 상태의 모든 텍스처를 full image 로 담는지.
+    fn covers_texture_state(&self, delta: &TexturesDelta) -> bool {
         self.tex_state.keys().all(|id| {
             delta
                 .set
@@ -638,11 +739,27 @@ impl EguiMeshSurface {
         self.run_frame_inner(params, run_ui).map(|f| f.bytes)
     }
 
+    /// 호스트는 pane surface 에 키 누름만 보낸다(뗌 없음). 그래서 frame 전체를 뗌 없는 표면 문맥
+    /// ([`tasty_ui_widgets::press_only_keys_ctx`]) 안에서 그린다. popup·banner 는 감싸지 않는다.
     fn run_frame_inner(
         &mut self,
         params: &SurfaceSetContextParams,
-        run_ui: impl FnMut(&Context),
+        mut run_ui: impl FnMut(&Context),
     ) -> Option<MeshFrame> {
+        let mut activations = params
+            .raw_input
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                RawInputEventWire::Key {
+                    key,
+                    pressed: true,
+                    repeat,
+                    ..
+                } if matches!(key.as_str(), "Space" | "Enter") => Some(*repeat),
+                _ => None,
+            });
+        let repeat_only = activations.next() == Some(true) && activations.all(|repeat| repeat);
         self.core.run_frame(
             params.width_px,
             params.height_px,
@@ -650,8 +767,14 @@ impl EguiMeshSurface {
             params.theme.as_ref(),
             &params.raw_input,
             params.need_full_textures,
-            run_ui,
+            |ctx| tasty_ui_widgets::pane_button_keys_ctx(ctx, repeat_only, || run_ui(ctx)),
         )
+    }
+
+    /// 캐시한 컨텍스트로 다시 그린다. [`run_frame`](Self::run_frame)처럼 뗌 없는 표면 문맥 안이다.
+    fn repaint_last_frame(&mut self, mut run_ui: impl FnMut(&Context)) -> Option<MeshFrame> {
+        self.core
+            .repaint_last(|ctx| tasty_ui_widgets::press_only_keys_ctx(ctx, || run_ui(ctx)))
     }
 
     /// 직전 `set_context` 의 theme 스냅샷(재-paint closure 재구성용). 첫 컨텍스트 전 `None`.
@@ -659,7 +782,9 @@ impl EguiMeshSurface {
         self.core.last_theme()
     }
 
-    /// 직전 렌더에서 나온 CopyText를 한 번 꺼낸다. OS 클립보드 기록은 호출자가 맡는다.
+    /// 직전 렌더에서 나온 CopyText를 한 번 꺼낸다. [`Self::paint`]·[`Self::repaint_last`] 는
+    /// 이 값을 호스트에 알리며 소비하므로, 그 뒤에는 `None` 이다. [`Self::run_frame`] 만 쓰는
+    /// 호출자가 꺼낼 때 쓴다.
     pub fn take_copied_text(&mut self) -> Option<String> {
         self.core.take_copied_text()
     }
@@ -676,6 +801,18 @@ impl EguiMeshSurface {
     ) -> Result<Option<u64>, PluginError> {
         let frame = self.run_frame_inner(params, run_ui);
         self.schedule_self_repaint(host);
+        self.core.notify_copied_text(
+            host,
+            CopyTargetWire::Surface {
+                surface_id: self.surface_id,
+            },
+        )?;
+        self.core.notify_edit_outcomes(
+            host,
+            CopyTargetWire::Surface {
+                surface_id: self.surface_id,
+            },
+        )?;
         let Some(frame) = frame else {
             return Ok(None);
         };
@@ -713,8 +850,20 @@ impl EguiMeshSurface {
         host: &HostHandle,
         run_ui: impl FnMut(&Context),
     ) -> Result<Option<u64>, PluginError> {
-        let frame = self.core.repaint_last(run_ui);
+        let frame = self.repaint_last_frame(run_ui);
         self.schedule_self_repaint(host);
+        self.core.notify_copied_text(
+            host,
+            CopyTargetWire::Surface {
+                surface_id: self.surface_id,
+            },
+        )?;
+        self.core.notify_edit_outcomes(
+            host,
+            CopyTargetWire::Surface {
+                surface_id: self.surface_id,
+            },
+        )?;
         let Some(frame) = frame else {
             return Ok(None);
         };
@@ -798,6 +947,12 @@ impl EguiMeshPopup {
         self.core.last_theme()
     }
 
+    /// [`EguiMeshSurface::take_copied_text`] 의 popup 대응. [`Self::paint`]·[`Self::repaint_last`]
+    /// 는 이 값을 호스트에 알리며 소비한다.
+    pub fn take_copied_text(&mut self) -> Option<String> {
+        self.core.take_copied_text()
+    }
+
     /// `popup.set_context` 한 frame 을 그려 shared buffer 에 commit 하고 host 에
     /// [`PluginEvent::PopupPaintFrame`] 알림을 보낸다. 정적 화면이면 `Ok(None)`.
     #[cfg(any(unix, windows))]
@@ -809,6 +964,18 @@ impl EguiMeshPopup {
     ) -> Result<Option<u64>, PluginError> {
         let frame = self.run_frame_inner(params, run_ui);
         self.schedule_self_repaint(host);
+        self.core.notify_copied_text(
+            host,
+            CopyTargetWire::Popup {
+                instance_id: self.instance_id,
+            },
+        )?;
+        self.core.notify_edit_outcomes(
+            host,
+            CopyTargetWire::Popup {
+                instance_id: self.instance_id,
+            },
+        )?;
         let Some(frame) = frame else {
             return Ok(None);
         };
@@ -833,6 +1000,18 @@ impl EguiMeshPopup {
     ) -> Result<Option<u64>, PluginError> {
         let frame = self.core.repaint_last(run_ui);
         self.schedule_self_repaint(host);
+        self.core.notify_copied_text(
+            host,
+            CopyTargetWire::Popup {
+                instance_id: self.instance_id,
+            },
+        )?;
+        self.core.notify_edit_outcomes(
+            host,
+            CopyTargetWire::Popup {
+                instance_id: self.instance_id,
+            },
+        )?;
         let Some(frame) = frame else {
             return Ok(None);
         };
@@ -1210,6 +1389,47 @@ mod tests {
             raw_input: RawInputWire::default(),
             theme: None,
             need_full_textures: false,
+        }
+    }
+
+    #[test]
+    fn a_focused_pane_button_activates_once_during_a_held_key() {
+        for key in ["Enter", "Space"] {
+            let mut surface = EguiMeshSurface::new(1);
+            let mut params = ctx_params(300, 180, 1.0);
+            params.raw_input.focused = true;
+            let theme = tasty_themes::mocha_fallback();
+            let activations = std::cell::Cell::new(0);
+            let mut draw = |ctx: &egui::Context| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let button = tasty_ui_widgets::Button::new("Apply").show(ui, &theme);
+                    button.request_focus();
+                    activations.set(activations.get() + usize::from(button.clicked()));
+                });
+            };
+            surface.run_frame(&params, &mut draw);
+            for (pressed, repeat, count) in [
+                (true, false, 1),
+                (true, true, 1),
+                (false, false, 1),
+                (true, false, 2),
+            ] {
+                params.raw_input.events = vec![RawInputEventWire::Key {
+                    key: key.into(),
+                    pressed,
+                    repeat,
+                    modifiers: ModifiersWire::default(),
+                }];
+                surface.run_frame(&params, &mut draw);
+                assert_eq!(
+                    activations.get(),
+                    count,
+                    "{key} pressed={pressed} repeat={repeat}"
+                );
+                params.raw_input.events.clear();
+                surface.run_frame(&params, &mut draw);
+            }
+            assert_eq!(activations.get(), 2, "{key}");
         }
     }
 
@@ -1741,7 +1961,7 @@ mod tests {
         let mut core = EguiMeshCore::new();
         // bootstrap — 폰트 atlas 업로드 등 첫 frame 특유의 요청을 먼저 소진시킨다.
         for _ in 0..16 {
-            core.render(raw_with(Vec::new()), false, draw_scroll_area);
+            core.render_raw(raw_with(Vec::new()), false, draw_scroll_area);
             if core.pending_self_repaint().is_none() {
                 break;
             }
@@ -1750,10 +1970,10 @@ mod tests {
             core.pending_self_repaint().is_none(),
             "bootstrap must settle before measuring"
         );
-        core.render(raw_with(events), false, draw_scroll_area);
+        core.render_raw(raw_with(events), false, draw_scroll_area);
         let mut extra = 0;
         while core.pending_self_repaint().is_some() && extra < 64 {
-            core.render(raw_with(Vec::new()), false, draw_scroll_area);
+            core.render_raw(raw_with(Vec::new()), false, draw_scroll_area);
             extra += 1;
         }
         extra
@@ -1868,7 +2088,7 @@ mod tests {
         let frame = |events: Vec<Event>, core: &mut EguiMeshCore| {
             let mut raw = build_raw_input(w, h, ppp, &RawInputWire::default());
             raw.events = events;
-            core.render(raw, false, |ctx| draw_scroll_area_measured(ctx, &offset));
+            core.render_raw(raw, false, |ctx| draw_scroll_area_measured(ctx, &offset));
         };
 
         // bootstrap — 폰트 atlas 등 첫 frame 특유의 요청을 소진시키고 hover 를 세운다.
@@ -1900,7 +2120,7 @@ mod tests {
         let idle_frame = |events: Vec<Event>, core: &mut EguiMeshCore| {
             let mut raw = build_raw_input(w, h, ppp, &RawInputWire::default());
             raw.events = events;
-            core.render(raw, false, |ctx| draw_scroll_area_measured(ctx, &idle));
+            core.render_raw(raw, false, |ctx| draw_scroll_area_measured(ctx, &idle));
         };
         for _ in 0..16 {
             idle_frame(Vec::new(), &mut never_hovered);
@@ -2240,5 +2460,511 @@ mod tests {
         assert_eq!(surface.take_copied_text().as_deref(), Some("hello world"));
         // 1회 소비 — 바로 다시 물으면 비어 있다.
         assert_eq!(surface.take_copied_text(), None);
+    }
+
+    /// 포커스된 singleline `TextEdit` 의 `[start, end)` 문자 범위를 선택한 상태로 한 프레임을 그린다.
+    fn seed_text_edit_selection(
+        surface: &mut EguiMeshSurface,
+        id: egui::Id,
+        buf: &mut String,
+        start: usize,
+        end: usize,
+    ) {
+        surface.run_frame(&ctx_params(400, 100, 1.0), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.memory_mut(|m| m.request_focus(id));
+                let mut output = egui::TextEdit::singleline(buf).id(id).show(ui);
+                let range = egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(start),
+                    egui::text::CCursor::new(end),
+                );
+                output.state.cursor.set_char_range(Some(range));
+                output.state.store(ui.ctx(), output.response.id);
+            });
+        });
+    }
+
+    /// 같은 포커스된 `TextEdit` 을 다시 그리며 와이어 입력 이벤트를 넣는다.
+    fn feed_text_edit(
+        surface: &mut EguiMeshSurface,
+        id: egui::Id,
+        buf: &mut String,
+        events: Vec<RawInputEventWire>,
+    ) {
+        let mut params = ctx_params(400, 100, 1.0);
+        params.raw_input.events = events;
+        surface.run_frame(&params, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.memory_mut(|m| m.request_focus(id));
+                ui.add(egui::TextEdit::singleline(buf).id(id));
+            });
+        });
+    }
+
+    /// PasteText 와이어 이벤트가 텍스트를 담은 egui::Event::Paste 로, Cut 이 egui::Event::Cut 으로 바뀐다.
+    #[test]
+    fn paste_text_and_cut_wire_events_map_to_egui_events() {
+        assert_eq!(
+            map_event(&RawInputEventWire::PasteText {
+                text: "/tmp/a.md".into()
+            }),
+            Some(Event::Paste("/tmp/a.md".into()))
+        );
+        assert_eq!(map_event(&RawInputEventWire::Cut), Some(Event::Cut));
+    }
+
+    /// 포커스된 `TextEdit` 에 PasteText 가 오면 그 텍스트가 값에 들어간다.
+    #[test]
+    fn paste_text_event_inserts_into_the_focused_text_edit() {
+        let mut surface = EguiMeshSurface::new(1);
+        let id = egui::Id::new("paste_text_test");
+        let mut buf = String::new();
+        seed_text_edit_selection(&mut surface, id, &mut buf, 0, 0);
+        feed_text_edit(
+            &mut surface,
+            id,
+            &mut buf,
+            vec![RawInputEventWire::PasteText {
+                text: "/tmp/a.md".into(),
+            }],
+        );
+        assert_eq!(buf, "/tmp/a.md");
+    }
+
+    /// 선택이 있을 때 Cut 이 오면 선택이 지워지고 그 문자열이 복사 결과가 된다.
+    #[test]
+    fn cut_event_removes_the_selection_and_copies_it() {
+        let mut surface = EguiMeshSurface::new(1);
+        let id = egui::Id::new("cut_test");
+        let mut buf = "hello world".to_string();
+        seed_text_edit_selection(&mut surface, id, &mut buf, 0, 6);
+        feed_text_edit(&mut surface, id, &mut buf, vec![RawInputEventWire::Cut]);
+        assert_eq!(buf, "world");
+        assert_eq!(surface.take_copied_text().as_deref(), Some("hello "));
+        assert_eq!(surface.take_copied_text(), None);
+    }
+
+    /// 루프백 소켓으로 이은 시험용 [`HostHandle`] 과 호스트 쪽 소켓.
+    /// 출력이 dedup 되지 않아 commit 으로 가면 공유 버퍼 요청이 200ms 안에 실패한다.
+    #[cfg(any(unix, windows))]
+    fn loopback_host() -> (HostHandle, std::net::TcpStream) {
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind localhost");
+        let port = listener.local_addr().expect("local addr").port();
+        let accept = std::thread::spawn(move || listener.accept().expect("accept").0);
+        let plugin_side = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        let host_side = accept.join().expect("accept thread");
+        let mut host = HostHandle::new(
+            Arc::new(Mutex::new(plugin_side)),
+            Arc::new(Mutex::new(std::collections::HashMap::new())),
+        );
+        host.timeout = Duration::from_millis(200);
+        host_side
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .expect("read timeout");
+        (host, host_side)
+    }
+
+    /// 호스트 쪽 소켓에서 읽기 시간이 끝날 때까지 받은 알림을 모두 읽는다.
+    /// `event` 가 아닌 줄(공유 버퍼 요청 등)은 건너뛴다.
+    #[cfg(any(unix, windows))]
+    fn read_events(host_side: &std::net::TcpStream) -> Vec<PluginEvent> {
+        use std::io::{BufRead, BufReader};
+        let mut reader = BufReader::new(host_side.try_clone().expect("clone"));
+        let mut events = Vec::new();
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let payload: serde_json::Value =
+                        serde_json::from_str(&line).expect("한 줄은 json 이다");
+                    if let Ok(event) = serde_json::from_value(payload["event"].clone()) {
+                        events.push(event);
+                    }
+                }
+            }
+        }
+        events
+    }
+
+    /// 받은 알림 중 복사 결과만 (대상, 텍스트) 로 모은다.
+    #[cfg(any(unix, windows))]
+    fn copied(events: &[PluginEvent]) -> Vec<(CopyTargetWire, String)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                PluginEvent::CopyText { target, text } => Some((*target, text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 전체가 선택된 포커스 `TextEdit` 을 그리는 UI. 매 프레임 같은 선택을 다시 넣어 출력이 안정된다.
+    fn selected_text_edit_ui(id: egui::Id, buf: &mut String) -> impl FnMut(&Context) + '_ {
+        move |ctx: &Context| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.memory_mut(|m| m.request_focus(id));
+                let mut output = egui::TextEdit::singleline(&mut *buf).id(id).show(ui);
+                let range = egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(5),
+                );
+                output.state.cursor.set_char_range(Some(range));
+                output.state.store(ui.ctx(), output.response.id);
+            });
+        }
+    }
+
+    /// 화면 출력이 같아 PaintFrame 이 생략되는 Copy 도 surface 복사 결과 알림은 한 번 나가고,
+    /// 알린 값은 소비되어 take_copied_text 와 다음 paint 에서 다시 나오지 않는다.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn surface_paint_reports_a_copy_even_when_the_frame_is_skipped() {
+        let (host, host_side) = loopback_host();
+        let mut surface = EguiMeshSurface::new(4);
+        let id = egui::Id::new("surface_copy_notify");
+        let mut buf = "hello world".to_string();
+        let mut params = ctx_params(400, 100, 1.0);
+        params.surface_id = 4;
+        let mut settled = false;
+        for _ in 0..8 {
+            if surface
+                .run_frame(&params, selected_text_edit_ui(id, &mut buf))
+                .is_none()
+            {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "시험 전에 출력이 안정되어야 한다");
+
+        let mut copy_params = params.clone();
+        copy_params.raw_input.events = vec![RawInputEventWire::Copy];
+        let sent = surface.paint(&host, &copy_params, selected_text_edit_ui(id, &mut buf));
+        assert!(
+            matches!(sent, Ok(None)),
+            "같은 출력은 프레임을 생략한다: {sent:?}"
+        );
+        assert_eq!(surface.take_copied_text(), None, "알린 값은 소비된다");
+        let sent = surface.paint(&host, &params, selected_text_edit_ui(id, &mut buf));
+        assert!(matches!(sent, Ok(None)), "{sent:?}");
+
+        assert_eq!(
+            copied(&read_events(&host_side)),
+            vec![(
+                CopyTargetWire::Surface { surface_id: 4 },
+                "hello".to_string()
+            )]
+        );
+    }
+
+    /// 화면 출력이 같아 PaintFrame 이 생략되는 편집 요청도 회신은 한 번 나간다. 요청의 복사 글자는 회신에
+    /// 실리고 CopyText 로 따로 나가지 않는다. popup 도 같다.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn paint_replies_to_an_edit_request_even_when_the_frame_is_skipped() {
+        use tasty_plugin_protocol::{EditRequestWire, EditResultWire};
+        let (host, host_side) = loopback_host();
+        let id = egui::Id::new("edit_reply_notify");
+        let mut buf = "hello world".to_string();
+        let request = |edit_id| RawInputEventWire::EditRequest {
+            edit_id,
+            edit: EditRequestWire::Copy,
+        };
+
+        let mut surface = EguiMeshSurface::new(4);
+        let mut params = ctx_params(400, 100, 1.0);
+        params.surface_id = 4;
+        for _ in 0..8 {
+            surface.run_frame(&params, selected_text_edit_ui(id, &mut buf));
+        }
+        let mut edit_params = params.clone();
+        edit_params.raw_input.events = vec![request(31)];
+        let sent = surface.paint(&host, &edit_params, selected_text_edit_ui(id, &mut buf));
+        assert!(
+            matches!(sent, Ok(None)),
+            "같은 출력은 프레임을 생략한다: {sent:?}"
+        );
+        let sent = surface.paint(&host, &params, selected_text_edit_ui(id, &mut buf));
+        assert!(matches!(sent, Ok(None)), "{sent:?}");
+
+        let mut popup = EguiMeshPopup::new(9);
+        let popup_params = PopupSetContextParams {
+            instance_id: 9,
+            width_px: 400,
+            height_px: 100,
+            pixels_per_point: 1.0,
+            raw_input: RawInputWire::default(),
+            theme: None,
+            need_full_textures: false,
+        };
+        for _ in 0..8 {
+            popup.run_frame(&popup_params, selected_text_edit_ui(id, &mut buf));
+        }
+        let mut edit_params = popup_params.clone();
+        edit_params.raw_input.events = vec![request(32)];
+        let sent = popup.paint(&host, &edit_params, selected_text_edit_ui(id, &mut buf));
+        assert!(matches!(sent, Ok(None)), "{sent:?}");
+
+        let events = read_events(&host_side);
+        assert!(copied(&events).is_empty(), "{events:?}");
+        let replies: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                PluginEvent::EditOutcome {
+                    target,
+                    edit_id,
+                    result,
+                    copied,
+                } => Some((*target, *edit_id, *result, copied.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            replies,
+            vec![
+                (
+                    CopyTargetWire::Surface { surface_id: 4 },
+                    31,
+                    EditResultWire::Acted,
+                    Some("hello".to_string())
+                ),
+                (
+                    CopyTargetWire::Popup { instance_id: 9 },
+                    32,
+                    EditResultWire::Acted,
+                    Some("hello".to_string())
+                ),
+            ]
+        );
+    }
+
+    /// popup 의 Cut 은 선택을 지우고 popup 대상 복사 결과를 한 번 알린다.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn popup_paint_reports_a_cut_once() {
+        let (host, host_side) = loopback_host();
+        let mut popup = EguiMeshPopup::new(9);
+        let id = egui::Id::new("popup_cut_notify");
+        let mut buf = "hello world".to_string();
+        let params = PopupSetContextParams {
+            instance_id: 9,
+            width_px: 400,
+            height_px: 100,
+            pixels_per_point: 1.0,
+            raw_input: RawInputWire::default(),
+            theme: None,
+            need_full_textures: false,
+        };
+        popup.run_frame(&params, selected_text_edit_ui(id, &mut buf));
+        let mut cut_params = params.clone();
+        cut_params.raw_input.events = vec![RawInputEventWire::Cut];
+        // Cut 은 화면을 바꾸므로 프레임 commit 을 시도한다. 시험 대역은 공유 버퍼 요청에
+        // 답하지 않아 commit 이 실패하므로, 복사 결과 알림은 그 전에 나가야 한다.
+        let sent = popup.paint(&host, &cut_params, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.memory_mut(|m| m.request_focus(id));
+                ui.add(egui::TextEdit::singleline(&mut buf).id(id));
+            });
+        });
+        assert!(
+            !matches!(sent, Ok(None)),
+            "Cut 은 화면을 바꾸므로 프레임을 생략하지 않는다: {sent:?}"
+        );
+        assert_eq!(buf, " world");
+        assert_eq!(popup.take_copied_text(), None, "알린 값은 소비된다");
+
+        assert_eq!(
+            copied(&read_events(&host_side)),
+            vec![(
+                CopyTargetWire::Popup { instance_id: 9 },
+                "hello".to_string()
+            )]
+        );
+    }
+
+    /// 입력 없는 다시 그리기에서 UI 코드가 복사한 텍스트도 surface·popup 모두 알린다.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn repaint_last_reports_text_copied_by_ui_code() {
+        let (host, host_side) = loopback_host();
+        let label = |ctx: &Context| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label("static");
+            });
+        };
+        let copy_and_label = |ctx: &Context| {
+            ctx.copy_text("from ui".into());
+            label(ctx);
+        };
+        let mut surface = EguiMeshSurface::new(2);
+        let mut popup = EguiMeshPopup::new(3);
+        let popup_params = PopupSetContextParams {
+            instance_id: 3,
+            width_px: 200,
+            height_px: 50,
+            pixels_per_point: 1.0,
+            raw_input: RawInputWire::default(),
+            theme: None,
+            need_full_textures: false,
+        };
+        for _ in 0..8 {
+            surface.run_frame(&ctx_params(200, 50, 1.0), label);
+            popup.run_frame(&popup_params, label);
+        }
+        let s = surface.repaint_last(&host, copy_and_label);
+        let p = popup.repaint_last(&host, copy_and_label);
+        assert!(
+            matches!(s, Ok(None)) && matches!(p, Ok(None)),
+            "{s:?} {p:?}"
+        );
+        assert_eq!(
+            copied(&read_events(&host_side)),
+            vec![
+                (
+                    CopyTargetWire::Surface { surface_id: 2 },
+                    "from ui".to_string()
+                ),
+                (
+                    CopyTargetWire::Popup { instance_id: 3 },
+                    "from ui".to_string()
+                ),
+            ]
+        );
+    }
+
+    /// 한 패스에 여러 번 복사하면 호스트 선택 복사와 같게 마지막 값을 쓴다.
+    #[test]
+    fn several_copies_in_one_pass_keep_the_last() {
+        let mut surface = EguiMeshSurface::new(1);
+        surface.run_frame(&ctx_params(200, 50, 1.0), |ctx| {
+            ctx.copy_text("first".into());
+            ctx.copy_text("last".into());
+        });
+        assert_eq!(surface.take_copied_text().as_deref(), Some("last"));
+    }
+
+    /// 그림이 같아도 IME 위치가 Some↔None 으로 바뀐 패스는 프레임을 보낸다. 호스트는
+    /// PaintFrame 의 `ime_cursor` 로 입력칸 포커스를 판정하기 때문이다. IME 도 같으면 생략한다.
+    #[test]
+    fn an_ime_change_alone_is_not_skipped() {
+        let mut surface = EguiMeshSurface::new(1);
+        let params = ctx_params(200, 50, 1.0);
+        let label = |ctx: &Context| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label("static");
+            });
+        };
+        let with_ime = |ctx: &Context| {
+            label(ctx);
+            ctx.output_mut(|o| {
+                o.ime = Some(egui::output::IMEOutput {
+                    rect: Rect::from_min_size(Pos2::new(1.0, 2.0), vec2(30.0, 10.0)),
+                    cursor_rect: Rect::from_min_size(Pos2::new(3.0, 2.0), vec2(1.0, 10.0)),
+                });
+            });
+        };
+        let mut settled = false;
+        for _ in 0..8 {
+            if surface.run_frame(&params, label).is_none() {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "시험 전에 출력이 안정되어야 한다");
+        assert!(
+            surface.run_frame(&params, with_ime).is_some(),
+            "None→Some IME 변화는 프레임을 보낸다"
+        );
+        assert!(
+            surface.run_frame(&params, with_ime).is_none(),
+            "같은 IME 는 생략한다"
+        );
+        assert!(
+            surface.run_frame(&params, label).is_some(),
+            "Some→None IME 변화는 프레임을 보낸다"
+        );
+        assert!(surface.run_frame(&params, label).is_none());
+    }
+
+    /// 마지막 CopyText 가 빈 문자열이면 앞의 값 대신 빈 문자열을 쓴다(호스트와 같은 규칙).
+    #[test]
+    fn an_empty_last_copy_wins_over_an_earlier_one() {
+        let mut surface = EguiMeshSurface::new(1);
+        surface.run_frame(&ctx_params(200, 50, 1.0), |ctx| {
+            ctx.copy_text("first".into());
+            ctx.copy_text(String::new());
+        });
+        assert_eq!(surface.take_copied_text().as_deref(), Some(""));
+    }
+
+    /// 화면 출력이 같아 PopupPaintFrame 이 생략되는 Copy 도 popup 복사 결과 알림은 한 번 나가고,
+    /// 다음 무복사 paint 에서는 추가 알림이 없다.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn popup_paint_reports_a_copy_even_when_the_frame_is_skipped() {
+        let (host, host_side) = loopback_host();
+        let mut popup = EguiMeshPopup::new(6);
+        let id = egui::Id::new("popup_copy_notify");
+        let mut buf = "hello world".to_string();
+        let params = PopupSetContextParams {
+            instance_id: 6,
+            width_px: 400,
+            height_px: 100,
+            pixels_per_point: 1.0,
+            raw_input: RawInputWire::default(),
+            theme: None,
+            need_full_textures: false,
+        };
+        let mut settled = false;
+        for _ in 0..8 {
+            if popup
+                .run_frame(&params, selected_text_edit_ui(id, &mut buf))
+                .is_none()
+            {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "시험 전에 출력이 안정되어야 한다");
+
+        let mut copy_params = params.clone();
+        copy_params.raw_input.events = vec![RawInputEventWire::Copy];
+        let sent = popup.paint(&host, &copy_params, selected_text_edit_ui(id, &mut buf));
+        assert!(
+            matches!(sent, Ok(None)),
+            "같은 출력은 프레임을 생략한다: {sent:?}"
+        );
+        let sent = popup.paint(&host, &params, selected_text_edit_ui(id, &mut buf));
+        assert!(matches!(sent, Ok(None)), "{sent:?}");
+
+        assert_eq!(
+            copied(&read_events(&host_side)),
+            vec![(
+                CopyTargetWire::Popup { instance_id: 6 },
+                "hello".to_string()
+            )]
+        );
+    }
+
+    /// 비어 있지 않은 deprecated `copied_text` 는 CopyText 보다 우선하고, 비어 있으면
+    /// 마지막 CopyText 값을 쓴다(호스트 take_copied_text 와 같은 규칙).
+    #[test]
+    #[allow(deprecated)] // reason: 시험이 deprecated 필드의 우선 규칙을 직접 채운다.
+    fn a_non_empty_legacy_copied_text_wins_over_copy_commands() {
+        let mut output = egui::PlatformOutput {
+            commands: vec![
+                OutputCommand::CopyText("first".into()),
+                OutputCommand::CopyText("last".into()),
+            ],
+            copied_text: "legacy".into(),
+            ..Default::default()
+        };
+        assert_eq!(pick_copied_text(&output).as_deref(), Some("legacy"));
+        output.copied_text = String::new();
+        assert_eq!(pick_copied_text(&output).as_deref(), Some("last"));
     }
 }

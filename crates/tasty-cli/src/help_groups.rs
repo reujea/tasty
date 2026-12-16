@@ -82,6 +82,7 @@ pub const AGENT_GROUPS: &[&str] = &[
     "agent_sync",
     "agent_lease",
     "agent_rate_limit",
+    "agent_budget",
 ];
 
 /// `tasty agent` 하위 명령의 그룹. 이름의 접두가 아니라 명시 표로 정한다.
@@ -94,13 +95,21 @@ const HOST_AGENT: &[(&str, &str)] = &[
     ("task-cancel", "agent_tasks"),
     ("task-retry", "agent_tasks"),
     ("task-graph", "agent_tasks"),
-    ("dag-list", "agent_tasks"),
-    ("dag-get", "agent_tasks"),
-    ("dag-report", "agent_tasks"),
+    ("workflow-list", "agent_tasks"),
+    ("workflow-get", "agent_tasks"),
+    ("workflow-report", "agent_tasks"),
+    ("workflow-submit", "agent_tasks"),
+    ("workflow-delete", "agent_tasks"),
+    ("workflow-run", "agent_tasks"),
+    ("workflow-def-save", "agent_tasks"),
+    ("workflow-def-list", "agent_tasks"),
+    ("workflow-def-delete", "agent_tasks"),
     ("report", "agent_tasks"),
     ("task-run", "agent_tasks"),
     ("task-set-result", "agent_tasks"),
     ("task-submit", "agent_tasks"),
+    ("task-answer", "agent_tasks"),
+    ("task-await-input", "agent_tasks"),
     ("task-delete", "agent_tasks"),
     ("task-purge", "agent_tasks"),
     ("task-reduce", "agent_tasks"),
@@ -116,6 +125,11 @@ const HOST_AGENT: &[(&str, &str)] = &[
     ("semaphore-release", "agent_sync"),
     ("semaphore-list", "agent_sync"),
     ("semaphore-delete", "agent_sync"),
+    ("budget-reserve", "agent_budget"),
+    ("budget-get", "agent_budget"),
+    ("budget-release", "agent_budget"),
+    ("budget-list", "agent_budget"),
+    ("budget-set", "agent_budget"),
     ("lease-acquire", "agent_lease"),
     ("lease-release", "agent_lease"),
     ("lease-list", "agent_lease"),
@@ -126,7 +140,7 @@ const HOST_AGENT: &[(&str, &str)] = &[
 ];
 
 /// 그룹 제목·시작 안내가 사용하는 번역 키 전체. 도움말 slots 수집 밖의 문구라
-/// `help_i18n_catalog_parity`가 이 목록으로 en/ko/ja 카탈로그를 따로 대조한다.
+/// `help_i18n_catalog_parity`가 이 목록으로 내장 언어 카탈로그를 따로 대조한다.
 pub fn text_keys() -> Vec<String> {
     let groups = ROOT_GROUPS
         .iter()

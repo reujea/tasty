@@ -23,7 +23,8 @@ const NARROW_WINDOW_W: LogicalPx = LogicalPx(276.0);
 const NARROW_WINDOW_H: LogicalPx = LogicalPx(440.0);
 
 const SHORT_PATH: &str = "~/.tasty/structure/journal.db";
-const LONG_PATH: &str = "/Users/someone/Library/Application Support/dev.zilhak.tasty/profiles/work-laptop-2026/structure/journal.db";
+const LONG_PATH: &str =
+    "/home/me/.local/share/com.example.tasty/profiles/work-laptop-2026/session/layout.journal";
 
 #[derive(Clone, Copy)]
 enum Variant {
@@ -67,6 +68,7 @@ fn view(
         body,
         continue_label: t("notice.continue"),
         title_bar_height: TITLE_BAR_HEIGHT,
+        owns_keys: false,
     }
 }
 
@@ -161,7 +163,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             ),
             (
                 "body",
-                "pad 12 · gap 8 · alertCircle 16 + cause · mono caps label · path box · explanation term-sm · Continue secondary sm right",
+                "pad 12 · gap 8 · alertCircle 16 + cause · font-label caps label · path box · explanation term-sm · Continue secondary sm right",
             ),
             (
                 "focus",

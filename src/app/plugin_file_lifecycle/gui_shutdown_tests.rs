@@ -1,6 +1,5 @@
 use super::*;
 use crate::app::{plugin_file_lifecycle::shutdown_tests as cases, preset_shutdown_tests::make_gui};
-use winit::platform::x11::EventLoopBuilderExtX11;
 fn start(app: &mut App, file_drain: crate::app::writer_drain::WriterDrain) {
     app.stop_plugin_file_producers();
     app.state.shutdown = Some(ShutdownState {
@@ -25,6 +24,8 @@ fn start(app: &mut App, file_drain: crate::app::writer_drain::WriterDrain) {
 fn drain(app: &mut App, file_drain: crate::app::writer_drain::WriterDrain) {
     start(app, file_drain);
     let end = Instant::now() + Duration::from_secs(8);
+    // holds_by_every 로 바꾸지 않는다. 완료는 wait_for_file_writer_shutdown 의 반환값으로만 보이고 그 호출이
+    // 다음 단계 제출과 종료 poll 을 함께 돌아, 기한 뒤 진행 없이 관측할 저장 상태가 없다.
     loop {
         app.reject_pending_ipc();
         if !app.wait_for_file_writer_shutdown() {
@@ -84,11 +85,7 @@ fn gui_shutdown_body() {
         .with_writer(std::io::stderr)
         .finish();
     let _trace = tracing::subscriber::set_default(subscriber);
-    let event_loop = winit::event_loop::EventLoop::<crate::AppEvent>::with_user_event()
-        .with_x11()
-        .with_any_thread(true)
-        .build()
-        .unwrap();
+    let event_loop = crate::x11_test_loop::x11_event_loop::<crate::AppEvent>();
     let make = || make_gui(event_loop.create_proxy());
     let drain_engine = |app: &mut App, session| {
         app.engines

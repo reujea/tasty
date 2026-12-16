@@ -14,12 +14,19 @@ fn test_terminal(cols: usize, rows: usize) -> Terminal {
     Terminal::new_detached(cols, rows)
 }
 
+/// Windows는 Git Bash만 실행한다. 다른 OS는 기본 셸(None)에 맡긴다.
+const TEST_SHELL: Option<&str> = if cfg!(windows) {
+    Some("C:/Program Files/Git/bin/bash.exe")
+} else {
+    None
+};
+
 fn test_pty_terminal(cols: usize, rows: usize) -> (Terminal, Pty) {
     spawn_terminal(
         TerminalConfig {
             cols,
             rows,
-            shell: None,
+            shell: TEST_SHELL,
             args: &[],
             surface_id: 0,
             working_dir: None,
@@ -32,7 +39,7 @@ fn test_pty_terminal(cols: usize, rows: usize) -> (Terminal, Pty) {
 }
 
 fn process_pair(terminal: &mut Terminal, pty: &mut Pty) -> bool {
-    pty.force_flush_resize();
+    flush_os_resize(terminal, pty, false);
     if pty.observe_exit() {
         terminal.record_exit(pty.generation());
     }
@@ -54,7 +61,7 @@ fn cursor_suppression_ignores_recent_input_echo() {
     let mut terminal = Terminal::new_detached(80, 24);
     {
         let mut st = terminal.lock_state();
-        st.last_input_at = std::time::Instant::now();
+        st.last_input_at = Some(std::time::Instant::now());
     }
     terminal.process_bytes(b"x");
 
@@ -67,7 +74,7 @@ fn cursor_suppression_detects_repaint_immediately_after_input() {
     let mut terminal = Terminal::new_detached(80, 24);
     {
         let mut st = terminal.lock_state();
-        st.last_input_at = std::time::Instant::now();
+        st.last_input_at = Some(std::time::Instant::now());
     }
     terminal.process_bytes(b"\x1b[3D\x1b[2K");
 
@@ -725,6 +732,534 @@ fn resize_ping_pong_does_not_accumulate_visible_lines_when_cursor_is_high() {
     }
 }
 
+fn screen_rows(terminal: &Terminal) -> Vec<String> {
+    terminal
+        .screen_lines()
+        .iter()
+        .map(|line| {
+            line.visible_cells()
+                .map(|c| c.str().to_string())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
+/// Regression: shrinking rows and then narrowing cols while growing rows used to
+/// write each restored scrollback row with its old width. termwiz soft-wrapped the
+/// 120-cell row into the 54-col grid and blanked the rows pushed down below it.
+#[test]
+fn resize_narrow_and_grow_restores_rows_without_overwriting_screen() {
+    let mut terminal = test_terminal(120, 6);
+    for i in 1..=12 {
+        terminal.process_bytes(format!("out{i}\r\n").as_bytes());
+    }
+    terminal.process_bytes(b"$ ");
+    terminal.resize(120, 3);
+    terminal.process_bytes(b"echo land\r\nland\r\n$ ");
+
+    terminal.resize(54, 10);
+
+    let rows = screen_rows(&terminal);
+    assert_eq!(
+        &rows[..6],
+        &["out10", "out11", "out12", "$ echo land", "land", "$"],
+        "screen after narrow+grow: {rows:?}"
+    );
+    assert!(rows[6..].iter().all(String::is_empty), "{rows:?}");
+    assert_eq!(terminal.scrollback_len(), 9);
+    assert_eq!(terminal.cursor_position(), (2, 5));
+}
+
+/// Widening while growing rows restores the scrollback rows unchanged, text and
+/// attributes included.
+#[test]
+fn resize_widen_and_grow_restores_rows_with_text_and_attributes() {
+    let mut terminal = test_terminal(54, 6);
+    for i in 1..=5 {
+        terminal.process_bytes(format!("\x1b[31mred{i}\x1b[0m plain{i}\r\n").as_bytes());
+    }
+    terminal.process_bytes(b"$ ");
+    let before: Vec<_> = (0..5).map(|row| terminal.row_cells(row)).collect();
+
+    terminal.resize(54, 3);
+    terminal.resize(120, 10);
+
+    let rows = screen_rows(&terminal);
+    assert_eq!(
+        &rows[..6],
+        &[
+            "red1 plain1",
+            "red2 plain2",
+            "red3 plain3",
+            "red4 plain4",
+            "red5 plain5",
+            "$"
+        ],
+        "screen after widen+grow: {rows:?}"
+    );
+    for (row, expected) in before.iter().enumerate() {
+        let after = terminal.row_cells(row);
+        let visible = |cells: &[(usize, crate::CellInfo)]| -> Vec<(usize, String, String)> {
+            cells
+                .iter()
+                .filter(|(_, c)| !c.text.trim().is_empty())
+                .map(|(col, c)| (*col, c.text.clone(), c.fg.clone()))
+                .collect()
+        };
+        assert_eq!(
+            visible(&after),
+            visible(expected),
+            "row {row} cells changed"
+        );
+    }
+}
+
+/// A restored row wider than the new grid keeps only what fits; the rest waits
+/// in the row's saved tail and comes back when the grid widens again.
+#[test]
+fn resize_narrow_and_grow_keeps_overflow_of_restored_row_for_later_widen() {
+    let long: String = (0..80).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
+    let mut terminal = test_terminal(120, 6);
+    terminal.process_bytes(format!("{long}\r\n").as_bytes());
+    for i in 1..=4 {
+        terminal.process_bytes(format!("out{i}\r\n").as_bytes());
+    }
+    terminal.process_bytes(b"$ ");
+    terminal.resize(120, 3);
+
+    terminal.resize(54, 10);
+    let rows = screen_rows(&terminal);
+    assert_eq!(rows[0], long[..54], "{rows:?}");
+    assert_eq!(
+        &rows[1..6],
+        &["out1", "out2", "out3", "out4", "$"],
+        "{rows:?}"
+    );
+
+    terminal.resize(120, 10);
+    let rows = screen_rows(&terminal);
+    assert_eq!(rows[0], long, "{rows:?}");
+    assert_eq!(
+        &rows[1..6],
+        &["out1", "out2", "out3", "out4", "$"],
+        "{rows:?}"
+    );
+}
+
+/// A wide grapheme straddling the new right edge is not split: it goes to the
+/// saved tail whole instead of leaving half a cell on the restored row.
+#[test]
+fn resize_narrow_and_grow_does_not_split_wide_grapheme_at_edge() {
+    let head = "x".repeat(53);
+    let mut terminal = test_terminal(120, 6);
+    terminal.process_bytes(format!("{head}한글\r\n").as_bytes());
+    for i in 1..=4 {
+        terminal.process_bytes(format!("out{i}\r\n").as_bytes());
+    }
+    terminal.process_bytes(b"$ ");
+    terminal.resize(120, 3);
+
+    terminal.resize(54, 10);
+    let lines = terminal.screen_lines();
+    for cell in lines[0].visible_cells() {
+        assert!(
+            cell.cell_index() + cell.width().max(1) <= 54,
+            "cell {:?} at {} crosses the right edge",
+            cell.str(),
+            cell.cell_index()
+        );
+    }
+    let rows = screen_rows(&terminal);
+    assert_eq!(rows[0], head, "{rows:?}");
+    assert_eq!(
+        &rows[1..6],
+        &["out1", "out2", "out3", "out4", "$"],
+        "{rows:?}"
+    );
+
+    // Widening by one column fits the first wide grapheme at its own column.
+    terminal.resize(55, 10);
+    let rows = screen_rows(&terminal);
+    assert_eq!(rows[0], format!("{head}한"), "{rows:?}");
+    assert_eq!(
+        &rows[1..6],
+        &["out1", "out2", "out3", "out4", "$"],
+        "{rows:?}"
+    );
+
+    terminal.resize(120, 10);
+    let rows = screen_rows(&terminal);
+    assert_eq!(rows[0], format!("{head}한글"), "{rows:?}");
+    assert_eq!(
+        &rows[1..6],
+        &["out1", "out2", "out3", "out4", "$"],
+        "{rows:?}"
+    );
+}
+
+/// Fill a `cols`-wide terminal with `first` and four more rows plus a prompt so
+/// the screen is full, then shrink it to three rows (pushing `first` and the
+/// next two rows to scrollback).
+fn long_first_row_then_shrink(cols: usize, first: &str) -> Terminal {
+    let mut terminal = test_terminal(cols, 6);
+    terminal.process_bytes(format!("{first}\r\n").as_bytes());
+    for i in 1..=4 {
+        terminal.process_bytes(format!("out{i}\r\n").as_bytes());
+    }
+    terminal.process_bytes(b"$ ");
+    terminal.resize(cols, 3);
+    terminal
+}
+
+fn distinct_ascii(len: usize) -> String {
+    (0..len)
+        .map(|i| char::from(b'!' + (i % 94) as u8))
+        .collect()
+}
+
+/// Widening while growing rows must not let the restored row's own tail be
+/// written back at the old width's column over the cells it already shows.
+#[test]
+fn resize_widen_and_grow_keeps_restored_row_wider_than_new_cols_intact() {
+    let long = distinct_ascii(150);
+    let mut terminal = long_first_row_then_shrink(200, &long);
+    terminal.resize(54, 3);
+
+    terminal.resize(120, 10);
+    let rows = screen_rows(&terminal);
+    assert_eq!(rows[0], long[..120], "{rows:?}");
+    assert_eq!(
+        &rows[1..6],
+        &["out1", "out2", "out3", "out4", "$"],
+        "{rows:?}"
+    );
+
+    terminal.resize(200, 10);
+    let rows = screen_rows(&terminal);
+    assert_eq!(rows[0], long, "{rows:?}");
+}
+
+/// Same as above with a small widen: the restored row fills 60 columns and its
+/// tail stays at column 60.
+#[test]
+fn resize_small_widen_and_grow_keeps_restored_row_intact() {
+    let long = distinct_ascii(80);
+    let mut terminal = long_first_row_then_shrink(120, &long);
+    terminal.resize(54, 3);
+
+    terminal.resize(60, 6);
+    let rows = screen_rows(&terminal);
+    assert_eq!(rows[0], long[..60], "{rows:?}");
+    assert_eq!(
+        &rows[1..6],
+        &["out1", "out2", "out3", "out4", "$"],
+        "{rows:?}"
+    );
+
+    terminal.resize(120, 6);
+    let rows = screen_rows(&terminal);
+    assert_eq!(rows[0], long, "{rows:?}");
+}
+
+/// Wide graphemes restored by a widen are counted by column width: a widen of
+/// six columns fits three of them and leaves the rows below untouched.
+#[test]
+fn resize_widen_restores_wide_graphemes_by_column_width() {
+    let head = "x".repeat(53);
+    let wide = "가나다라마바사아자차";
+    let mut terminal = long_first_row_then_shrink(120, &format!("{head}{wide}"));
+    terminal.resize(54, 10);
+    assert_eq!(screen_rows(&terminal)[0], head);
+
+    terminal.resize(60, 10);
+    let rows = screen_rows(&terminal);
+    assert_eq!(rows[0], format!("{head}가나다"), "{rows:?}");
+    assert_eq!(
+        &rows[1..6],
+        &["out1", "out2", "out3", "out4", "$"],
+        "{rows:?}"
+    );
+
+    terminal.resize(120, 10);
+    let rows = screen_rows(&terminal);
+    assert_eq!(rows[0], format!("{head}{wide}"), "{rows:?}");
+    assert_eq!(
+        &rows[1..6],
+        &["out1", "out2", "out3", "out4", "$"],
+        "{rows:?}"
+    );
+}
+
+/// A one-column grid cannot hold a wide grapheme; the whole restored row waits
+/// in its tail from column 0 and comes back unchanged.
+#[test]
+fn resize_one_column_then_widen_restores_row_from_column_zero() {
+    let mut terminal = long_first_row_then_shrink(120, "한글abc");
+    terminal.resize(1, 10);
+    terminal.resize(120, 10);
+    let rows = screen_rows(&terminal);
+    assert_eq!(rows[0], "한글abc", "{rows:?}");
+}
+
+/// Trailing whitespace the program printed (U+3000) is content, not padding.
+#[test]
+fn resize_grow_keeps_printed_ideographic_space() {
+    let mut terminal = long_first_row_then_shrink(120, "A\u{3000}");
+    terminal.resize(120, 10);
+    let cells: Vec<(usize, String)> = terminal.screen_lines()[0]
+        .visible_cells()
+        .take(3)
+        .map(|c| (c.cell_index(), c.str().to_string()))
+        .collect();
+    assert_eq!(
+        cells,
+        vec![
+            (0, "A".to_string()),
+            (1, "\u{3000}".to_string()),
+            (3, " ".to_string())
+        ]
+    );
+}
+
+/// The restored row's tail holds only its content past the new width, not the
+/// default padding the row carried from its old width.
+#[test]
+fn resize_narrow_and_grow_tail_excludes_trailing_padding() {
+    let long = distinct_ascii(80);
+    let mut terminal = long_first_row_then_shrink(120, &long);
+    terminal.resize(54, 10);
+    let state = terminal.lock_state();
+    let tail = &state.saved_line_tails[0];
+    assert_eq!(tail.start_col, 54);
+    let text: String = tail.cells.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(text, long[54..]);
+}
+
+/// Join scrollback rows `range` the way a row-wise copy does: a row marked
+/// wrapped continues on the next row, any other row ends with a newline.
+fn copy_scrollback_rows(terminal: &Terminal, range: std::ops::Range<usize>) -> String {
+    let mut out = String::new();
+    for index in range {
+        let line = terminal
+            .scrollback_line_full(index)
+            .expect("scrollback row");
+        let text: String = line.cells().map(|(t, _)| t).collect();
+        if line.wrapped {
+            out.push_str(&text);
+        } else {
+            out.push_str(text.trim_end());
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// A soft-wrapped row sent to scrollback by a resize that narrows cols and
+/// shrinks rows in one call keeps its wrap mark, judged at the old width.
+#[test]
+fn resize_narrow_and_shrink_in_one_call_keeps_soft_wrap_mark() {
+    let mut terminal = test_terminal(120, 6);
+    terminal.process_bytes("a".repeat(130).as_bytes());
+    terminal.process_bytes(b"\r\nout1\r\nout2\r\nout3\r\n$ ");
+    terminal.resize(54, 3);
+
+    assert_eq!(terminal.scrollback_line_wrapped(0), Some(true));
+    assert_eq!(terminal.scrollback_line_wrapped(1), Some(false));
+    assert_eq!(
+        copy_scrollback_rows(&terminal, 0..2),
+        format!("{}\n", "a".repeat(130))
+    );
+}
+
+/// A soft wrap at the original width survives a later height shrink.
+#[test]
+fn resize_narrow_then_shrink_keeps_the_entire_soft_wrapped_row() {
+    let mut terminal = test_terminal(120, 6);
+    terminal.process_bytes("x".repeat(130).as_bytes());
+    terminal.process_bytes(b"\r\nout1\r\nout2\r\nout3\r\n$ ");
+    terminal.resize(54, 6);
+    terminal.resize(54, 3);
+
+    assert_eq!(terminal.scrollback_line_wrapped(0), Some(true));
+    assert_eq!(
+        copy_scrollback_rows(&terminal, 0..2),
+        format!("{}\n", "x".repeat(130))
+    );
+}
+
+/// Output soft-wrapped at the narrowed width over rows whose saved tails hold
+/// only padding keeps its wrap mark when rows shrink.
+#[test]
+fn resize_shrink_keeps_soft_wrap_written_after_narrow() {
+    let mut terminal = test_terminal(120, 6);
+    terminal.resize(54, 6);
+    terminal.process_bytes("y".repeat(60).as_bytes());
+    terminal.process_bytes(b"\r\nout1\r\nout2\r\nout3\r\n$ ");
+    terminal.resize(54, 3);
+
+    assert_eq!(
+        copy_scrollback_rows(&terminal, 0..3),
+        format!("{}\nout1\n", "y".repeat(60))
+    );
+}
+
+/// Same after clearing the screen that was narrowed with content on it.
+#[test]
+fn resize_shrink_keeps_soft_wrap_written_after_narrow_and_clear() {
+    let mut terminal = test_terminal(120, 6);
+    terminal.process_bytes(format!("{}\r\nout1\r\nout2\r\nout3", "z".repeat(100)).as_bytes());
+    terminal.resize(54, 6);
+    terminal.process_bytes(b"\x1b[H\x1b[2J");
+    terminal.process_bytes("y".repeat(60).as_bytes());
+    terminal.process_bytes(b"\r\nout1\r\nout2\r\nout3\r\n$ ");
+    let base = terminal.scrollback_len();
+    terminal.resize(54, 3);
+
+    assert_eq!(
+        copy_scrollback_rows(&terminal, base..base + 3),
+        format!("{}\nout1\n", "y".repeat(60))
+    );
+}
+
+/// A row rewritten after a narrow does not pick up the old row's saved tail
+/// when it goes to scrollback.
+#[test]
+fn resize_shrink_does_not_join_stale_tail_to_rewritten_row() {
+    let mut terminal = test_terminal(120, 6);
+    terminal.process_bytes("s".repeat(130).as_bytes());
+    terminal.resize(54, 6);
+    terminal.process_bytes(b"\x1b[H\x1b[2Jshort\r\nout1\r\nout2\r\nout3\r\nout4\r\n$ ");
+    let base = terminal.scrollback_len();
+    terminal.resize(54, 3);
+
+    assert_eq!(
+        copy_scrollback_rows(&terminal, base..base + 2),
+        "short\nout1\n"
+    );
+}
+
+/// Restore, widen, narrow again, then shrink rows: the screen keeps the last
+/// rows and scrollback gets the entire restored row.
+#[test]
+fn resize_restore_widen_narrow_then_shrink_keeps_screen_and_scrollback_order() {
+    let long = distinct_ascii(80);
+    let mut terminal = long_first_row_then_shrink(120, &long);
+    terminal.resize(54, 10);
+    terminal.resize(80, 10);
+    assert_eq!(screen_rows(&terminal)[0], long);
+    terminal.resize(54, 10);
+    terminal.resize(54, 3);
+
+    let rows = screen_rows(&terminal);
+    assert_eq!(&rows[..3], &["out3", "out4", "$"], "{rows:?}");
+    let len = terminal.scrollback_len();
+    let texts: Vec<String> = (len - 3..len)
+        .map(|i| {
+            terminal
+                .scrollback_line_full(i)
+                .unwrap()
+                .cells()
+                .map(|(t, _)| t)
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(texts, [long.as_str(), "out1", "out2"]);
+}
+
+#[test]
+fn resize_rotation_keeps_the_complete_hard_line() {
+    let long = distinct_ascii(80);
+    let mut t = long_first_row_then_shrink(120, &long);
+    t.resize(54, 10);
+    t.resize(120, 3);
+    assert_eq!(copy_scrollback_rows(&t, 0..2), format!("{long}\nout1\n"));
+}
+
+#[test]
+fn resize_erasing_or_rewriting_a_row_drops_its_tail() {
+    for op in ["\x1b[2Jshort", "\x1b[Kshort", "short"] {
+        let mut t = test_terminal(120, 6);
+        t.process_bytes("x".repeat(80).as_bytes());
+        t.resize(54, 6);
+        t.process_bytes(format!("\x1b[H{op}").as_bytes());
+        t.resize(120, 6);
+        let first = &screen_rows(&t)[0];
+        assert!(
+            first.starts_with("short") && first.len() <= 54,
+            "{op:?} {first}"
+        );
+    }
+}
+
+#[test]
+fn resize_partial_scroll_moves_only_the_affected_tails() {
+    let mut t = test_terminal(120, 6);
+    for c in ["a", "b", "c", "d"] {
+        t.process_bytes(format!("{}\r\n", c.repeat(80)).as_bytes());
+    }
+    t.resize(54, 6);
+    t.process_bytes(b"\x1b[2;3r\x1b[3;1H\n");
+    t.resize(120, 6);
+    assert_eq!(
+        &screen_rows(&t)[..4],
+        &[
+            "a".repeat(80),
+            "c".repeat(80),
+            String::new(),
+            "d".repeat(80)
+        ]
+    );
+}
+
+/// A screen row whose wide grapheme straddles the new right edge keeps the
+/// cells after it in a tail that starts at their own column, so widening back
+/// gives the original row.
+#[test]
+fn resize_narrow_then_widen_keeps_screen_row_with_wide_grapheme_at_edge() {
+    let row = format!("{}한글abc", "x".repeat(53));
+    let mut terminal = test_terminal(120, 6);
+    terminal.process_bytes(format!("{row}\r\nout1\r\n$ ").as_bytes());
+    terminal.resize(54, 6);
+    terminal.resize(120, 6);
+    let rows = screen_rows(&terminal);
+    assert_eq!(rows[0], row, "{rows:?}");
+    assert_eq!(&rows[1..3], &["out1", "$"], "{rows:?}");
+}
+
+/// Narrowing and shrinking rows in one call keeps the saved tail of a row that
+/// stays on screen, so widening back gives the whole row.
+#[test]
+fn resize_narrow_and_shrink_in_one_call_keeps_tail_of_row_left_on_screen() {
+    let long = "L".repeat(100);
+    let mut terminal = test_terminal(120, 6);
+    terminal.process_bytes(format!("out1\r\nout2\r\nout3\r\nout4\r\n{long}\r\n$ ").as_bytes());
+    terminal.resize(54, 3);
+    terminal.resize(120, 3);
+
+    let rows = screen_rows(&terminal);
+    assert_eq!(&rows[..3], &["out4", long.as_str(), "$"], "{rows:?}");
+}
+
+/// Shrinking rows at the same width drops the saved tails of rows past the new
+/// bottom, so growing and widening later does not put them on blank rows.
+#[test]
+fn resize_rows_only_shrink_drops_tails_of_rows_past_new_bottom() {
+    let mut terminal = test_terminal(120, 6);
+    terminal.process_bytes(format!("$ \r\nout1\r\n{}\r\nout2", "L".repeat(100)).as_bytes());
+    terminal.resize(54, 6);
+    terminal.process_bytes(b"\x1b[3;1H\x1b[J\x1b[1;3H");
+    terminal.resize(54, 2);
+    terminal.resize(54, 6);
+    terminal.resize(120, 6);
+
+    let rows = screen_rows(&terminal);
+    assert_eq!(rows, ["$", "out1", "", "", "", ""], "{rows:?}");
+}
+
 /// A representative byte sequence exercising text, CR/LF, SGR color/intensity,
 /// absolute cursor moves, EraseLine, a DECSET mode toggle, and a clear.
 const MIRROR_SEQ: &[u8] = b"hello\r\n\x1b[31mred\x1b[0m world\r\n\x1b[2J\x1b[H\x1b[1mbold\x1b[0m\x1b[?1h\x1b[3;5Hxy\x1b[K";
@@ -1279,10 +1814,140 @@ fn snapshot_as_vt_preserves_alt_screen() {
 }
 
 #[test]
+fn snapshot_as_vt_clears_modes_the_server_turned_off_on_resync() {
+    // 같은 mirror 에 snapshot 을 다시 넣는 재동기화: 끊긴 사이 원본이 끈 모드가 mirror 에 남으면
+    // mirror 가 마우스 보고를 셸에 보낸다.
+    let mut server = test_terminal(20, 4);
+    server
+        .process_bytes(b"\x1b[?1000h\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[?2004h\x1b[?1h\x1b[?25l");
+    let mut mirror = Terminal::new_detached(20, 4);
+    mirror.feed_bytes(&server.snapshot_as_vt());
+    assert_eq!(mirror.mouse_tracking(), MouseTrackingMode::AllMotion);
+    assert!(mirror.sgr_mouse());
+    assert!(mirror.focus_tracking());
+    assert!(mirror.bracketed_paste());
+    assert!(mirror.application_cursor_keys());
+    assert!(!mirror.cursor_visible());
+
+    server
+        .process_bytes(b"\x1b[?1000l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[?1l\x1b[?25h");
+    mirror.feed_bytes(&server.snapshot_as_vt());
+    assert_eq!(mirror.mouse_tracking(), MouseTrackingMode::None);
+    assert!(!mirror.sgr_mouse());
+    assert!(!mirror.focus_tracking());
+    assert!(!mirror.bracketed_paste());
+    assert!(!mirror.application_cursor_keys());
+    assert!(mirror.cursor_visible());
+}
+
+#[test]
+fn snapshot_as_vt_leaves_alt_screen_the_server_left_on_resync() {
+    // 원본이 alt-screen 에서 primary 로 돌아온 뒤의 재동기화: mirror 가 alt surface 에 남으면
+    // 이후 출력과 스크롤이 alt 기준이 된다.
+    let mut server = test_terminal(20, 4);
+    server.process_bytes(b"primary\x1b[?1049h\x1b[Halt-only");
+    let mut mirror = Terminal::new_detached(20, 4);
+    mirror.feed_bytes(&server.snapshot_as_vt());
+    assert!(mirror.is_alternate_screen());
+
+    server.process_bytes(b"\x1b[?1049l");
+    assert!(!server.is_alternate_screen());
+    mirror.feed_bytes(&server.snapshot_as_vt());
+    assert!(!mirror.is_alternate_screen(), "mirror leaves alt-screen");
+    assert_eq!(server.cursor_position(), mirror.cursor_position());
+    assert_eq!(
+        server.screen_text(true),
+        mirror.screen_text(true),
+        "primary content"
+    );
+}
+
+#[test]
+fn snapshot_as_vt_keeps_the_saved_cursor_both_sides_share_on_resync() {
+    // 1049h 뒤 1047l 로 돌아오면 둘 다 primary 이고 같은 1049 저장 커서가 남는다. 재동기화가
+    // mirror 의 저장 커서만 지우면 다음 1049l 에서 원본만 저장 칸으로 돌아가 글자가 갈린다.
+    let live = b"ab\x1b[?1049h\x1b[?1047l";
+    let mut server = test_terminal(20, 4);
+    server.process_bytes(live);
+    let mut mirror = Terminal::new_detached(20, 4);
+    mirror.feed_bytes(live);
+
+    server.process_bytes(b"\r\ncd");
+    mirror.feed_bytes(&server.snapshot_as_vt());
+    for t in [&server, &mirror] {
+        assert!(!t.is_alternate_screen());
+        assert_eq!(
+            t.cursor_position(),
+            (2, 1),
+            "current cursor after the snapshot"
+        );
+    }
+
+    let restore = b"\x1b[?1049l";
+    server.process_bytes(restore);
+    mirror.feed_bytes(restore);
+    for t in [&server, &mirror] {
+        assert_eq!(t.cursor_position(), (2, 0), "saved cursor after 1049l");
+    }
+
+    server.process_bytes(b"Z");
+    mirror.feed_bytes(b"Z");
+    for t in [&server, &mirror] {
+        assert!(
+            t.screen_text(true).starts_with("abZ"),
+            "Z on row 0 column 2"
+        );
+    }
+}
+
+#[test]
+fn snapshot_as_vt_keeps_each_mouse_tracking_bit_on_resync() {
+    // 1000·1002 는 독립 비트다. 원본이 1002 만 끄면 1000 이 남아 Click 이 된다.
+    // 비트를 따로 옮겨야 snapshot 뒤 delta 로 한 비트만 꺼도 mirror 가 원본과 같다.
+    let mut server = test_terminal(20, 4);
+    server.process_bytes(b"\x1b[?1000h\x1b[?1002h");
+    let mut mirror = Terminal::new_detached(20, 4);
+    mirror.feed_bytes(&server.snapshot_as_vt());
+    assert_eq!(mirror.mouse_tracking(), MouseTrackingMode::CellMotion);
+    server.process_bytes(b"\x1b[?1002l");
+    mirror.feed_bytes(b"\x1b[?1002l");
+    assert_eq!(server.mouse_tracking(), MouseTrackingMode::Click);
+    assert_eq!(mirror.mouse_tracking(), MouseTrackingMode::Click);
+
+    let mut server = test_terminal(20, 4);
+    server.process_bytes(b"\x1b[?1000h\x1b[?1002h");
+    let mut mirror = Terminal::new_detached(20, 4);
+    mirror.feed_bytes(&server.snapshot_as_vt());
+    server.process_bytes(b"\x1b[?1002l");
+    assert_eq!(server.mouse_tracking(), MouseTrackingMode::Click);
+    mirror.feed_bytes(&server.snapshot_as_vt());
+    assert_eq!(mirror.mouse_tracking(), MouseTrackingMode::Click);
+}
+
+#[test]
+fn snapshot_as_vt_does_not_rearm_the_capture_hint_between_tracking_bits() {
+    // mirror 에 1000 만 있고 원본이 1003h → 1000l 로 바꿨으면 트래킹은 계속 켜져 있다.
+    // 재동기화가 None 을 거치면 mirror 만 다음 캡처에 안내를 다시 띄운다.
+    let mut server = test_terminal(20, 4);
+    server.process_bytes(b"\x1b[?1000h");
+    let mut mirror = Terminal::new_detached(20, 4);
+    mirror.feed_bytes(&server.snapshot_as_vt());
+    assert!(
+        mirror.take_mouse_capture_hint(),
+        "first tracking arms the hint"
+    );
+
+    server.process_bytes(b"\x1b[?1003h\x1b[?1000l");
+    mirror.feed_bytes(&server.snapshot_as_vt());
+    assert_eq!(mirror.mouse_tracking(), MouseTrackingMode::AllMotion);
+    assert!(!mirror.take_mouse_capture_hint());
+}
+
+#[test]
 fn alive_check_throttled_within_window() {
     let (mut t, mut pty) = test_pty_terminal(80, 24);
-    // In-the-past init: the first process() must check immediately.
-    assert!(pty.state.last_alive_check.elapsed() >= ALIVE_CHECK_INTERVAL);
+    // The first process call must check immediately.
+    assert!(pty.state.last_alive_check.is_none());
 
     // 첫 process 호출이 검사 시각을 갱신했는지 직접 비교한다.
     let before = pty.state.last_alive_check;
@@ -1323,7 +1988,7 @@ fn process_exited_eventually_emitted() {
         TerminalConfig {
             cols: 80,
             rows: 24,
-            shell: if cfg!(unix) { Some("sh") } else { None },
+            shell: if cfg!(unix) { Some("sh") } else { TEST_SHELL },
             args: &[],
             surface_id: 0,
             working_dir: None,
@@ -1340,7 +2005,9 @@ fn process_exited_eventually_emitted() {
     let deadline = started + BUDGET;
     let mut seen = false;
     let mut polls = 0usize;
-    while std::time::Instant::now() < deadline {
+    // 기한 뒤에는 기다리지 않고 이미 도착한 출력과 끝난 종료만 한 번 더 처리해 본다.
+    let mut last = false;
+    loop {
         process_pair(&mut t, &mut pty);
         polls += 1;
         if t.lock_state()
@@ -1351,10 +2018,17 @@ fn process_exited_eventually_emitted() {
             seen = true;
             break;
         }
+        if last {
+            break;
+        }
         // wake가 없어도 alive-check 주기마다 확인하며 전체 남은 시간을 넘겨 기다리지 않는다.
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            last = true;
+            continue;
+        }
         // wake 로 깼는지 상한으로 깼는지 구분할 필요가 없다 — 루프 상단의 process()+이벤트 검사와
-        // deadline 조건이 다음 반복에서 판정한다. 그래서 recv 결과는 무시한다.
+        // 기한 판정이 다음 반복에서 판정한다. 그래서 recv 결과는 무시한다.
         let _ = rx.recv_timeout(remaining.min(ALIVE_CHECK_INTERVAL));
     }
     if !seen {
@@ -1414,6 +2088,8 @@ fn process_exit_after_pty_eof_is_seen_by_wakes_alone() {
 
     const BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
     let deadline = std::time::Instant::now() + BUDGET;
+    // holds_by 로 바꾸지 않는다. wake 수신 기한이 시험 계약이고, 기한 뒤 wake 없이 process_pair 를
+    // 돌리면 폴링이 종료를 찾아 "wake 만으로" 계약이 약해진다.
     let mut wakes = 0usize;
     let mut eof_seen_alive = false;
     loop {
@@ -1474,6 +2150,7 @@ fn eof_rewakes_stop_once_the_exit_is_settled() {
 
     const BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
     let deadline = std::time::Instant::now() + BUDGET;
+    // holds_by 로 바꾸지 않는다. 종료 처리는 wake 를 받은 뒤에만 해야 뒤의 늦은 wake 관측 창이 뜻을 갖는다.
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         rx.recv_timeout(remaining)
@@ -2187,9 +2864,12 @@ fn terminal_query_response_does_not_suppress_busy() {
     terminal.process_bytes(b"\x1b[6n"); // DSR → send_terminal_response 경로
     terminal.process_bytes(b"x"); // 응답 직후(=억제 창 안)의 프로그램 출력
 
+    assert!(!terminal.last_output_is_input_echo());
+    assert!(terminal.busy_with_foreground(FAKE_SHELL_PID, Some(&fake_fg("editor", 2))));
     let st = terminal.lock_state();
     assert!(
-        st.last_activity_at > st.last_input_at + INPUT_ECHO_WINDOW,
+        st.last_input_at
+            .is_none_or(|at| st.last_activity_at > at + INPUT_ECHO_WINDOW),
         "터미널 자체 응답이 입력 에코 억제 창을 갱신하면 안 된다",
     );
 }
@@ -2201,8 +2881,13 @@ fn user_input_still_suppresses_echo() {
     terminal.send_key("x");
     terminal.process_bytes(b"x");
 
+    assert!(terminal.last_output_is_input_echo());
+    assert!(!terminal.busy_with_foreground(FAKE_SHELL_PID, Some(&fake_fg("editor", 2))));
     let st = terminal.lock_state();
-    assert!(st.last_activity_at <= st.last_input_at + INPUT_ECHO_WINDOW);
+    assert!(
+        st.last_input_at
+            .is_some_and(|at| st.last_activity_at <= at + INPUT_ECHO_WINDOW)
+    );
 }
 
 #[test]
@@ -2239,7 +2924,8 @@ fn set_times(t: &Terminal, output_ago: std::time::Duration, input_ago: std::time
     let output_at = now.checked_sub(output_ago).expect("instant underflow");
     st.last_output_at = output_at;
     st.last_activity_at = output_at;
-    st.last_input_at = now.checked_sub(input_ago).expect("instant underflow");
+    st.last_input_at = now.checked_sub(input_ago);
+    st.record_activity(output_at);
 }
 
 fn ms(n: u64) -> std::time::Duration {
@@ -2588,4 +3274,58 @@ fn first_output_at_is_recorded_with_output_events_disabled() {
     let first = t.first_output_at().expect("first output");
     t.feed_bytes(b"more");
     assert_eq!(t.first_output_at(), Some(first));
+}
+
+/// 화면 갱신 빈도 상한의 에코 분류는 busy 판정과 같은 에코 구간을 쓴다.
+#[test]
+fn output_is_input_echo_only_inside_the_busy_echo_window() {
+    let t = Terminal::new_detached(80, 24);
+    // 입력 100ms 뒤의 출력: 에코.
+    set_times(&t, ms(200), ms(300));
+    assert!(t.last_output_is_input_echo());
+    // 입력 300ms 뒤의 출력: 에코 구간 밖.
+    set_times(&t, ms(100), ms(400));
+    assert!(!t.last_output_is_input_echo());
+    // 입력보다 앞선 출력은 에코가 아니다.
+    set_times(&t, ms(300), ms(100));
+    assert!(!t.last_output_is_input_echo());
+}
+
+#[test]
+fn typed_key_output_is_classified_as_input_echo() {
+    let mut terminal = Terminal::new_detached(80, 24);
+    terminal.send_key("x");
+    terminal.process_bytes(b"x");
+    assert!(terminal.last_output_is_input_echo());
+}
+
+#[test]
+fn silent_inputs_do_not_turn_an_echo_into_busy_output() {
+    let mut terminal = Terminal::new_detached(80, 24);
+    let fg = fake_fg("editor", 2);
+    terminal.send_key("x");
+    terminal.process_bytes(b"x");
+    for _ in 0..3 {
+        terminal.send_key("\x1b[<0;36;6m");
+    }
+    terminal.process_bytes(b"\x1b]2;title\x07");
+    assert!(terminal.last_output_is_input_echo());
+    assert!(!terminal.busy_with_foreground(FAKE_SHELL_PID, Some(&fg)));
+}
+
+#[test]
+fn silent_inputs_do_not_hide_program_output_or_invent_initial_activity() {
+    let mut terminal = Terminal::new_detached(80, 24);
+    let fg = fake_fg("editor", 2);
+    terminal.send_key("x");
+    assert!(!terminal.busy_with_foreground(FAKE_SHELL_PID, Some(&fg)));
+    {
+        let mut st = terminal.lock_state();
+        let now = std::time::Instant::now();
+        st.last_input_at = now.checked_sub(INPUT_ECHO_WINDOW + ms(1));
+        st.ingest_at(b"output", now);
+    }
+    terminal.send_key("x");
+    assert!(!terminal.last_output_is_input_echo());
+    assert!(terminal.busy_with_foreground(FAKE_SHELL_PID, Some(&fg)));
 }

@@ -10,30 +10,8 @@ pub(super) fn debug_command_to_method_params(
     command: &DebugCommands,
 ) -> (&'static str, serde_json::Value) {
     match command {
-        // 로컬 attach 의 non-force 경로는 run_client 에서 raw 스트림으로 선처리된다.
-        // 여기 도달하는 건 `--force-detach` 뿐이다. 로컬 사용자의 강제 끊기 재현이라
-        // release 표면이 아닌 debug 메서드로 보낸다.
-        DebugCommands::Attach {
-            surface,
-            workspace,
-            force_detach,
-            ..
-        } => {
-            debug_assert!(
-                *force_detach,
-                "non-force debug attach is dispatched before request mapping"
-            );
-            if let Some(ws) = workspace {
-                (
-                    "debug.attach.force_detach_workspace",
-                    serde_json::json!({ "workspace_id": ws }),
-                )
-            } else {
-                (
-                    "debug.attach.force_detach",
-                    serde_json::json!({ "surface_id": surface }),
-                )
-            }
+        DebugCommands::Attach { .. } => {
+            unreachable!("debug attach is dispatched before request mapping")
         }
         DebugCommands::Info => ("debug.info", serde_json::json!({})),
         DebugCommands::GpuStall { ms } => ("debug.gpu.stall", serde_json::json!({ "ms": ms })),
@@ -108,6 +86,7 @@ pub(super) fn debug_command_to_method_params(
                 "hint": hint,
             }),
         ),
+        DebugCommands::RemoteDownload(sub) => remote_download_debug_command_to_method_params(sub),
         DebugCommands::Banner(sub) => banner_debug_command_to_method_params(sub),
         DebugCommands::Settings(sub) => settings_debug_command_to_method_params(sub),
         DebugCommands::Modal(sub) => modal_debug_command_to_method_params(sub),
@@ -117,6 +96,20 @@ pub(super) fn debug_command_to_method_params(
         DebugCommands::SurfaceRect { surface } => (
             "debug.surface_rect",
             serde_json::json!({ "surface_id": surface }),
+        ),
+        DebugCommands::SetEmptyReason {
+            surface,
+            cause,
+            plugin_id,
+            plugin_name,
+        } => (
+            "debug.surface.set_empty_reason",
+            serde_json::json!({
+                "surface_id": surface,
+                "cause": cause,
+                "plugin_id": plugin_id,
+                "plugin_name": plugin_name,
+            }),
         ),
         DebugCommands::Selection => ("debug.selection", serde_json::json!({})),
         DebugCommands::PendingMenu => ("debug.pending_menu", serde_json::json!({})),
@@ -159,7 +152,6 @@ pub(super) fn debug_command_to_method_params(
             }),
         ),
         DebugCommands::Inject(sub) => inject_debug_command_to_method_params(sub),
-        DebugCommands::PluginBanner(sub) => plugin_banner_debug_command_to_method_params(sub),
         DebugCommands::WebviewHistory {
             surface,
             action,
@@ -175,6 +167,13 @@ pub(super) fn debug_command_to_method_params(
         DebugCommands::WebviewOverlay { force } => (
             "debug.webview.overlay",
             serde_json::json!({ "force": force }),
+        ),
+        DebugCommands::WebviewSnapshot { surface, path } => (
+            "debug.webview.snapshot",
+            serde_json::json!({
+                "surface_id": resolve_surface_id(*surface),
+                "path": path,
+            }),
         ),
         DebugCommands::StreamEcho { .. } => {
             unreachable!("debug stream-echo is dispatched before request mapping")
@@ -277,7 +276,7 @@ pub(super) fn modifier_hint_debug_command_to_method_params(
         ModifierHintDebugCommands::Hold {
             ctrl,
             alt,
-            option,
+            extra,
             shift,
             elapsed_ms,
         } => (
@@ -285,7 +284,7 @@ pub(super) fn modifier_hint_debug_command_to_method_params(
             serde_json::json!({
                 "ctrl": ctrl,
                 "alt": alt,
-                "option": option,
+                "extra": extra,
                 "shift": shift,
                 "elapsed_ms": elapsed_ms,
             }),
@@ -300,10 +299,25 @@ pub(super) fn banner_debug_command_to_method_params(
 ) -> (&'static str, serde_json::Value) {
     use crate::BannerDebugCommands;
     match command {
+        BannerDebugCommands::Open { banner_id, surface } => (
+            "debug.banner.open",
+            serde_json::json!({
+                "banner_id": banner_id,
+                "surface_id": resolve_surface_id(*surface),
+            }),
+        ),
+        BannerDebugCommands::CloseInstance { instance_id } => (
+            "debug.banner.close_instance",
+            serde_json::json!({ "instance_id": instance_id }),
+        ),
         BannerDebugCommands::List => ("debug.banner.list", serde_json::json!({})),
-        BannerDebugCommands::Show { banner_id, scope } => (
+        BannerDebugCommands::Show {
+            banner_id,
+            scope,
+            origin,
+        } => (
             "debug.banner.show",
-            serde_json::json!({ "banner_id": banner_id, "scope": scope }),
+            serde_json::json!({ "banner_id": banner_id, "scope": scope, "origin":origin }),
         ),
         BannerDebugCommands::Close { banner_id } => (
             "debug.banner.close",
@@ -539,21 +553,20 @@ pub(super) fn inject_debug_command_to_method_params(
                 params["window_id"] = serde_json::json!(wid);
             }
             if let Some(names) = modifiers {
-                let held: Vec<&str> = names
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|n| *n != "none")
-                    .collect();
-                params["modifiers"] = serde_json::json!(held);
+                params["modifiers"] = held_modifiers(names);
             }
             ("debug.inject_egui_mouse", params)
         }
         InjectDebugCommands::EguiKey {
             key,
             pressed,
+            modifiers,
             window_id,
         } => {
             let mut params = serde_json::json!({ "key": key, "pressed": pressed });
+            if let Some(names) = modifiers {
+                params["modifiers"] = held_modifiers(names);
+            }
             if let Some(wid) = window_id {
                 params["window_id"] = serde_json::json!(wid);
             }
@@ -566,7 +579,32 @@ pub(super) fn inject_debug_command_to_method_params(
             }
             ("debug.inject_egui_text", params)
         }
+        InjectDebugCommands::EguiClipboard {
+            op,
+            text,
+            window_id,
+        } => {
+            let mut params = serde_json::json!({ "op": op });
+            if let Some(text) = text {
+                params["text"] = serde_json::json!(text);
+            }
+            if let Some(wid) = window_id {
+                params["window_id"] = serde_json::json!(wid);
+            }
+            ("debug.inject_egui_clipboard", params)
+        }
     }
+}
+
+/// `--modifiers` 값을 요청의 `modifiers` 배열로 만든다. `none`은 빼서 빈 배열이면 모두 뗀다.
+#[cfg(debug_assertions)]
+fn held_modifiers(names: &[String]) -> serde_json::Value {
+    let held: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|n| *n != "none")
+        .collect();
+    serde_json::json!(held)
 }
 
 /// 두 포인터 주입 경로가 같은 파라미터를 보내도록 공용으로 조립한다.
@@ -592,26 +630,6 @@ fn pointer_params(
         "scroll_dx": scroll_dx,
         "scroll_dy": scroll_dy,
     })
-}
-
-#[cfg(debug_assertions)]
-pub(super) fn plugin_banner_debug_command_to_method_params(
-    command: &crate::PluginBannerDebugCommands,
-) -> (&'static str, serde_json::Value) {
-    use crate::PluginBannerDebugCommands;
-    match command {
-        PluginBannerDebugCommands::Open { banner_id, surface } => (
-            "debug.plugin_banner.open",
-            serde_json::json!({
-                "banner_id": banner_id,
-                "surface_id": resolve_surface_id(*surface),
-            }),
-        ),
-        PluginBannerDebugCommands::Close { instance_id } => (
-            "debug.plugin_banner.close",
-            serde_json::json!({ "instance_id": instance_id }),
-        ),
-    }
 }
 
 #[cfg(all(test, debug_assertions))]
@@ -690,6 +708,17 @@ mod tests {
         );
     }
 
+    /// `--modifiers` 는 준 이름만 싣고 `none` 은 빈 배열로 모두 뗀다. 생략하면 키 자체가 없다.
+    #[test]
+    fn egui_key_carries_modifiers_only_when_given() {
+        assert_eq!(
+            egui_key(&["--modifiers", "command,shift"]).1["modifiers"],
+            json!(["command", "shift"])
+        );
+        assert_eq!(egui_key(&["--modifiers", "none"]).1["modifiers"], json!([]));
+        assert!(egui_key(&[]).1.get("modifiers").is_none());
+    }
+
     /// `--pressed` 는 값을 받는다. 생략하면 누름, 값 없이 주어도 누름, `false` 면 뗌이다.
     #[test]
     fn egui_key_pressed_takes_true_or_false() {
@@ -746,6 +775,38 @@ mod tests {
         }
     }
 
+    fn egui_clipboard(args: &[&str]) -> Result<(String, serde_json::Value), clap::Error> {
+        let mut argv = vec!["tasty", "debug", "inject", "egui-clipboard"];
+        argv.extend_from_slice(args);
+        let cli = crate::Cli::try_parse_from(argv)?;
+        let r = crate::request::command_to_request(&cli.command.expect("명령"));
+        Ok((r.method, r.params))
+    }
+
+    /// 붙여넣기는 글자를 싣고, 복사·잘라내기는 글자 없이 가며, 창은 줄 때만 싣는다. 글자 없는
+    /// 붙여넣기와 모르는 편집은 파싱에서 거절한다.
+    #[test]
+    fn egui_clipboard_carries_the_edit_and_its_text() {
+        let method = "debug.inject_egui_clipboard".to_string();
+        assert_eq!(
+            egui_clipboard(&["--op", "paste", "--text", "/tmp/a.md"]).expect("paste"),
+            (
+                method.clone(),
+                json!({ "op": "paste", "text": "/tmp/a.md" })
+            )
+        );
+        assert_eq!(
+            egui_clipboard(&["--op", "cut", "--window-id", "9"]).expect("cut"),
+            (method.clone(), json!({ "op": "cut", "window_id": 9u64 }))
+        );
+        assert_eq!(
+            egui_clipboard(&["--op", "copy"]).expect("copy"),
+            (method, json!({ "op": "copy" }))
+        );
+        assert!(egui_clipboard(&["--op", "paste"]).is_err());
+        assert!(egui_clipboard(&["--op", "select-all"]).is_err());
+    }
+
     /// 창을 지정하지 않은 호출은 예전과 같은 요청이고, 지정하면 `window_id`가 실린다.
     #[test]
     fn egui_text_carries_the_window_id_only_when_given() {
@@ -763,5 +824,26 @@ mod tests {
                 json!({ "text": "ab", "window_id": 4194311u64 })
             )
         );
+    }
+}
+
+#[cfg(debug_assertions)]
+fn remote_download_debug_command_to_method_params(
+    command: &crate::RemoteDownloadDebugCommands,
+) -> (&'static str, serde_json::Value) {
+    use crate::RemoteDownloadDebugCommands;
+    match command {
+        RemoteDownloadDebugCommands::Start { workspace, path } => (
+            "debug.remote_download.start",
+            serde_json::json!({ "workspace_id": workspace, "path": path }),
+        ),
+        RemoteDownloadDebugCommands::Confirm { id } => (
+            "debug.remote_download.confirm",
+            serde_json::json!({ "download_id": id }),
+        ),
+        RemoteDownloadDebugCommands::Cancel { id } => (
+            "debug.remote_download.cancel",
+            serde_json::json!({ "download_id": id }),
+        ),
     }
 }

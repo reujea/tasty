@@ -1,5 +1,6 @@
 //! Actual namespace lock admission with populated private roots and an owned worker.
 use super::*;
+use crate::host_api::webview::http_endpoint::runtime::tests::HANG_LIMIT;
 use std::{
     fs::{self, File, OpenOptions},
     os::{fd::AsRawFd, unix::fs::PermissionsExt},
@@ -29,7 +30,7 @@ struct HeldAdmission {
     worker: Option<JoinHandle<()>>,
     events: Receiver<Event>,
 }
-fn hold(parent: &std::path::Path) -> File {
+pub(super) fn hold(parent: &std::path::Path) -> File {
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -53,6 +54,8 @@ fn hold(parent: &std::path::Path) -> File {
 // only typed Busy while seeding this positive fixture, never Capacity or a refusal control.
 fn setup_positive<T>(mut operation: impl FnMut() -> Result<T, ProfileError>) -> T {
     let deadline = Instant::now() + Duration::from_secs(2);
+    // holds_by_every 로 바꾸지 않는다. Busy 가 풀렸는지는 새 시도로만 알 수 있어, 기한 뒤에 시도 없이
+    // 관측할 상태가 없다.
     loop {
         match operation() {
             Ok(value) => return value,
@@ -112,10 +115,42 @@ impl HeldAdmission {
             events,
         }
     }
+    /// Slow storage has no deadline here: the worker sends every event before it ends, so its end
+    /// is read first, and an ended worker with nothing left to read cannot send the one awaited.
+    /// The read after the deadline waits for nothing: it takes only an event already sent.
     fn event(&self) -> Event {
-        self.events.recv_timeout(Duration::from_secs(3)).unwrap()
+        let deadline = Instant::now() + HANG_LIMIT;
+        let mut event = None;
+        let held = tasty_utils::test_wait::holds_by_every(deadline, Duration::ZERO, |last| {
+            event = self.next_event(if last {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(1)
+            });
+            event.is_some()
+        });
+        assert!(held, "profile worker: hung, no event within {HANG_LIMIT:?}");
+        event.unwrap()
+    }
+    /// One receive that waits at most `wait`. The worker's end is read before it, as in `event`.
+    fn next_event(&self, wait: Duration) -> Option<Event> {
+        let ended = self.worker.as_ref().is_none_or(JoinHandle::is_finished);
+        match self.events.recv_timeout(wait) {
+            Ok(event) => return Some(event),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("profile worker: lost, its events are gone")
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        assert!(!ended, "profile worker: lost, it ended without this event");
+        None
     }
     fn contended(&self, phase: Phase) {
+        assert!(self.contended_answer(phase).is_none());
+    }
+    /// Checks the contention and returns what the receipt answers then. That is nothing yet unless
+    /// the admission budget has run out meanwhile, which a short budget can do on a slow machine.
+    fn contended_answer(&self, phase: Phase) -> Option<Result<PreparedProfile, PrepareError>> {
         assert_eq!(self.event(), Event::Active);
         if matches!(phase, Phase::Create) {
             assert_eq!(self.event(), Event::Active);
@@ -133,16 +168,30 @@ impl HeldAdmission {
             Err(ProfileError::Busy)
         ));
         assert_eq!(self.roots(), 3);
-        assert!(self.receipt.as_ref().unwrap().poll().is_none());
+        self.receipt.as_ref().unwrap().poll()
     }
     fn release(&self) {
         drop(self.lock.lock().unwrap().take());
     }
+    /// The read after the deadline does not start a new `event` wait: it takes only the events
+    /// already sent, without waiting, until the wanted one or none is left.
     fn until(&self, wanted: Event) {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while self.event() != wanted {
-            assert!(Instant::now() < deadline);
-        }
+        let deadline = Instant::now() + HANG_LIMIT;
+        let held = tasty_utils::test_wait::holds_by_every(deadline, Duration::ZERO, |last| {
+            if !last {
+                return self.event() == wanted;
+            }
+            while let Some(event) = self.next_event(Duration::ZERO) {
+                if event == wanted {
+                    return true;
+                }
+            }
+            false
+        });
+        assert!(
+            held,
+            "profile worker: hung, the awaited event did not come within {HANG_LIMIT:?}"
+        );
     }
     fn roots(&self) -> usize {
         fs::read_dir(self.home.path().join("native-http-profiles"))
@@ -155,13 +204,16 @@ impl Drop for HeldAdmission {
     fn drop(&mut self) {
         drop(self.receipt.take());
         self.release();
-        if let Some(worker) = self.worker.take() {
-            worker.join().unwrap();
+        // A test that already failed leaves its worker: a second panic here would abort the run.
+        if let Some(worker) = self.worker.take()
+            && !thread::panicking()
+        {
+            super::tests::joined(worker);
         }
     }
 }
 fn recovery(phase: Phase) {
-    let fixture = HeldAdmission::start(phase, 3, Duration::from_secs(2));
+    let fixture = HeldAdmission::start(phase, 3, MAX_CLAIM_WAIT);
     fixture.contended(phase);
     fixture.release();
     fixture.until(Event::Wake);
@@ -186,7 +238,7 @@ fn lock_acquired_after_real_sweep_does_not_terminally_fail_creation() {
 }
 #[test]
 fn genuine_eight_root_capacity_is_terminal_and_preserves_live_roots() {
-    let fixture = HeldAdmission::start(Phase::Unheld, 8, Duration::from_secs(2));
+    let fixture = HeldAdmission::start(Phase::Unheld, 8, MAX_CLAIM_WAIT);
     fixture.until(Event::Done);
     assert!(matches!(
         fixture.receipt.as_ref().unwrap().poll(),
@@ -198,12 +250,16 @@ fn genuine_eight_root_capacity_is_terminal_and_preserves_live_roots() {
 #[test]
 fn held_lock_has_finite_admission_deadline_and_no_late_allocation() {
     let fixture = HeldAdmission::start(Phase::Sweep, 3, Duration::from_millis(100));
-    fixture.contended(Phase::Sweep);
+    // 100 ms can pass before this thread looks; then the answer is already the expected one. The
+    // tests with a 30 second budget check that a contended receipt answers nothing meanwhile.
+    let early = fixture.contended_answer(Phase::Sweep);
     fixture.until(Event::Done);
-    assert!(matches!(
-        fixture.receipt.as_ref().unwrap().poll(),
-        Some(Err(PrepareError::AdmissionTimeout))
-    ));
+    let answer = early.or_else(|| fixture.receipt.as_ref().unwrap().poll());
+    assert!(
+        matches!(answer, Some(Err(PrepareError::AdmissionTimeout))),
+        "{:?}",
+        answer.map(|answer| answer.err())
+    );
     fixture.release();
     assert_eq!(fixture.roots(), 3);
 }

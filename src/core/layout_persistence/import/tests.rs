@@ -110,6 +110,8 @@ fn files() -> Files {
 fn open(path: &Path) -> (EventStore, WriterEpoch) {
     let mut store = EventStore::open(path, JOURNAL).expect("open journal");
     let deadline = Instant::now() + Duration::from_secs(10);
+    // holds_by 로 바꾸지 않는다. acquire_writer 는 잠금을 새로 잡고 writer 세대를 올리는 작업이라
+    // 기한 뒤 관측에서 부를 수 없고, 그것 없이 잠금이 풀렸는지 볼 길이 없다.
     loop {
         match store.acquire_writer() {
             Ok(epoch) => return (store, epoch),
@@ -180,7 +182,6 @@ fn reconstruct(
                         &ws.layout.leaves(),
                         view.focused_panes.get(id).copied(),
                     ),
-                    attach_mapping: ws.attach_mapping.clone(),
                     category: saved_category(ws.category),
                 }
             })
@@ -517,10 +518,6 @@ fn typed_details_survive_import_replay_and_snapshot() {
     assert_eq!(
         (main.subtitle.as_str(), main.description.as_str()),
         ("sub", "desc")
-    );
-    assert_eq!(
-        main.attach_mapping,
-        Some(tasty_model::WorkspaceAttachMapping::profile("box", Some(4)))
     );
     let tabs = &outcome.mapping.workspaces[0].panes;
     assert_eq!(

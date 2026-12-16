@@ -7,13 +7,58 @@
 - `HOST_API_VERSION`은 메이저 버전 단위로 호스트와 plugin 사이에 매치된다 (`crates/tasty-plugin-manifest/src/types.rs::HOST_API_VERSION`).
 - minor 추가는 같은 `api_version` 내에서 호환되어야 한다. 새 필드는 **optional + default**, 새 enum variant는 `#[serde(other)]`로 fallback 가능한 형태로만 허용한다.
 - major 증가가 필요한 변경은 별도 RFC가 동반되어야 한다 (필드 의미 변경/제거, required 필드 추가, 에러 코드 의미 변경 등).
-- 자세한 break 분류와 deprecation 절차는 [docs/dev-guide/plugin-packaging.md#생태계-정책--자동-upgrade--호환성-분류 §4](../../docs/dev-guide/plugin-packaging.md#생태계-정책--자동-upgrade--호환성-분류) + [docs/dev-guide/api-conventions.md](../../docs/dev-guide/api-conventions.md) 의 "안정성 정책" 절 참조.
+- 본체와 공식 플러그인은 다른 커밋에서 빌드된다. 번들 플러그인은 루트 `official-plugins.lock.toml`이 가리키는 공식 플러그인 레포 릴리스이고, 그 릴리스는 잠금 파일의 `tasty_rev`에서 빌드됐다. 그래서 호스트는 `tasty_rev`부터 현재까지의 protocol과 호환돼야 하고, 플러그인은 그 뒤에 더해진 필드·변형을 모르는 채로 동작한다. 잠금 파일의 계약 호환 가드는 이 크레이트의 버전 값만 비교하므로 버전을 그대로 둔 schema 변경은 잡지 못한다([플러그인 패키징 — 계약 호환 가드](../../docs/dev-guide/plugin-packaging.md#계약-호환-가드)). 아래 과거 항목 중 "in-tree 재빌드"나 "본체와 함께 재빌드"를 근거로 구버전 조합의 영향을 생략한 문장은 분리 전 사실이며 지금은 성립하지 않는다.
+- 자세한 break 분류와 deprecation 절차는 [docs/dev-guide/plugin-packaging.md#생태계-정책--업데이트--호환성-분류 §4](../../docs/dev-guide/plugin-packaging.md#생태계-정책--업데이트--호환성-분류) + [docs/dev-guide/api-conventions.md](../../docs/dev-guide/api-conventions.md) 의 "안정성 정책" 절 참조.
 
 본 changelog는 [Keep a Changelog 1.1](https://keepachangelog.com/en/1.1.0/) 형식을 따른다.
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-16
+
+### Changed
+
+- (BREAK) 배너는 실행 중 `banner.declare`로 등록한다. 표시 요청에 대상 범위와 ID를 담은 `target`을 보내며, 사용자 동작을 처리하는 요청의 `origin_request_id`를 전달한다. 표시 대상이 사라지면 `ScopeGone`으로 닫힌다.
+- 헤드리스 호스트는 원격 화면에 보이지 않는 긴 텍스트의 삼각형을 전송 전에 줄인다. TMSH 형식은 버전 1을 유지한다.
+
+## [0.15.2] - 2026-12-13
+
 ### Added
+
+- 초기화 끝 이벤트를 추가했다. 플러그인은 `PluginEvent::Hello`의 `capabilities`에 `start::CAPABILITY_START_FINISHED`(`"start_finished"`)를 넣어 약속하고, `on_start`가 돌아오면 첫 요청을 처리하기 전에 `PluginEvent::StartFinished`(`{"kind":"start_finished"}`)를 한 번 보낸다. SDK 런타임은 이 기능을 늘 알리고 끝 이벤트를 보내지 못하면 요청을 처리하지 않고 종료한다. 호스트는 같은 연결에서 끝 이벤트보다 먼저 받은 호출을 초기화 중 호출로 본다. 경계는 호스트가 끝 이벤트를 받은 위치이고, 호스트는 플러그인이 보낸 capability 와 끝 이벤트를 따로 검증하지 않는다. 구버전 호스트는 이 이벤트를 `PluginEvent::Unknown`으로 읽고 capability 를 모르는 값으로 무시하므로 wire 는 호환되고 `api_version`은 유지한다. 다만 `PluginEvent`를 와일드카드 없이 빠짐없이 match 하는 Rust 소스는 새 변형을 처리해야 다시 컴파일된다. [plugin 개발 — 초기화 단계](../../docs/dev-guide/plugin-development.md#초기화-단계-on_start).
+
+### Removed
+
+- (BREAK) 모듈 `settings_check` 를 제거했다. 타입 `SettingsCheckParams`·`SettingsCheckSource`·`SettingsCheckResponse`·`SettingsCheckItem`·`SettingsCheckVerdict`, 함수 `settings_check_method(namespace)`, 상수 `SETTINGS_CHECK_METHOD_SUFFIX` 가 함께 없어진다. host 는 `<namespace>.settings_check` 를 보내지 않고 매니페스트 `[contributes.settings_check]` 표를 읽지 않는다(남아 있어도 오류 없이 무시한다). 0.15.0과 0.15.1의 host 에는 이 호출을 시작하는 화면이 없었다. 이벤트 `plugin.settings_changed` 와 payload `events::payloads::PluginSettingsChanged { changed, removed }` 는 그대로이고 `api_version` 은 유지한다. [plugin 개발 — 설정 페이지](../../docs/dev-guide/plugin-development.md#설정-페이지).
+
+## [0.15.0] - 2026-12-06
+
+### Added
+
+- 저장 전 설정 검사 타입 `settings_check::{SettingsCheckParams, SettingsCheckSource, SettingsCheckResponse, SettingsCheckItem, SettingsCheckVerdict}`와 메서드 이름 `settings_check_method(namespace)`(`<namespace>.settings_check`)를 추가했다. 매니페스트 `[contributes.settings_check]`로 선언한 plugin 에 host 가 `ipc.invoke`로 `{values, current, changed, source, locale}`를 보내고 `{ok, reason?, items?}`를 받는다. 응답의 모르는 필드는 읽지 않는다. 호스트 이벤트 `plugin.settings_changed`와 payload `events::payloads::PluginSettingsChanged { changed, removed }`도 추가했다. 설정 파일 쓰기에 성공한 저장으로 바뀐 plugin 에만 owner unicast 로 간다. 새 struct·새 이벤트 키 추가라 기존 wire 형식은 그대로이고 `api_version`은 유지한다. [plugin 개발 — 자기 설정 변경 이벤트](../../docs/dev-guide/plugin-development.md#자기-설정-변경-이벤트), [이벤트 목록](../../docs/reference/event-catalog.md).
+- 호스트 이벤트 `surface.zoom_requested`와 payload `events::payloads::SurfaceZoomRequested { surface_id, kind, change, trigger, zoom: Option<f64> }`를 추가했다. 사용자가 플러그인이 등록한 `zoomable` kind의 surface에서 확대·축소·되돌리기 단축키나 명령 팔레트를 실행하면 host는 설정 값을 바꾸지 않고 이 이벤트를 한 번 낸다. 발행·확인 규칙은 `surface.refresh_requested`와 같다. plugin → host 메서드 `webview.set_zoom { surface_id, zoom: number|null }`도 추가했다. surface를 소유한 plugin만 자기 WebView surface의 실행 중 배율을 정하며, 값은 설정 파일에 쓰지 않고 그 surface가 없어지면 함께 없어진다. 응답은 기록한 요청값이다. 새 이벤트 키·새 struct·새 메서드 추가라 기존 wire 형식은 그대로이고 `api_version`은 유지한다. [이벤트 목록](../../docs/reference/event-catalog.md), [API](../../docs/reference/api.md).
+
+## [0.14.2] - 2026-11-28
+
+### Added
+
+- 호스트 이벤트 `surface.unfocused`와 payload `events::payloads::SurfaceUnfocused { surface_id, next_surface_id: Option<u32> }`를 추가했다. 화면에 낸 프레임에서 host 키 포커스가 plugin surface를 떠날 때 그 surface에 한 번 오고, 키가 팝업·무대로 가면 `next_surface_id`가 `null`이다. 다른 surface로 옮겨 가면 그 surface의 `surface.focused`보다 먼저 온다. plugin surface인지는 그 surface를 화면에 낸 프레임에서 정하고, 레이아웃에서 사라진 surface에는 어떤 경로로 사라졌든 오지 않는다. 로컬에서 닫힌 surface는 `surface.closed`가 알리고, 원격 쪽 변경으로 사라진 attach webview mirror 문서는 `surface.closed` 대신 `surface.destroy` 요청을 받는다. 새 이벤트 키와 새 struct라 기존 wire 형식은 그대로이고, 와일드카드(`surface.*`)로 구독한 구버전 SDK 플러그인도 envelope를 `on_event`로 받아 무시할 수 있다(SDK는 키를 해석하지 않는다). 추가이므로 `api_version`은 유지한다. [이벤트 목록](../../docs/reference/event-catalog.md).
+
+## [0.14.1] - 2026-11-26
+
+### Changed
+
+- 창 범위 plugin 팝업은 결속한 창이 닫히면 `PopupCloseReason::HostShutdown`으로 닫힌다. 릴리스된 plugin이 아는 기존 값이라 wire 형식은 그대로이고 `api_version`은 유지한다.
+
+### Added
+
+- 실행 중 팝업 선언과 열기를 추가했다. Tasty 0.14.1 host부터 처리하며, 이 크레이트 버전은 0.2.16 그대로다. plugin → host 메서드 `popup.declare`(`METHOD_POPUP_DECLARE`, params `PopupDeclareParams { popup_id, decl: PopupDeclSpec }`, 응답 빈 객체)와 `popup.show`(`METHOD_POPUP_SHOW`, params `PopupShowParams { popup_id, target: PopupShowTarget, context }`, 응답 `PopupShowResult { instance_id }`)다. `PopupDeclSpec`은 `scope_kind`·`size`만 필수인 부분 선언이고 host가 기본 선언 위에 준 필드만 덮는다. `target`은 필수이며 종류가 선언의 `scope_kind`와 같아야 한다. 지금 여는 대상은 `window { id }`·`focused_window`·`surface { id }`이고 창 범위 인스턴스는 그 창에만 그려진다. 같은 0.2.16인 Tasty 0.10.2~0.14.0 host는 두 메서드를 모르고 매니페스트의 `min_tasty_version`도 읽지 않고 무시하므로, 그 host에서 도는 plugin은 호출 실패를 처리하거나 팝업 호출을 건너뛰어야 한다. `min_tasty_version = "0.14.1"` 선언이 로드를 막는 것은 그 키를 판정하는 Tasty 0.14.1 이상 host뿐이다. 새 메서드 추가이므로 `api_version`은 유지한다. [design/systems/popup.md §plugin popup 의 실행 중 선언과 열기](../../docs/design/systems/popup.md#plugin-popup-의-실행-중-선언과-열기).
+
+- 편집 결과 회신을 추가했다. `PluginEvent::Hello`에 `capabilities: Vec<String>`(기본값 빈 목록, 비면 직렬화 생략)을 더했고, 회신을 약속하는 플러그인은 `edit::CAPABILITY_EDIT_OUTCOME`(`"edit_outcome"`)을 넣는다. 호스트는 그 플러그인에만 입력 이벤트 `RawInputEventWire::EditRequest { edit_id, edit }`(`edit`은 `EditRequestWire`: `copy` | `cut` | `paste` | `paste_text { text }`, 모르는 동작은 `Unknown`)를 보내고, 플러그인은 요청마다 `PluginEvent::EditOutcome { target, edit_id, result, copied }`를 한 번 보낸다. `result`는 `EditResultWire`(`acted` | `not_acted` | `unknown`, 모르는 값은 `unknown`)다. Copy·Cut이 복사한 글자는 `copied`에 실리고 그 요청에 대해서는 `CopyText`를 따로 보내지 않는다. 기존 `Copy`·`Cut`·`Paste`·`PasteText` 이벤트는 그대로다. 구버전 SDK는 `EditRequest`를 `RawInputEventWire::Unknown`으로, 구버전 호스트는 `EditOutcome`을 `PluginEvent::Unknown`으로 읽고, `capabilities` 필드는 모르는 필드로 무시한다. 선택 필드와 변형 추가이므로 `api_version`은 유지한다. [플러그인 개발 — 편집 결과 회신](../../docs/dev-guide/plugin-development.md#편집-결과-회신).
+
+- `task_turn::ATTEMPT_MARKER_PREFIX`(`"[tasty-task-attempt:"`)를 추가했다. 호스트가 agent task 지시 끝에 붙이는 회차 표지의 앞부분이고, provider 플러그인이 프롬프트에서 이 앞부분으로 회차 토큰을 찾는다. 플러그인이 각자 두던 사본을 계약 크레이트로 옮겼고 값은 그대로다. wire 형식 변경이 아니므로 `api_version`은 유지한다. [agent runner](../../docs/dev-guide/agent-runner.md).
+
+- `bed_focus::BED_FOCUSED_PROPERTY`(`"--tasty-bed-focused"`)를 추가했다. 호스트가 바탕 포커스 상태인 동안 문서 `:root`에 정의하는 CSS 속성 이름이다. 호스트와 바탕 kind 페이지가 각자 사본을 두던 값을 계약 크레이트로 옮겼고 값은 그대로다. wire 형식 변경이 아니므로 `api_version`은 유지한다. [WebView §바탕 포커스 상태](../../docs/design/systems/webview.md#바탕-포커스-상태).
 
 - `PluginRequest`에 `dropped_requests: u64`를 추가했다. 호스트 요청 큐가 포화되면 기다리지 않고 요청을 버리며, 다음으로 큐에 넣는 요청에 그 수를 전달한다. 기본값은 0이고, 0이면 직렬화에서 생략한다. 알 수 없는 필드는 기본 Serde 동작으로 무시된다. 선택 필드 추가이므로 `api_version`은 유지한다. [IPC 서버](../../docs/architecture/ipc-server.md).
 
@@ -22,6 +67,10 @@
 - `IpcCallResult`에 `error_code: Option<i32>`를 추가해 `ipc.result`로 JSON-RPC 오류 코드도 전달한다. 호출자는 메시지 문자열뿐 아니라 코드로 실패를 구분할 수 있다. 필드가 없는 구버전 호스트의 응답은 `None`으로 읽는다. 선택 필드 추가이므로 `api_version`은 유지한다. [CLI / IPC API 규약 — 명명 + 안정성](../../docs/dev-guide/api-conventions.md).
 
 - `PluginEvent::BannerInvalidated { instance_id }`를 추가했다. `PopupInvalidated`와 같은 방식으로 배너의 다음 렌더링을 요청한다. SDK가 egui의 `viewport_output`에서 받은 재렌더 요청을 호스트에 전달할 때 사용한다. `#[serde(other)]`가 있는 구버전 호스트는 `PluginEvent::Unknown`으로 읽어 무시한다. 변형 추가이며 `api_version`은 유지한다.
+
+- `RawInputEventWire::PasteText { text }`와 `RawInputEventWire::Cut`을 추가했다. `PasteText`는 호스트가 OS 클립보드에서 읽은 붙여넣기 텍스트를 나르고, SDK는 `egui::Event::Paste(text)`로 바꿔 포커스된 `TextEdit`에 넣는다. `Cut`은 잘라내기 요청이며 SDK는 `egui::Event::Cut`으로 바꾼다. 기존 `Paste`는 내용 없는 형식 붙여넣기 신호로 그대로 둔다. `#[serde(other)]`가 있는 구버전 SDK는 두 이벤트를 `RawInputEventWire::Unknown`으로 읽어 버린다. 변형 추가이며 `api_version`은 유지한다.
+
+- `PluginEvent::CopyText { target, text }`와 대상 `CopyTargetWire`(`Surface { surface_id }` | `Popup { instance_id }`)를 추가했다. 플러그인의 egui가 복사·잘라내기로 만든 텍스트를 호스트에 알린다. 이 텍스트를 클립보드에 쓰는 일은 호스트 구현이 맡는다. 화면이 바뀌지 않아 프레임 알림이 생략돼도 이 알림은 나간다. `CopyTargetWire`도 `#[serde(other)] Unknown` fallback을 가지며 호스트는 모르는 대상의 결과를 버린다. 구버전 호스트는 `PluginEvent::Unknown`으로 읽어 무시한다. 변형 추가이며 `api_version`은 유지한다.
 
 ## [0.10.2] - 2026-08-29
 

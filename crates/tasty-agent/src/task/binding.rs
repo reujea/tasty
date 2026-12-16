@@ -6,8 +6,7 @@
 //! [`InputSnapshot`] 에 고정하며 실행 인자에는 [`InputMapping`] 이 지정한 자리에만 값으로
 //! 넣는다. 값 안의 placeholder·셸 구문은 다시 해석하지 않는다.
 
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::contract::{FailureStage, TaskContract, TaskFailure};
@@ -16,6 +15,7 @@ use super::types::{
 };
 use super::{Task, TaskCommand, TaskId, TaskState};
 
+mod format;
 mod mapping;
 #[cfg(all(test, unix))]
 use mapping::check_readable_file;
@@ -39,15 +39,110 @@ pub enum InputBinding {
         sources: Vec<BindingSource>,
         convert: Option<Conversion>,
     },
+    /// 같은 workflow 실행에서 이 job 의 `needs` 에 있는 job 의 결과 문서 한 위치. job 이 실패해도
+    /// 결과 문서는 있다. job 은 `needs` 가 모두 종결된 뒤에만 열리므로 대기 판정이 없다.
+    FromJob {
+        source: JobSource,
+        convert: Option<Conversion>,
+    },
+    /// 이 task 가 속한 workflow 실행의 입력 하나. 값은 제출 때 정해져 실행 내내 같다.
+    FromInput {
+        source: InputSource,
+        convert: Option<Conversion>,
+    },
 }
+
+/// `from_input` 이 읽는 workflow 입력. `pointer` 는 그 입력 값 안의 위치이고 빈 문자열은 값 전체다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputSource {
+    pub from_input: String,
+    #[serde(default)]
+    pub pointer: String,
+}
+
+impl InputSource {
+    /// 입력 전체(object) 안에서 이 source 가 가리키는 위치.
+    fn pointer_in_inputs(&self) -> String {
+        format!("/{}{}", escape(&self.from_input), self.pointer)
+    }
+}
+
+/// workflow 실행에 속한 task 의 타입 문맥.
+#[derive(Clone, Copy)]
+pub struct RunTypes<'a> {
+    /// 이 job 의 `needs` 에 있는 job 의 결과 문서 타입.
+    pub jobs: &'a JobDocTypes,
+    /// workflow 입력의 타입(object). 필드가 입력 이름이다.
+    pub inputs: &'a TypeSchema,
+}
+
+/// `from_job` 이 읽는 결과 문서 위치. `pointer` 는 RFC 6901 JSON Pointer 이며 빈 문자열은 문서 전체다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobSource {
+    pub from_job: String,
+    #[serde(default)]
+    pub pointer: String,
+}
+
+/// job 결과 문서의 타입 문맥. 키는 job id, 값은 그 job 결과 문서의 타입이다. 타입은 workflow 의
+/// `types` 를 쓰므로 받는 task 의 계약과 같은 이름 공간에 있다.
+pub type JobDocTypes = std::collections::BTreeMap<String, TypeSchema>;
 
 /// binding 이 읽는 출력 위치. `pointer` 는 RFC 6901 JSON Pointer 이며 빈 문자열은 출력 전체다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BindingSource {
     pub from_task: TaskId,
+    /// source task 에서 읽을 값. 없으면 출력이다.
+    #[serde(default, skip_serializing_if = "SourceRead::is_output")]
+    pub read: SourceRead,
     #[serde(default)]
     pub pointer: String,
+}
+
+/// source task 에서 읽는 값의 종류.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceRead {
+    /// task 의 출력. 그 task 가 성공해야 값이 있다.
+    #[default]
+    Output,
+    /// agent task 가 쓴 세션(`{provider, surface_id}`). 그 task 가 세션에 닿았으면 값이 있다.
+    Session,
+}
+
+impl SourceRead {
+    pub fn is_output(&self) -> bool {
+        matches!(self, SourceRead::Output)
+    }
+}
+
+/// source task 에서 읽는 값의 타입. 세션은 agent task 에서만 읽는다.
+pub fn source_schema_of(task: &Task, read: SourceRead) -> Result<(TypeDefs, TypeSchema), String> {
+    match read {
+        SourceRead::Output => Ok(output_schema_of(task)),
+        SourceRead::Session if super::agent::closes_session(task) => Err(format!(
+            "task {} closes its session when it ends (close_when_done) and has no session to read",
+            task.id
+        )),
+        SourceRead::Session if matches!(task.command, TaskCommand::Agent { .. }) => {
+            Ok((TypeDefs::default(), super::agent::session_schema()))
+        }
+        SourceRead::Session => Err(format!(
+            "task {} is not an agent task and has no session",
+            task.id
+        )),
+    }
+}
+
+/// source task 에서 읽는 값. 아직 없으면 `None` 이다.
+pub fn source_value(task: &Task, read: SourceRead) -> Option<Value> {
+    match read {
+        SourceRead::Output => producer_output(task),
+        SourceRead::Session => super::agent::session_value(task),
+    }
 }
 
 /// 명시 변환. 변환 없이 받을 수 없는 타입은 생성 시 거절한다.
@@ -66,94 +161,30 @@ impl InputBinding {
     /// 이 binding 이 읽는 source 전체.
     pub fn sources(&self) -> &[BindingSource] {
         match self {
-            InputBinding::Literal(_) => &[],
+            InputBinding::Literal(_)
+            | InputBinding::FromJob { .. }
+            | InputBinding::FromInput { .. } => &[],
             InputBinding::FromTask { source, .. } => std::slice::from_ref(source),
             InputBinding::OneOf { sources, .. } => sources,
+        }
+    }
+
+    /// 이 binding 이 읽는 job 결과 문서. `from_job` 이 아니면 없다.
+    pub fn job_source(&self) -> Option<&JobSource> {
+        match self {
+            InputBinding::FromJob { source, .. } => Some(source),
+            _ => None,
         }
     }
 
     fn convert(&self) -> Option<Conversion> {
         match self {
             InputBinding::Literal(_) => None,
-            InputBinding::FromTask { convert, .. } | InputBinding::OneOf { convert, .. } => {
-                *convert
-            }
+            InputBinding::FromTask { convert, .. }
+            | InputBinding::OneOf { convert, .. }
+            | InputBinding::FromJob { convert, .. }
+            | InputBinding::FromInput { convert, .. } => *convert,
         }
-    }
-}
-
-impl Serialize for InputBinding {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let mut m = Map::new();
-        match self {
-            InputBinding::Literal(v) => {
-                m.insert("literal".into(), v.clone());
-            }
-            InputBinding::FromTask { source, convert } => {
-                m.insert("from_task".into(), Value::String(source.from_task.clone()));
-                m.insert("pointer".into(), Value::String(source.pointer.clone()));
-                if let Some(c) = convert {
-                    m.insert(
-                        "convert".into(),
-                        serde_json::to_value(c).map_err(serde::ser::Error::custom)?,
-                    );
-                }
-            }
-            InputBinding::OneOf { sources, convert } => {
-                m.insert(
-                    "one_of".into(),
-                    serde_json::to_value(sources).map_err(serde::ser::Error::custom)?,
-                );
-                if let Some(c) = convert {
-                    m.insert(
-                        "convert".into(),
-                        serde_json::to_value(c).map_err(serde::ser::Error::custom)?,
-                    );
-                }
-            }
-        }
-        Value::Object(m).serialize(s)
-    }
-}
-
-impl<'de> Deserialize<'de> for InputBinding {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let mut m = Map::<String, Value>::deserialize(d)?;
-        let convert = match m.remove("convert") {
-            None => None,
-            Some(v) => Some(serde_json::from_value::<Conversion>(v).map_err(D::Error::custom)?),
-        };
-        let binding = if let Some(v) = m.remove("literal") {
-            if convert.is_some() {
-                return Err(D::Error::custom("a literal binding takes no 'convert'"));
-            }
-            InputBinding::Literal(v)
-        } else if let Some(v) = m.remove("one_of") {
-            let sources: Vec<BindingSource> =
-                serde_json::from_value(v).map_err(D::Error::custom)?;
-            InputBinding::OneOf { sources, convert }
-        } else if let Some(v) = m.remove("from_task") {
-            let Value::String(from_task) = v else {
-                return Err(D::Error::custom("'from_task' must be a task id string"));
-            };
-            let pointer = match m.remove("pointer") {
-                None => String::new(),
-                Some(Value::String(p)) => p,
-                Some(_) => return Err(D::Error::custom("'pointer' must be a string")),
-            };
-            InputBinding::FromTask {
-                source: BindingSource { from_task, pointer },
-                convert,
-            }
-        } else {
-            return Err(D::Error::custom(
-                "binding needs one of 'literal', 'from_task' or 'one_of'",
-            ));
-        };
-        if let Some(k) = m.keys().next() {
-            return Err(D::Error::custom(format!("unknown binding field '{k}'")));
-        }
-        Ok(binding)
     }
 }
 
@@ -182,6 +213,8 @@ pub struct InputSnapshot {
 pub struct SourcePin {
     pub field: String,
     pub from_task: TaskId,
+    #[serde(default, skip_serializing_if = "SourceRead::is_output")]
+    pub read: SourceRead,
     pub pointer: String,
     /// 값을 읽은 producer 회차([`super::TaskAttempt::id`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -389,6 +422,7 @@ pub fn check_inputs<'a>(
     command: &TaskCommand,
     at: &str,
     lookup: &impl Fn(&TaskId) -> Option<&'a Task>,
+    run: Option<RunTypes<'_>>,
 ) -> Result<(), TaskFailure> {
     let defs = contract.defs();
     let input = contract.input_schema();
@@ -423,7 +457,7 @@ pub fn check_inputs<'a>(
             for (name, field) in fields {
                 let loc = format!("{at}/bindings/{}", escape(name));
                 match contract.bindings.get(name) {
-                    Some(b) => check_binding(task_id, &defs, field, b, &loc, lookup)?,
+                    Some(b) => check_binding(task_id, &defs, field, b, &loc, lookup, run)?,
                     None if field.optional || field.default.is_some() => {}
                     None => {
                         return Err(input_failure(
@@ -459,8 +493,10 @@ fn check_binding<'a>(
     binding: &InputBinding,
     loc: &str,
     lookup: &impl Fn(&TaskId) -> Option<&'a Task>,
+    run: Option<RunTypes<'_>>,
 ) -> Result<(), TaskFailure> {
     let target = &field.schema;
+    let jobs = run.map(|r| r.jobs);
     let field_may_be_absent = field.optional || field.default.is_some();
     match binding {
         InputBinding::Literal(v) => defs.validate(target, v).map(|_| ()).map_err(|mut e| {
@@ -477,6 +513,80 @@ fn check_binding<'a>(
             loc,
             lookup,
         ),
+        InputBinding::FromJob { source, convert } => {
+            let Some(doc) = jobs.and_then(|j| j.get(&source.from_job)) else {
+                let why = if jobs.is_some() {
+                    "is not in this job's needs"
+                } else {
+                    "can only be read by a task in a workflow job"
+                };
+                return Err(input_failure(
+                    format!("task {task_id}: from_job {} {why}", source.from_job),
+                    format!("{loc}/from_job"),
+                ));
+            };
+            let source_at = SourceAt {
+                defs,
+                schema: doc,
+                pointer: &source.pointer,
+                describe: format!(
+                    "task {task_id}: input from job {} at '{}'",
+                    source.from_job, source.pointer
+                ),
+            };
+            check_typed_source(
+                task_id,
+                defs,
+                target,
+                field_may_be_absent,
+                source_at,
+                *convert,
+                loc,
+            )
+        }
+        InputBinding::FromInput { source, convert } => {
+            let Some(run) = run else {
+                return Err(input_failure(
+                    format!(
+                        "task {task_id}: from_input {} can only be read by a task in a workflow job",
+                        source.from_input
+                    ),
+                    format!("{loc}/from_input"),
+                ));
+            };
+            let declared = matches!(
+                defs.resolve(run.inputs).map(|r| r.kind.clone()),
+                Ok(TypeKind::Object { fields }) if fields.contains_key(&source.from_input)
+            );
+            if !declared {
+                return Err(input_failure(
+                    format!(
+                        "task {task_id}: the workflow declares no input '{}'",
+                        source.from_input
+                    ),
+                    format!("{loc}/from_input"),
+                ));
+            }
+            let pointer = source.pointer_in_inputs();
+            let source_at = SourceAt {
+                defs,
+                schema: run.inputs,
+                pointer: &pointer,
+                describe: format!(
+                    "task {task_id}: workflow input {} at '{}'",
+                    source.from_input, source.pointer
+                ),
+            };
+            check_typed_source(
+                task_id,
+                defs,
+                target,
+                field_may_be_absent,
+                source_at,
+                *convert,
+                loc,
+            )
+        }
         InputBinding::OneOf { sources, convert } => {
             if sources.len() < 2 {
                 return Err(input_failure(
@@ -536,14 +646,48 @@ fn check_source<'a>(
             format!("{loc}/from_task"),
         ));
     }
-    let (sdefs, sschema) = output_schema_of(producer);
-    let describe_source = || {
-        format!(
+    let (sdefs, sschema) = source_schema_of(producer, source.read)
+        .map_err(|m| input_failure(format!("task {task_id}: {m}"), format!("{loc}/read")))?;
+    let source_at = SourceAt {
+        defs: &sdefs,
+        schema: &sschema,
+        pointer: &source.pointer,
+        describe: format!(
             "task {task_id}: input from task {} at '{}'",
             source.from_task, source.pointer
-        )
+        ),
     };
-    let (sub, may_be_absent) = schema_at(&sdefs, &sschema, &source.pointer).map_err(|e| {
+    check_typed_source(
+        task_id,
+        defs,
+        target,
+        field_may_be_absent,
+        source_at,
+        convert,
+        loc,
+    )
+}
+
+/// 값을 읽을 위치의 타입 문맥.
+struct SourceAt<'s> {
+    defs: &'s TypeDefs,
+    schema: &'s TypeSchema,
+    pointer: &'s str,
+    describe: String,
+}
+
+fn check_typed_source(
+    task_id: &TaskId,
+    defs: &TypeDefs,
+    target: &TypeSchema,
+    field_may_be_absent: bool,
+    source: SourceAt<'_>,
+    convert: Option<Conversion>,
+    loc: &str,
+) -> Result<(), TaskFailure> {
+    let sdefs = source.defs;
+    let describe_source = || source.describe.clone();
+    let (sub, may_be_absent) = schema_at(sdefs, source.schema, source.pointer).map_err(|e| {
         let msg = format!("{}: {e}", describe_source());
         typed_failure(Some(task_id), e, format!("{loc}/pointer"), Some(msg))
     })?;
@@ -571,7 +715,7 @@ fn check_source<'a>(
         incompatible(e)
     };
     match convert {
-        None => super::types::check_assignable(&sdefs, &sub, defs, target).map_err(incompatible),
+        None => super::types::check_assignable(sdefs, &sub, defs, target).map_err(incompatible),
         Some(Conversion::Assert) => Ok(()),
         Some(Conversion::ToString) => {
             let r = sdefs.resolve(&sub).map_err(incompatible)?;
@@ -624,8 +768,30 @@ pub fn resolve_inputs(
     now_ms: u64,
     lookup: &impl Fn(&TaskId) -> Option<Task>,
 ) -> InputSnapshot {
+    resolve_inputs_with_jobs(
+        task,
+        contract,
+        base_params,
+        now_ms,
+        lookup,
+        &|_| None,
+        &|| None,
+    )
+}
+
+/// [`resolve_inputs`] 에 workflow 실행의 값을 더한 해석. `jobs` 는 job id 로 같은 실행의 결과
+/// 문서를 찾고, `inputs` 는 그 실행의 입력 값 전체(object)를 준다.
+pub fn resolve_inputs_with_jobs(
+    task: &Task,
+    contract: &TaskContract,
+    base_params: Option<&Value>,
+    now_ms: u64,
+    lookup: &impl Fn(&TaskId) -> Option<Task>,
+    jobs: &impl Fn(&str) -> Option<Value>,
+    inputs: &impl Fn() -> Option<Value>,
+) -> InputSnapshot {
     let mut pins = Vec::new();
-    match resolve_value(task, contract, &mut pins, lookup).and_then(|value| {
+    match resolve_value(task, contract, &mut pins, lookup, jobs, inputs).and_then(|value| {
         let execution = resolve_execution(task, contract, &value, base_params)?;
         Ok((value, execution))
     }) {
@@ -646,6 +812,13 @@ pub fn resolve_inputs(
     }
 }
 
+fn what(read: SourceRead) -> &'static str {
+    match read {
+        SourceRead::Output => "output",
+        SourceRead::Session => "session",
+    }
+}
+
 fn producer_output(producer: &Task) -> Option<Value> {
     if !matches!(producer.state, TaskState::Succeeded) {
         return None;
@@ -661,6 +834,8 @@ fn resolve_value(
     contract: &TaskContract,
     pins: &mut Vec<SourcePin>,
     lookup: &impl Fn(&TaskId) -> Option<Task>,
+    jobs: &impl Fn(&str) -> Option<Value>,
+    inputs: &impl Fn() -> Option<Value>,
 ) -> Result<TypedValue, TaskFailure> {
     let defs = contract.defs();
     let input = contract.input_schema();
@@ -685,12 +860,13 @@ fn resolve_value(
                         loc.clone(),
                     )
                 })?;
-                let Some(output) = producer_output(&producer) else {
+                let Some(output) = source_value(&producer, s.read) else {
                     return Ok(None);
                 };
                 pins.push(SourcePin {
                     field: name.clone(),
                     from_task: s.from_task.clone(),
+                    read: s.read,
                     pointer: s.pointer.clone(),
                     producer_attempt: producer.attempt.as_ref().map(|a| a.id.clone()),
                 });
@@ -709,8 +885,10 @@ fn resolve_value(
                         None => {
                             return Err(fail(
                                 format!(
-                                    "output of task {} has nothing at '{}'",
-                                    s.from_task, s.pointer
+                                    "{} of task {} has nothing at '{}'",
+                                    what(s.read),
+                                    s.from_task,
+                                    s.pointer
                                 ),
                                 loc.clone(),
                             ));
@@ -732,10 +910,61 @@ fn resolve_value(
             InputBinding::FromTask { source, .. } => {
                 Some(read(source, pins)?.ok_or_else(|| {
                     fail(
-                        format!("source task {} has no successful output", source.from_task),
+                        match source.read {
+                            SourceRead::Output => {
+                                format!("source task {} has no successful output", source.from_task)
+                            }
+                            SourceRead::Session => {
+                                format!("source task {} has not used a session", source.from_task)
+                            }
+                        },
                         loc.clone(),
                     )
                 })?)
+            }
+            InputBinding::FromJob { source, .. } => {
+                let doc = jobs(&source.from_job).ok_or_else(|| {
+                    fail(
+                        format!("job {} has no result document yet", source.from_job),
+                        loc.clone(),
+                    )
+                })?;
+                // 문서는 있는데 그 자리가 비었으면(null 출력 아래) 빠져도 되는 필드는 부재로 넘겨
+                // 입력 검증의 생략·기본값을 받는다. 제출 검증이 이 연결을 허용한 경우다.
+                match value_at(&doc, &source.pointer) {
+                    None if field.optional || field.default.is_some() => None,
+                    Some(value) => Some(value.clone()),
+                    None => {
+                        return Err(fail(
+                            format!(
+                                "result document of job {} has nothing at '{}'",
+                                source.from_job, source.pointer
+                            ),
+                            loc.clone(),
+                        ));
+                    }
+                }
+            }
+            InputBinding::FromInput { source, .. } => {
+                let all = inputs().ok_or_else(|| {
+                    fail(
+                        "the workflow run has no recorded inputs".into(),
+                        loc.clone(),
+                    )
+                })?;
+                match value_at(&all, &source.pointer_in_inputs()) {
+                    None if field.optional || field.default.is_some() => None,
+                    Some(value) => Some(value.clone()),
+                    None => {
+                        return Err(fail(
+                            format!(
+                                "workflow input {} has nothing at '{}'",
+                                source.from_input, source.pointer
+                            ),
+                            loc.clone(),
+                        ));
+                    }
+                }
             }
             InputBinding::OneOf { sources, .. } => {
                 let mut found = Vec::new();

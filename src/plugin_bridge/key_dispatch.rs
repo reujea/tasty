@@ -1,39 +1,58 @@
 //! 플러그인 단축키 검색과 실행 요청.
 //! 포커스된 플러그인 우선 검사와 전역 단축키 검사의 호출 순서는
-//! src/app/plugin_glue/shortcut.rs의 App::try_plugin_shortcut이 정한다.
+//! 창의 사건 시점 바인딩 표가 정한다.
 
 use winit::keyboard::{Key, ModifiersState};
 
 use tasty_settings::KeybindingSettings;
 
+use crate::adapters::ui::input::key_level::{PathLevels, command_scope_level};
+use crate::adapters::ui::input::key_path::allows;
 use crate::plugin::PluginManager;
 use crate::plugin::command_registry::{EffectiveBinding, effective_binding};
 use crate::shortcuts::matches_any_binding;
 
 pub fn focused_plugin_surface(
     state: &crate::state::RequestContext,
-    engine: &crate::runtime::engine_access::EngineRef<'_>,
+    engine: &crate::runtime::engine_read::EngineRead<'_>,
 ) -> Option<(String, u32)> {
-    let pane = state.focused_pane(engine)?;
-    let tab = pane.tabs.get(state.navigation.tab_index(pane))?;
-    let focused = state.navigation.surface_id(tab).unwrap_or(0);
-    let surface = engine.find_surface_by_id(focused)?;
-    let remote = surface
+    // 생성 대기 초안이 선택돼 있으면 포커스 surface 가 없다. 초안 뒤의 기존 탭을 보지 않는다.
+    let sid = state.focused_surface_id(engine)?;
+    let tab = state.drawn_tab(state.focused_pane(engine)?)?;
+    let index = engine.tree_snapshot();
+    let key = index.surface_in_tab(tab.key(), sid)?.key();
+    let leaf = engine.surface_at(index.address_of(key)?, key)?;
+    let remote = leaf
+        .object()?
         .as_any()
         .downcast_ref::<crate::plugin_bridge::remote_surface::RemoteSurface>()?;
-    Some((remote.plugin_id.clone(), remote.id))
+    Some((remote.plugin_id.clone(), sid))
+}
+
+/// `sid` 가 plugin 소유 surface 면 그 plugin 과 surface.
+pub fn plugin_surface(
+    engine: &crate::runtime::engine_read::EngineRead<'_>,
+    sid: u32,
+) -> Option<(String, u32)> {
+    let remote = engine.find_surface_by_id(sid)?.remote_webview()?;
+    Some((remote.plugin_id().to_owned(), sid))
 }
 
 /// 지정한 플러그인의 단축키를 사용자 설정·매니페스트·호스트 설정으로 계산한다.
-/// 해당 플러그인의 surface에 포커스가 있을 때 호출하므로 Global과 Surface 모두 검사한다.
+/// 해당 플러그인의 surface에 포커스가 있을 때 호출하므로 Global과 Surface 모두 검사한다. `path`에 없는 level의
+/// 명령(`command_scope_level`)은 매칭 전에 거른다.
 pub fn match_plugin_shortcut(
     mgr: &PluginManager,
     plugin_id: &str,
     key: &Key,
     mods: ModifiersState,
     host_kb: &KeybindingSettings,
+    path: Option<PathLevels>,
 ) -> Option<String> {
     for entry in mgr.command_registry.commands_for(plugin_id) {
+        if !allows(path, command_scope_level(entry.scope)) {
+            continue;
+        }
         let ov = mgr.config.shortcut_override(plugin_id, &entry.command_id);
         let bindings: Vec<String> = match effective_binding(entry, ov, host_kb) {
             EffectiveBinding::Keys(k) => k,
@@ -50,14 +69,19 @@ pub fn match_plugin_shortcut(
     None
 }
 
-/// 모든 플러그인의 Global 명령에서 단축키를 찾는다. Surface 명령은 제외한다.
+/// 모든 플러그인의 Global 명령에서 단축키를 찾는다. Surface 명령은 제외한다. `path`에 없는 level의 명령은
+/// 매칭 전에 거른다.
 pub fn match_global_shortcut(
     mgr: &PluginManager,
     key: &Key,
     mods: ModifiersState,
     host_kb: &KeybindingSettings,
+    path: Option<PathLevels>,
 ) -> Option<(String, String)> {
     for entry in mgr.command_registry.iter_global() {
+        if !allows(path, command_scope_level(entry.scope)) {
+            continue;
+        }
         let ov = mgr
             .config
             .shortcut_override(&entry.plugin_id, &entry.command_id);
@@ -76,26 +100,41 @@ pub fn match_global_shortcut(
     None
 }
 
-/// WebView가 호스트로 전달할 단축키 목록. 비활성 설정의 플러그인은 제외한다.
-/// 입력을 처리할 때 포커스가 바뀔 수 있어 Global·Surface를 모두 포함하며 중복은 제거하지 않는다.
-/// 실제 실행할 명령은 호스트가 입력을 처리할 때 다시 선택한다.
-pub fn all_command_bindings(mgr: &PluginManager, host_kb: &KeybindingSettings) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for entry in mgr.command_registry.iter_all() {
-        if mgr.config.is_disabled(&entry.plugin_id) {
-            continue;
-        }
-        let ov = mgr
-            .config
-            .shortcut_override(&entry.plugin_id, &entry.command_id);
-        let keys = match effective_binding(entry, ov, host_kb) {
-            EffectiveBinding::Keys(k) => k,
-            EffectiveBinding::Inherit { keys, .. } => keys,
-            EffectiveBinding::None => continue,
-        };
-        out.extend(keys.into_iter().filter(|k| !k.is_empty()));
-    }
-    out
+/// WebView 입력 정책에 게시하는 명령과 그 명령의 유효 바인딩.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebViewCommandBinding {
+    pub plugin_id: String,
+    pub command_id: String,
+    pub scope: tasty_plugin_manifest::CommandScope,
+    pub keys: Vec<String>,
+}
+
+pub fn webview_command_bindings(
+    mgr: &PluginManager,
+    host_kb: &KeybindingSettings,
+) -> Vec<WebViewCommandBinding> {
+    mgr.command_registry
+        .iter_all()
+        .filter_map(|entry| {
+            if mgr.config.is_disabled(&entry.plugin_id) {
+                return None;
+            }
+            let ov = mgr
+                .config
+                .shortcut_override(&entry.plugin_id, &entry.command_id);
+            let mut keys = match effective_binding(entry, ov, host_kb) {
+                EffectiveBinding::Keys(keys) | EffectiveBinding::Inherit { keys, .. } => keys,
+                EffectiveBinding::None => return None,
+            };
+            keys.retain(|key| !key.is_empty());
+            (!keys.is_empty()).then(|| WebViewCommandBinding {
+                plugin_id: entry.plugin_id.clone(),
+                command_id: entry.command_id.clone(),
+                scope: entry.scope,
+                keys,
+            })
+        })
+        .collect()
 }
 
 /// command.invoked 전송을 명령 소유 플러그인에만 요청한다.
@@ -191,12 +230,12 @@ mod tests {
             description: String::new(),
             homepage: String::new(),
             api_version: "1".to_string(),
+            min_tasty_version: None,
             entry: Entry::Process {
                 command: "x".to_string(),
                 args: vec![],
             },
             surface_kinds: vec![],
-            permissions: vec![],
             event_subscribe: vec![],
             event_publish: vec![],
             events_emitted: vec![],
@@ -250,7 +289,7 @@ mod tests {
         ));
         let kb = KeybindingSettings::preset_tasty();
         let (key, mods) = ctrl_shift_r();
-        let matched = match_global_shortcut(&m, &key, mods, &kb);
+        let matched = match_global_shortcut(&m, &key, mods, &kb, None);
         assert_eq!(
             matched,
             Some(("com.example.b".to_string(), "b.open".to_string()))
@@ -270,7 +309,7 @@ mod tests {
         ));
         let kb = KeybindingSettings::preset_tasty();
         let (key, mods) = ctrl_shift_r();
-        assert_eq!(match_global_shortcut(&m, &key, mods, &kb), None);
+        assert_eq!(match_global_shortcut(&m, &key, mods, &kb, None), None);
     }
 
     #[test]
@@ -286,7 +325,7 @@ mod tests {
         ));
         let kb = KeybindingSettings::preset_tasty();
         let (key, mods) = ctrl_shift_r();
-        assert_eq!(match_global_shortcut(&m, &key, mods, &kb), None);
+        assert_eq!(match_global_shortcut(&m, &key, mods, &kb, None), None);
     }
 
     #[test]
@@ -310,7 +349,7 @@ mod tests {
         let kb = KeybindingSettings::preset_tasty();
         let (key, mods) = ctrl_shift_r();
         assert_eq!(
-            match_global_shortcut(&m, &key, mods, &kb),
+            match_global_shortcut(&m, &key, mods, &kb, None),
             Some(("com.example.a".to_string(), "a.open".to_string()))
         );
     }
@@ -337,12 +376,131 @@ mod tests {
         let kb = KeybindingSettings::preset_tasty();
         let (key, mods) = ctrl_shift_r();
         assert_eq!(
-            match_plugin_shortcut(&m, "com.example.a", &key, mods, &kb),
+            match_plugin_shortcut(&m, "com.example.a", &key, mods, &kb, None),
             Some("a.open".to_string())
         );
         assert_eq!(
-            match_plugin_shortcut(&m, "com.example.ghost", &key, mods, &kb),
+            match_plugin_shortcut(&m, "com.example.ghost", &key, mods, &kb, None),
             None
+        );
+    }
+
+    /// 물리 Ctrl+Alt+Z 의 저장 토큰(`tasty_key_match::token_axes`: macOS 는 `extra`, 다른 OS 는 `alt`).
+    fn ctrl_alt_z_binding() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "ctrl+extra+z"
+        } else {
+            "ctrl+alt+z"
+        }
+    }
+
+    /// 같은 plugin의 같은 키(ctrl+shift+r)에 Surface 명령을 먼저, Global 명령을 뒤에 묶은 매니저.
+    fn surface_then_global() -> (crate::test_support::IsolatedHome, PluginManager) {
+        let (home, mut m) = mgr();
+        m.command_registry.register_plugin(&manifest_with_commands(
+            "com.example.a",
+            vec![
+                cmd(
+                    "a.surface",
+                    "ctrl+shift+r",
+                    tasty_plugin_manifest::CommandScope::Surface,
+                ),
+                cmd(
+                    "a.global",
+                    "ctrl+shift+r",
+                    tasty_plugin_manifest::CommandScope::Global,
+                ),
+                cmd(
+                    "a.global_only",
+                    ctrl_alt_z_binding(),
+                    tasty_plugin_manifest::CommandScope::Global,
+                ),
+            ],
+        ));
+        (home, m)
+    }
+
+    /// 덮는 팝업(Window 범위)에서 시작한 경로: Window와 engine만 있다.
+    fn covering_path() -> PathLevels {
+        PathLevels::engine_only().with(crate::adapters::ui::input::key_level::KeyLevel::Window)
+    }
+
+    /// T-12a-3: 필터는 매칭 전이다. 걸러질 후보(Surface)와 허용 후보(Global)가 같은 키면 허용 후보가 돈다.
+    #[test]
+    fn the_filter_runs_before_matching_so_the_allowed_candidate_wins() {
+        let (_home, m) = surface_then_global();
+        let kb = KeybindingSettings::preset_tasty();
+        let (key, mods) = ctrl_shift_r();
+        assert_eq!(
+            match_plugin_shortcut(
+                &m,
+                "com.example.a",
+                &key,
+                mods,
+                &kb,
+                Some(PathLevels::engine_only())
+            ),
+            Some("a.global".to_string())
+        );
+    }
+
+    /// T-12a-3 대조: 후보 하나인 키는 걸러지는 후보가 없어 그대로 돈다. 바인딩이 이 누름에 실제로 맞는지 먼저
+    /// 확인한다.
+    #[test]
+    fn a_key_with_one_allowed_candidate_runs_it() {
+        let (_home, m) = surface_then_global();
+        let kb = KeybindingSettings::preset_tasty();
+        let mods = ModifiersState::CONTROL | ModifiersState::ALT;
+        assert!(
+            matches_any_binding(&[ctrl_alt_z_binding().to_string()], &k_char("z"), mods),
+            "`{}` 가 물리 Ctrl+Alt+Z 에 맞는다",
+            ctrl_alt_z_binding()
+        );
+        assert_eq!(
+            match_plugin_shortcut(
+                &m,
+                "com.example.a",
+                &k_char("z"),
+                mods,
+                &kb,
+                Some(PathLevels::engine_only())
+            ),
+            Some("a.global_only".to_string())
+        );
+    }
+
+    /// T-12a-4: 덮는 팝업 경로에서 같은 키의 Surface 명령은 걸러지고 Global 명령이 남는다.
+    #[test]
+    fn a_covering_path_filters_the_surface_command_and_keeps_the_global_one() {
+        let (_home, m) = surface_then_global();
+        let kb = KeybindingSettings::preset_tasty();
+        let (key, mods) = ctrl_shift_r();
+        assert_eq!(
+            match_plugin_shortcut(&m, "com.example.a", &key, mods, &kb, Some(covering_path())),
+            Some("a.global".to_string())
+        );
+        assert_eq!(
+            match_global_shortcut(&m, &key, mods, &kb, Some(covering_path())),
+            Some(("com.example.a".to_string(), "a.global".to_string()))
+        );
+    }
+
+    /// T-12a-4 대조: 덮지 않는 경로에서는 둘 다 후보라 등록 순서대로 Surface 명령이 먼저 맞는다.
+    #[test]
+    fn an_uncovered_path_keeps_both_commands_as_candidates() {
+        let (_home, m) = surface_then_global();
+        let kb = KeybindingSettings::preset_tasty();
+        let (key, mods) = ctrl_shift_r();
+        assert_eq!(
+            match_plugin_shortcut(
+                &m,
+                "com.example.a",
+                &key,
+                mods,
+                &kb,
+                Some(PathLevels::all())
+            ),
+            Some("a.surface".to_string())
         );
     }
 
@@ -360,7 +518,7 @@ mod tests {
         let kb = KeybindingSettings::preset_tasty();
         let mods = ModifiersState::CONTROL | ModifiersState::SHIFT;
         assert_eq!(
-            match_global_shortcut(&m, &Key::Named(NamedKey::Control), mods, &kb),
+            match_global_shortcut(&m, &Key::Named(NamedKey::Control), mods, &kb, None),
             None
         );
     }
@@ -401,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn all_command_bindings_collects_manifest_defaults_and_overrides() {
+    fn webview_command_bindings_collects_manifest_defaults_and_overrides() {
         let (_home, mut m) = mgr();
         m.command_registry.register_plugin(&manifest_with_commands(
             "com.example.a",
@@ -426,17 +584,36 @@ mod tests {
             },
         );
         let kb = KeybindingSettings::preset_tasty();
-        let mut got = all_command_bindings(&m, &kb);
-        got.sort();
+        let got = webview_command_bindings(&m, &kb);
+        use tasty_plugin_manifest::CommandScope::{Global, Surface};
         assert_eq!(
-            got,
-            vec!["ctrl+shift+h".to_string(), "ctrl+shift+r".to_string()],
-            "사용자 설정이 기본 단축키를 대체하고 Surface scope도 포함해야 한다"
+            got.iter()
+                .map(|c| (
+                    c.plugin_id.as_str(),
+                    c.command_id.as_str(),
+                    c.scope,
+                    c.keys.as_slice()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "com.example.a",
+                    "a.global",
+                    Global,
+                    &["ctrl+shift+h".to_string()][..]
+                ),
+                (
+                    "com.example.a",
+                    "a.surface",
+                    Surface,
+                    &["ctrl+shift+r".to_string()][..]
+                )
+            ]
         );
     }
 
     #[test]
-    fn all_command_bindings_skips_cleared_bindings() {
+    fn webview_command_bindings_skips_cleared_bindings() {
         let (_home, mut m) = mgr();
         m.command_registry.register_plugin(&manifest_with_commands(
             "com.example.a",
@@ -452,11 +629,12 @@ mod tests {
             crate::plugin::registry_state::ShortcutOverride::None,
         );
         let kb = KeybindingSettings::preset_tasty();
-        assert!(all_command_bindings(&m, &kb).is_empty());
+        let got = webview_command_bindings(&m, &kb);
+        assert!(got.is_empty());
     }
 
     #[test]
-    fn all_command_bindings_skips_disabled_plugins() {
+    fn webview_command_bindings_skips_disabled_plugins() {
         let (_home, mut m) = mgr();
         m.command_registry.register_plugin(&manifest_with_commands(
             "com.example.a",
@@ -468,11 +646,11 @@ mod tests {
         ));
         let kb = KeybindingSettings::preset_tasty();
         assert_eq!(
-            all_command_bindings(&m, &kb),
+            webview_command_bindings(&m, &kb)[0].keys,
             vec!["ctrl+alt+z".to_string()]
         );
         assert!(m.config.disable("com.example.a"));
-        assert!(all_command_bindings(&m, &kb).is_empty());
+        assert_eq!(webview_command_bindings(&m, &kb), Vec::new());
     }
 
     // registry와 사용자 설정 변경으로 WebView의 단축키 캐시를 갱신할 수 있어야 한다.

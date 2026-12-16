@@ -12,13 +12,15 @@ die() { printf '%s\n' "$*" >&2; exit 2; }
 git rev-parse --git-dir >/dev/null 2>&1 || die "판정 불가: git 저장소가 아니다 (배포 tarball 등)."
 ROOT="$(git rev-parse --show-toplevel)" || die "판정 불가: 저장소 루트를 못 찾았다."
 CALLER_DIR="$(pwd)"
+# 합성 저장소에서도 사용할 수 있도록 스크립트 위치의 공용 도구 탐색 함수를 읽는다. 여기서 Cargo 빌드는 하지 않는다.
+. "$(cd "$(dirname "$0")" && pwd)/lib/judge-bin.sh"
+# 판정기 탐색이 cargo와 같은 자리를 보도록 상대 CARGO_TARGET_DIR를 저장소 루트로 이동하기 전에 고정한다.
+judge_pin_target_dir
 cd "$ROOT" || die "판정 불가: 저장소 루트로 이동 실패."
 
 command -v rustfmt >/dev/null 2>&1 \
     || die "판정 불가: rustfmt 가 없다 — 포맷 변경과 실변경을 가를 수 없다. rustup component add rustfmt"
 
-# 합성 저장소에서도 사용할 수 있도록 스크립트 위치의 공용 도구 탐색 함수를 읽는다. 여기서 Cargo 빌드는 하지 않는다.
-. "$(cd "$(dirname "$0")" && pwd)/lib/judge-bin.sh"
 resolve_judge strip-cfg-test TASTY_STRIP_CFG_TEST_BIN "$ROOT"
 STRIP_BIN="$JUDGE_BIN"
 # 도구가 없거나 낡으면 test 전용 변경도 비교한다. 불필요한 버전 증가를 요구할 수 있다.
@@ -52,8 +54,12 @@ fi
 
 if [ "$MODE" = staged ]; then
     if ! git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null; then
-        echo "[plugin-version] skip: 비교할 커밋이 없다(첫 커밋). 판정 대상 0."
-        exit 0
+        # HEAD가 아직 없는 첫 커밋만 비교 기준이 없는 정상 경우다. 그 밖의 rev는 오타일 수 있다.
+        if [ "$BASE" = HEAD ] && ! git rev-parse --verify --quiet HEAD >/dev/null; then
+            echo "[plugin-version] skip: 비교할 커밋이 없다(첫 커밋). 판정 대상 0."
+            exit 0
+        fi
+        die "판정 불가: --base rev 를 못 찾았다: $BASE"
     fi
     BEFORE_REV="$BASE"
     AFTER_PREFIX=""          # `:경로`
@@ -81,9 +87,11 @@ closure_of() {
     CLOSURE_FILE="$cache"
     CLOSURE_PATHS="$cache.paths"
     [ -f "$cache" ] && return 0
-    if ! cargo tree -p "$pname" -e normal,build --prefix none --offline 2>"$cache.err" \
-        > "$cache.raw"; then
-        die "판정 불가: cargo tree 가 실패했다 ($pname). cargo 의 stderr:
+    # 플러그인은 여러 OS로 출하하므로 다른 target 전용 의존도 폐포에 넣는다.
+    if ! cargo tree -p "$pname" -e normal,build --target all --prefix none --offline \
+        2>"$cache.err" > "$cache.raw"; then
+        die "판정 불가: cargo tree 가 실패했다 ($pname). 다른 target 의 크레이트를 받지 않았으면
+    cargo fetch --locked 를 먼저 실행한다. cargo 의 stderr:
 $(cat "$cache.err")"
     fi
     awk '{print $1}' "$cache.raw" | sort -u > "$cache.tmp"
@@ -202,12 +210,16 @@ ver_gt() {
 
 # 변경 경로와 plugin 명부의 기준 디렉터리.
 SCAN_ROOT=crates
+# 호스트 시험 픽스처는 어떤 플러그인의 빌드 입력도 아니다. 잠금 파일·매니페스트를 읽을지 정하기 전에
+# Git 경로 지정으로 뺀다(출력 문자열을 거르면 Git이 인용한 비ASCII 경로를 놓친다).
+FIXTURES_PATH="$SCAN_ROOT/tasty-test-support/fixtures/official-plugins/"
 
 if [ "$MODE" = staged ]; then
-    CHANGED=$(git diff --cached --name-only --diff-filter=ACMRD -- "$SCAN_ROOT/")
-    OUTSIDE=$(git diff --cached --name-only --diff-filter=ACMRD -- . ":(exclude)$SCAN_ROOT/")
+    # 비교 기준과 같은 BASE↔index 차이다. base 뒤 앞선 커밋의 변경도 여기에 들어온다.
+    CHANGED=$(git diff --cached --name-only --diff-filter=ACMRD "$BASE" -- "$SCAN_ROOT/" ":(exclude)$FIXTURES_PATH")
+    OUTSIDE=$(git diff --cached --name-only --diff-filter=ACMRD "$BASE" -- . ":(exclude)$SCAN_ROOT/")
 else
-    CHANGED=$(git diff --name-only --diff-filter=ACMRD "$BEFORE" "$AFTER" -- "$SCAN_ROOT/")
+    CHANGED=$(git diff --name-only --diff-filter=ACMRD "$BEFORE" "$AFTER" -- "$SCAN_ROOT/" ":(exclude)$FIXTURES_PATH")
     OUTSIDE=$(git diff --name-only --diff-filter=ACMRD "$BEFORE" "$AFTER" -- . ":(exclude)$SCAN_ROOT/")
 fi
 
@@ -234,6 +246,119 @@ $f"; fi
 done <<EOF
 $OUTSIDE
 EOF
+# 공식 플러그인은 tasty-official-plugins 레포가 버전을 관리하고 tasty는 잠금 파일의 릴리스 산출물만 싣는다.
+# 잠금 파일 id와 같은 매니페스트를 가진 크레이트는 판정 대상에서 뺀다. 둘 다 비교 대상 트리(index 또는 AFTER)에서 읽는다.
+SCAN_AWK="$(cd "$(dirname "$0")" && pwd)/lib/toml-scan.awk"
+LOCK_FILE=official-plugins.lock.toml
+LOCKED_DIRS=""
+# toml-scan.awk 출력에서 잠금 파일 [[plugin]] 표의 id를 뽑는다. 배포 도구가 받는 꼴(맨 키, 기본 문자열)만 받는다.
+read_lock_ids() {  # <scan 파일>
+    awk -F'\t' '
+        function fail(m) { if (err == "") err = m }
+        function close_table() { if (inp && ids != 1) fail("[[plugin]] 표의 id 가 " ids " 개다") }
+        $1 == "H" {
+            close_table()
+            # generate 가 쓰는 세 표의 맨 이름만 받는다. 다른 표 머리는 id 를 담은 표를 놓칠 수 있다.
+            if ($3 != "bare" || ($2 != "[release]" && $2 != "[[plugin]]" && $2 != "[[plugin.artifact]]")) fail("잠금 파일에 모르는 표가 있다: " $2)
+            inp = ($2 == "[[plugin]]"); if (inp) { tables++; ids = 0 }
+            # 배포 파서는 [[plugin.artifact]] 가 앞선 [[plugin]] 에 붙는다고 읽는다.
+            if ($2 == "[[plugin.artifact]]" && tables == 0) fail("[[plugin.artifact]] 앞에 [[plugin]] 표가 없다")
+            if ($2 == "[release]" && releases++) fail("[release] 표가 두 번 나온다")
+            next
+        }
+        $1 == "K" && inp {
+            if ($2 == "unknown") { fail("[[plugin]] 표에 읽을 수 없는 키가 있다"); next }
+            # id.source 같은 점 구분 키는 배포 파서가 거부한다. 앞의 id 문자열을 잠금 id 로 받지 않는다.
+            if ($2 == "dotted" && $7 == "id") { fail("[[plugin]] 표에 id 로 시작하는 점 구분 키가 있다"); next }
+            if ($3 != "id") next
+            ids++
+            if ($2 != "bare" || $4 != "basic") { fail("id 가 맨 키·기본 문자열이 아니다"); next }
+            if ($5 !~ /^com[.]tasty[.][a-z0-9-]+$/) { fail("id 가 공식 플러그인 id 꼴이 아니다: " $5); next }
+            if (seen[$5]++) { fail("id 가 중복됐다: " $5); next }
+            print $5
+        }
+        END {
+            close_table()
+            if (tables == 0) fail("[[plugin]] 표가 없다")
+            if (err != "") { print "E\t" err; exit 3 }
+        }' "$1"
+}
+# 매니페스트 최상위(첫 표 머리 앞)의 id 하나를 뽑는다. 확신할 수 없는 표기는 판정 불가다.
+read_manifest_id() {  # <scan 파일>
+    awk -F'\t' '
+        function fail(m) { if (err == "") err = m }
+        $1 == "H" {
+            # [id]·[id.x] 같은 머리는 최상위 id 문자열과 같은 키를 다시 정의해 호스트 파서가 거부한다.
+            if ($4 == "unknown") fail("첫 조각을 읽을 수 없는 표 머리가 있다")
+            else if ($5 == "id") fail("id 로 시작하는 표 머리가 있다")
+            top_done = 1; next
+        }
+        $1 == "K" && !top_done {
+            if ($2 == "unknown") { fail("최상위에 읽을 수 없는 키가 있다"); next }
+            # id 와 id.x 가 함께 있으면 문자열과 표가 같은 키를 정의해 호스트 파서가 거부한다.
+            if ($2 == "dotted" && $7 == "id") { fail("최상위에 id 로 시작하는 점 구분 키가 있다"); next }
+            if ($3 != "id") next
+            n++
+            if ($4 != "basic" && $4 != "literal") { fail("id 가 단순 문자열이 아니다"); next }
+            id = $5
+        }
+        END {
+            if (err == "" && n != 1) fail("최상위 id 가 " n + 0 " 개다")
+            if (err != "") { print "E\t" err; exit 3 }
+            print id
+        }' "$1"
+}
+# 비교 대상 트리(index 또는 AFTER)에서 pathspec 아래 경로를 $WORK/tree.paths 에 나열한다.
+# 없는 경로는 빈 목록이고, 조회 자체가 실패하면 판정 불가다.
+target_tree_paths() {  # <pathspec>
+    local rc
+    if [ "$MODE" = staged ]; then
+        git ls-files -- "$1" > "$WORK/tree.paths" 2> "$WORK/tree.err"
+        rc=$?
+    else
+        git ls-tree -r --name-only "$AFTER" -- "$1" > "$WORK/tree.paths" 2> "$WORK/tree.err"
+        rc=$?
+    fi
+    [ "$rc" -eq 0 ] || die "판정 불가: 비교 대상 트리를 나열하지 못했다 ($1): $(cat "$WORK/tree.err")"
+}
+compute_locked_dirs() {
+    local out ids rel mid
+    target_tree_paths "$LOCK_FILE"
+    grep -qxF "$LOCK_FILE" "$WORK/tree.paths" || return 0
+    [ -f "$SCAN_AWK" ] || die "판정 불가: TOML 판독기가 없다: $SCAN_AWK"
+    git show "$(after_ref "$LOCK_FILE")" > "$WORK/lock.toml" \
+        || die "판정 불가: 잠금 파일을 꺼내지 못했다: $(after_ref "$LOCK_FILE")"
+    awk -f "$SCAN_AWK" "$WORK/lock.toml" > "$WORK/lock.scan" \
+        || die "판정 불가: 잠금 파일을 TOML 로 읽지 못했다: $(sed -n '$p' "$WORK/lock.scan")"
+    out=$(read_lock_ids "$WORK/lock.scan") \
+        || die "판정 불가: 잠금 파일의 플러그인 id 를 받을 수 없다 ($LOCK_FILE): $(printf '%s\n' "$out" | sed -n '$p' | cut -f2)"
+    ids=" $(printf '%s\n' "$out" | tr '\n' ' ')"
+    # 매니페스트 목록도 비교 대상 트리에서 읽는다. 작업 트리에서만 지운 매니페스트도 분류한다.
+    target_tree_paths "$SCAN_ROOT"
+    grep -E "^${SCAN_ROOT}/[^/]+/tasty-plugin[.]toml\$" "$WORK/tree.paths" > "$WORK/manifests.paths"
+    while IFS= read -r man; do
+        [ -n "$man" ] || continue
+        rel="${man%/tasty-plugin.toml}"
+        git show "$(after_ref "$man")" > "$WORK/manifest.toml" \
+            || die "판정 불가: 매니페스트를 꺼내지 못했다: $man"
+        awk -f "$SCAN_AWK" "$WORK/manifest.toml" > "$WORK/manifest.scan" \
+            || die "판정 불가: 매니페스트를 TOML 로 읽지 못했다 ($man): $(sed -n '$p' "$WORK/manifest.scan")"
+        mid=$(read_manifest_id "$WORK/manifest.scan") \
+            || die "판정 불가: 매니페스트 id 를 받을 수 없다 ($man): $(printf '%s\n' "$mid" | sed -n '$p' | cut -f2)"
+        case "$ids" in *" $mid "*) LOCKED_DIRS="$LOCKED_DIRS $rel" ;; esac
+    done < "$WORK/manifests.paths"
+}
+is_locked_dir() {
+    case " $LOCKED_DIRS " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+SKIPPED_LOCKED=""
+note_locked() {
+    case " $SKIPPED_LOCKED " in *" $1 "*) ;; *) SKIPPED_LOCKED="$SKIPPED_LOCKED $1" ;; esac
+}
+if [ -n "$CHANGED$OUTSIDE_BUILD" ]; then
+    compute_locked_dirs
+fi
+
 MEMBERS=""; MEMBERS_READ=0
 read_members() {
     [ "$MEMBERS_READ" = 1 ] && return 0
@@ -247,6 +372,10 @@ $(cat "$WORK/metadata.err")"
 if [ -n "$OUTSIDE_BUILD" ]; then
     for man in "$ROOT/$SCAN_ROOT"/*/tasty-plugin.toml; do
         [ -f "$man" ] || continue
+        if is_locked_dir "$SCAN_ROOT/$(basename "$(dirname "$man")")"; then
+            note_locked "$SCAN_ROOT/$(basename "$(dirname "$man")")"
+            continue
+        fi
         closure_of "$(basename "$(dirname "$man")")"
         while IFS= read -r p; do
             [ -z "$p" ] && continue
@@ -301,7 +430,9 @@ done
 
 PLUGINS=""
 for c in $CHANGED_CRATES; do
-    [ -f "$ROOT/$c/tasty-plugin.toml" ] && PLUGINS="$PLUGINS $c"
+    [ -f "$ROOT/$c/tasty-plugin.toml" ] || continue
+    if is_locked_dir "$c"; then note_locked "$c"; continue; fi
+    PLUGINS="$PLUGINS $c"
 done
 
 # cargo tree는 range의 각 과거 그래프가 아니라 현재 작업 트리를 읽는다.
@@ -311,12 +442,16 @@ if [ -n "${SHARED_CHANGED// /}" ]; then
         [ -f "$man" ] || continue
         pdir=$(dirname "$man"); pname=$(basename "$pdir"); prel="$SCAN_ROOT/$pname"
         case " $PLUGINS " in *" $prel "*) continue ;; esac
+        if is_locked_dir "$prel"; then note_locked "$prel"; continue; fi
         for c in $SHARED_CHANGED; do
             if links_crate "$pname" "$c"; then PLUGINS="$PLUGINS $prel"; break; fi
         done
     done
 fi
 PLUGINS=$(printf '%s\n' $PLUGINS | sed -n '/./p' | sort -u)
+if [ -n "${SKIPPED_LOCKED// /}" ]; then
+    echo "[plugin-version] 잠금 파일의 공식 플러그인 id라 대상에서 뺐다:$SKIPPED_LOCKED"
+fi
 
 INVOLVED=$(printf '%s\n' $CHANGED_CRATES | sed -n '/./p' | sort -u)
 if [ "$MODE" = staged ]; then
@@ -403,9 +538,9 @@ $(printf '%s\n' "$CHANGED" | sed -n "s|^\($d/.*\)$|\1|p")"
             printf '             (나) 한 번 더 올리고 통합 담당자에게 최종 버전 확인을 요청한다.\n' >&2
             printf '           배포 범위를 확인하는 명령: %s --range <직전 push> HEAD\n' \
                 "scripts/check-plugin-version-bump.sh" >&2
-            printf '           커밋 전에는 staged 내용, push 전에는 원격 이후 범위를\n' >&2
-            printf '             각각 확인한다. 두 검사의 기준 커밋이 다름에 주의해라.\n' >&2
-            printf '             pre-push 훅의 B.9는 원격 tip을 기준으로 다시 검사한다.\n' >&2
+            printf '           이 staged 검사는 직접 실행할 때만 돈다(커밋 훅은 부르지 않는다).\n' >&2
+            printf '             push 때는 pre-push 훅의 B.9가 원격 tip을 기준으로 다시 검사한다.\n' >&2
+            printf '             두 검사의 기준 커밋이 다름에 주의해라.\n' >&2
         fi
         VIOLATIONS=$((VIOLATIONS + 1))
     fi

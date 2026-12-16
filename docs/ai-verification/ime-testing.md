@@ -1,6 +1,6 @@
 # IME 시뮬레이션 검증
 
-`surface.ime_*` IPC로 한글·CJK 입력을 재현한다. 사용자 입력기의 조합 과정을 재현하는 기능이므로 debug 빌드의 local caller에게만 허용한다([플러그인 권한 모델](../dev-guide/plugin-permissions.md)).
+`surface.ime_*` IPC로 한글·CJK 입력을 재현한다. 사용자 입력기의 조합 과정을 재현하는 기능이므로 debug 빌드의 local caller에게만 허용한다([호스트 호출 계약](../dev-guide/plugin-permissions.md)).
 
 상태는 창 단위다. 핸들러는 `src/adapters/ipc/handler/ime.rs`, 접근 규칙은 `crates/tasty-ipc/src/method_meta.rs::PREFIX_RULES`에 있다. 기본 debug 포트는 `~/.tasty-debug/tasty.port`, 격리 인스턴스는 `$TASTY_HOME/tasty.port`를 사용한다.
 
@@ -40,10 +40,34 @@ call("surface.ime_disable")
 2. 한글 조합 중 **command palette·notifications(intent 팝업)** → 현재 동작상 **flush**(dispatch 지연으로 체크 시 미포커스). 변경 후에도 같은지 확인한다.
 3. search_bar가 열린 상태에서 바깥을 클릭하고, `ui.state`의 `gate_host_popup_focused=false`와 `keyboard_shortcuts_gated=false`로 비포커스 전제를 확인한다. 조합 중 `find` 재입력 → 조합 문자 **폐기**(clear), PTY 미전송. 팝업 열림 값만으로 실제 프레임·포커스 처리를 확인했다고 보지 않는다.
 4. 조합 중 **Ctrl+letter**(예: 'ㅊ' 조합 중 Ctrl+C) → physical 폴백으로 control char(0x03) 전송, 조합문자 아님.
-5. 위 3케이스에서 `ime_status.has_preedit` 가 처리 후 `false`.
+5. 좌우 터미널 페인에서 한쪽에 조합을 시작하고 단축키로 반대쪽에 포커스를 옮긴다. 원래 페인에 조합 문자가 한 번만 전달되고, 뒤늦게 도착한 같은 조합의 Commit은 어느 페인에도 추가 입력을 만들지 않아야 한다.
+6. 단축키 처리 뒤 `ime_status.has_preedit` 가 처리 후 `false`.
+
+### Linux X11에서 실제 한글 조합 확인
+
+격리한 X11 디스플레이와 D-Bus 세션에서 `ibus-daemon --xim`을 실행한다. 세션 전용 설정에서 두벌식 엔진의 `initial-input-mode`를 `hangul`로 설정하고 `ibus engine hangul`로 활성화한다. 앱과 시험 프로세스에는 같은 `DISPLAY`, `TASTY_E2E_DISPLAY`, `XMODIFIERS=@im=ibus`를 준다.
+
+```sh
+cargo test --locked -p tasty --test e2e_tests ibus_hangul_composes_text_in_the_focused_terminal -- --ignored --exact
+cargo test --locked -p tasty --lib ibus_hangul_continues_in_the_plugin -- --ignored --test-threads=1
+```
+
+시험은 포커스된 터미널에 X11 키 `r`과 `k`를 보내 조합이 시작됐는지 확인하고, 스페이스로 확정한 뒤 터미널 출력에 ‘가’가 한 번 들어왔는지 검사한다. 팝업 시험은 플러그인이 ‘ㄱ’을 조합하는 동안 검색창으로 포커스를 옮긴다. 이어서 `k`와 스페이스를 누르면 플러그인이 ‘가’의 조합과 확정을 받고 검색창은 포커스를 유지한다.
+
+### 네이티브 WebView
+
+Linux WebKitGTK 시험은 HTML 번들과 전용 X11 디스플레이를 사용한다. 한글 시험은 위 IBus 세션에서 `GTK_IM_MODULE=ibus`를 함께 지정한다. 한글 조합 중 단축키로 명령 팔레트를 열고 호스트에서 닫은 뒤, 웹 입력칸을 다시 클릭하지 않고 ‘가 ’가 한 번 입력되는지 확인한다. ibus-hangul의 기본 설정에서는 Esc가 영문 전환 키이므로 이 시험에서는 팔레트를 IPC로 닫는다. dead key 시험은 전용 디스플레이에 미국 국제 배열을 설정한 뒤 실행한다.
+
+```sh
+cargo test --locked -p tasty --test e2e_tests webview_composition_survives_a_popup_focus_round_trip -- --ignored
+cargo test --locked -p tasty --test e2e_tests the_webview_composes_a_dead_acute_with_the_next_letter -- --ignored
+```
+
+Windows는 대화형 데스크톱에서 `windows_webview_input::` 시험을 한 번에 하나씩 실행한다. 한글 시험에는 Microsoft 한국어 IME, dead key 시험에는 미국 국제 배열이 필요하다. 시험은 WebView2 입력칸에 물리 키를 보내고 확정된 글자를 확인한다. 언어 전환 시험은 Win+Space로 배열을 바꿔 커서 이동을 확인한 뒤 원래 배열로 돌아온다.
 
 ## 제한
 
+- OS IME를 거치는 실제 입력 경로는 이 IPC로 확인할 수 없다. macOS에서는 [macOS 키 입력 도우미](../dev-guide/build.md#macos-키-입력-도우미)로 키코드를 보내 확인한다. 2벌식으로 바꾸고 r, k, 스페이스를 보내 PTY에 `가 `가 들어가면 IME를 거친 것이다. 격리 인스턴스를 띄운 직후의 준비 단계(첫 실행 팝업 닫기, 포커스 왕복)는 그 문서의 [격리 인스턴스에서 측정할 때](../dev-guide/build.md#격리-인스턴스에서-측정할-때)에 있다.
 - `Ime::Enabled/Preedit/Commit/Disabled`의 본체 처리 함수를 호출한다. OS 실제 IME 엔진은 관여하지 않는다. Enabled는 모드 활성화이며, 조합 대상은 첫 비어 있지 않은 Preedit 때 고정한다. 빈 Preedit로 끝난 조합의 대상은 뒤따르는 Commit 검사에만 남기며, 다음 비어 있지 않은 Preedit는 새 대상으로 고정한다.
 - `surface_id` 지정 미지원 — 항상 포커스된 surface.
 - 마우스 클릭에 의한 preedit 커밋은 시뮬레이션 불가(별도 경로).
@@ -75,3 +99,9 @@ call("surface.ime_disable")
   (markdown 주소창은 [WebView 호스트 계약](../design/systems/webview.md) 로 문서에 내장된
   HTML `<input>` 이 됐다 — IME 는 host native WebView 가 자체 처리하며 이 경로/egui-mesh 어느
   쪽에도 속하지 않는다.)
+
+## macOS 한글 조합과 Command
+
+두벌식으로 가를 조합한 채 Command 단축키를 누른다. Command부터 떼는 경우와 문자 키부터 떼는 경우를 각각 확인한다. 분할이나 탭 전환을 처리하면 원래 터미널에 조합이 한 번만 확정돼야 한다. 이어서 다음 자음을 입력해 앞 글자와 다시 조합되지 않는지 본다. 분할한 다른 터미널을 클릭하면 확정하지 않은 조합을 버린다. 전환 직후 조합 표시가 없고 다음 글자만 새 터미널에 들어가는지 확인한다. 창이 포커스를 잃는 경우도 확인한다. 선택 유무에 따른 복사와 붙여넣기, 방향키, 공백, 한영 전환도 대조한다.
+
+OS 입력기를 거치는 실제 입력이나 [CGEvent 입력](macos-key-injection.md)을 사용한다. debug IPC로 주입한 조합은 AppKit의 marked text와 키 전달을 검증하지 못한다.

@@ -105,7 +105,7 @@ impl EngineMut<'_> {
     pub(crate) fn replace_mirror_workspace(
         &mut self,
         workspace: crate::model::Workspace,
-    ) -> Result<(), crate::model::Workspace> {
+    ) -> Result<Vec<Box<dyn crate::model::Surface>>, crate::model::Workspace> {
         let old = self
             .core
             .mirror_workspaces()
@@ -137,9 +137,9 @@ impl EngineMut<'_> {
                 })
             })
             .collect();
-        self.core.replace_mirror_workspace(workspace)?;
+        let rest = self.core.replace_mirror_workspace(workspace)?;
         self.runtime.pending_host_events.extend(moved);
-        Ok(())
+        Ok(rest)
     }
 }
 
@@ -207,6 +207,8 @@ fn affected_workspaces(
             | E::CategoryMoved { .. }
             | E::CategoryClosed { .. }
             | E::WorkspaceAttachMappingSet { .. }
+            | E::RemoteRowSet { .. }
+            | E::RemoteRowRemoved { .. }
             | E::SurfaceCreationSeeded { .. }
             | E::SurfaceSeedImported { .. }
             | E::SurfaceDataRecorded { .. }

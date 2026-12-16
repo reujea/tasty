@@ -7,6 +7,9 @@ use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
 
 use crate::ControlSize;
+use crate::selectable_text::{
+    TextWrap, selectable_label, selectable_label_tracked, selectable_text,
+};
 use crate::tokens::{STRUCT_GAP_1, STRUCT_GAP_2};
 use crate::vspace;
 use crate::{TagVariant, tag};
@@ -15,127 +18,6 @@ use crate::{TagVariant, tag};
 /// 폭(border-box)이므로 호출자가 그리는 프레임의 좌우 합(`frame_x`, 테두리 + 안쪽 여백)을 뺀다.
 pub fn filter_dropdown_content_width(th: &Theme, frame_x: LogicalPx) -> LogicalPx {
     LogicalPx((th.remote_filter_dropdown_width().value() - frame_x.value()).max(0.0))
-}
-/// 프로토콜 목록이 길어질 때의 스크롤 상한. 드롭다운이 팝업 밖으로 자라지 않게 한다.
-pub const FILTER_DROPDOWN_MAX_HEIGHT: LogicalPx = LogicalPx(168.0);
-
-// 복사할 수 있지만 변경 내용은 저장하지 않는 텍스트다. 매 프레임 원본으로 버퍼를 만든다.
-
-/// [`selectable_text`] 의 줄바꿈 모드.
-#[derive(Clone, Copy)]
-pub enum TextWrap {
-    /// 줄바꿈 없음, 콘텐츠 폭만큼만 차지(`egui::Label` 기본값과 동형).
-    None,
-    /// 가용 폭에서 여러 줄로 줄바꿈(`Label::wrap()` 과 동형).
-    Wrap,
-    /// 지정 폭에서 한 줄로 줄인다. 폭은 egui LayoutJob에 직접 전달한다.
-    Truncate(f32),
-}
-
-/// 선택·복사 가능한 텍스트를 그린다. 편집 결과는 보존하지 않는다.
-pub fn selectable_text(
-    ui: &mut egui::Ui,
-    text: &str,
-    color: impl Into<egui::Color32>,
-    size: f32,
-    monospace: bool,
-    italic: bool,
-    wrap: TextWrap,
-) -> egui::Response {
-    selectable_text_tracked(ui, text, color, size, monospace, italic, wrap, 0.0)
-}
-
-/// 선택 가능한 텍스트에 논리 픽셀 단위 자간을 추가한다.
-#[allow(clippy::too_many_arguments)] // reason: 한 줄 텍스트의 표현 축이 그만큼이다
-pub fn selectable_text_tracked(
-    ui: &mut egui::Ui,
-    text: &str,
-    color: impl Into<egui::Color32>,
-    size: f32,
-    monospace: bool,
-    italic: bool,
-    wrap: TextWrap,
-    tracking: f32,
-) -> egui::Response {
-    let color = color.into();
-    let font_id = if monospace {
-        egui::FontId::monospace(size)
-    } else {
-        egui::FontId::proportional(size)
-    };
-    let mut buffer = text.to_string();
-    let mut layouter = move |ui: &egui::Ui, text: &str, wrap_width: f32| {
-        let mut job = egui::text::LayoutJob::default();
-        job.append(
-            text,
-            0.0,
-            egui::TextFormat {
-                font_id: font_id.clone(),
-                color,
-                italics: italic,
-                extra_letter_spacing: tracking,
-                ..Default::default()
-            },
-        );
-        match wrap {
-            TextWrap::None => job.wrap.max_width = f32::INFINITY,
-            TextWrap::Wrap => {
-                job.wrap.max_width = wrap_width;
-                job.break_on_newline = true;
-            }
-            TextWrap::Truncate(w) => {
-                job.wrap.max_width = w;
-                job.wrap.max_rows = 1;
-                job.wrap.break_anywhere = true;
-            }
-        }
-        ui.fonts(|f| f.layout_job(job))
-    };
-    // Wrap만 가용 폭을 채운다. 나머지는 내용 폭을 사용해 짧은 텍스트가 정렬 공간을 독점하지 않게 한다.
-    let desired_width = if matches!(wrap, TextWrap::Wrap) {
-        f32::INFINITY
-    } else {
-        0.0
-    };
-    ui.add(
-        egui::TextEdit::multiline(&mut buffer)
-            .frame(false)
-            .desired_rows(1)
-            .desired_width(desired_width)
-            .layouter(&mut layouter),
-    )
-}
-
-/// [`selectable_text`] 축약형 — 줄바꿈 없음·italic 아님(가장 흔한 경우).
-pub fn selectable_label(
-    ui: &mut egui::Ui,
-    text: &str,
-    color: impl Into<egui::Color32>,
-    size: f32,
-    monospace: bool,
-) -> egui::Response {
-    selectable_text(ui, text, color, size, monospace, false, TextWrap::None)
-}
-
-/// [`selectable_label`] 에 자간을 더한 것 — 대문자 섹션 헤딩용.
-pub fn selectable_label_tracked(
-    ui: &mut egui::Ui,
-    text: &str,
-    color: impl Into<egui::Color32>,
-    size: f32,
-    monospace: bool,
-    tracking: f32,
-) -> egui::Response {
-    selectable_text_tracked(
-        ui,
-        text,
-        color,
-        size,
-        monospace,
-        false,
-        TextWrap::None,
-        tracking,
-    )
 }
 
 // ── 구역 구분선 · 버튼 ───────────────────────────────────────────────────
@@ -182,10 +64,31 @@ pub fn ghost_button(ui: &mut egui::Ui, th: &Theme, label: &str) -> egui::Respons
     )
 }
 
-/// 경고 배지 — 시안 `WarnBadge`. 경고 글리프(icon-glyph-xs)와 mono micro 글자를 담은 pill이며
+/// 경고 배지 — 시안 `WarnBadge`. 경고 글리프(icon-glyph-xs)와 font-label micro 글자를 담은 pill이며
 /// 높이·좌우 여백·간격·모서리는 Tag 토큰, 채움은 accent-warning × `tint-fill-alpha`,
-/// 테두리는 Tag 상태 테두리와 같은 40%다. `text`·`tooltip` 은 호출자가 번역해 넘긴다.
+/// 테두리는 accent-warning × `tint-border-alpha`다. `text`·`tooltip` 은 호출자가 번역해 넘긴다.
+/// base 바탕(목록 행)용이다. raised 프로토콜 필터 메뉴 안은 글리프 잉크만 다르다.
 pub fn warn_badge(ui: &mut egui::Ui, th: &Theme, text: &str, tooltip: &str) -> egui::Response {
+    warn_badge_on(ui, th, text, tooltip, false)
+}
+
+/// 경고 배지 글리프 잉크 — 시안 `WarnBadge`의 glyph-warning 칸. base 바탕은 accent-warning-glyph,
+/// raised 메뉴는 accent-warning-raised다. 글자는 바탕과 관계없이 text-warning 칸(tag-warning-fg)이다.
+fn warn_badge_glyph_ink(th: &Theme, raised: bool) -> tasty_type_appearance::color::HexColor {
+    if raised {
+        th.accent_warning_raised()
+    } else {
+        th.accent_warning_glyph()
+    }
+}
+
+fn warn_badge_on(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    text: &str,
+    tooltip: &str,
+    raised: bool,
+) -> egui::Response {
     let warn = th.accent_warning().to_egui();
     let galley = warn_badge_galley(ui, th, text);
     let (pad_x, glyph, gap) = warn_badge_metrics(th);
@@ -200,7 +103,7 @@ pub fn warn_badge(ui: &mut egui::Ui, th: &Theme, text: &str, tooltip: &str) -> e
         radius,
         egui::Stroke::new(
             th.border_width.value(),
-            warn.gamma_multiply(WARN_BADGE_BORDER_OPACITY),
+            warn.gamma_multiply(th.tint_border_alpha()),
         ),
         egui::StrokeKind::Inside,
     );
@@ -210,7 +113,7 @@ pub fn warn_badge(ui: &mut egui::Ui, th: &Theme, text: &str, tooltip: &str) -> e
     );
     let ink = th.tag_warning_fg().to_egui();
     tasty_icons::ALERT_TRIANGLE
-        .image(glyph, ink)
+        .image(glyph, warn_badge_glyph_ink(th, raised).to_egui())
         .paint_at(ui, glyph_rect);
     let pos = egui::pos2(
         glyph_rect.right() + gap,
@@ -219,9 +122,6 @@ pub fn warn_badge(ui: &mut egui::Ui, th: &Theme, text: &str, tooltip: &str) -> e
     ui.painter().galley(pos, galley, ink);
     resp.on_hover_text(tooltip)
 }
-
-/// 경고 배지 테두리 계수. 시안 `color-mix(accent-warning 40%)` 이며 Tag 상태 테두리와 같다.
-const WARN_BADGE_BORDER_OPACITY: f32 = 0.4;
 
 /// (좌우 여백, 글리프 크기, 글리프와 글자 사이 간격).
 fn warn_badge_metrics(th: &Theme) -> (f32, f32, f32) {
@@ -235,7 +135,7 @@ fn warn_badge_metrics(th: &Theme) -> (f32, f32, f32) {
 fn warn_badge_galley(ui: &egui::Ui, th: &Theme, text: &str) -> std::sync::Arc<egui::Galley> {
     ui.painter().layout_no_wrap(
         text.to_owned(),
-        egui::FontId::monospace(th.tag_font_size().value()),
+        crate::label_font(th.tag_font_size().value()),
         egui::Color32::PLACEHOLDER,
     )
 }
@@ -312,15 +212,17 @@ pub fn remote_list_row(
 
 /// 행 첫 줄 끝에 붙는 칩.
 pub enum RemoteRowChip<'a> {
-    /// 기본 Tag(프로필 type, Attach 방식, passkey kind).
+    /// 낱말 Tag(Attach 방식).
     Tag(&'a str),
+    /// 값 Tag(프로필 type, passkey kind).
+    TagMono(&'a str),
     /// [`warn_badge`] — 모르는 type·kind, 비활성, 참조 없음.
     Warn { text: &'a str, tooltip: &'a str },
 }
 
-/// 행 첫 줄. 이름(body · text-primary, 흐린 행은 text-disabled)과 선택 라벨
+/// 행 첫 줄. 이름(body · text-primary, 흐린 행은 text-muted)과 선택 라벨
 /// (`  (label)`, text-muted)을 한 칸에 두고 칩 폭을 뺀 나머지에서 끝을 말줄임한다.
-/// 시안의 이름 weight 600은 egui UI에 굵은 글꼴이 없어 색으로만 근사한다
+/// 시안의 이름 weight 600은 regular로 그리고 색으로만 근사한다(굵은 UI family(`tasty-ui-bold`, D2Coding Bold)는 등록돼 있지만 이 자리는 regular다)
 /// ([디자인 정합 지침]의 폰트 weight 항목).
 pub fn remote_row_title(
     ui: &mut egui::Ui,
@@ -338,6 +240,7 @@ pub fn remote_row_title(
             .iter()
             .map(|c| match c {
                 RemoteRowChip::Tag(t) => crate::tag_width(ui, th, t) + gap,
+                RemoteRowChip::TagMono(t) => crate::tag_mono_width(ui, th, t) + gap,
                 RemoteRowChip::Warn { text, .. } => warn_badge_width(ui, th, text) + gap,
             })
             .sum();
@@ -366,6 +269,9 @@ pub fn remote_row_title(
                 RemoteRowChip::Tag(t) => {
                     tag(ui, th, t, TagVariant::Default, false);
                 }
+                RemoteRowChip::TagMono(t) => {
+                    crate::tag_mono(ui, th, t, TagVariant::Default, false);
+                }
                 RemoteRowChip::Warn { text, tooltip } => {
                     warn_badge(ui, th, text, tooltip);
                 }
@@ -375,7 +281,8 @@ pub fn remote_row_title(
 }
 
 /// 앞 `split` 바이트는 `head`, 나머지는 `tail` 색으로 그리는 선택 가능한 한 줄. 폭을 넘으면
-/// 끝을 말줄임한다.
+/// 끝을 말줄임한다. [`selectable_text`]와 같은 표시 텍스트라 편집 위젯이 아니다(드래그 선택·복사만,
+/// 캐럿·키 입력 없음).
 fn title_text(
     ui: &mut egui::Ui,
     th: &Theme,
@@ -411,7 +318,8 @@ fn title_text(
     };
     // 칸 폭은 말줄임한 글자 폭이다. 짧은 이름이 뒤 칩을 오른쪽 끝으로 밀지 않게 한다.
     let content_w = ui.fonts(|f| f.layout_job(job_for(text))).size().x;
-    let mut buffer = text.to_string();
+    // 변경할 수 없는 버퍼라 egui가 캐럿·IME를 내지 않고 키 입력을 넣지 않는다.
+    let mut buffer: &str = text;
     let mut layouter = move |ui: &egui::Ui, text: &str, _wrap_width: f32| {
         ui.fonts(|f| f.layout_job(job_for(text)))
     };
@@ -437,14 +345,25 @@ pub struct TabStripData<'a> {
     pub x_range: egui::Rangef,
 }
 
-/// 클릭한 다른 탭의 인덱스를 반환한다. 현재 탭을 다시 누르면 None이다.
+/// 클릭한 다른 탭의 인덱스를 반환한다. 현재 탭을 다시 누르면 None이다. 키보드 포커스를 가진 탭에 링을 그린다.
 pub fn draw_tab_strip(ui: &mut egui::Ui, th: &Theme, data: &TabStripData<'_>) -> Option<usize> {
-    // 디자인 remote_tool.jsx TabBtn: 전체폭 bg-sidebar(mantle), height 35,
-    // padding L8 / TabBtn padding 0 13 / gap 2.
-    let tab_h = 36.0; // 디자인 TabBtn 35 + borderBottom 1 = 탭바 컨테이너 36
-    let pad_l = 8.0; // 디자인 탭바 padding-left
-    let pad_x = 13.0; // 디자인 TabBtn padding 0 13
-    let gap = 2.0; // 디자인 탭바 gap
+    draw_tab_strip_with_focus_look(ui, th, data, None)
+}
+
+/// [`draw_tab_strip`]과 같고, 고정 표본이 `focus_look`으로 링을 줄 탭을 고른다. Some이면 그 탭만 링을 그리고
+/// 실제 포커스는 보지 않는다.
+pub fn draw_tab_strip_with_focus_look(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    data: &TabStripData<'_>,
+    focus_look: Option<usize>,
+) -> Option<usize> {
+    // 디자인 remote_tool.jsx TabBtn: 전체폭 bg-sidebar(mantle), height remote-tab-height,
+    // padding-left space-sm / TabBtn padding 0 space-md / gap remote-tab-gap.
+    let tab_h = (th.remote_tab_height() + th.border_width).value(); // TabBtn + borderBottom = 탭바 컨테이너
+    let pad_l = th.spacing_sm.value(); // 디자인 탭바 padding-left
+    let pad_x = th.spacing_md.value(); // 디자인 TabBtn padding 0 space-md
+    let gap = th.remote_tab_gap().value(); // 디자인 탭바 gap
     let font = egui::FontId::proportional(th.font_size_body.value());
 
     let top = ui.cursor().top();
@@ -461,6 +380,7 @@ pub fn draw_tab_strip(ui: &mut egui::Ui, th: &Theme, data: &TabStripData<'_>) ->
     );
 
     let mut clicked = None;
+    let mut ring = None;
     let mut x = data.x_range.min + pad_l;
     for (i, label) in data.labels.iter().enumerate() {
         let on = i == data.active;
@@ -498,7 +418,25 @@ pub fn draw_tab_strip(ui: &mut egui::Ui, th: &Theme, data: &TabStripData<'_>) ->
         if resp.clicked() && !on {
             clicked = Some(i);
         }
+        let focused = match focus_look {
+            Some(f) => f == i,
+            None => resp.has_focus(),
+        };
+        if focused {
+            ring = Some(rect);
+        }
         x += w + gap;
+    }
+    // 링은 설정 L1 탭과 같은 탭 안쪽 링이다(정본 remote-tab-next-to-selected-focus). 탭 간격 2라 바깥 링은 이웃
+    // 탭 안으로 들어가 이웃 선택 탭의 밑줄과 이어지므로 안쪽에 그린다. 모든 탭의 채움과 밑줄 뒤에 얹는다.
+    if let Some(rect) = ring {
+        crate::focus_ring::paint_tab_inset_ring(
+            ui.painter(),
+            th,
+            rect,
+            th.tab_indicator_width(),
+            th.border_focus().to_egui(),
+        );
     }
     ui.allocate_rect(bar, egui::Sense::hover());
     clicked
@@ -559,8 +497,8 @@ pub fn draw_local_ssh_section(
     );
     vspace(ui, th.spacing_sm);
 
-    // 헤더와 빈 상태 줄은 위 size-2 · 아래 space-xs 여백을 둔다.
-    vspace(ui, STRUCT_GAP_2);
+    // 헤더와 빈 상태 줄은 위 `remote-ssh-line-pad-top` · 아래 space-xs 여백을 둔다.
+    vspace(ui, th.remote_ssh_line_pad_top());
     ssh_inset(ui, th, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = th.spacing_sm.value();
@@ -568,24 +506,18 @@ pub fn draw_local_ssh_section(
                 ui,
                 &data.heading.to_uppercase(),
                 th.text_secondary(),
-                th.font_size_caption.value(),
+                th.font_size_caption,
                 false,
-                th.letter_spacing_caps(th.font_size_caption).value(),
+                th.letter_spacing_caps(th.font_size_caption),
             );
-            selectable_label(
-                ui,
-                data.path,
-                th.text_muted(),
-                th.font_size_caption.value(),
-                true,
-            );
+            selectable_label(ui, data.path, th.text_muted(), th.font_size_caption, true);
             if !data.hosts.is_empty() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     selectable_label(
                         ui,
                         &data.hosts.len().to_string(),
                         th.text_muted(),
-                        th.font_size_caption.value(),
+                        th.font_size_caption,
                         true,
                     );
                 });
@@ -595,14 +527,14 @@ pub fn draw_local_ssh_section(
     vspace(ui, th.spacing_xs);
 
     if data.hosts.is_empty() {
-        vspace(ui, STRUCT_GAP_2);
+        vspace(ui, th.remote_ssh_line_pad_top());
         // 비어 있는 이유를 표시하되 설정 부재를 경고색으로 표현하지 않는다.
         ssh_inset(ui, th, |ui| {
             selectable_text(
                 ui,
                 data.empty_message,
                 th.text_muted(),
-                th.font_size_caption.value(),
+                th.font_size_caption,
                 false,
                 false,
                 TextWrap::Wrap,
@@ -654,19 +586,19 @@ fn draw_local_ssh_row(
                         ui,
                         h.alias,
                         th.text_secondary(),
-                        th.font_size_body.value(),
+                        th.font_size_body,
                         false,
                         false,
-                        TextWrap::Truncate(w),
+                        TextWrap::Truncate(LogicalPx(w)),
                     );
                     selectable_text(
                         ui,
                         h.target,
                         th.text_muted(),
-                        th.font_size_caption.value(),
+                        th.font_size_caption,
                         true,
                         false,
-                        TextWrap::Truncate(w),
+                        TextWrap::Truncate(LogicalPx(w)),
                     );
                 });
             });
@@ -702,6 +634,8 @@ pub struct ProtocolFilterLabels<'a> {
     pub apply: &'a str,
     pub unknown: &'a str,
     pub unknown_hint: &'a str,
+    /// 프로토콜 목록이 비었을 때 목록 자리에 그리는 줄.
+    pub empty: &'a str,
 }
 
 /// 프로토콜 필터 버튼(funnel + 라벨). `filtered` 면 primary(accent), 아니면 secondary.
@@ -743,7 +677,7 @@ pub fn draw_protocol_filter_button(
 /// 팝업 배치·폭([`filter_dropdown_content_width`])과 실제 필터 적용은 호출자가 처리한다.
 ///
 /// 시안 `ProtocolFilter` 처럼 제목 · 목록 · 일괄 선택 · Reset/Apply 네 구획을 위아래
-/// space-sm, 좌우 space-md 여백으로 그리고 구획 사이에 separator 선을 둔다. 구획이 프레임
+/// space-sm, 좌우 space-md 여백으로 그리고 구획 사이에 menu-separator 선을 둔다. 구획이 프레임
 /// 끝까지 닿으므로 호출자는 안쪽 여백이 없는 프레임에 담는다.
 pub fn draw_protocol_filter_body(
     ui: &mut egui::Ui,
@@ -763,7 +697,7 @@ pub fn draw_protocol_filter_body(
             &labels.title.to_uppercase(),
             0.0,
             egui::TextFormat {
-                font_id: egui::FontId::monospace(size.value()),
+                font_id: crate::label_font(size.value()),
                 color: th.text_muted().into(),
                 extra_letter_spacing: th.letter_spacing_caps(size).value(),
                 ..Default::default()
@@ -773,13 +707,25 @@ pub fn draw_protocol_filter_body(
     });
     filter_rule(ui, th);
     filter_section(ui, th, |ui| {
-        // 바깥 높이가 좁은 자리(가로로 감싸는 행 등)에서도 상한까지 자라고, 내용이 짧으면 줄어든다.
+        // 프로토콜 목록이 길어질 때의 스크롤 상한(정본 `remote-filter-list-max-height`). 드롭다운이 팝업 밖으로
+        // 자라지 않게 하고, 바깥 높이가 좁은 자리(가로로 감싸는 행 등)에서도 상한까지 자라며 내용이 짧으면 줄어든다.
+        let max_h = th.remote_filter_list_max_height().value();
         egui::ScrollArea::vertical()
-            .max_height(FILTER_DROPDOWN_MAX_HEIGHT.value())
-            .min_scrolled_height(FILTER_DROPDOWN_MAX_HEIGHT.value())
+            .max_height(max_h)
+            .min_scrolled_height(max_h)
             .drag_to_scroll(false)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = th.spacing_sm.value();
+                if items.is_empty() {
+                    // 시안 `No protocols.` — caption · text-muted, 빈 내용을 대신하는 줄이라 `font-style-absent`(italic).
+                    let mut job = egui::text::LayoutJob::simple_singleline(
+                        labels.empty.to_owned(),
+                        egui::FontId::proportional(th.font_size_caption.value()),
+                        th.text_muted().into(),
+                    );
+                    crate::italicize_name(&mut job);
+                    ui.add(egui::Label::new(job).selectable(false));
+                }
                 for item in items {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = th.spacing_sm.value();
@@ -801,7 +747,7 @@ pub fn draw_protocol_filter_body(
                             }
                         }
                         if item.unknown {
-                            warn_badge(ui, th, labels.unknown, labels.unknown_hint);
+                            warn_badge_on(ui, th, labels.unknown, labels.unknown_hint, true);
                         }
                     });
                 }
@@ -860,14 +806,15 @@ fn filter_section(ui: &mut egui::Ui, th: &Theme, add: impl FnOnce(&mut egui::Ui)
         });
 }
 
-/// 구획 사이의 separator 선. 드롭다운 폭 전체에 걸친다.
+/// 구획 사이의 선. 드롭다운 폭 전체에 걸친다. raised 메뉴 안의 구획선이라 정본처럼 `menu-separator`
+/// (border-strong)를 칠한다. 일괄 선택 줄의 "·" 장식은 선이 아니라 separator 잉크 그대로다.
 fn filter_rule(ui: &mut egui::Ui, th: &Theme) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), th.border_width.value()),
         egui::Sense::hover(),
     );
     ui.painter()
-        .rect_filled(rect, 0.0, th.separator.to_egui_premultiplied());
+        .rect_filled(rect, 0.0, th.menu_separator().to_egui());
 }
 
 /// 시안 `rtLinkBtn` — 테두리·배경·여백 없는 accent 캡션 글자 버튼.
@@ -883,3 +830,7 @@ fn filter_link(ui: &mut egui::Ui, th: &Theme, label: &str) -> egui::Response {
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
+
+#[cfg(test)]
+#[path = "remote_tool_tests.rs"]
+mod tests;

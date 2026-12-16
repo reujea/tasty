@@ -48,6 +48,8 @@ pub(crate) struct Started {
     stdout: StdoutSpec,
     deadline: Instant,
     run: u32,
+    /// 직접 자식을 회수했다. 그 뒤로는 그룹을 종료하지 않는다.
+    reaped: bool,
 }
 
 #[derive(Default)]
@@ -80,19 +82,39 @@ pub(crate) fn spawn(req: ProcessRequest) -> Result<Started, PostprocessReport> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(dir) = &req.cwd {
-        cmd.current_dir(dir);
+        cmd.current_dir(
+            tasty_utils::path_resolve::resolve_native_path(dir)
+                .map_err(|e| fail(PostprocessCause::Spawn, format!("cwd: {e}")))?,
+        );
     }
     ProcessGroup::configure(&mut cmd);
-    // Linux 는 호스트가 비정상 종료하면 리더가 SIGTERM 을 받도록 호스트 수명에 묶는다. 그룹의
-    // 다른 프로세스에는 신호가 가지 않는다(리더가 전달하지 않으면 남는다).
-    #[cfg(target_os = "linux")]
-    let spawned = tasty_reaper::spawn_bound_to_host(cmd);
-    #[cfg(not(target_os = "linux"))]
+    // Linux·macOS 는 호스트가 끝나면 그룹 전체를 끝내는 감시자를 그룹에 넣고, 감시자가 들어가 준비를
+    // 마친 뒤에 명령을 실행한다(`super::host_watch`). 리더는 따로 호스트 수명에 묶지 않아 종료 신호를 두 번 받지
+    // 않는다. 감시자를 띄울 셸이 없으면 Linux 는 리더만 호스트 수명에 묶고(리더가 전달하지 않으면
+    // 그룹의 다른 프로세스는 남는다), macOS 는 묶지 않는다.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let (spawned, host_watch) = if super::host_watch::available() {
+        match super::host_watch::spawn_watched(cmd) {
+            Ok((child, watch)) => (Ok(child), Some(watch)),
+            Err(e) => (Err(e), None),
+        }
+    } else {
+        #[cfg(target_os = "linux")]
+        let spawned = tasty_reaper::spawn_bound_to_host(cmd);
+        #[cfg(target_os = "macos")]
+        let spawned = cmd.spawn();
+        (spawned, None)
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let spawned = cmd.spawn();
     let mut child =
         spawned.map_err(|e| fail(PostprocessCause::Spawn, format!("spawn '{program}': {e}")))?;
     let pid = child.id();
     let mut group = ProcessGroup::adopt(pid);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        group.host_watch = host_watch;
+    }
 
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -135,6 +157,7 @@ pub(crate) fn spawn(req: ProcessRequest) -> Result<Started, PostprocessReport> {
         stdout: req.stdout,
         deadline,
         run: req.run,
+        reaped: false,
     })
 }
 
@@ -170,7 +193,9 @@ impl Started {
         };
         // 남은 그룹 구성원은 이 실행이 만든 프로세스다. 함께 정리하고 직접 자식을 회수한다.
         self.group.kill(&mut self.child);
-        let Some(status) = reap(&mut self.child) else {
+        let reaped = reap(&mut self.child);
+        self.reaped = true;
+        let Some(status) = reaped else {
             return PostprocessReport::failed(
                 self.run,
                 PostprocessCause::StdoutRead,
@@ -219,6 +244,7 @@ impl Started {
     fn stop(mut self, cause: PostprocessCause, message: String) -> PostprocessReport {
         self.group.kill(&mut self.child);
         let status = reap(&mut self.child);
+        self.reaped = true;
         // 종료 뒤 남은 stderr 를 진단으로 남긴다. 그룹 밖 프로세스가 쥐고 있으면 기다리지 않는다.
         let stderr = self.stderr_rx.recv_timeout(KILL_DRAIN_GRACE).ok();
         let mut report = PostprocessReport::failed(self.run, cause, message);
@@ -232,9 +258,15 @@ impl Started {
 }
 
 impl Drop for Started {
-    /// 보고를 만들지 못하고 버려지면(작업 스레드 생성 실패 등) 프로세스를 남기지 않는다.
+    /// 보고를 만들지 못하고 버려지면(작업 스레드 생성 실패 등) 프로세스를 남기지 않는다. Linux 는
+    /// 리더가 이미 끝났어도 회수하기 전에 그룹을 종료한다(리더를 회수하지 않은 동안 그룹 id 가
+    /// 재사용되지 않는다). 다른 OS 는 리더가 살아 있을 때만 끝낸다.
     fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
+        #[cfg(target_os = "linux")]
+        let end = !self.reaped;
+        #[cfg(not(target_os = "linux"))]
+        let end = !self.reaped && matches!(self.child.try_wait(), Ok(None));
+        if end {
             self.group.kill(&mut self.child);
             reap(&mut self.child);
         }
@@ -386,7 +418,9 @@ fn reap(child: &mut Child) -> Option<ExitStatus> {
 /// Unix 는 자식을 새 프로세스 그룹의 리더로 만들고 그룹 전체에 SIGKILL 을 보낸다. 자식이 스스로
 /// 새 세션·그룹으로 옮긴 프로세스는 포함되지 않는다. Linux 는 종료한 리더를 회수하지 않은 채
 /// 관찰해(`WNOWAIT`) 그룹을 종료할 때까지 그룹 id 가 다른 프로세스에 재사용되지 않게 한다.
-/// 다른 Unix 는 리더를 회수한 뒤에는 그룹을 종료하지 않는다.
+/// 다른 Unix 는 리더를 회수한 뒤에는 그룹을 종료하지 않는다. Linux·macOS 는 그룹에 호스트 종료 감시자를
+/// 넣어 호스트가 끝나도 그룹이 남지 않게 한다(`super::host_watch`). 감시자도 그룹 구성원이라
+/// 그룹을 종료하면 함께 끝난다.
 /// Windows 는 `KILL_ON_JOB_CLOSE` job 에 자식을 넣고 job 을 닫아 종료한다. job 에 넣기 전에
 /// 자식이 만든 프로세스는 포함되지 않는다.
 struct ProcessGroup {
@@ -395,6 +429,9 @@ struct ProcessGroup {
     /// 리더를 이미 회수했다. 그 뒤로는 그룹 id 를 믿지 않는다.
     #[cfg(unix)]
     leader_reaped: bool,
+    /// 호스트 종료 감시자. 그룹을 종료한 뒤 버려 회수한다.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    host_watch: Option<super::host_watch::HostWatch>,
     #[cfg(windows)]
     job: Option<tasty_reaper::JobObject>,
 }
@@ -416,6 +453,8 @@ impl ProcessGroup {
             Self {
                 pgid: i32::try_from(pid).unwrap_or(0),
                 leader_reaped: false,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                host_watch: None,
             }
         }
         #[cfg(windows)]
@@ -489,6 +528,9 @@ impl ProcessGroup {
                 }
             }
         }
+        // 그룹을 종료한 뒤 감시자를 회수한다. 그 전까지 감시자가 그룹 id 를 붙잡는다.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.host_watch.take();
         #[cfg(windows)]
         {
             // job 을 닫으면 KILL_ON_JOB_CLOSE 로 job 의 모든 프로세스가 끝난다.
@@ -533,3 +575,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "host_watch_tests.rs"]
+mod host_watch_tests;

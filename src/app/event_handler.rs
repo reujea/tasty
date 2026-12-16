@@ -6,6 +6,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
+use crate::adapters::ui::input::edit_key::EditBindings;
 use crate::adapters::ui::input::synthetic::is_synthetic_key_event;
 use crate::app::timers::{Tick, min_deadline};
 use crate::app::window_access::engines_mut;
@@ -68,16 +69,10 @@ impl ApplicationHandler<AppEvent> for App {
             return;
         }
 
-        if self.journal.pauses_observation()
-            && !self.journal.is_halted()
-            && !matches!(
-                event,
-                AppEvent::JournalReady
-                    | AppEvent::Shutdown
-                    | AppEvent::QuitRequested
-                    | AppEvent::CloseWindow(_)
-            )
-        {
+        if self.is_boot_repaint(&event) {
+            return;
+        }
+        if self.should_defer_app_event(&event) {
             self.defer_publication_event(crate::app::publication_input::DeferredEvent::App(event));
             return;
         }
@@ -131,7 +126,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::OpenPlugins => {
                 self.open_plugins_modal(event_loop);
             }
-            AppEvent::TerminalOutput(surface_id) => self.handle_terminal_output(surface_id),
+            AppEvent::SessionOutputReady => self.deliver_terminal_wakes(),
             AppEvent::IpcReady => {
                 // IPC 연속 이벤트가 타이머·입력·렌더 처리를 막지 않도록 회차 간격을 지킨다.
                 if self
@@ -157,14 +152,15 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Shutdown => {
                 self.begin_shutdown(event_loop);
             }
-            AppEvent::Minimize => self.handle_minimize(),
+            AppEvent::Minimize => self.handle_minimize(event_loop),
             AppEvent::QuitRequested => {
                 self.handle_quit_requested(event_loop);
             }
             AppEvent::CloseWindow(id) => {
                 self.request_close_window(id, event_loop);
             }
-            // Windows·Linux는 숨긴 창을 재사용한다. macOS는 parked 상태로 새 창을 만든다.
+            // Windows는 숨긴 창을 다시 보이게 한다. X11(XWayland 포함)은 트레이로 숨긴 창을 다시
+            // map하고 최소화 해제는 창 관리자에 요청한다. 네이티브 Wayland에서는 winit이 세 호출을 무시한다.
             #[cfg(any(windows, target_os = "linux"))]
             AppEvent::TrayShowWindow => {
                 for w in self.view.views.values() {
@@ -172,10 +168,17 @@ impl ApplicationHandler<AppEvent> for App {
                     w.base().winit.set_minimized(false);
                     w.base().winit.focus_window();
                 }
-                tracing::info!(
-                    "restored {} window(s) from system tray",
-                    self.view.views.len()
-                );
+                let n = self.view.views.len();
+                #[cfg(target_os = "linux")]
+                if crate::boot::single_instance::is_wayland(event_loop) {
+                    tracing::info!(
+                        "tray show on native Wayland: winit ignores unhide, unminimize and focus; {n} window(s) left to the compositor"
+                    );
+                } else {
+                    tracing::info!("restored {n} window(s) from system tray");
+                }
+                #[cfg(windows)]
+                tracing::info!("restored {n} window(s) from system tray");
             }
             #[cfg(any(windows, target_os = "linux"))]
             AppEvent::ExternalActivate(request) => {
@@ -224,6 +227,7 @@ impl ApplicationHandler<AppEvent> for App {
                 dispatch_origin,
                 ignore_size_limit,
                 run,
+                result_place,
             } => self.handle_identify_done(
                 request_id,
                 target,
@@ -233,6 +237,7 @@ impl ApplicationHandler<AppEvent> for App {
                     dispatch_origin,
                     ignore_size_limit,
                     run,
+                    result_place,
                 },
             ),
         }
@@ -266,25 +271,33 @@ impl ApplicationHandler<AppEvent> for App {
 
         let init_settings = Self::boot_load_normalized_settings();
 
-        let gpu = self.try_init_boot_gpu(&window, &init_settings.appearance);
-
-        let (window, gpu) = match self.enter_shell_setup_if_needed(&init_settings, window, gpu) {
-            Some(pair) => pair,
-            None => return,
-        };
-
+        use super::first_run::{probe::BootEntry, wizard::WizardOrigin};
+        let usable = boot_shell_usable(&init_settings);
+        let start_setup = self
+            .setup_probe
+            .take()
+            .is_some_and(|p| p.boot_entry(usable) == BootEntry::Wizard);
+        if start_setup {
+            self.setup_screen = Some(super::first_run::Screen::new(
+                WizardOrigin::FirstRun,
+                init_settings.clone(),
+            ));
+        }
+        if start_setup || !usable {
+            let mut gpu = self.try_init_boot_gpu(&window, &init_settings.appearance, None);
+            gpu.set_edit_bindings(Some(EditBindings::from_settings(
+                &init_settings.keybindings,
+            )));
+            self.enter_shell_setup_mode(
+                window,
+                gpu,
+                init_settings.general.shell.clone(),
+                init_settings.overlay.toast_duration_ms,
+            );
+            return;
+        }
         window.set_ime_allowed(true);
-        self.begin_boot(window, gpu, init_settings, boot_t0, true);
-
-        #[cfg(windows)]
-        crate::jump_list::setup_jump_list();
-
-        // 창을 다시 만들더라도 트레이는 하나만 유지한다. 생성할 수 없으면 taskbar·dock 최소화로 동작한다.
-        #[cfg(all(
-            any(windows, target_os = "macos", target_os = "linux"),
-            feature = "gui"
-        ))]
-        self.ensure_tray_icon_once();
+        self.begin_boot(window, None, init_settings, boot_t0, true);
 
         tracing::info!(
             target: "tasty::boot",
@@ -310,6 +323,12 @@ impl ApplicationHandler<AppEvent> for App {
             } as u8,
             self.state.shutdown.is_some(),
         );
+        // 창 키 경로에 처음 도착한 키 사건을 WebView 누름 장부에 귀속한다(포커스 합성은 장부 밖, 재생은 다시 귀속하지
+        // 않는다). 보내지 못해 버린 누름의 사건은 여기서 소비해 어느 모드·보류에도 넘기지 않는다.
+        #[cfg(target_os = "linux")]
+        if self.window_key_arrived(id, &event) {
+            return;
+        }
         // 포커스를 얻거나 잃을 때 winit이 합성한 키는 사용자가 이 창에서 누른 입력이 아니다.
         // 모든 창·모드로 보내기 전에 제외해 단축키·PTY·egui에 전달되지 않게 한다.
         if is_synthetic_key_event(&event) {
@@ -385,17 +404,13 @@ impl ApplicationHandler<AppEvent> for App {
             }
         }
 
-        // 포커스된 plugin surface의 단축키를 호스트 action보다 먼저 처리한다.
-        let plugin_consumed = if let WindowEvent::KeyboardInput { event: ke, .. } = &event {
-            self.try_plugin_shortcut(id, ke)
-        } else {
-            false
-        };
-        if plugin_consumed {
-            return;
+        let redraw = matches!(event, WindowEvent::RedrawRequested);
+        self.route_window_input(id, event);
+        // 그리기는 프레임 동기화가 게시한다. 그 밖의 사건 처리(winit 키·누름)가 바꾼 키 쥘 곳은 native 콜백이 다음
+        // 편집 키를 판정하기 전에 게시한다.
+        if !redraw {
+            self.publish_webview_key_holders(Some(id));
         }
-
-        self.dispatch_window_event_to_view(id, event);
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -408,6 +423,15 @@ impl ApplicationHandler<AppEvent> for App {
         self.poll_retiring_engine_owners();
         // 부팅·종료 중에는 일반 타이머를 처리하지 않고 각 상태 머신이 대기를 정한다.
         // 평상시 대기 시각은 말미에서 타이머·지연 repaint를 함께 반영한다.
+
+        if self.state.shutdown.is_none()
+            && self
+                .quit_deadline()
+                .is_some_and(|at| std::time::Instant::now() >= at)
+        {
+            self.close_active_modal();
+            self.begin_shutdown(event_loop);
+        }
 
         // exit 요청 뒤에도 콜백이 올 수 있어 종료 가드를 유지한다.
         // 종료 단계는 새 IPC를 실행하지 않고 종료 중이라는 응답을 보낸다.
@@ -479,13 +503,17 @@ impl ApplicationHandler<AppEvent> for App {
 
         self.poll_port_scans();
         self.poll_explorer_files();
+        self.sync_mirror_locations();
         self.services.poll_memory_writer();
         self.collect_plugin_file_shutdown();
         self.services.poll_state_writer();
         self.settle_settings_saves();
+        if self.state.shell_setup_mode && self.setup_screen.is_some() {
+            self.drive_setup(event_loop);
+        }
         self.run_telemetry_follow_ups();
         self.poll_local_reads();
-        self.poll_dag_reads();
+        self.poll_workflow_reads();
         self.poll_profile_detections();
         self.poll_system_notices();
         for mut engine in self.engines_mut().windowed_and_parked() {
@@ -508,8 +536,8 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 Tick::AttachView => self.poll_attach_views(),
                 Tick::LayoutFlush => self.flush_layout_persistence(false),
-                Tick::DagGraph(sid) => self.mark_dag_graph_window_dirty(sid),
-                Tick::DagListPopup => self.mark_dag_list_popup_windows_dirty(),
+                Tick::WorkflowGraph(sid) => self.mark_workflow_graph_window_dirty(sid),
+                Tick::WorkflowListPopup => self.mark_workflow_list_popup_windows_dirty(),
                 Tick::EguiRepaint(window_id) => self.deliver_egui_repaint(window_id),
                 // 루프만 깨운다. 아래 poll_auto_attach가 재연결을, sync_surface_poll_timers가 탐색기 확인을 판단한다.
                 Tick::Reconnect(_) | Tick::ExplorerPoll => {}
@@ -548,6 +576,8 @@ impl ApplicationHandler<AppEvent> for App {
         self.dispatch_pending_git_query_forwards();
         self.dispatch_pending_markdown_content_forwards();
         self.pump_terminal_reads();
+        self.pump_graph_hops();
+        self.pump_file_downloads();
         self.dispatch_pending_mesh_full_resend_forwards();
         self.dispatch_pending_attention_clear_forwards();
 
@@ -563,19 +593,24 @@ impl ApplicationHandler<AppEvent> for App {
         self.poll_image_uploads();
         self.poll_image_jobs();
 
-        let hello_pairs = if let Some(ref mut mgr) = self.plugin_manager {
-            mgr.pump(now)
-        } else {
-            Vec::new()
-        };
+        let hello_pairs = self.pump_plugin_manager(now);
         self.finalize_plugin_hello(hello_pairs);
+        self.settle_plugin_edit_holds(now);
+        self.deliver_plugin_copied_texts();
         self.report_plugin_failures();
         self.record_plugin_rss_samples_if_present();
-        self.forward_mesh_frames_for_parked();
-        self.mark_plugin_surfaces_dirty();
+        self.route_plugin_surface_invalidations();
         self.mark_invalidated_popups_dirty();
         self.mark_invalidated_banners_dirty();
-        self.process_plugin_ipc_calls();
+        // host call의 기본 분기는 자체 dirty가 없어 처리 뒤 다시 그린다. 게이트·원격 행을 기다리다 재개한 호출도 센다.
+        // 플러그인 호출에는 창이 없으므로 안내와 같은 대체 규칙(focused Main, 없으면 첫 Main)으로 고른다.
+        let plugin_calls = self.process_plugin_ipc_calls();
+        if (plugin_calls | std::mem::take(&mut self.plugin_calls_resumed))
+            && let Some(w) = self.notice_window_mut()
+        {
+            // CLI 요청 처리 뒤와 같이 입력 상한으로 다시 그린다.
+            w.mark_dirty_from(RepaintSource::Interactive);
+        }
         self.dispatch_pending_surface_lifecycle();
         self.dispatch_pending_host_events();
         self.dispatch_pending_memory_changes();
@@ -583,11 +618,10 @@ impl ApplicationHandler<AppEvent> for App {
         self.dispatch_pending_tool_events();
         self.dispatch_pending_palette_plugin_commands();
         self.dispatch_pending_intents();
-        self.publish_lua_snapshot();
+        self.refresh_lua_snapshot_for_pending_jobs();
         self.dispatch_pending_lua_commands();
         self.settle_lua_runs();
         self.dispatch_pending_popup_opens();
-        self.dispatch_pending_surface_popups();
         self.dispatch_pending_handler_ipc();
         self.dispatch_pending_picker_results();
         self.dispatch_pending_info_modal_requests();
@@ -595,7 +629,15 @@ impl ApplicationHandler<AppEvent> for App {
         self.dispatch_pending_script_confirm();
         self.dispatch_plugin_popup_events();
         self.process_plugins_window_actions();
+        let setup = self
+            .main_windows_iter_mut()
+            .any(|main| std::mem::take(&mut main.state.dialogs.pending_open_setup));
+        if setup {
+            self.open_settings_with_setup(event_loop, true);
+        }
         self.process_pending_open_preset_window(event_loop);
+        // 위 intent·생명주기 적용이 바꾼 키 쥘 곳을 native 입력을 펌프하기 전에 게시한다.
+        self.publish_webview_key_holders(None);
 
         self.poll_tray_menu_events();
 
@@ -607,6 +649,8 @@ impl ApplicationHandler<AppEvent> for App {
             needs_key_poll,
             std::time::Instant::now(),
         );
+        // 위 처리와 이번 회차의 native 콜백이 끝낸 숨김 보류 로드는 다시 그려야 드러난다.
+        self.redraw_settled_webview_reveals();
 
         self.poll_pending_native_menus();
 
@@ -648,13 +692,14 @@ impl App {
 
     /// 어댑터 부재는 진단 후 실패 종료한다. 그 밖의 오류는 panic으로 보고한다.
     /// 엔진 초기화 실패처럼 창·GPU로 오류를 그릴 수 있는 경로와 구별한다.
-    fn try_init_boot_gpu(
+    pub(super) fn try_init_boot_gpu(
         &mut self,
         window: &std::sync::Arc<winit::window::Window>,
         appearance: &crate::settings::AppearanceSettings,
+        font: Option<crate::gpu::BootFont>,
     ) -> crate::gpu::GpuState {
         let t2 = std::time::Instant::now();
-        let gpu = match self.create_gpu_state(window.clone(), appearance) {
+        let gpu = match self.create_gpu_with_font(window.clone(), appearance, font) {
             Ok(gpu) => gpu,
             Err(e) if e.downcast_ref::<crate::app::NoGpuAdapter>().is_some() => {
                 tracing::error!(
@@ -676,34 +721,35 @@ impl App {
     }
 
     /// 셸을 사용할 수 없고 bash도 찾지 못하면 setup 화면으로 소유권을 옮겨 None을 반환한다.
-    fn enter_shell_setup_if_needed(
-        &mut self,
-        settings: &crate::settings::Settings,
-        window: std::sync::Arc<winit::window::Window>,
-        gpu: crate::gpu::GpuState,
-    ) -> Option<(std::sync::Arc<winit::window::Window>, crate::gpu::GpuState)> {
-        if boot_shell_usable(settings) {
-            return Some((window, gpu));
-        }
-        // 설정한 경로를 입력란에 그대로 넣어 판정 줄이 원인(경로 없음·폴더·실행 권한 없음)을 바로 보인다.
-        self.enter_shell_setup_mode(window, gpu, settings.general.shell.clone());
-        None
-    }
-
     /// setup 첫 렌더가 실패해도 창은 표시해 숨긴 채 남지 않게 한다.
     fn enter_shell_setup_mode(
         &mut self,
         window: std::sync::Arc<winit::window::Window>,
         mut gpu: crate::gpu::GpuState,
         initial_path: String,
+        toast_ms: u64,
     ) {
-        tracing::warn!(
-            shell = %initial_path,
-            "configured shell is not usable and no substitute applies; entering shell setup mode"
-        );
+        if self.setup_screen.is_none() {
+            tracing::warn!(
+                shell = %initial_path,
+                "configured shell is not usable and no substitute applies; entering shell setup mode"
+            );
+        }
         self.state.shell_setup_mode = true;
         self.state.shell_setup_path = initial_path;
-        if let Err(e) = gpu.render_shell_setup(&window, &mut self.state.shell_setup_path) {
+        self.state.shell_setup_notice = cfg!(windows).then(|| {
+            crate::gpu::GpuState::git_bash_notice(
+                tasty_settings::GeneralSettings::detect_bash().as_deref(),
+            )
+        });
+        self.reset_boot_screen_feedback(Some(toast_ms));
+        if let Err(e) = gpu.render_shell_setup(
+            &window,
+            self.setup_screen.as_mut(),
+            &mut self.state.shell_setup_path,
+            self.state.shell_setup_notice.as_deref(),
+            &mut self.boot_screen_toasts,
+        ) {
             tracing::warn!("shell setup first frame render failed: {e} — showing window anyway");
         }
         #[cfg(debug_assertions)]
@@ -714,7 +760,20 @@ impl App {
         self.shell_setup_window = Some(window);
     }
 
-    /// 창 복원 때 트레이를 다시 만들지 않는다. 생성 불가는 일반 최소화로 처리한다.
+    /// `begin_boot` 끝에서 부른다. 셸 설정 화면을 거친 부팅도 점프 목록과 트레이를 준비한다.
+    pub(super) fn prepare_platform_at_boot_start(&mut self) {
+        #[cfg(windows)]
+        crate::jump_list::setup_jump_list();
+
+        // 창을 다시 만들더라도 트레이는 하나만 유지한다. 생성할 수 없으면 플랫폼별 최소화로 대신한다(정책 문서의 OS별 표).
+        #[cfg(all(
+            any(windows, target_os = "macos", target_os = "linux"),
+            feature = "gui"
+        ))]
+        self.ensure_tray_icon_once();
+    }
+
+    /// 창 복원 때 트레이를 다시 만들지 않는다. 생성 불가는 정책 문서 OS별 표의 대체 동작을 따른다.
     #[cfg(all(
         any(windows, target_os = "macos", target_os = "linux"),
         feature = "gui"
@@ -753,9 +812,13 @@ impl App {
 
     /// 창 없는 engine은 redraw가 돌지 않아 공용 mesh 구동·전송 함수를 직접 호출한다.
     /// 복원되지 않은 다른 engine도 계속 처리하도록 parked 항목을 모두 순회한다.
-    fn forward_mesh_frames_for_parked(&mut self) {
+    /// 플러그인의 다시 그리기 요청은 전송 전에 미러 dirty로 옮겨 같은 회차에 context를 보낸다.
+    pub(super) fn forward_mesh_frames_for_parked(&mut self, invalidated: &[u32]) {
         if let Some(ref mgr) = self.plugin_manager {
             for mut engine in engines_mut!(self).parked() {
+                for &sid in invalidated {
+                    engine.remote.mesh_mirror.mark_invalidated(sid);
+                }
                 crate::plugin_bridge::mesh_forward::forward_mesh_frames_for_engine(
                     &mut engine,
                     mgr,
@@ -783,21 +846,35 @@ impl App {
         }
     }
 
-    /// banner의 소유 창을 모르므로 모든 MainView에 repaint 예약을 전달한다.
-    fn mark_invalidated_banners_dirty(&mut self) {
-        let invalidated_banners = self
-            .plugin_manager
-            .as_mut()
-            .map(|mgr| mgr.take_invalidated_banners())
-            .unwrap_or_default();
-        if invalidated_banners.is_empty() {
+    /// 열 때 기록한 소유 창에만 배너 무효화를 전달한다.
+    pub(super) fn mark_invalidated_banners_dirty(&mut self) {
+        let Some(manager) = self.plugin_manager.as_mut() else {
             return;
-        }
-        for main in self.main_windows_iter_mut() {
-            for &iid in &invalidated_banners {
-                main.state.plugin_mesh_banner_pending_repaint.insert(iid);
+        };
+        let mut by_window = std::collections::HashMap::new();
+        for id in manager.take_invalidated_banners() {
+            if let Some(window) = manager.banner_window(id) {
+                by_window
+                    .entry(WindowId::from(window))
+                    .or_insert_with(std::collections::HashSet::new)
+                    .insert(id);
             }
-            main.mark_dirty();
+        }
+        for (window, invalidated) in by_window {
+            let Some(main) = self
+                .view
+                .views
+                .get_mut(&window)
+                .and_then(|view| view.as_main_mut())
+            else {
+                continue;
+            };
+            if main.state.banners.schedule_plugin_repaints(
+                &invalidated,
+                &mut main.state.plugin_mesh_banner_pending_repaint,
+            ) {
+                main.mark_dirty();
+            }
         }
     }
 
@@ -806,7 +883,7 @@ impl App {
         // 트레이가 없어도 열린 GTK 메뉴는 redraw 사이에 계속 이벤트를 처리해야 한다.
         #[cfg(target_os = "linux")]
         if self.tray_icon.is_some() || self.any_pending_native_menu() {
-            crate::system_tray::pump_gtk_events();
+            self.pump_gtk_events();
         }
 
         #[cfg(all(
@@ -817,25 +894,13 @@ impl App {
             && let Some(menu_id) = crate::system_tray::poll_menu_event()
         {
             if menu_id == ids.show_window {
-                // 기존 MainView가 있으면 다시 표시하고, 모두 parked 상태일 때만 새 창을 만든다.
                 #[cfg(target_os = "macos")]
                 {
-                    let target = self
-                        .view
-                        .focused_view_id
-                        .filter(|id| {
-                            self.view
-                                .views
-                                .get(id)
-                                .is_some_and(|w| w.as_main().is_some())
-                        })
-                        .or_else(|| {
-                            self.view
-                                .views
-                                .iter()
-                                .find(|(_, w)| w.as_main().is_some())
-                                .map(|(id, _)| *id)
-                        });
+                    // 포커스 창이 작업 공간 창이면 그 창, 아니면 첫 메인 창의 포커스를 요청한다. 없으면 CreateWindow를 보낸다.
+                    let target = crate::view::main::role::focused_or_first_main(
+                        self.view.focused_view_id,
+                        &self.window_roles(),
+                    );
                     if let Some(id) = target {
                         if let Some(w) = self.view.views.get(&id) {
                             w.base().winit.set_minimized(false);
@@ -882,76 +947,81 @@ impl App {
         }
     }
 
-    /// 출력을 비우기 전에 해당 surface 또는 전역 wake 중복 방지를 해제한다.
-    fn note_drained_all(&self, surface_id: Option<u32>) {
-        for engine in self.engines().windowed_and_parked() {
-            if let Some(factory) = engine.runtime.waker_factory.as_ref() {
-                factory.note_drained(surface_id);
+    /// Drain engine output first. Window policy only decides whether the affected surface needs a redraw.
+    pub(super) fn handle_terminal_output(&mut self, surface_id: Option<u32>) {
+        let windows = self
+            .view
+            .views
+            .iter()
+            .map(|(&id, view)| (id, view.as_main().is_some()));
+        let results =
+            self.engines
+                .sessions
+                .drain_terminal_wake(&mut self.services, windows, surface_id);
+        self.deliver_terminal_output(surface_id, results);
+    }
+
+    pub(super) fn deliver_terminal_output(
+        &mut self,
+        surface_id: Option<u32>,
+        results: Vec<super::engine_registry::SessionOutput>,
+    ) {
+        for result in &results {
+            let Some(window) = result.window else {
+                continue;
+            };
+            let Some(main) = self
+                .view
+                .views
+                .get_mut(&window)
+                .and_then(|w| w.as_main_mut())
+            else {
+                continue;
+            };
+            if self.engines.of_window(window) != Some(result.engine) {
+                continue;
+            }
+            let Some(engine) = self.engines.read(result.engine) else {
+                continue;
+            };
+            if let Some(sid) = surface_id {
+                if main.is_surface_visible(&engine, sid) {
+                    let source = output_repaint_source(main, &engine, &[sid]);
+                    let block = engine
+                        .find_terminal_by_id(sid)
+                        .and_then(|t| t.synchronized_output_block());
+                    main.base.mark_block_output(sid, block, source);
+                }
+            } else if main
+                .state
+                .shows_any_surface(&engine, &result.drained.output_surfaces)
+            {
+                main.mark_dirty_from(output_repaint_source(
+                    main,
+                    &engine,
+                    &result.drained.output_surfaces,
+                ));
+            } else if crate::app::webview_sync::awaits_webview_work(main) {
+                main.mark_dirty_from(RepaintSource::TerminalOutput);
+            }
+        }
+        for result in results {
+            for event in result.drained.events {
+                self.handle_core_event_system(
+                    crate::app::dispatch_domain::DispatchSource::Engine(result.engine),
+                    event,
+                );
             }
         }
     }
 
-    /// surface ID가 있으면 해당 engine을, 없으면 모든 창·parked engine의 출력을 처리한다.
-    fn handle_terminal_output(&mut self, surface_id: Option<u32>) {
-        use crate::app::command::CoreEvent;
-        use crate::app::dispatch_domain::DispatchSource;
-        // 비우는 동안 도착한 wake가 중복으로 버려지지 않도록 먼저 해제한다.
-        self.note_drained_all(surface_id);
-        let core = &mut self.services;
-        let mut pending: Vec<(DispatchSource, Vec<CoreEvent>)> = Vec::new();
-        if let Some(sid) = surface_id {
-            let mut found = false;
-            for (id, main, mut engine) in engines_mut!(self).window_entries() {
-                if engine.find_terminal_by_id(sid).is_some() {
-                    let outcome = core.process_pty_output(&mut engine, sid);
-                    if !outcome.events.is_empty() {
-                        pending.push((DispatchSource::Engine(id), outcome.events));
-                    }
-                    // 출력 처리는 끝냈다. 보이지 않는 surface는 전환할 때 새로 그리므로 지금 redraw하지 않는다.
-                    if main.is_surface_visible(&engine.read(), sid) {
-                        main.mark_dirty_from(RepaintSource::TerminalOutput);
-                    }
-                    found = true;
-                    break;
-                }
-            }
-            if !found {
-                for (id, _, mut engine) in engines_mut!(self).parked_sessions_with_ids() {
-                    if engine.find_terminal_by_id(sid).is_some() {
-                        let outcome = core.process_pty_output(&mut engine, sid);
-                        if !outcome.events.is_empty() {
-                            pending.push((DispatchSource::Engine(id), outcome.events));
-                        }
-                        break;
-                    }
-                }
-            }
-        } else {
-            for (id, _, mut engine) in engines_mut!(self).window_entries() {
-                let outcome = core.process_all_pty_output(&mut engine);
-                if !outcome.events.is_empty() {
-                    pending.push((DispatchSource::Engine(id), outcome.events));
-                }
-            }
-            for w in self.view.views.values_mut() {
-                w.mark_dirty_from(RepaintSource::TerminalOutput);
-            }
-            for (id, _, mut engine) in engines_mut!(self).parked_sessions_with_ids() {
-                let outcome = core.process_all_pty_output(&mut engine);
-                if !outcome.events.is_empty() {
-                    pending.push((DispatchSource::Engine(id), outcome.events));
-                }
-            }
-        }
-        for (source, events) in pending {
-            for ev in events {
-                self.handle_core_event_system(source, ev);
-            }
-        }
-    }
-
-    /// macOS는 MainView 상태를 park하고 창을 없앤다. Windows·Linux는 창을 숨기거나 최소화한다.
-    fn handle_minimize(&mut self) {
+    /// macOS는 MainView 상태를 park하고 창을 없앤다. Windows는 트레이가 있으면 창을 숨기고 없으면 최소화한다.
+    /// X11(XWayland 포함)은 트레이가 있으면 창을 숨기고 없으면 창 관리자에 최소화를 요청한다.
+    /// 네이티브 Wayland는 숨김이 불가능해 트레이 유무와 관계없이 컴포지터에 최소화를 요청한다.
+    fn handle_minimize(&mut self, event_loop: &ActiveEventLoop) {
+        // Wayland 판정은 Linux에서만 쓴다.
+        #[cfg(not(target_os = "linux"))]
+        let _unused = event_loop;
         #[cfg(target_os = "macos")]
         {
             let drained: Vec<_> = self.view.views.drain().collect();
@@ -984,18 +1054,25 @@ impl App {
         }
         #[cfg(target_os = "linux")]
         {
-            if self.tray_icon.is_some() {
-                for w in self.view.views.values() {
+            let wayland = crate::boot::single_instance::is_wayland(event_loop);
+            let hide = self.tray_icon.is_some() && !wayland;
+            for w in self.view.views.values() {
+                if hide {
                     w.base().winit.set_visible(false);
-                }
-                tracing::info!("hid {} window(s) to system tray", self.view.views.len());
-            } else {
-                for w in self.view.views.values() {
+                } else {
                     w.base().winit.set_minimized(true);
                 }
-                tracing::info!("minimized {} window(s) to taskbar", self.view.views.len());
+            }
+            let n = self.view.views.len();
+            if wayland {
+                tracing::info!("requested compositor minimize for {n} window(s) (native Wayland)");
+            } else if hide {
+                tracing::info!("hid {n} window(s) to system tray");
+            } else {
+                tracing::info!("minimized {n} window(s) to taskbar");
             }
         }
+        self.mark_main_windows_hidden();
     }
 
     /// 확인한 셸 경로를 설정에 반영하고 이미 보이는 setup 창으로 부팅을 계속한다.
@@ -1006,7 +1083,43 @@ impl App {
         self.state.shell_setup_mode = false;
         let window = self.shell_setup_window.take().unwrap();
         let gpu = self.shell_setup_gpu.take().unwrap();
-        self.begin_boot(window, gpu, settings, std::time::Instant::now(), false);
+        self.begin_boot(
+            window,
+            Some(gpu),
+            settings,
+            std::time::Instant::now(),
+            false,
+        );
+    }
+
+    fn drive_setup(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(screen) = self.setup_screen.as_mut() else {
+            return;
+        };
+        if screen.action == tasty_ui_widgets::SetupAction::Quit {
+            screen.cancel();
+            event_loop.exit();
+            return;
+        }
+        let was_busy = screen.busy();
+        let input = screen.action != tasty_ui_widgets::SetupAction::None;
+        if let Some(settings) = screen.drive(&mut self.services) {
+            self.state.shell_setup_mode = false;
+            let window = self.shell_setup_window.take().expect("setup window");
+            let gpu = self.shell_setup_gpu.take().expect("setup GPU");
+            self.begin_boot(
+                window,
+                Some(gpu),
+                *settings,
+                std::time::Instant::now(),
+                false,
+            );
+            self.setup_screen = None;
+        } else if (input || was_busy != screen.busy())
+            && let Some(window) = &self.shell_setup_window
+        {
+            window.request_redraw();
+        }
     }
 
     fn handle_shell_setup_window_event(
@@ -1018,7 +1131,20 @@ impl App {
         if let WindowEvent::RedrawRequested = &event {
             if let (Some(gpu), Some(window)) = (&mut self.shell_setup_gpu, &self.shell_setup_window)
             {
-                let result = gpu.render_shell_setup(window, &mut self.state.shell_setup_path);
+                let result = gpu.render_shell_setup(
+                    window,
+                    self.setup_screen.as_mut(),
+                    &mut self.state.shell_setup_path,
+                    self.state.shell_setup_notice.as_deref(),
+                    &mut self.boot_screen_toasts,
+                );
+                Self::copy_boot_screen_text(
+                    &mut self.boot_screen_clipboard,
+                    &mut self.boot_screen_toasts,
+                    &self.view.display_owner,
+                    gpu,
+                    window,
+                );
                 match result {
                     Ok(crate::gpu::ShellSetupAction::None) => {}
                     Ok(crate::gpu::ShellSetupAction::Confirmed) => {
@@ -1046,7 +1172,7 @@ impl App {
             return;
         }
         if let (Some(gpu), Some(window)) = (&mut self.shell_setup_gpu, &self.shell_setup_window) {
-            let (_, egui_repaint) = gpu.handle_egui_event(window, &event);
+            let (_, egui_repaint) = gpu.handle_egui_event_with_edit_keys(window, &event);
             let effect = offview_event_effect(&event, egui_repaint);
             if effect.reconfigure_surface {
                 gpu.sync_scale_factor(window);
@@ -1055,7 +1181,10 @@ impl App {
             if effect.redraw {
                 window.request_redraw();
             }
-            if effect.exit {
+            if effect.exit && !self.setup_screen.as_ref().is_some_and(|s| s.busy()) {
+                if let Some(screen) = &mut self.setup_screen {
+                    screen.cancel();
+                }
                 event_loop.exit();
             }
         }
@@ -1069,9 +1198,15 @@ impl App {
     ) {
         tracing::warn!("boot failed with a live GPU — showing the boot error screen");
         self.state.boot_error_mode = true;
+        let toast_ms = self
+            .services
+            .latest_settings()
+            .map(|s| s.overlay.toast_duration_ms);
+        self.reset_boot_screen_feedback(toast_ms);
+        gpu.set_edit_bindings(self.applied_edit_bindings());
         // 렌더 실패 시에도 창은 표시한다.
         if let Some(info) = &self.state.boot_error_info
-            && let Err(e) = gpu.render_boot_error(&window, info)
+            && let Err(e) = gpu.render_boot_error(&window, info, &mut self.boot_screen_toasts)
         {
             tracing::warn!("boot error first frame render failed: {e} — showing window anyway");
         }
@@ -1092,7 +1227,15 @@ impl App {
                 &self.boot_error_window,
                 &self.state.boot_error_info,
             ) {
-                match gpu.render_boot_error(window, info) {
+                let result = gpu.render_boot_error(window, info, &mut self.boot_screen_toasts);
+                Self::copy_boot_screen_text(
+                    &mut self.boot_screen_clipboard,
+                    &mut self.boot_screen_toasts,
+                    &self.view.display_owner,
+                    gpu,
+                    window,
+                );
+                match result {
                     Ok(quit) => quit,
                     Err(e) if render_error_reconfigures(&e) => {
                         gpu.resize(window.inner_size());
@@ -1119,7 +1262,7 @@ impl App {
             return;
         }
         if let (Some(gpu), Some(window)) = (&mut self.boot_error_gpu, &self.boot_error_window) {
-            let (_, egui_repaint) = gpu.handle_egui_event(window, &event);
+            let (_, egui_repaint) = gpu.handle_egui_event_with_edit_keys(window, &event);
             let effect = offview_event_effect(&event, egui_repaint);
             if effect.reconfigure_surface {
                 gpu.sync_scale_factor(window);
@@ -1136,10 +1279,28 @@ impl App {
 
     /// 모달에 이벤트를 전달하고 반환한 닫기 요청을 처리한다. 호출자는 이후 일반 창 처리를 하지 않는다.
     fn handle_active_modal_window_event(&mut self, id: WindowId, event: WindowEvent) {
+        self.sync_auxiliary_toast_lifetime(id);
+        self.sync_auxiliary_edit_bindings(id);
+        let bar_badges = self.bar_badges();
         let action = if let Some(modal) = self.view.views.get_mut(&id) {
+            // 설정 창 Bars는 본체가 지금 그리는 배지(Plugins·알림)까지 넣어 가로 시작 길이를 잰다.
+            if let Some(settings) = modal
+                .as_any_mut()
+                .downcast_mut::<crate::view::SettingsView>()
+            {
+                settings.set_bar_badges(bar_badges);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(settings) = modal
+                .as_any_mut()
+                .downcast_mut::<crate::view::SettingsView>()
+            {
+                settings.set_input_replayed(self.publication_inputs.replaying);
+            }
             let mut ctx = ViewCtx {
                 modal_active: false,
                 engine: None,
+                plugin_bindings: Default::default(),
             };
             modal.handle_event(event, &mut ctx)
         } else {
@@ -1149,6 +1310,7 @@ impl App {
         self.process_settings_file_requests(id);
         match action {
             ViewAction::None => {}
+            ViewAction::ResizeSurface => self.resize_main_surface(id),
             ViewAction::Close => {
                 self.close_active_modal();
             }
@@ -1185,7 +1347,12 @@ impl App {
         }
     }
 
-    fn dispatch_window_event_to_view(&mut self, id: WindowId, event: WindowEvent) {
+    pub(super) fn dispatch_window_event_to_view(
+        &mut self,
+        id: WindowId,
+        event: WindowEvent,
+        bindings: crate::app::plugin_glue::shortcut::WindowPluginBindings,
+    ) {
         if matches!(event, WindowEvent::RedrawRequested)
             && self
                 .view
@@ -1198,6 +1365,8 @@ impl App {
         }
         self.refresh_approval_presentations();
         self.refresh_preset_editor(id);
+        self.sync_auxiliary_toast_lifetime(id);
+        self.sync_auxiliary_edit_bindings(id);
         let modal_active = self.view.is_modal_active();
         let action = {
             if let Some(w) = self.view.views.get_mut(&id) {
@@ -1205,9 +1374,12 @@ impl App {
                 let mut ctx = ViewCtx {
                     modal_active,
                     engine,
+                    plugin_bindings: bindings,
                 };
                 // modeless PresetView의 닫기는 여기서 처리하며 모달은 앞의 전용 경로가 처리한다.
-                w.handle_event(event, &mut ctx)
+                let action = w.handle_event(event, &mut ctx);
+                ctx.plugin_bindings.finish(self.plugin_manager.as_mut());
+                action
             } else {
                 ViewAction::None
             }
@@ -1227,9 +1399,11 @@ impl App {
             }
         }
         self.process_preset_edits(id);
+        self.begin_plugin_field_edit(id);
         if self.view.views.contains_key(&id) {
             match action {
                 ViewAction::None => {}
+                ViewAction::ResizeSurface => self.resize_main_surface(id),
                 ViewAction::Close => {
                     if self.state.preset_view_id == Some(id) {
                         self.on_preset_window_closed(id);
@@ -1283,7 +1457,10 @@ impl App {
         self.pending_focus_hint_clear.remove(&id);
         // 조건식 안에서 drop되지 않게 먼저 꺼내 은퇴 처리를 수행한다.
         if let Some(w) = self.view.views.remove(&id) {
-            let was_last_main = self.view.views.values().all(|w| w.as_main().is_none());
+            let was_last_main = crate::view::main::role::parks_on_self_close(
+                w.window_role(),
+                self.main_window_count(),
+            );
             match crate::view::unbox_main(w) {
                 // 마지막 MainView는 engine을 park하므로 레이아웃 슬롯 점유도 유지한다.
                 Some(main_box) if was_last_main => {
@@ -1295,12 +1472,8 @@ impl App {
             }
         }
         if self.view.focused_view_id == Some(id) {
-            self.view.focused_view_id = self
-                .view
-                .views
-                .iter()
-                .find(|(_, w)| w.as_main().is_some())
-                .map(|(id, _)| *id);
+            self.view.focused_view_id =
+                crate::view::main::role::focus_after_close(&self.window_roles());
         }
     }
 
@@ -1355,9 +1528,8 @@ impl App {
             if engine
                 .live
                 .notifications
-                .add_with_level(
-                    ws_id,
-                    sid,
+                .add_from(
+                    crate::notification::NotificationSource::target(ws_id, sid),
                     title,
                     body,
                     crate::notification::NotificationLevel::Info,
@@ -1369,13 +1541,17 @@ impl App {
         }
     }
 
-    /// PresetView는 바로 닫고 MainView는 남은 개수에 따라 해당 창 닫기 또는 종료 흐름으로 보낸다.
+    /// PresetView는 바로 닫고 MainView는 남은 작업 공간 창 수에 따라 해당 창 닫기 또는 종료 흐름으로 보낸다.
+    /// 이미 닫힌 창의 요청은 아무 일도 하지 않는다.
     pub(crate) fn request_close_window(&mut self, id: WindowId, event_loop: &ActiveEventLoop) {
+        if !self.close_request_targets_an_open_window(id) {
+            return;
+        }
         if self.state.preset_view_id == Some(id) {
             self.on_preset_window_closed(id);
             return;
         }
-        if self.main_window_count() > 1 {
+        if self.close_keeps_a_workspace_window(id) {
             self.close_main_window(id, tasty_plugin_protocol::LifecycleReason::User);
         } else {
             self.handle_quit_requested(event_loop);
@@ -1391,8 +1567,12 @@ impl App {
     ) {
         // engine이 drop되기 전에 슬롯을 마무리하고 닫기 통지를 보낸다.
         self.pending_focus_hint_clear.remove(&id);
-        let removed = self.view.views.remove(&id);
-        if let Some(main_box) = removed.and_then(crate::view::unbox_main) {
+        // 창 맵에 없던 창(이미 닫힘)이면 닫기 통지를 다시 내지 않는다. 입구 판정을 거치지 않은 호출자 몫의 방어다.
+        let Some(removed) = self.view.views.remove(&id) else {
+            tracing::debug!(window = ?id, "window already closed; no close notice");
+            return;
+        };
+        if let Some(main_box) = crate::view::unbox_main(removed) {
             self.retire_main_window(id, main_box);
         }
         let scripts = self.autofire_scripts();
@@ -1405,7 +1585,7 @@ impl App {
             };
             mgr.emit_host_event("window.closed", &payload, EventScope::System);
             crate::hooks::lua::fire(
-                self.lua_engine.as_ref(),
+                crate::app::dispatch::lua_commands::lua_send!(self).as_ref(),
                 crate::hooks::lua::AutofireCtx {
                     scripts: &scripts,
                     guard: &mut self.lua_autofire,
@@ -1416,12 +1596,8 @@ impl App {
             );
         }
         if self.view.focused_view_id == Some(id) {
-            self.view.focused_view_id = self
-                .view
-                .views
-                .iter()
-                .find(|(_, w)| w.as_main().is_some())
-                .map(|(id, _)| *id);
+            self.view.focused_view_id =
+                crate::view::main::role::focus_after_close(&self.window_roles());
         }
     }
 
@@ -1468,7 +1644,9 @@ impl App {
             main.state.reconcile_presentation(engine.core);
             engine.refresh_attach_presentation(&main.state.navigation);
             engine.push_structure_changes();
-            if engine.refresh_readonly_views() {
+            if engine.refresh_readonly_views(main.presentation.selection.mouse.as_ref())
+                || engine.remote.mesh_mirror.needs_texture_redraw()
+            {
                 main.mark_dirty();
             }
         }
@@ -1543,11 +1721,21 @@ impl App {
         for (client_id, msg) in outcome.markdown_content_requests.drain(..) {
             self.apply_markdown_content_request_msg(client_id, msg, hub);
         }
+        for (client_id, msg) in outcome.graph_hops.drain(..) {
+            if let Some(peer) = crate::remote::graph_hop::holder(hub, client_id) {
+                crate::remote::graph_hop::receive(peer, msg);
+            }
+        }
+        self.pump_graph_hops();
         for (client_id, msg) in outcome.terminal_reads.drain(..) {
             use crate::remote::terminal_read as reads;
             if !self.any_engine(|engine| reads::handle(engine, hub, client_id, &msg)) {
                 reads::reply_missing(hub, client_id, &msg);
             }
+        }
+        for (client_id, msg) in outcome.file_downloads.drain(..) {
+            let holds = find_workspace_holder_engine_mut(self.engines_mut(), client_id).is_some();
+            crate::remote::file_download::handle(hub, client_id, holds, &msg);
         }
         // begin보다 chunk가 먼저 처리되지 않도록 bulk 이벤트는 도착 순서를 유지한다.
         for (client_id, event) in outcome.bulk_events.drain(..) {
@@ -2059,30 +2247,52 @@ fn merge_wakeup(
     }
 }
 
+/// 창 하나의 출력 기인 redraw 유발원. 출력이 생긴 surface 중 그 창에 보이는 것만 보고,
+/// 하나라도 입력 에코(busy 판정과 같은 에코 구간)면 입력 에코다.
+fn output_repaint_source(
+    main: &crate::view::main::MainView,
+    engine: &crate::runtime::engine_read::EngineRead<'_>,
+    surfaces: &[u32],
+) -> RepaintSource {
+    RepaintSource::for_output(
+        surfaces
+            .iter()
+            .filter(|&&sid| main.is_surface_visible(engine, sid))
+            .map(|&sid| {
+                engine
+                    .find_terminal_by_id(sid)
+                    .is_some_and(|t| t.last_output_is_input_echo())
+            }),
+    )
+}
+
 impl App {
     /// 상한 때문에 미룬 repaint를 실행하고 가장 이른 미완료 요청의 시각을 예약한다.
     /// 다른 이벤트가 오지 않아도 요청한 화면을 다시 그릴 수 있게 한다.
     fn drive_deferred_repaints(&mut self, event_loop: &ActiveEventLoop) {
         let now = std::time::Instant::now();
-        let mut earliest: Option<std::time::Instant> = None;
-        for w in self.view.views.values_mut() {
-            let base = w.base_mut();
-            if base.state.repaint.take_due(now) {
-                base.winit.request_redraw();
-            } else if let Some(at) = base.state.repaint.deferred_deadline() {
-                earliest = Some(earliest.map_or(at, |cur: std::time::Instant| cur.min(at)));
-            }
+        for (_, main, engine) in engines_mut!(self).window_entries() {
+            main.forget_hidden_sync_holds(&engine.read());
         }
-        if let Some(at) = earliest {
+        let views = self.view.views.values_mut();
+        if let Some(at) = views.filter_map(|w| w.base_mut().drive_deferred(now)).min() {
             event_loop.set_control_flow(merge_wakeup(event_loop.control_flow(), at));
         }
     }
 
     fn any_pending_native_menu(&self) -> bool {
         self.view.views.values().any(|w| {
-            w.as_main()
-                .is_some_and(|m| m.has_pending_native_menu() || m.has_outbound_drag())
-        })
+            w.as_main().is_some_and(|m| {
+                #[cfg(target_os = "linux")]
+                let inbound = m.has_inbound_drop();
+                #[cfg(not(target_os = "linux"))]
+                let inbound = false;
+                m.has_pending_native_menu()
+                    || m.has_outbound_drag()
+                    || inbound
+                    || m.terminal_paste_pending()
+            })
+        }) || self.text_selection_busy()
     }
 
     /// 본체·플러그인 타이머의 가장 이른 기한을 WaitUntil과 별도 waker에 함께 전달한다.
@@ -2095,10 +2305,12 @@ impl App {
                 self.plugin_manager.as_ref().and_then(|m| m.next_deadline()),
             )
         };
+        let deadline = min_deadline(deadline, self.quit_deadline());
         let deadline = min_deadline(deadline, self.journal.cleanup_poll_deadline());
         let deadline = min_deadline(deadline, self.engine_release_poll_deadline());
         let deadline = min_deadline(deadline, self.runner_stop_poll_deadline());
         let deadline = min_deadline(deadline, self.plugin_file_poll_deadline());
+        let deadline = min_deadline(deadline, self.plugin_edit_holds.deadline());
         let deadline = if self.journal.pauses_observation() {
             deadline
         } else {
@@ -2143,9 +2355,9 @@ impl App {
         });
     }
 
-    /// 보이는 DAG만 폴링을 예약하고 숨겨진 뷰의 기존 예약은 취소한다.
-    pub(super) fn sync_dag_poll_timers(&mut self, now: std::time::Instant) {
-        use crate::adapters::ui::popup::dag_list::DAG_LIST_POPUP_ID;
+    /// 보이는 workflow만 폴링을 예약하고 숨겨진 뷰의 기존 예약은 취소한다.
+    pub(super) fn sync_workflow_poll_timers(&mut self, now: std::time::Instant) {
+        use crate::adapters::ui::popup::workflow_list::WORKFLOW_LIST_POPUP_ID;
 
         let mut active: Vec<(u32, std::time::Instant)> = Vec::new();
         let mut popup_next: Option<std::time::Instant> = None;
@@ -2153,25 +2365,50 @@ impl App {
             let Some(main) = w.as_main() else {
                 continue;
             };
-            active.extend(main.state.dag_graph_views.pending_poll_deadlines(now));
-            if main.state.popups.is_open(DAG_LIST_POPUP_ID) {
-                let at = main.state.dialogs.dag_list.next_poll_at(now);
+            active.extend(
+                main.state
+                    .child_graph_views
+                    .iter()
+                    .filter_map(|(sid, v)| Some((*sid, v.visible_until?))),
+            );
+            for p in main
+                .state
+                .popups
+                .instances_of(crate::adapters::ui::popup::child_graph::ID)
+            {
+                if p.is_showing_body()
+                    && let crate::adapters::ui::popup::PopupPayload::ChildGraph(v) = &p.payload
+                {
+                    let at = v.visible_until.unwrap_or(now);
+                    popup_next = Some(popup_next.map_or(at, |other| other.min(at)));
+                }
+            }
+            active.extend(main.state.workflow_graph_views.pending_poll_deadlines(now));
+            for popup in main.state.popups.instances_of(WORKFLOW_LIST_POPUP_ID) {
+                let at = crate::adapters::ui::popup::workflow_list::WorkflowListState::of(
+                    &popup.payload,
+                )
+                .map_or(now, |workflow| workflow.next_poll_at(now));
                 popup_next = Some(popup_next.map_or(at, |p: std::time::Instant| p.min(at)));
             }
         }
-        crate::app::timers::sync_dag_graph_timers(&mut self.timers, &active, now);
-        crate::app::timers::sync_dag_list_popup_timer(&mut self.timers, popup_next, now);
+        crate::app::timers::sync_workflow_graph_timers(&mut self.timers, &active, now);
+        crate::app::timers::sync_workflow_list_popup_timer(&mut self.timers, popup_next, now);
     }
 
-    fn mark_dag_graph_window_dirty(&mut self, surface_id: u32) {
+    fn mark_workflow_graph_window_dirty(&mut self, surface_id: u32) {
         let now = std::time::Instant::now();
         for w in self.view.views.values_mut() {
             let showing = w.as_main().is_some_and(|m| {
                 m.state
-                    .dag_graph_views
-                    .pending_poll_deadlines(now)
-                    .iter()
-                    .any(|(sid, _)| *sid == surface_id)
+                    .child_graph_views
+                    .get(&surface_id)
+                    .is_some_and(|v| v.visible_until.is_some())
+                    || m.state
+                        .workflow_graph_views
+                        .pending_poll_deadlines(now)
+                        .iter()
+                        .any(|(sid, _)| *sid == surface_id)
             });
             if showing {
                 w.mark_dirty();
@@ -2179,12 +2416,16 @@ impl App {
         }
     }
 
-    fn mark_dag_list_popup_windows_dirty(&mut self) {
-        use crate::adapters::ui::popup::dag_list::DAG_LIST_POPUP_ID;
+    fn mark_workflow_list_popup_windows_dirty(&mut self) {
+        use crate::adapters::ui::popup::workflow_list::WORKFLOW_LIST_POPUP_ID;
         for w in self.view.views.values_mut() {
-            if w.as_main()
-                .is_some_and(|m| m.state.popups.is_open(DAG_LIST_POPUP_ID))
-            {
+            if w.as_main().is_some_and(|m| {
+                m.state.popups.is_open(WORKFLOW_LIST_POPUP_ID)
+                    || m.state
+                        .popups
+                        .instances_of(crate::adapters::ui::popup::child_graph::ID)
+                        .any(|p| p.is_showing_body())
+            }) {
                 w.mark_dirty();
             }
         }
@@ -2193,31 +2434,36 @@ impl App {
     /// 메뉴 결과가 마지막 workspace를 닫을 수 있어 처리 직후 빈 창의 닫기 요청도 소비한다.
     fn poll_pending_native_menus(&mut self) {
         for (_, main, engine) in self.engines_mut().window_pairs() {
-            main.poll_pending_native_menu(&engine.read());
+            let bound = main.current_bindings(&engine.as_ref());
+            main.poll_pending_native_menu(&engine.read(), &bound);
             main.poll_outbound_drag(&engine.read());
+        }
+        self.poll_text_selections();
+        self.poll_clipboard_reads();
+        // After the egui handles: their poll may finish a terminal paste on the shared queue.
+        for (_, main, engine) in self.engines_mut().window_pairs() {
+            main.poll_terminal_paste(&engine.read());
         }
         self.close_self_requesting_windows();
     }
 }
 
-/// 사용자가 정한 셸은 경로가 없어도 저장하지 않는다. 대체 셸은 실행할 때 `ShellConfig` 가 고른다.
-/// 디렉터리·실행 권한 없는 파일은 대체하지 않으므로(`ShellPathStatus::falls_back`) 첫 실행 셸 설정 화면에서
-/// 원인을 보여 준다.
+/// 사용자가 정한 셸은 쓸 수 없어도 저장하지 않는다. 대체 셸은 실행할 때 `ShellConfig` 가 고른다.
+/// 대체하지 않는 판정(`ShellPathStatus::falls_back`)은 첫 실행 셸 설정 화면에서 원인을 보여 준다.
 fn boot_shell_usable(settings: &crate::settings::Settings) -> bool {
     let general = &settings.general;
-    if general.is_shell_valid() {
-        return true;
+    match general.boot_shell_choice() {
+        tasty_settings::BootShell::Configured => true,
+        tasty_settings::BootShell::Unusable => false,
+        tasty_settings::BootShell::Fallback(fallback) => {
+            tracing::warn!(
+                configured = %general.shell,
+                fallback = %fallback,
+                "configured shell is unusable; new terminals use the fallback shell until it is fixed"
+            );
+            true
+        }
     }
-    let runtime = general.runtime_shell();
-    if runtime == general.shell {
-        return false;
-    }
-    tracing::warn!(
-        configured = %general.shell,
-        fallback = %runtime,
-        "configured shell is unusable; new terminals use the fallback shell until it is fixed"
-    );
-    true
 }
 
 /// 부팅 오류 화면을 닫으면 이 실행이 쓴 instance 파일을 지우고 실패 코드로 끝낸다.
@@ -2232,7 +2478,46 @@ mod tests {
     use super::merge_wakeup;
     use winit::event_loop::ControlFlow;
 
+    /// Windows 에서 허용하지 않는 값은 탐지한 Git Bash 가 있어도 설정 화면으로 간다. 설정값은 그대로다.
+    #[cfg(windows)]
+    #[test]
+    fn a_rejected_windows_shell_opens_the_setup_screen_instead_of_a_fallback() {
+        for configured in [
+            "cmd.exe",
+            "C:/Windows/System32/cmd.exe",
+            "pwsh",
+            r"C:\nonexistent\Git\bin\bash.exe",
+        ] {
+            let mut settings = crate::settings::Settings::default();
+            settings.general.shell = configured.to_string();
+            assert!(!super::boot_shell_usable(&settings), "{configured}");
+            assert_eq!(settings.general.shell, configured);
+            // 실행 셸은 판정에 쓴 경로(이름이면 PATH에서 찾은 파일)이며 탐지한 Git Bash로 대신하지 않는다.
+            let shell = crate::core::state::ShellConfig::from_settings(&settings);
+            if let Some(detected) = crate::settings::GeneralSettings::detect_bash() {
+                assert_ne!(
+                    std::path::Path::new(&shell.shell),
+                    std::path::Path::new(&detected),
+                    "{configured}"
+                );
+            }
+        }
+    }
+
+    /// Windows 의 빈 값은 저장한 선택이 없다는 뜻이다. Git Bash 를 찾을 때만 설정 화면 없이 부팅한다.
+    #[cfg(windows)]
+    #[test]
+    fn an_empty_windows_shell_boots_only_with_a_detected_git_bash() {
+        let mut settings = crate::settings::Settings::default();
+        settings.general.shell = String::new();
+        assert_eq!(
+            super::boot_shell_usable(&settings),
+            crate::settings::GeneralSettings::detect_bash().is_some()
+        );
+    }
+
     /// 설정한 셸 경로가 없어도 설정값은 그대로 두고 실행할 때만 대체 셸을 쓴다.
+    #[cfg(not(windows))]
     #[test]
     fn missing_configured_shell_is_not_overwritten_at_boot() {
         let Some(detected) = crate::settings::GeneralSettings::detect_bash() else {
@@ -2260,6 +2545,43 @@ mod tests {
         assert_eq!(settings.general.shell, configured);
         let shell = crate::core::state::ShellConfig::from_settings(&settings);
         assert_eq!(shell.shell, configured);
+    }
+
+    /// 실행 폴더 기준으로 디렉터리인 상대 값은 절대 경로로 바뀌어도 대체 성공으로 보지 않는다.
+    /// 실행 권한 없는 상대 파일도 같다. 둘 다 첫 실행 셸 설정 화면으로 간다.
+    #[cfg(unix)]
+    #[test]
+    fn an_unusable_relative_shell_opens_the_setup_screen() {
+        use std::os::unix::fs::PermissionsExt;
+        let launch = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(launch.path().join("shdir")).expect("dir");
+        let plain = launch.path().join("plain");
+        std::fs::write(&plain, "#!/bin/sh\n").expect("write");
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        tasty_utils::path_resolve::push_launch_dir_override(
+            tasty_utils::path_resolve::LaunchDir::Known(launch.path().to_path_buf()),
+        );
+        let results: Vec<_> = ["./shdir", "./plain"]
+            .iter()
+            .map(|configured| {
+                let mut settings = crate::settings::Settings::default();
+                settings.general.shell = configured.to_string();
+                let usable = super::boot_shell_usable(&settings);
+                let spawn = crate::core::state::ShellConfig::from_settings(&settings).shell;
+                (usable, spawn)
+            })
+            .collect();
+        tasty_utils::path_resolve::pop_launch_dir_override();
+        assert_eq!(
+            results,
+            vec![
+                (
+                    false,
+                    launch.path().join("shdir").to_string_lossy().into_owned()
+                ),
+                (false, plain.to_string_lossy().into_owned()),
+            ]
+        );
     }
 
     #[test]

@@ -155,48 +155,162 @@ pub enum AgentCommands {
         #[arg(long, default_value_t = false)]
         reset_downstream: bool,
     },
-    /// Output the task DAG as JSON or Graphviz dot.
+    /// Output the task DAG as a parent ID table, JSON or Graphviz dot.
     TaskGraph {
         /// Workspace id (focus-independent — required).
         #[arg(long = "workspace", visible_alias = "workspace-id")]
         workspace_id: u32,
-        /// Format: json | dot. Default: json.
-        #[arg(long, default_value = "json")]
+        /// Format: table | json | dot. Default: table (parent ID table). The table lists every edge source as a parent; use json or dot to see edge kinds.
+        #[arg(long, default_value = "table")]
         format: String,
     },
-    /// List every registered DAG. A DAG is derived, not stored: tasks tagged
-    /// with the same `metadata.dag` string form one explicit group, and the
-    /// rest are grouped by weak connectivity (`depends_on` / `Fallback.task` /
-    /// `Reduce.inputs` / `metadata.fallback_of` / v2 `bindings` / v2
-    /// `transitions`). Omit `--workspace` to scan every live workspace.
-    DagList {
+    /// List the workflows of the registered tasks, in three kinds. The tasks of a stored
+    /// workflow run (`workflow-submit`) form one `run` entry. Of the rest, tasks tagged
+    /// with the same `metadata.workflow` string form one `keyed` group, and the
+    /// remaining tasks form `connected` groups by weak connectivity (`depends_on` /
+    /// `Fallback.task` / `Reduce.inputs` / `metadata.fallback_of` / v2 `bindings` / v2
+    /// `transitions`). Only runs are stored; the other two are derived. Omit
+    /// `--workspace` to scan every live workspace.
+    WorkflowList {
         /// Restrict to one workspace. Omitted = every live workspace.
         #[arg(long = "workspace", visible_alias = "workspace-id")]
         workspace_id: Option<u32>,
-        /// Also include each DAG's task id list (`task_ids`).
+        /// Also include each workflow's task id list (`task_ids`).
         #[arg(long, default_value_t = false)]
         include_tasks: bool,
+        /// List only the workflow runs submitted with this request key
+        /// (`workflow-submit --request-key`).
+        #[arg(long)]
+        request_key: Option<String>,
     },
-    /// Output one DAG (as listed by `dag-list`) as JSON or Graphviz dot —
-    /// the same node/edge shape as `task-graph`, restricted to that DAG.
-    DagGet {
-        /// DAG id from `dag-list` (`d:<metadata.dag>` or `c:<root task id>`).
+    /// Submit a stored workflow run: jobs, each one task graph, that open when
+    /// the jobs they need have finished and their start condition holds.
+    ///
+    /// The whole run is validated first and stored in one atomic write; a run
+    /// that fails validation stores nothing. Root jobs open right after the
+    /// run is stored. Run and agent commands without a `workspace_id` get
+    /// `--workspace`, as in `task-graph-submit`.
+    WorkflowSubmit {
+        /// Workspace id (focus-independent — required).
+        #[arg(long = "workspace", visible_alias = "workspace-id")]
+        workspace_id: u32,
+        /// Workflow JSON file, or `-` to read standard input.
+        file: String,
+        /// Request key sent with the submission. Sending the same key again
+        /// returns the first answer instead of a second run, and the run keeps
+        /// the key so `workflow-list --request-key` finds it later. Omitted =
+        /// a new key for this call.
+        #[arg(long)]
+        request_key: Option<String>,
+        /// A workflow input as `NAME=VALUE`; the value is sent as a string.
+        /// Repeat for more inputs. The workflow declares its inputs under
+        /// `inputs` and tasks read them with a `from_input` binding.
+        #[arg(long = "input", value_name = "NAME=VALUE", value_parser = parse_text_input)]
+        inputs: Vec<(String, String)>,
+        /// A workflow input as `NAME=JSON`, for values that are not strings
+        /// (numbers, booleans, lists, objects). Repeat for more inputs.
+        #[arg(long = "input-json", value_name = "NAME=JSON", value_parser = parse_json_input)]
+        json_inputs: Vec<(String, serde_json::Value)>,
+        /// A workflow input as `NAME=PATH`; the text of the file is sent as a
+        /// string. The file is read when the command runs and must be UTF-8.
+        /// Repeat for more inputs.
+        #[arg(long = "input-file", value_name = "NAME=PATH", value_parser = parse_text_input)]
+        file_inputs: Vec<(String, String)>,
+        /// Run only this task, one the workflow declares under `tasks`. Its
+        /// input fields are filled from `--input`, `--input-file` and
+        /// `--input-json`; the jobs of the workflow do not run.
+        #[arg(long, value_name = "NAME")]
+        task: Option<String>,
+    },
+    /// Run a saved workflow definition. Works like `workflow-submit` with the
+    /// file that `workflow-def-save` stored.
+    WorkflowRun {
+        /// Workspace id (focus-independent — required).
+        #[arg(long = "workspace", visible_alias = "workspace-id")]
+        workspace_id: u32,
+        /// Saved definition as `NAME` or `NAME@VERSION`. Without a version the
+        /// most recently saved one runs.
+        definition: String,
+        /// Request key sent with the submission, as in `workflow-submit`.
+        #[arg(long)]
+        request_key: Option<String>,
+        /// A workflow input as `NAME=VALUE`; the value is sent as a string.
+        /// Repeat for more inputs.
+        #[arg(long = "input", value_name = "NAME=VALUE", value_parser = parse_text_input)]
+        inputs: Vec<(String, String)>,
+        /// A workflow input as `NAME=JSON`, for values that are not strings.
+        /// Repeat for more inputs.
+        #[arg(long = "input-json", value_name = "NAME=JSON", value_parser = parse_json_input)]
+        json_inputs: Vec<(String, serde_json::Value)>,
+        /// A workflow input as `NAME=PATH`; the text of the file is sent as a
+        /// string. The file is read when the command runs and must be UTF-8.
+        /// Repeat for more inputs.
+        #[arg(long = "input-file", value_name = "NAME=PATH", value_parser = parse_text_input)]
+        file_inputs: Vec<(String, String)>,
+        /// Run only this task, one the definition declares under `tasks`.
+        #[arg(long, value_name = "NAME")]
+        task: Option<String>,
+    },
+    /// Save a workflow definition file under a name and version so it can be
+    /// run later with `workflow-run`. Definitions are kept as files in the
+    /// `workflows` folder of the Tasty data directory; saving the same name
+    /// and version again replaces it.
+    WorkflowDefSave {
+        /// Workflow JSON file, or `-` to read standard input.
+        file: String,
+        /// Name to save under (lowercase letters, digits, `_`, `-`). Omitted =
+        /// the `name` of the definition.
+        #[arg(long)]
+        name: Option<String>,
+        /// Version to save as. Omitted = the `version` of the definition, or
+        /// `1` when it has none.
+        #[arg(long = "version")]
+        save_version: Option<String>,
+    },
+    /// List the saved workflow definitions with their versions and files.
+    WorkflowDefList,
+    /// Delete a saved workflow definition.
+    WorkflowDefDelete {
+        /// Saved definition as `NAME@VERSION`, or `NAME` together with `--all`.
+        definition: String,
+        /// Delete every saved version of the name.
+        #[arg(long, default_value_t = false)]
+        all: bool,
+    },
+    /// Delete a finished workflow run as a whole: its tasks, job records and
+    /// run record. Tasks of a run cannot be deleted one by one.
+    WorkflowDelete {
+        /// Workspace id (focus-independent — required).
+        #[arg(long = "workspace", visible_alias = "workspace-id")]
+        workspace_id: u32,
+        /// Run id (`w-<ms>-<seq>`, or the workflow id `w:<run id>`).
+        run_id: String,
+        /// Report what would be deleted. Nothing is deleted.
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+    },
+    /// Output one workflow (as listed by `workflow-list`) as a parent ID table, JSON or Graphviz dot —
+    /// the same node/edge shape as `task-graph`, restricted to that workflow. For a stored run
+    /// (`w:<run id>`) the table output starts with a table of its jobs.
+    WorkflowGet {
+        /// Workflow id from `workflow-list` (`m:<metadata.workflow>` or `c:<root task id>`),
+        /// or a stored run `w:<run id>`, whose answer adds the job layer (`run`).
         #[arg(long)]
         id: String,
         /// Restrict the lookup to one workspace. Explicit ids are user-chosen,
         /// so two workspaces can carry the same one; pass this to disambiguate.
         #[arg(long = "workspace", visible_alias = "workspace-id")]
         workspace_id: Option<u32>,
-        /// Format: json | dot. Default: json.
-        #[arg(long, default_value = "json")]
+        /// Format: table | json | dot. Default: table (parent ID table). The table lists every edge source as a parent; use json or dot to see edge kinds.
+        #[arg(long, default_value = "table")]
         format: String,
     },
-    /// Output a DAG's report: for each task, the automatic part projected from its
+    /// Output a workflow's report: for each task, the automatic part projected from its
     /// stored state and the custom notes of every attempt. Standard output and
     /// error are left out unless `--include-raw` is given.
-    DagReport {
-        /// DAG id from `dag-list` (`d:<metadata.dag>` or `c:<root task id>`).
-        dag: String,
+    WorkflowReport {
+        /// Workflow id from `workflow-list` (`m:<metadata.workflow>` or `c:<root task id>`).
+        workflow: String,
         /// Restrict the lookup to one workspace. Omitted = every live workspace.
         #[arg(long = "workspace", visible_alias = "workspace-id")]
         workspace_id: Option<u32>,
@@ -225,6 +339,12 @@ pub enum AgentCommands {
     /// ended and recorded as cancelled, and its task fails when the runner starts
     /// again. Starting again restores handles and checks whether processes are
     /// alive or have a saved exit result.
+    ///
+    /// Stop returns at once. After it, the runner sends no Ready task it has not
+    /// sent yet. A dispatch, poll, or postprocess cleanup already in progress can
+    /// keep the runner alive, so there is no upper bound on how long it takes to
+    /// end. Until it ends, the runner state reads stopping and start does not
+    /// begin a new runner. Check with the status action until it reads stopped.
     TaskRun {
         /// Workspace id whose runner is being controlled (focus-independent — required).
         #[arg(long = "workspace", visible_alias = "workspace-id")]
@@ -279,6 +399,69 @@ pub enum AgentCommands {
         /// Result JSON. Accepts inline JSON or `@path/to/file.json`.
         #[arg(long)]
         output: String,
+    },
+    /// Answer a task's open input wait. A `human_input` task finishes with the
+    /// answer as its output. `task-get` shows the open wait, its id and the choices.
+    /// A wait takes one answer; a second one is rejected with the recorded answer.
+    TaskAnswer {
+        /// Workspace id (focus-independent — required).
+        #[arg(long = "workspace", visible_alias = "workspace-id")]
+        workspace_id: u32,
+        /// Task id.
+        #[arg(long)]
+        id: String,
+        /// Wait id shown by `task-get` (`<attempt>.<n>`); an answer to another wait is rejected.
+        #[arg(long)]
+        wait_id: String,
+        /// Key of the chosen choice, for a wait that lists choices.
+        #[arg(long, conflicts_with_all = ["answer", "text"])]
+        choice: Option<String>,
+        /// Comment recorded with the choice.
+        #[arg(long, requires = "choice")]
+        comment: Option<String>,
+        /// Answer JSON, for a wait without choices. Accepts inline JSON or `@path/to/file.json`.
+        #[arg(long, conflicts_with = "text")]
+        answer: Option<String>,
+        /// Answer as plain text (a JSON string), for a wait without choices.
+        #[arg(long)]
+        text: Option<String>,
+    },
+    /// Open an input wait from inside a running task and, with `--wait`, block until
+    /// someone answers it. The task runner gives a `run` task the address in
+    /// `TASTY_TASK_INPUT`. With `--wait` the answer is written to standard output as
+    /// JSON and the exit code is 0; if the wait closes without an answer the reason is
+    /// written to standard error and the exit code is 3. An agent task names its
+    /// attempt with `--workspace`, `--id`, `--attempt-id` and `--token` from its
+    /// instruction instead, ends its turn, and gets the answer as its next prompt.
+    TaskAwaitInput {
+        /// Input address (`TASTY_TASK_INPUT` value). Omitted = read it from the environment.
+        #[arg(long, conflicts_with_all = ["workspace_id", "id", "attempt_id", "token"])]
+        address: Option<String>,
+        /// Workspace id of the agent task (agent tasks only).
+        #[arg(long = "workspace", visible_alias = "workspace-id", requires_all = ["id", "attempt_id", "token"])]
+        workspace_id: Option<u32>,
+        /// Agent task id (agent tasks only).
+        #[arg(long, requires_all = ["workspace_id", "attempt_id", "token"])]
+        id: Option<String>,
+        /// Attempt id the instruction named (agent tasks only).
+        #[arg(long, requires_all = ["workspace_id", "id", "token"])]
+        attempt_id: Option<String>,
+        /// Attempt token the instruction named (agent tasks only).
+        #[arg(long, requires_all = ["workspace_id", "id", "attempt_id"])]
+        token: Option<String>,
+        /// What the answerer is asked.
+        #[arg(long)]
+        prompt: String,
+        /// A choice the answer must be one of, as `KEY` or `KEY=LABEL`. Repeat for each choice;
+        /// without any the wait takes a free-form answer.
+        #[arg(long = "choice")]
+        choices: Vec<String>,
+        /// Fail the task with `input_timeout` when no answer arrives within this many milliseconds.
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// Block until the wait closes (`run` tasks; an agent task gets the answer as a prompt).
+        #[arg(long, default_value_t = false, conflicts_with = "id")]
+        wait: bool,
     },
     /// Delete a task. Rejected by default if other tasks still reference it
     /// (depends_on / on_failure.fallback.task / reduce.inputs) — the
@@ -454,6 +637,77 @@ pub enum AgentCommands {
         #[arg(long)]
         name: String,
     },
+    /// Reserve CPU and memory from this machine's budget for work outside Tasty.
+    ///
+    /// Prints the reservation as JSON. Without `--wait` the call returns at
+    /// once with `state` waiting or granted. With `--wait` it keeps asking
+    /// until the reservation is granted and prints it; a request larger than
+    /// the whole budget ends at once with exit code 1. The reservation stays
+    /// after the command ends: it belongs to `--owner-pid` (by default the
+    /// process that ran this command) or lasts `--ttl-ms`, and
+    /// `budget-release` returns it. Without a budget every reservation is
+    /// granted at once.
+    BudgetReserve {
+        /// CPU amount: cores ("2", "0.5") or millicores ("500m").
+        #[arg(long)]
+        cpu: Option<String>,
+        /// Memory amount: an integer with Ki, Mi, Gi or Ti, or plain bytes.
+        #[arg(long)]
+        memory: Option<String>,
+        /// Who holds the reservation, shown by `budget-list`.
+        #[arg(long)]
+        holder: String,
+        /// Process that owns the reservation. When it ends the reservation
+        /// is returned. Defaults to the process that ran this command.
+        #[arg(long)]
+        owner_pid: Option<u32>,
+        /// Return the reservation after this many milliseconds.
+        #[arg(long)]
+        ttl_ms: Option<u64>,
+        /// Wait until the reservation is granted.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Show one budget reservation and why it waits.
+    BudgetGet {
+        /// Reservation id, as printed by `budget-reserve`.
+        #[arg(long)]
+        id: String,
+    },
+    /// Return a budget reservation. An id that is already returned does nothing.
+    BudgetRelease {
+        /// Reservation id, as printed by `budget-reserve`.
+        #[arg(long)]
+        id: String,
+    },
+    /// Show this machine's budget, what is in use and every waiting or granted entry.
+    BudgetList,
+    /// Set this machine's budget (the `agent.budget_*` settings).
+    ///
+    /// Each axis is set on its own; an axis without a value has no limit,
+    /// which is the default. Values round down to millicores and MiB.
+    BudgetSet {
+        /// CPU budget: cores ("8", "0.5") or millicores ("500m").
+        #[arg(long, conflicts_with_all = ["clear_cpu", "clear"])]
+        cpu: Option<String>,
+        /// Memory budget: an integer with Ki, Mi, Gi or Ti, or plain bytes.
+        #[arg(long, conflicts_with_all = ["clear_memory", "clear"])]
+        memory: Option<String>,
+        /// Remove the CPU budget (no CPU limit).
+        #[arg(long, conflicts_with = "clear")]
+        clear_cpu: bool,
+        /// Remove the memory budget (no memory limit).
+        #[arg(long, conflicts_with = "clear")]
+        clear_memory: bool,
+        /// Remove both axes (no limit).
+        #[arg(long)]
+        clear: bool,
+        /// Set what one session of this kind (a provider such as "claude" or
+        /// "codex") takes in the ledger instead of the machine budget. The
+        /// values round up; a cleared axis is 0.
+        #[arg(long, value_name = "KIND")]
+        session: Option<String>,
+    },
     /// Acquire a lease on an arbitrary resource (advisory, cooperative).
     ///
     /// Whether you got it is not the exit code. `--mode fail` turns a conflict
@@ -586,4 +840,22 @@ pub enum ReportCommands {
     },
     /// Print how to write report notes.
     Usage,
+}
+
+fn split_input(arg: &str) -> Result<(&str, &str), String> {
+    match arg.split_once('=') {
+        Some((name, value)) if !name.is_empty() => Ok((name, value)),
+        _ => Err("expected NAME=VALUE".to_string()),
+    }
+}
+
+fn parse_text_input(arg: &str) -> Result<(String, String), String> {
+    split_input(arg).map(|(n, v)| (n.to_string(), v.to_string()))
+}
+
+fn parse_json_input(arg: &str) -> Result<(String, serde_json::Value), String> {
+    let (name, value) = split_input(arg)?;
+    serde_json::from_str(value)
+        .map(|v| (name.to_string(), v))
+        .map_err(|e| format!("the value of {name} is not JSON: {e}"))
 }

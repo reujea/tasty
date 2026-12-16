@@ -9,13 +9,6 @@ all-features = true
 version = 2
 yanked = "deny"
 ignore = [
-  # quick-xml DoS 두 건: 빌드 시 신뢰하는 XML만 처리한다.
-  # Linux Wayland 빌드의 wayland-scanner가 고정된 프로토콜 XML을 읽는다.
-  # wayland-scanner의 quick-xml ^0.39와 winit 의존성에 묶여 있다.
-  # 공식 winit으로 복귀할 때 quick-xml 0.41 이상으로 올릴 수 있는지 확인하고 해제한다.
-  "RUSTSEC-2026-0194", # quick-xml: 시작 태그 중복 속성 검사 quadratic 런타임
-  "RUSTSEC-2026-0195", # quick-xml: NsReader 무제한 네임스페이스 할당 메모리 고갈
-
   # paste 1.0.15 유지보수 종료. 알려진 취약점이 아니다.
   # metal 0.31(wgpu-hal 24)만 쓰는 프로시저 매크로이고 macOS 대상 그래프에만 있다. 컴파일할 때만 실행된다.
   # wgpu를 올려 metal 0.31이 빠질 때 해제한다. 어느 wgpu 판에서 빠지는지는 미측정이다.
@@ -26,12 +19,6 @@ ignore = [
   # webkit2gtk·gtk·트레이가 GTK3 0.18 계열을 벗어날 때 해제한다. 어느 판에서 벗어나는지는 미측정이다.
   "RUSTSEC-2024-0370", # proc-macro-error 1.0.4 unmaintained
 
-  # serial 0.4.0 유지보수 종료. 알려진 취약점이 아니다.
-  # portable-pty 0.8이 무조건 컴파일하는 serial 모듈로 들어오지만 호출되지 않는다.
-  # Tasty는 NativePtySystem만 쓰고(tasty-terminal pty.rs) SerialTty를 쓰는 코드는 없다.
-  # 아래 pin-utils 예외와 함께 portable-pty 0.9로 올릴 때 해제한다.
-  "RUSTSEC-2017-0008", # serial 0.4.0 unmaintained
-
   # ttf-parser 0.25.1 유지보수 종료. 알려진 취약점이 없고 공지에 수정판도 없다.
   # 빌드 도구가 아니라 실행 중에 글꼴을 읽는 파서다. cosmic-text(fontdb)와 egui(ab_glyph)로 제품에 들어간다.
   # 입력은 내장 글꼴, 시스템 글꼴, 사용자가 지정한 custom_font_path의 로컬 파일, 사용자가 ~/.tasty/lang에 놓은 언어팩의 동봉 글꼴이다.
@@ -41,7 +28,7 @@ ignore = [
   # 언어팩 글꼴, custom_font_path, 이름으로 찾은 글꼴, 시스템 CJK 글꼴은 tasty_i18n::font::validate로 먼저 거른다.
   # 판정을 통과한 손상 파일(glyf 손상, cmap 없음, 뒤를 잘라 낸 파일)은 측정에서 패닉이 없었다.
   # 터미널 경로(fontdb)는 glyf 손상, 음수 높이, 파싱 실패 파일에서 패닉이 없었다.
-  # 글리프가 atlas보다 큰 글꼴은 판정을 통과하지만 패치한 사본(vendor/epaint)이 그 글자를 비워 패닉하지 않는다.
+  # 글리프가 atlas보다 큰 글꼴은 판정을 통과하지만 패치한 포크 epaint가 그 글자를 비워 패닉하지 않는다.
   # 폭, 높이, 대체 글자 경로와 정상 글꼴의 큰 글자 크기를 측정했다.
   # 측정한 입력 밖의 파일은 보장하지 않는다. 유지보수가 끝나 파서 결함이 나와도 고쳐지지 않는다.
   # ttf-parser에 취약점 공지가 나오면 다시 판단한다.
@@ -49,26 +36,15 @@ ignore = [
   "RUSTSEC-2026-0192", # ttf-parser 0.25.1 unmaintained
 
   # pin-utils 0.1.0 유지보수 종료. 알려진 취약점이 아니다.
-  # nix 0.25(portable-pty 0.8)와 nix 0.26(termwiz 0.22)의 기본 기능 aio로 들어온다.
+  # nix 0.26(termwiz 0.22)의 기본 기능 aio로 들어온다.
   # nix 안의 사용처는 sys/aio.rs이고 이 저장소의 코드는 nix aio를 쓰지 않는다.
-  # portable-pty 0.9와 termwiz 0.23을 함께 올려야 사라지지만 터미널 동작이 달라진다. Windows ConPTY에 INHERIT_CURSOR가
-  # 항상 켜지고, Unix에서 SHELL 값과 상대 경로 실행 파일 검색 결과가 바뀐다.
-  # 세 OS에서 실제 실행으로 동작을 확인한 뒤 portable-pty 0.9·termwiz 0.23으로 함께 올릴 때 해제한다.
+  # termwiz를 nix 0.26을 쓰지 않는 판(0.23)으로 올릴 때 해제한다. termwiz를 올렸을 때의 터미널 동작 차이는 미측정이다.
   "RUSTSEC-2026-0441", # pin-utils 0.1.0 unmaintained
 
-  # git2 0.20.4의 잠재 UB 두 건. 공지의 수정판은 0.21.0 이상이다.
-  # 공지가 말하는 Remote::list와 Blame::blame_buffer의 BlameHunk 서명을 쓰는 곳이
-  # tasty-git-core·tasty-plugin-git-viewer와 나머지 src·crates에 없어 이 경로에 닿지 않는다.
-  # git2를 0.21 이상으로 올릴 때 해제한다. 0.21로 올렸을 때의 API 영향은 미측정이다.
-  "RUSTSEC-2026-0183", # git2 0.20.4: Remote::list() 잠재 UB
-  "RUSTSEC-2026-0184", # git2 0.20.4: BlameHunk Signature 잠재 UB
-
   # unsound 기본 검사 범위는 workspace의 직접 의존성이다. unmaintained는 간접 의존성도 본다.
-  # git2는 tasty-git-core·tasty-plugin-git-viewer의 직접 의존성이므로 위 예외가 필요하다.
-  # glib 0.18.5의 RUSTSEC-2024-0429와 rand 0.8.5의 RUSTSEC-2026-0097은
-  # lock에 남아 있지만 간접 의존성이라 이 범위에서는 보고되지 않는다.
+  # glib 0.18.5의 RUSTSEC-2024-0429는 lock에 남아 있지만 간접 의존성이라 이 범위에서는 보고되지 않는다.
   # 검사되지 않는 항목을 ignore에 넣으면 advisory-not-detected 경고가 발생한다.
-  # unsound 범위를 all로 넓힐 때는 두 의존성의 갱신 가능성과 예외 필요 여부를 다시 확인한다.
+  # unsound 범위를 all로 넓힐 때는 glib의 갱신 가능성과 예외 필요 여부를 다시 확인한다.
 
 ]
 
@@ -101,6 +77,13 @@ allow = [
 [[licenses.exceptions]]
 crate = "webpki-root-certs"
 allow = ["CDLA-Permissive-2.0"]
+
+# tasty-network 0.3.1(커밋 cf4cf0ba)의 tasty-net-ssh가 링크하는 OpenSSH ssh_config 해석 이식이다. 옮긴 파일이 원본의
+# 고지를 지켜 SSH-short(Tatu Ylonen의 고지)가 따라온다. 본문은 LICENSES/OpenSSH-LICENCE.txt로 배포물에
+# 넣는다(THIRD_PARTY_LICENSES.md). 전역 allow로 넣지 않아 같은 라이선스의 다른 크레이트가 생기면 다시 판단하게 한다.
+[[licenses.exceptions]]
+crate = "tasty-net-ssh-config"
+allow = ["SSH-short"]
 
 [bans]
 multiple-versions = "warn"     # 간접 의존성의 버전 중복은 경고로 확인한다.

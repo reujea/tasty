@@ -14,7 +14,7 @@ pub(in crate::app::attach_client) fn source_changed(
         .state
         .remote_to_local
         .get(&remote)
-        .and_then(|local| engine.runtime.surfaces.get_mut(local))
+        .and_then(|local| engine.surface_object_mut(*local))
         .and_then(|surface| surface.as_any_mut().downcast_mut::<RemoteSurface>())
     else {
         return;
@@ -30,35 +30,38 @@ pub(in crate::app::attach_client) fn source_changed(
         mirror.user_reload();
     }
     surface.with_html_script(|state| {
-        *state = tasty_model::html_script::HtmlScriptState::new(state.sandbox());
+        *state = tasty_html_script::HtmlScriptState::new(state.sandbox());
         state.on_host_load_requested();
         state.on_load_started();
     });
 }
 pub(super) fn synchronize(sess: &mut AttachClientSession, engine: &mut EngineMut<'_>) -> bool {
-    let settings_source =
-        crate::runtime::surface_registry::webview_kind::webview_settings_source("html");
-    let settings = crate::webview::HtmlWebViewSettings::resolve(
-        settings_source.as_ref(),
-        &engine.runtime.settings,
-    );
     let available = engine.runtime.http_viewer_available
         && sess.state.resync_pending.is_none()
-        && !sess
-            .transport
-            .disconnected
-            .load(std::sync::atomic::Ordering::Acquire)
+        && !sess.transport.end.is_ending()
         && sess.transport.frame_tx.epoch().is_active()
         && sess.transport.html.server_http;
     let projection = engine
         .read()
         .mirror_projection_token(sess.state.local_workspace);
     let mut sessions = Vec::new();
+    let waker = engine.runtime.waker.clone();
     for (&remote, &local) in &sess.state.remote_to_local {
+        let Some(kind) = engine
+            .surface_object(local)
+            .and_then(|s| s.as_any().downcast_ref::<RemoteSurface>())
+            .map(|surface| surface.kind_static)
+        else {
+            continue;
+        };
+        // 원격 콘텐츠 허용은 그 viewer kind를 등록한 plugin의 설정을 따른다.
+        let settings = crate::webview::HtmlWebViewSettings::resolve(
+            crate::runtime::surface_registry::webview_kind::webview_settings_source(kind).as_ref(),
+            &engine.runtime.settings,
+        );
+        let allow_remote_content = settings.allow_remote_content;
         let Some(surface) = engine
-            .runtime
-            .surfaces
-            .get_mut(&local)
+            .surface_object_mut(local)
             .and_then(|s| s.as_any_mut().downcast_mut::<RemoteSurface>())
         else {
             continue;
@@ -67,23 +70,22 @@ pub(super) fn synchronize(sess: &mut AttachClientSession, engine: &mut EngineMut
             surface,
             sess,
             available,
-            settings.allow_remote_content,
-            engine.runtime.waker.clone(),
+            allow_remote_content,
+            waker.clone(),
             projection.clone().unwrap_or_default(),
         ) {
-            sessions.push((remote, session));
+            sessions.push((remote, session, allow_remote_content));
         }
     }
-    drive_sessions(sess, engine, sessions, settings.allow_remote_content)
+    drive_sessions(sess, engine, sessions)
 }
 fn drive_sessions(
     sess: &mut AttachClientSession,
     engine: &mut EngineMut<'_>,
-    sessions: Vec<(u32, Arc<HttpSession>)>,
-    allow_remote_content: bool,
+    sessions: Vec<(u32, Arc<HttpSession>, bool)>,
 ) -> bool {
     let mut changed = false;
-    for (remote, session) in sessions {
+    for (remote, session, allow_remote_content) in sessions {
         if session.failed() {
             continue;
         }
@@ -235,7 +237,7 @@ pub(in crate::app::attach_client) fn receive(
     }
     if let Some(observation) = observation
         && let Some(local) = sess.state.remote_to_local.get(&remote)
-        && let Some(surface) = engine.runtime.surfaces.get(local).and_then(|s| {
+        && let Some(surface) = engine.surface_object(*local).and_then(|s| {
             s.as_any()
                 .downcast_ref::<crate::plugin_bridge::remote_surface::RemoteSurface>()
         })

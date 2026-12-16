@@ -1,15 +1,15 @@
-//! 매니페스트를 읽고 선언의 형식·참조·권한을 검사한다.
+//! 매니페스트를 읽고 선언의 형식·참조·충돌을 검사한다.
 //! 문자열 형식 검사는 validators 모듈을 사용한다.
+
+mod settings;
 
 use std::collections::HashSet;
 use std::path::Path;
 
-use super::gates::ContributesGate;
 use super::types::{
-    AutoWaitDecl, BindingMode, CliCommandDecl, CliSubcommandDecl, CommandDecl, CommandScope,
-    HOOK_TIMEOUT_MS_MAX, HOST_API_VERSION, HookMode, MANIFEST_VERSION, Manifest, Permission,
-    PopupTrigger, PresetFieldInputType, SettingsItemDecl, SettingsPageContribute, SurfaceKindDecl,
-    ToolAction, ToolContribute,
+    AutoWaitDecl, BindingMode, CliArgType, CliCommandDecl, CliSubcommandDecl, CommandDecl,
+    CommandScope, HOOK_TIMEOUT_MS_MAX, HOST_API_VERSION, HookMode, MANIFEST_VERSION, Manifest,
+    PresetFieldInputType, SettingsPageContribute, SurfaceKindDecl, ToolAction, ToolContribute,
 };
 use super::validators::{
     event_pattern_covers, event_pattern_namespace, is_reserved_event_namespace,
@@ -17,7 +17,7 @@ use super::validators::{
     is_valid_completion_strategy_id, is_valid_event_key, is_valid_event_pattern,
     is_valid_hook_event_key, is_valid_hook_handler_id, is_valid_ipc_prefix, is_valid_kind,
     is_valid_plugin_id, is_valid_settings_id, is_valid_simple_id, is_valid_tool_id,
-    validate_webview_defaults,
+    validate_cli_output, validate_webview_defaults,
 };
 
 impl Manifest {
@@ -32,10 +32,9 @@ impl Manifest {
     /// 파일이 없거나 TOML·스키마로 읽을 수 없을 때만 실패한다.
     pub fn read(dir: &Path) -> anyhow::Result<Self> {
         let path = dir.join("tasty-plugin.toml");
-        let s = std::fs::read_to_string(&path)
+        let s = super::host_version::read_source(&path)
             .map_err(|e| anyhow::anyhow!("cannot read {}: {}", path.display(), e))?;
-        toml::from_str(&s)
-            .map_err(|e| anyhow::anyhow!("invalid manifest at {}: {}", path.display(), e))
+        Self::parse_source(&s, &path)
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
@@ -53,6 +52,7 @@ impl Manifest {
                 HOST_API_VERSION
             );
         }
+        self.validate_min_tasty_version()?;
         if !is_valid_plugin_id(&self.id) {
             anyhow::bail!(
                 "invalid plugin id: '{}' (must be lowercase reverse-domain like com.example.x)",
@@ -68,14 +68,6 @@ impl Manifest {
             }
             self.validate_preset_fields(kind)?;
             validate_webview_defaults(kind)?;
-        }
-        for raw in &self.permissions {
-            if Permission::from_token(raw).is_none() {
-                anyhow::bail!(
-                    "unknown permission '{}' in manifest (host may be older than plugin)",
-                    raw
-                );
-            }
         }
         self.validate_contributes()?;
         self.validate_event_patterns()?;
@@ -148,10 +140,10 @@ impl Manifest {
         Ok(())
     }
 
-    /// 확장 대상 ID·버전·프로토콜·권한 선언과 훅을 검사한다.
+    /// 확장 대상 ID·버전·프로토콜과 훅을 검사한다.
     /// 훅은 최소 하나 필요하고 timeout_ms는 1..=HOOK_TIMEOUT_MS_MAX여야 한다.
     /// 이벤트는 정확한 키여야 하고 IPC 메서드는 비어 있거나 *를 포함하면 안 된다.
-    /// 대상 플러그인의 실제 선언과 사용자 권한 승인은 호스트가 추가로 확인한다.
+    /// 대상 플러그인의 실제 선언은 호스트가 추가로 확인한다.
     fn validate_extends(&self) -> anyhow::Result<()> {
         let Some(decl) = &self.extends else {
             return Ok(());
@@ -173,12 +165,6 @@ impl Manifest {
                 "extends.api_version '{}' incompatible with host '{}'",
                 decl.api_version,
                 HOST_API_VERSION
-            );
-        }
-        let required_token = ContributesGate::Extends.required(&decl.plugin_id);
-        if !self.permissions.iter().any(|p| p == &required_token) {
-            anyhow::bail!(
-                "[extends] requires permission '{required_token}' to be declared in manifest permissions[]"
             );
         }
         let total =
@@ -212,7 +198,7 @@ impl Manifest {
         Ok(())
     }
 
-    /// 이벤트 키의 형식·예약 이름·발행 허용 패턴·중복을 검사한다.
+    /// 이벤트 키의 형식·예약 이름·발행 선언 패턴·중복을 검사한다.
     fn validate_events_emitted(&self) -> anyhow::Result<()> {
         let mut seen: HashSet<&str> = HashSet::new();
         for decl in &self.events_emitted {
@@ -312,13 +298,10 @@ impl Manifest {
         self.validate_contributed_cli(&seen_prefixes)?;
         self.validate_contributed_tools()?;
         self.validate_contributed_commands()?;
-        self.validate_contributed_popups()?;
-        self.validate_contributed_banners()?;
         self.validate_contributed_windows()?;
         self.validate_contributed_settings_pages()?;
         self.validate_contributed_detectors()?;
         self.validate_contributed_handlers()?;
-        self.validate_contributed_detector_permissions()?;
         self.validate_contributed_hook_handlers()?;
         self.validate_contributed_completion_strategies(&seen_prefixes)?;
         Ok(())
@@ -407,6 +390,7 @@ impl Manifest {
                     sub.name
                 );
             }
+            validate_cli_output(cli, sub)?;
             if let Some(aw) = &sub.auto_wait {
                 Self::validate_auto_wait_strategy(cli, sub, aw, plugin_id)?;
             }
@@ -507,6 +491,50 @@ impl Manifest {
                     );
                 }
             }
+            for arg in group.positional.iter().chain(&group.flags) {
+                // 값을 받지 않는 bool에 걸면 clap이 debug 빌드에서 멈춘다.
+                if arg.allow_hyphen_values && arg.ty == CliArgType::Bool {
+                    anyhow::bail!(
+                        "arg group '{}.{}' bool arg '{}' must not set 'allow_hyphen_values'",
+                        cli.name,
+                        group_name,
+                        arg.name
+                    );
+                }
+            }
+            let opted_positional = group.positional.iter().find(|a| a.allow_hyphen_values);
+            // Append(반복 거절)인 positional은 값을 받은 뒤에도 다음 토큰을 자기 설정으로 판단한다.
+            // 자신이 켜졌으면 뒤따르는 알려진 flag까지 값으로 받고, 다른 positional이 켜졌으면
+            // 그 positional이 받을 `-` 값을 모르는 인자로 남긴다.
+            if let Some(pos) = opted_positional
+                && let Some(rep) = group.positional.iter().find(|a| a.reject_repeat)
+            {
+                anyhow::bail!(
+                    "arg group '{}.{}' positional arg '{}' sets 'allow_hyphen_values', \
+                     so positional arg '{}' must not set 'reject_repeat'",
+                    cli.name,
+                    group_name,
+                    pos.name,
+                    rep.name
+                );
+            }
+            // clap은 켠 positional을 기다리는 동안 끈 flag의 값 자리에도 `-` 토큰을 넣는다.
+            // 끈 인자의 동작을 지키려면 같은 group의 값 flag도 모두 켜야 한다.
+            if let Some(pos) = opted_positional
+                && let Some(flag) = group
+                    .flags
+                    .iter()
+                    .find(|f| f.ty != CliArgType::Bool && !f.allow_hyphen_values)
+            {
+                anyhow::bail!(
+                    "arg group '{}.{}' positional arg '{}' sets 'allow_hyphen_values', \
+                     so value flag '{}' must set it too",
+                    cli.name,
+                    group_name,
+                    pos.name,
+                    flag.name
+                );
+            }
             for arg in &group.flags {
                 let Some(flag) = &arg.flag else {
                     anyhow::bail!(
@@ -531,12 +559,6 @@ impl Manifest {
 
     fn validate_contributed_tools(&self) -> anyhow::Result<()> {
         if !self.contributes.tool.is_empty() {
-            let token = ContributesGate::Tool.required("");
-            if !self.permissions.iter().any(|p| p == &token) {
-                anyhow::bail!(
-                    "[[contributes.tool]] requires permission '{token}' to be declared in manifest permissions[]"
-                );
-            }
             let mut seen_tool_ids = HashSet::new();
             let surface_kinds: HashSet<&str> =
                 self.surface_kinds.iter().map(|k| k.kind.as_str()).collect();
@@ -620,18 +642,6 @@ impl Manifest {
         if self.contributes.commands.is_empty() {
             return Ok(());
         }
-        let has_popup_action = self
-            .contributes
-            .commands
-            .iter()
-            .any(|c| matches!(&c.action, Some(ToolAction::OpenPopup { .. })));
-        let popup_token = ContributesGate::CommandOpenPopup.required("");
-        if has_popup_action && !self.permissions.iter().any(|p| p == &popup_token) {
-            anyhow::bail!(
-                "[[contributes.commands]] with action.kind = 'open_popup' requires permission \
-                 '{popup_token}' to be declared in manifest permissions[]"
-            );
-        }
         let surface_kinds: HashSet<&str> =
             self.surface_kinds.iter().map(|k| k.kind.as_str()).collect();
         let mut seen_command_ids = HashSet::new();
@@ -689,162 +699,8 @@ impl Manifest {
         Ok(())
     }
 
-    fn validate_contributed_popups(&self) -> anyhow::Result<()> {
-        if !self.contributes.popup.is_empty() {
-            let token = ContributesGate::Popup.required("");
-            if !self.permissions.iter().any(|p| p == &token) {
-                anyhow::bail!(
-                    "[[contributes.popup]] requires permission '{token}' to be declared in manifest permissions[]"
-                );
-            }
-            self.validate_popup_defs()?;
-            self.validate_tool_popup_refs()?;
-        }
-        Ok(())
-    }
-
-    fn validate_popup_defs(&self) -> anyhow::Result<()> {
-        let mut seen_popup_ids = HashSet::new();
-        for popup in &self.contributes.popup {
-            if !is_valid_tool_id(&popup.id) {
-                anyhow::bail!(
-                    "invalid contributes.popup id '{}': must be lowercase ascii + digits + '-', \
-                         start with a letter, length ≤ 64",
-                    popup.id
-                );
-            }
-            if !seen_popup_ids.insert(popup.id.clone()) {
-                anyhow::bail!(
-                    "contributes.popup id '{}' declared twice in this manifest",
-                    popup.id
-                );
-            }
-            if let PopupTrigger::Event { event_key } = &popup.trigger
-                && !is_valid_event_key(event_key)
-            {
-                anyhow::bail!(
-                    "contributes.popup '{}': trigger.event_key '{}' must be a concrete event key",
-                    popup.id,
-                    event_key
-                );
-            }
-            if let Some(sz) = &popup.size_hint
-                && (sz.width == 0 || sz.height == 0)
-            {
-                anyhow::bail!(
-                    "contributes.popup '{}': size_hint width/height must be > 0",
-                    popup.id
-                );
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_tool_popup_refs(&self) -> anyhow::Result<()> {
-        // [[contributes.tool]]/[[contributes.commands]] action.open_popup이 이 plugin의
-        // popup id를 가리킬 때 해당 id가 실제로 존재해야 한다.
-        let popup_ids: HashSet<&str> = self
-            .contributes
-            .popup
-            .iter()
-            .map(|p| p.id.as_str())
-            .collect();
-        for tool in &self.contributes.tool {
-            Self::validate_popup_ref(
-                "contributes.tool",
-                &tool.id,
-                &tool.action,
-                &self.id,
-                &popup_ids,
-            )?;
-        }
-        for cmd in &self.contributes.commands {
-            if let Some(action) = &cmd.action {
-                Self::validate_popup_ref(
-                    "contributes.commands",
-                    &cmd.id,
-                    action,
-                    &self.id,
-                    &popup_ids,
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_popup_ref(
-        owner_label: &str,
-        id: &str,
-        action: &ToolAction,
-        plugin_id: &str,
-        popup_ids: &HashSet<&str>,
-    ) -> anyhow::Result<()> {
-        if let ToolAction::OpenPopup { popup_id } = action
-            && let Some(local_id) = popup_id.strip_prefix(&format!("{plugin_id}/"))
-            && !popup_ids.contains(local_id)
-        {
-            anyhow::bail!(
-                "{} '{}': action.popup_id '{}' references unknown popup in this plugin",
-                owner_label,
-                id,
-                popup_id
-            );
-        }
-        Ok(())
-    }
-
-    fn validate_contributed_banners(&self) -> anyhow::Result<()> {
-        if !self.contributes.banner.is_empty() {
-            let token = ContributesGate::Banner.required("");
-            if !self.permissions.iter().any(|p| p == &token) {
-                anyhow::bail!(
-                    "[[contributes.banner]] requires permission '{token}' to be declared in manifest permissions[]"
-                );
-            }
-            let mut seen_banner_ids = HashSet::new();
-            for banner in &self.contributes.banner {
-                if !is_valid_tool_id(&banner.id) {
-                    anyhow::bail!(
-                        "invalid contributes.banner id '{}': must be lowercase ascii + digits + '-', \
-                         start with a letter, length ≤ 64",
-                        banner.id
-                    );
-                }
-                if !seen_banner_ids.insert(banner.id.clone()) {
-                    anyhow::bail!(
-                        "contributes.banner id '{}' declared twice in this manifest",
-                        banner.id
-                    );
-                }
-                if let Some(sz) = &banner.size_hint
-                    && sz.height == 0
-                {
-                    anyhow::bail!(
-                        "contributes.banner '{}': size_hint height must be > 0",
-                        banner.id
-                    );
-                }
-                if let Some(ttl) = banner.ttl_seconds
-                    && ttl == 0
-                {
-                    anyhow::bail!(
-                        "contributes.banner '{}': ttl_seconds must be > 0 (omit for a persistent banner)",
-                        banner.id
-                    );
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn validate_contributed_windows(&self) -> anyhow::Result<()> {
         if !self.contributes.window.is_empty() {
-            let token = ContributesGate::Window.required("");
-            if !self.permissions.iter().any(|p| p == &token) {
-                anyhow::bail!(
-                    "[[contributes.window]] requires permission '{token}' to be declared in manifest permissions[]"
-                );
-            }
             let mut seen_window_ids = HashSet::new();
             for w in &self.contributes.window {
                 if !is_valid_kind(&w.id) {
@@ -880,11 +736,8 @@ impl Manifest {
 
     fn validate_contributed_settings_pages(&self) -> anyhow::Result<()> {
         if !self.contributes.settings_pages.is_empty() {
-            let token = ContributesGate::SettingsPage.required("");
-            if !self.permissions.iter().any(|p| p == &token) {
-                anyhow::bail!("contributes.settings_pages requires the '{token}' permission");
-            }
             let mut seen_page_ids = HashSet::new();
+            let mut storage_keys = HashSet::new();
             for page in &self.contributes.settings_pages {
                 if !is_valid_settings_id(&page.id) {
                     anyhow::bail!(
@@ -905,6 +758,21 @@ impl Manifest {
                     );
                 }
                 Self::validate_settings_page_items(page)?;
+                for item in &page.items {
+                    let (id, _, key) = item.common();
+                    let Some(key) = key else {
+                        continue;
+                    };
+                    if !storage_keys.insert(key) {
+                        anyhow::bail!(
+                            "contributes.settings_pages '{}' item '{}': storage_key '{}' declared twice in this manifest",
+                            page.id,
+                            id,
+                            key
+                        );
+                    }
+                }
+                crate::settings_rule::check_relation_rules(page)?;
             }
         }
         Ok(())
@@ -946,93 +814,9 @@ impl Manifest {
                     storage_key
                 );
             }
-            Self::validate_settings_item_variant(page, id, item)?;
+            settings::validate_settings_item_variant(page, id, item)?;
         }
         crate::settings_groups::validate(page)
-    }
-
-    fn validate_settings_item_variant(
-        page: &SettingsPageContribute,
-        id: &str,
-        item: &SettingsItemDecl,
-    ) -> anyhow::Result<()> {
-        match item {
-            SettingsItemDecl::FontOverride { .. }
-            | SettingsItemDecl::Toggle { .. }
-            | SettingsItemDecl::Group { .. } => {}
-            SettingsItemDecl::Text {
-                default,
-                default_key,
-                storage_key,
-                editable,
-                ..
-            } => {
-                if default.is_empty() && default_key.as_deref().is_none_or(str::is_empty) {
-                    anyhow::bail!(
-                        "contributes.settings_pages '{}' item '{}': text needs default or default_key",
-                        page.id,
-                        id
-                    );
-                }
-                if *editable && storage_key.is_none() {
-                    anyhow::bail!(
-                        "contributes.settings_pages '{}' item '{}': editable text needs storage_key",
-                        page.id,
-                        id
-                    );
-                }
-            }
-            SettingsItemDecl::Select {
-                options, default, ..
-            } => {
-                if !options.iter().any(|o| &o.value == default) {
-                    anyhow::bail!(
-                        "contributes.settings_pages '{}' item '{}': select default '{}' is not among options",
-                        page.id,
-                        id,
-                        default
-                    );
-                }
-            }
-            SettingsItemDecl::Number {
-                default, min, max, ..
-            } => {
-                if let (Some(mn), Some(mx)) = (min, max)
-                    && mn > mx
-                {
-                    anyhow::bail!(
-                        "contributes.settings_pages '{}' item '{}': number min ({}) > max ({})",
-                        page.id,
-                        id,
-                        mn,
-                        mx
-                    );
-                }
-                if let Some(mn) = min
-                    && default < mn
-                {
-                    anyhow::bail!(
-                        "contributes.settings_pages '{}' item '{}': number default ({}) < min ({})",
-                        page.id,
-                        id,
-                        default,
-                        mn
-                    );
-                }
-                if let Some(mx) = max
-                    && default > mx
-                {
-                    anyhow::bail!(
-                        "contributes.settings_pages '{}' item '{}': number default ({}) > max ({})",
-                        page.id,
-                        id,
-                        default,
-                        mx
-                    );
-                }
-            }
-        }
-        Ok(())
     }
 
     fn validate_contributed_detectors(&self) -> anyhow::Result<()> {
@@ -1077,40 +861,12 @@ impl Manifest {
                     "contributes.handler '{id}' missing required 'detector' string field"
                 );
             }
-            let needs = ContributesGate::Handler.required(detector);
-            if !self.permissions.iter().any(|p| p == &needs) {
-                anyhow::bail!(
-                    "contributes.handler '{id}' on detector '{detector}' requires permission '{needs}'"
-                );
-            }
         }
-        Ok(())
-    }
-
-    fn validate_contributed_detector_permissions(&self) -> anyhow::Result<()> {
-        // 기존 감지기 목록을 모르므로 정의 권한 또는 해당 ID 확장 권한 중 하나를 요구한다.
-        // 호스트는 설치 때 신규·기존 여부를 구분해 다시 검사한다.
-        let define = ContributesGate::DetectorDefine.required("");
-        for v in &self.contributes.detector {
-            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
-            let has_define = self.permissions.iter().any(|p| p == &define);
-            let needs_extend = ContributesGate::DetectorExtend.required(id);
-            let has_extend = self.permissions.iter().any(|p| p == &needs_extend);
-            if !has_define && !has_extend {
-                anyhow::bail!(
-                    "contributes.detector '{id}' requires either 'file_handler.define' (new id) \
-                     or '{needs_extend}' (extending existing id)"
-                );
-            }
-        }
-
         Ok(())
     }
 
     fn validate_contributed_hook_handlers(&self) -> anyhow::Result<()> {
-        // ID·중복·선언 권한만 검사한다. 액션 본문은 호스트가 설치 때 해석·검증한다.
-        let hook_define = ContributesGate::HookHandler.required("");
-        let has_define = self.permissions.iter().any(|p| p == &hook_define);
+        // ID·중복만 검사한다. 액션 본문은 호스트가 설치 때 해석·검증한다.
         let mut seen_ids = HashSet::new();
         for v in &self.contributes.hook_handler {
             let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
@@ -1125,11 +881,6 @@ impl Manifest {
             if !seen_ids.insert(id.to_string()) {
                 anyhow::bail!("contributes.hook_handler id '{id}' declared twice in this manifest");
             }
-            if !has_define {
-                anyhow::bail!(
-                    "contributes.hook_handler '{id}' requires permission '{hook_define}'"
-                );
-            }
         }
         Ok(())
     }
@@ -1138,10 +889,8 @@ impl Manifest {
         &self,
         seen_prefixes: &HashSet<String>,
     ) -> anyhow::Result<()> {
-        // ID·중복·선언 권한과 메서드 namespace를 검사한다. 구체 전략은 호스트가 검사한다.
+        // ID·중복과 메서드 namespace를 검사한다. 구체 전략은 호스트가 검사한다.
         // namespace는 플러그인 ID가 아니라 ipc_namespace에 선언한 접두어다.
-        let strategy_define = ContributesGate::CompletionStrategy.required("");
-        let has_define = self.permissions.iter().any(|p| p == &strategy_define);
         let mut seen_ids = HashSet::new();
         for v in &self.contributes.completion_strategy {
             let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
@@ -1158,11 +907,6 @@ impl Manifest {
             if !seen_ids.insert(id.to_string()) {
                 anyhow::bail!(
                     "contributes.completion_strategy id '{id}' declared twice in this manifest"
-                );
-            }
-            if !has_define {
-                anyhow::bail!(
-                    "contributes.completion_strategy '{id}' requires permission '{strategy_define}'"
                 );
             }
             // poll 메서드는 이 플러그인이 선언한 namespace에 속해야 한다.
@@ -1204,20 +948,6 @@ impl Manifest {
             }
         }
         Ok(())
-    }
-
-    /// 권한 문자열을 집합으로 변환한다. 알 수 없는 토큰이 있으면 오류다.
-    pub fn parsed_permissions(&self) -> anyhow::Result<HashSet<Permission>> {
-        let mut out = HashSet::with_capacity(self.permissions.len());
-        for raw in &self.permissions {
-            match Permission::from_token(raw) {
-                Some(p) => {
-                    out.insert(p);
-                }
-                None => anyhow::bail!("unknown permission '{}'", raw),
-            }
-        }
-        Ok(out)
     }
 }
 

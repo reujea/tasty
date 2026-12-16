@@ -111,7 +111,8 @@ winit 은 그 큐가 빌 때까지 다음 단계로 넘어가지 않으므로 �
   남겨 두므로 같은 iteration 에 새 이벤트가 쌓이지 않는다. 미룬 회차는 `about_to_wait` 가 처리한다.
   그래서 한 iteration 안의 스트림 회차는 많아야 두 번이다.
 - **회차 뒤의 일은 바뀐 것만 다룬다.** GUI 회차는 끝에서 점유 화면 사본(`refresh_readonly_views`)을
-  확인한다. 원본 터미널의 `ContentCut` 이 사본을 만들 때와 같으면 직렬화와 재해석을 건너뛴다.
+  확인한다. 원본 터미널의 `ContentCut`·배치 순번과 점유 부여 순번이 지난 적용 때와 모두 같으면
+  직렬화와 재해석을 건너뛴다.
   바뀐 것이 없을 때 회차 비용이 수신 메시지 수에만 비례하게 하려는 것이다.
 
 mirror 연결(이쪽이 원격 workspace를 attach한 클라이언트)의 수신도 같은 규칙을 따른다. 연결마다 있는
@@ -119,7 +120,7 @@ mirror 연결(이쪽이 원격 workspace를 attach한 클라이언트)의 수신
 처리기는 같은 간격으로 회차를 열고 미룬 회차는 `about_to_wait` 가 처리한다. 한 회차는 연결마다 쌓인
 출력을 모두 적용하며, 그 출력 큐는 연결마다 개수와 바이트 상한이 있고 넘치면 재동기화로 바뀐다.
 
-이 두 이벤트를 게이트 밖에서 직접 보내는 코드는 `src/source_guards/stream_wakes_go_through_the_gate.rs`
+이 두 이벤트를 게이트 밖에서 직접 보내는 코드는 `crates/tasty-doc-guards/src/source_guards/stream_wakes_go_through_the_gate.rs`
 가 찾는다. 이벤트 이름을 쓰는 줄만 보므로 별칭이나 매크로로 만든 이벤트는 찾지 못한다. 다른 주기적
 깨움 가운데 journal·memory·DB·파일 writer는 `tasty_utils::batch_writer::WakeLatch` 로, PTY 출력은
 surface별 gate로, IPC는 `IpcPacer` 로 같은 문제를 막는다.
@@ -141,7 +142,7 @@ surface별 gate로, IPC는 `IpcPacer` 로 같은 문제를 막는다.
   → tasty-hooks (Notification 이벤트 훅)
 
 표시:
-  → adapters/ui/ 사이드바 워크스페이스 배지 + 알림 패널(adapters/ui/notification.rs, popup 시스템에
+  → 사이드바 워크스페이스 배지(개수는 adapters/ui/sidebar/full.rs, 그리기는 crates/tasty-sidebar) + 알림 패널(adapters/ui/notification.rs, popup 시스템에
     등록된 headless popup — 렌더 루프 자체는 adapters/ui/popup/frame.rs)
 ```
 
@@ -164,10 +165,10 @@ surface별 gate로, IPC는 `IpcPacer` 로 같은 문제를 막는다.
   → Cancel/일반 close는 Save 실행 초안을 만들지 않음
 
 즉시 반영: font·theme·opacity(렌더러 재초기화/테마 전환), notification·keybindings(매 프레임/이벤트 참조).
-새 터미널부터 반영: shell·shell_mode·scrollback (`ShellConfig::from_settings` 가 `runtime_shell` 로 실행 셸을 정하고 그 셸 기준 `shell_args_for` — tasty 모드 --rcfile 주입은 플랫폼별).
+새 터미널부터 반영: shell·scrollback (`ShellConfig::from_settings` 가 `runtime_shell` 로 실행 셸을 정하고 그 셸 기준 `shell_args_for` — bash 합성 rc의 --rcfile 주입은 플랫폼별).
 ```
 
-설정의 첫 창 부팅 저장은 정규화·셸 확인·테마 조정을 마친 snapshot 한 건을 같은 file writer에 제출한다. 로딩 프레임을 계속 그리면서 receipt를 거두고 나서 engine/plugin 초기화를 시작한다. 추가 창은 저장 중인 디스크 사본 대신 마지막 제출 설정을 사용하며, 필요한 보정도 같은 큐에 제출한다.
+설정의 첫 창 부팅 저장은 정규화·셸 확인·테마 조정을 마친 snapshot 한 건을 같은 file writer에 제출한다. 로딩 프레임을 계속 그리면서 receipt를 거두고 나서 engine/plugin 초기화를 시작한다. 첫 engine은 저장 결과와 관계없이 이 제출 snapshot으로 시작한다. 워커가 결과를 돌려주지 못해 동기로 다시 만들 때도 같은 값을 쓴다. 추가 창은 저장 중이거나 저장에 실패한 디스크 사본 대신 마지막 제출 설정을 사용한다. 그 창의 GPU와 engine은 보정을 마친 같은 값을 받고, 보정 결과도 같은 큐에 제출한다. 제출 이력이 없을 때만 `config.toml`을 읽는다. engine 생성(`EngineSession::new_with_ids`)은 설정을 인자로 받고 파일을 직접 읽지 않는다.
 헤드리스 부팅도 파일을 한 번 읽고 정규화한 snapshot을 engine과 같은 file writer에 전달한다. 잘못된 anomaly 설정 절은 기본값으로 복구하며, 이후 변경 검사는 복구된 실행 설정을 기준으로 한다. 저장 실패는 기존 writer 진단으로 남기고 실행 설정을 되돌리지 않는다.
 
 
@@ -181,7 +182,7 @@ surface별 gate로, IPC는 `IpcPacer` 로 같은 문제를 막는다.
 - 메모리 적용: 큐 처리에서 `AppServices::apply_live`가 실행 시점의 최신 설정 사본에 그 값만 적용하고 `Settings::validate_runtime()`으로 `task_pipeline`·`anomaly_detection`을 검사한다. 핸들러와 실행 사이에 바뀐 다른 필드는 덮지 않는다. `debug.settings.apply`만 핸들러가 합친 전체 설정으로 바꾼다.
 - 저장: 적용 단계는 불변 snapshot을 file writer에 제출한다. writer가 주입된 `SettingsStorage`로 `config.toml`을 교체하고 메인 루프가 receipt 결과를 거둔다.
 
-응답은 메모리 적용과 저장이 모두 끝난 뒤 원 요청에 한 번 간다. 핸들러는 결과를 기다리는 continuation을 지연 응답 기구(`ipc::handler::deferred`)에 맡기고, 네 진입 경로(GUI 외부 IPC, GUI plugin, headless 외부 IPC, headless plugin)는 memory writer 결과와 같은 방식으로 결과가 나온 뒤 응답한다. 결과를 넣으면 이벤트 루프를 깨워 응답을 거둔다. GUI 외부 IPC가 응답 처리 뒤에 큐를 처리해도 응답은 결과를 기다린다.
+응답은 메모리 적용과 저장이 모두 끝난 뒤 원 요청에 한 번 간다. 핸들러는 결과를 기다리는 continuation을 지연 응답 기구(`ipc::handler::deferred`)에 맡기고, 네 진입 경로(GUI 외부 IPC, GUI plugin, headless 외부 IPC, headless plugin)는 memory writer 결과와 같은 방식으로 결과가 나온 뒤 응답한다. 예외는 plugin 호출자의 `initialize_input_rule`이다(아래). 결과를 넣으면 이벤트 루프를 깨워 응답을 거둔다. GUI 외부 IPC가 응답 처리 뒤에 큐를 처리해도 응답은 결과를 기다린다.
 
 | 결과 | 응답 |
 |---|---|
@@ -192,12 +193,15 @@ surface별 gate로, IPC는 `IpcPacer` 로 같은 문제를 막는다.
 | 더 새 설정 변경에 밀림 | `-32603` "settings change was replaced by a newer change before it finished", `data: {applied: false, superseded: true}` |
 | 결과 없이 요청이 버려짐 | `-32603` "settings change was dropped before it finished" |
 
+plugin 호출자의 `initialize_input_rule`은 그 plugin 의 `on_start` 안 호출만 받는다. 진입은 게이트를 지난 직후 호출에 실린 시작 단계로 판정하고, 시작 중이 아니면 Intent를 만들지 않고 `-32024`로 회신한다. 받은 호출은 적용 전에 접수 회신을 받는다. 핸들러는 처리를 고른 엔진의 설정 사본에 같은 초기화를 적용해 `changed`를 정하고, 성공 응답과 `ChangeSettings` Intent를 접수 결과(`Handled::Accepted`)에 실어 돌려준다. Intent는 공유 큐에 넣지 않는다. GUI·headless plugin 진입은 그 응답을 plugin 회신 큐에 넣고, 넣는 데 성공했을 때만 Intent를 요청을 처리한 문맥(창 또는 parked engine)의 큐에 넣어 실행한다. 회신 큐에 넣지 못하면(바인딩이 바뀜, 큐가 가득 참, writer가 끊김) 그 Intent 하나만 버린다. 회신의 경계는 host 회신 큐 접수이고 plugin에 전달됐는지가 아니다. 적용·저장 결과는 plugin에 다시 가지 않는다. 적용 거절·밀림·결과 없이 버려짐은 warn 로그 한 줄을 남기고, admission·저장 실패는 기존 로그만 남긴다. 인자 오류와 GUI의 없는 대상 지정은 지금처럼 즉시 오류 회신이다. Local·Agent 호출은 위 표대로 적용·저장 뒤 응답한다.
+
 큐 처리 안의 순서는 다음과 같다.
 
 - GUI 적용: `cascade_settings_updated`가 설정 세대를 하나 올린 뒤 `apply_settings_after_structure`를 실행한다. task report·anomaly 기준 반영 → 창·parked engine 전체의 메모리 설정 교체 → 저장 접수 → 전역 Theme 설치와 창·터미널 색 갱신, plugin `theme.changed`·`language.changed` 발행 순서다. 저장 결과는 후속 회차에 원 요청으로 돌려주고, 실패해도 이미 적용한 설정과 Theme를 되돌리지 않는다.
 - GUI category reset: 현재 설정에서 켜져 있던 `workspace_categories_enabled`를 끄는 변경은 모든 engine의 `ResetCategories`를 한 journal batch로 admission하고 그 자리에서 끝난다. 위 적용 단계와 결과 전달은 batch commit 뒤 `finish_settings_results`에서 실행된다. reset이 실패하면 오류를 보고하고 설정은 적용하지 않으며, 기다리는 요청은 거절 결과를 받는다.
   완료가 도착했을 때 그 사이에 다른 설정 변경이 세대를 올렸다면 오래된 완료의 설정 사본은 버리고 기다리는 요청에는 밀림 결과를 준다. 이미 commit된 reset 결과는 유지한다. 대기 중 들어온 최신 설정 의도가 이긴다는 이 동작은 `app::journal::commands::tests::stale_settings_reset_completion_cannot_overwrite_a_newer_settings_intent`가 고정한다.
 - headless 적용: `intent::headless::apply_settings`가 task report·anomaly 기준 반영 → engine 메모리 설정 교체 → 저장 접수 순서로 실행하고, 이후 receipt 완료를 거두어 결과를 돌려준다. category reset journal 경로는 없다.
+- plugin 설정 변경 알림: GUI·headless 모두 저장 결과를 거둔 회차에, 파일 쓰기에 성공한 저장을 revision 순서로 마지막으로 알린 plugin 설정과 비교해 바뀐 plugin 에만 `plugin.settings_changed`를 보낸다(`app::settings_change::plugin_changes`). 앞 저장의 결과가 나오기 전에는 뒤 저장을 알리지 않는다. 저장 접수 직후에는 보내지 않으므로 쓰기에 실패한 저장은 알리지 않는다. headless 종료 단계의 결과 회수와 GUI 가 plugin 을 내린 뒤의 저장은 알리지 않는다.
 
 설정 창의 Save는 같은 GUI 적용 경로를 쓰고 응답을 기다리는 요청이 없다. 사용자 출처 변경의 결과는 기존 토스트로 보인다. 검사·admission 실패는 오류 토스트 "설정을 적용하지 못했습니다", 적용됐지만 저장하지 못한 경우는 경고 토스트 "이번 실행에만 적용됐고 저장하지 못해 다시 시작하면 사라집니다"이다. 포커스된 메인 창(없으면 첫 메인 창)에 띄운다. category reset 실패는 위 공통 보고(`report_apply_error`)가 맡는다. 창은 Save 직후 닫힌다.
 

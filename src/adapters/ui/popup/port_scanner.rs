@@ -10,27 +10,29 @@ use std::sync::{Arc, Weak};
 use tasty_type_geometry::length::LogicalPx;
 
 use crate::adapters::ui::icons;
+#[cfg(test)]
 use crate::adapters::ui::popup::PopupAction;
 #[cfg(test)]
 use crate::core::port_favorites::PortFavorites;
 use crate::core::state::SurfaceDisplayPath;
 use crate::i18n::{t, t_count_template};
+#[cfg(test)]
 use crate::state::MainViewState;
 use crate::theme;
 use crate::theme::Theme;
 use tasty_portscan::PortState;
-use tasty_ui_widgets::tokens::{STRUCT_GAP_1, STRUCT_GAP_2, STRUCT_GAP_4, TAG_PILL_CORNER_RADIUS};
+use tasty_ui_widgets::tokens::STRUCT_GAP_2;
 use tasty_ui_widgets::{
-    Button, ButtonVariant, IconButton, IconButtonVariant, Input, PORTS_PANEL_PAD_X, PortsColumn,
-    StatusKind, TableAlign, TableColumn, TableColumnWidth, TableSortDir, checkbox, hspace,
-    in_selected_table_row, margin_sym, ports_favorite_detail_and_state, ports_process_cell,
-    ports_star_column_width, ports_table, status_dot, table_cell_ink, vspace,
+    Button, ButtonVariant, PortsColumn, StatusKind, TableAlign, TableColumn, TableColumnWidth,
+    TableSortDir, checkbox, hspace, in_selected_table_row, ports_favorite_detail_and_state,
+    ports_process_cell, ports_star_column_width, ports_table, status_dot, table_cell_ink, vspace,
 };
 
-/// popup 좌우 안쪽 여백. 갤러리 예제와 같은 값을 쓰도록 공용 위젯 크레이트에 둔다.
-const PANEL_PAD_X: i8 = PORTS_PANEL_PAD_X;
-/// 푸터 상하 여백. 디자인 전사값 9 로 그리드 밖이다(`spacing_sm`=8 과 1px 차).
-const FOOTER_PAD_Y: i8 = 9;
+/// popup 좌우 안쪽 여백(정본 `--tasty-ports-pad-x`). 헤더·필터·즐겨찾기 캡션·푸터가 같은 세로선에 선다.
+/// `egui::Margin` 필드가 `i8`이라 타입을 맞춘다.
+fn panel_pad_x(th: &Theme) -> i8 {
+    th.ports_pad_x().value() as i8
+}
 
 pub const PORT_SCANNER_POPUP_ID: &str = "port_scanner";
 
@@ -297,6 +299,8 @@ pub struct PortScannerFilter<'a> {
 /// `CoreState` — every value is read-only. All user-facing strings are
 /// pre-resolved by the wrapper so the view is i18n-agnostic.
 pub struct PortScannerProps<'a> {
+    /// 자식 드롭다운을 등록할 팝업 인스턴스.
+    pub instance: super::PopupInstanceId,
     pub theme: &'a Theme,
     pub view_state: PortScannerViewState<'a>,
     pub filter: PortScannerFilter<'a>,
@@ -404,8 +408,9 @@ const FILTER_MEMORY_ID: &str = "port_scanner.filter";
 /// (apply-on-confirm draft). Seeded from `visible_states` when the dropdown
 /// opens; committed via `SetVisibleStates` on Apply.
 const STATE_FILTER_DRAFT_ID: &str = "port_scanner.state_filter_draft";
-/// egui popup id for the state-filter dropdown. Used both to open/toggle the
-/// `popup_above_or_below_widget` and for the Escape guard's open check.
+/// egui popup id for the state-filter dropdown. Used to open/toggle the
+/// `popup_below_widget_unfocused` popover, and read by the Escape guard's and
+/// `hover_text`'s open checks.
 const STATE_FILTER_POPUP_ID: &str = "port_scanner.state_filter_popup";
 /// egui popup id for the column-chooser dropdown (`draw_column_chooser`).
 const COLUMN_CHOOSER_POPUP_ID: &str = "port_scanner.columns_chooser";
@@ -425,46 +430,37 @@ fn write_filter_state(ctx: &egui::Context, filter: FilterState) {
     });
 }
 
-pub fn draw_port_scanner_popup(
+pub(super) fn draw_port_scanner_popup(
     ui: &mut egui::Ui,
-    state: &mut MainViewState,
+    scan: &mut PortScanState,
+    favorites_scan: &mut PortScanState,
+    navigation: &dyn crate::model::StructurePresentation,
     engine: &EngineRead<'_>,
-) -> PopupAction {
+    instance: super::PopupInstanceId,
+) -> super::PopupChoice<crate::intent::DispatchedIntent> {
     let th = theme::theme();
     let ctx = ui.ctx().clone();
 
     let mut filter_state = read_filter_state(&ctx);
     let target_show_all_system = filter_state.show_all_system;
 
-    let need_kick = match &state.port_scan {
+    let need_kick = match &*scan {
         PortScanState::Idle => true,
         PortScanState::Ready { scope, .. } => *scope != scope_from_flag(target_show_all_system),
         _ => false,
     };
     if need_kick {
-        kick_off_scan(
-            &mut state.port_scan,
-            &state.navigation,
-            &engine.as_ref(),
-            &ctx,
-            target_show_all_system,
-        );
+        kick_off_scan(scan, navigation, engine, &ctx, target_show_all_system);
     }
 
     // 즐겨찾기는 메인 범위와 별개로 시스템 전체를 조회한다. 항목이 없으면 조회하지 않는다.
     let has_favorites = !engine.port_favorites.is_empty();
-    if has_favorites && matches!(state.port_favorites_scan, PortScanState::Idle) {
-        kick_off_scan(
-            &mut state.port_favorites_scan,
-            &state.navigation,
-            &engine.as_ref(),
-            &ctx,
-            true,
-        );
+    if has_favorites && matches!(favorites_scan, PortScanState::Idle) {
+        kick_off_scan(favorites_scan, navigation, engine, &ctx, true);
     }
 
     // 푸터 total은 상태 필터 적용 후·검색 전 개수다. 선택은 포트 번호로 유지한다.
-    let (filtered_rows, state_total): (Vec<PortRowView>, usize) = match &state.port_scan {
+    let (filtered_rows, state_total): (Vec<PortRowView>, usize) = match &*scan {
         PortScanState::Ready { rows, .. } => {
             let state_rows: Vec<&PortRowView> = rows
                 .iter()
@@ -490,26 +486,26 @@ pub fn draw_port_scanner_popup(
         _ => (Vec::new(), 0),
     };
 
-    let favorite_system_rows: Option<&[PortRowView]> = match &state.port_favorites_scan {
+    let favorite_system_rows: Option<&[PortRowView]> = match &*favorites_scan {
         PortScanState::Ready { rows, .. } => Some(rows.as_slice()),
         _ => None,
     };
     let favorite_rows = build_favorite_rows(engine.port_favorites, favorite_system_rows);
 
-    let present_states: Vec<PortState> = match &state.port_scan {
+    let present_states: Vec<PortState> = match &*scan {
         PortScanState::Ready { rows, .. } => present_states(rows),
         _ => Vec::new(),
     };
 
     // 검색어가 없고 상태 필터가 모든 행을 가렸으면 포트 없음과 구분해 안내한다.
-    let hidden_by_state = match &state.port_scan {
+    let hidden_by_state = match &*scan {
         PortScanState::Ready { rows, .. } => {
             !rows.is_empty() && filtered_rows.is_empty() && filter_state.query.trim().is_empty()
         }
         _ => false,
     };
 
-    let view_state = match &state.port_scan {
+    let view_state = match &*scan {
         PortScanState::Idle | PortScanState::Loading { .. } => PortScannerViewState::Loading,
         // Scope counts are search-independent: `total` = state-filtered count
         // (state pass, before search — per design), `listening` = scope-wide
@@ -523,6 +519,7 @@ pub fn draw_port_scanner_popup(
     };
 
     let props = PortScannerProps {
+        instance,
         theme: &th,
         view_state,
         present_states: &present_states,
@@ -584,31 +581,15 @@ pub fn draw_port_scanner_popup(
     let action = draw_port_scanner_view(ui, &props);
 
     match action {
-        PortScannerAction::None => PopupAction::None,
-        PortScannerAction::Close => {
-            // 요청 identity를 버려 App이 이전 스캔 결과를 새 popup에 적용하지 않게 한다.
-            state.port_scan = PortScanState::Idle;
-            state.port_favorites_scan = PortScanState::Idle;
-            PopupAction::Close
-        }
+        PortScannerAction::None => super::PopupChoice::Stay,
+        // 스캔 상태는 닫기 훅이 사유를 보고 정리한다.
+        PortScannerAction::Close => super::PopupChoice::Close,
         PortScannerAction::Refresh => {
-            kick_off_scan(
-                &mut state.port_scan,
-                &state.navigation,
-                &engine.as_ref(),
-                &ctx,
-                target_show_all_system,
-            );
+            kick_off_scan(scan, navigation, engine, &ctx, target_show_all_system);
             if has_favorites {
-                kick_off_scan(
-                    &mut state.port_favorites_scan,
-                    &state.navigation,
-                    &engine.as_ref(),
-                    &ctx,
-                    true,
-                );
+                kick_off_scan(favorites_scan, navigation, engine, &ctx, true);
             }
-            PopupAction::None
+            super::PopupChoice::Stay
         }
         PortScannerAction::Select(port) => {
             filter_state.selected_port = if filter_state.selected_port == Some(port) {
@@ -617,27 +598,27 @@ pub fn draw_port_scanner_popup(
                 Some(port)
             };
             write_filter_state(&ctx, filter_state);
-            PopupAction::None
+            super::PopupChoice::Stay
         }
         PortScannerAction::CopyAddress(addr) => {
             ui.ctx().copy_text(addr);
-            PopupAction::None
+            super::PopupChoice::Stay
         }
         PortScannerAction::SetShowAllSystem(v) => {
             filter_state.show_all_system = v;
             write_filter_state(&ctx, filter_state);
-            PopupAction::None
+            super::PopupChoice::Stay
         }
         PortScannerAction::SetQuery(q) => {
             filter_state.query = q;
             write_filter_state(&ctx, filter_state);
-            PopupAction::None
+            super::PopupChoice::Stay
         }
         PortScannerAction::SetColumnVisible(col, visible) => {
             // 열을 숨겨도 정렬과 선택은 유지한다.
             filter_state.columns.set(col, visible);
             write_filter_state(&ctx, filter_state);
-            PopupAction::None
+            super::PopupChoice::Stay
         }
         PortScannerAction::SetSort(key) => {
             if filter_state.sort_key == key {
@@ -650,17 +631,17 @@ pub fn draw_port_scanner_popup(
                 filter_state.sort_dir = SortDir::Asc;
             }
             write_filter_state(&ctx, filter_state);
-            PopupAction::None
+            super::PopupChoice::Stay
         }
         PortScannerAction::SetVisibleStates(set) => {
             // 필터는 egui 임시 메모리에 보관해 같은 실행 중 다시 열 때 유지한다.
             filter_state.visible_states = set;
             write_filter_state(&ctx, filter_state);
-            PopupAction::None
+            super::PopupChoice::Stay
         }
         PortScannerAction::ToggleFavorite(addr_display, port) => {
             if let Ok(addr) = addr_display.parse::<IpAddr>() {
-                state.dispatch_intent(
+                return super::PopupChoice::Update(
                     crate::intent::Intent::Engine(
                         crate::app::engine_action::EngineAction::TogglePortFavorite {
                             address: addr,
@@ -671,9 +652,27 @@ pub fn draw_port_scanner_popup(
                     .from_user_context_menu(),
                 );
             }
-            PopupAction::None
+            super::PopupChoice::Stay
         }
     }
+}
+
+#[cfg(test)]
+fn draw_for_test(
+    ui: &mut egui::Ui,
+    state: &mut MainViewState,
+    engine: &EngineRead<'_>,
+    instance: super::PopupInstanceId,
+) -> PopupAction {
+    draw_port_scanner_popup(
+        ui,
+        &mut state.port_scan,
+        &mut state.port_favorites_scan,
+        &state.navigation,
+        engine,
+        instance,
+    )
+    .finish(|intent| state.dispatch_intent(intent))
 }
 
 /// Sort rows in place by the given key + direction. `None` values are always
@@ -927,18 +926,6 @@ pub fn draw_port_scanner_view(
     ui: &mut egui::Ui,
     props: &PortScannerProps<'_>,
 ) -> PortScannerAction {
-    if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
-        // 드롭다운이 열려 있으면 Escape로 드롭다운만 닫는다.
-        let popup_open = ui
-            .ctx()
-            .memory(|m| m.is_popup_open(egui::Id::new(STATE_FILTER_POPUP_ID)));
-        if popup_open {
-            ui.ctx().memory_mut(|m| m.close_popup());
-            return PortScannerAction::None;
-        }
-        return PortScannerAction::Close;
-    }
-
     let mut action = PortScannerAction::None;
 
     // 공통 내부 여백 없이 구역마다 여백을 주고 구역 사이 간격은 없앤다.
@@ -952,8 +939,8 @@ pub fn draw_port_scanner_view(
 
     let h_ir = egui::Frame::NONE
         .inner_margin(egui::Margin {
-            left: PANEL_PAD_X,
-            right: PANEL_PAD_X,
+            left: panel_pad_x(props.theme),
+            right: panel_pad_x(props.theme),
             top: props.theme.spacing_md.value() as i8,
             bottom: props.theme.spacing_md.value() as i8,
         })
@@ -975,8 +962,8 @@ pub fn draw_port_scanner_view(
 
     let f_ir = egui::Frame::NONE
         .inner_margin(egui::Margin {
-            left: PANEL_PAD_X,
-            right: PANEL_PAD_X,
+            left: panel_pad_x(props.theme),
+            right: panel_pad_x(props.theme),
             top: props.theme.spacing_sm.value() as i8,
             bottom: props.theme.spacing_sm.value() as i8,
         })
@@ -1001,10 +988,10 @@ pub fn draw_port_scanner_view(
         .resizable(false)
         .show_separator_line(false)
         .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-            left: PANEL_PAD_X,
-            right: PANEL_PAD_X,
-            top: FOOTER_PAD_Y,
-            bottom: FOOTER_PAD_Y,
+            left: panel_pad_x(props.theme),
+            right: panel_pad_x(props.theme),
+            top: props.theme.spacing_sm.value() as i8,
+            bottom: props.theme.spacing_sm.value() as i8,
         }))
         .show_inside(ui, |ui| {
             ui.spacing_mut().item_spacing = saved_spacing;
@@ -1118,84 +1105,47 @@ fn header_tag_text(props: &PortScannerProps<'_>) -> Option<String> {
     }
 }
 
-/// accent Tag pill 렌더 (pid 뱃지 패턴 재사용, accent 변형).
-fn draw_header_count_tag(ui: &mut egui::Ui, th: &Theme, text: &str) {
-    egui::Frame::default()
-        .fill(th.accent_primary().into())
-        .corner_radius(TAG_PILL_CORNER_RADIUS)
-        // structural: 검색줄 control-internal nudge (size-4/size-1), spacing 리듬 아님.
-        .inner_margin(margin_sym(STRUCT_GAP_4, STRUCT_GAP_1))
-        .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(text)
-                    .color(th.text_on_accent())
-                    .size(th.font_size_caption.value()),
-            );
-        });
+/// egui 팝업처럼 열 선택기나 상태 필터가 열린 동안은 같은 레이어(포트 창)의 tooltip 을 붙이지 않는다. 두 팝오버의
+/// 도우미는 egui 의 레이어 팝업 목록에 오르지 못하므로 머리 버튼과 본문 tooltip 이 모두 이 함수로 붙인다. 선택기 id 는
+/// 창 레이어로 정해 본문에서도 같은 id 를 읽는다.
+fn hover_text(resp: egui::Response, text: impl Into<egui::WidgetText>) -> egui::Response {
+    let chooser = egui::Id::new(COLUMN_CHOOSER_POPUP_ID).with(resp.layer_id);
+    let state_filter = egui::Id::new(STATE_FILTER_POPUP_ID);
+    let open = resp
+        .ctx
+        .memory(|m| m.is_popup_open(chooser) || m.is_popup_open(state_filter));
+    if open { resp } else { resp.on_hover_text(text) }
 }
 
-/// 1줄 헤더: 좌측 포트 아이콘 + heading + accent count Tag, 우측 search +
-/// Refresh + close.
 fn draw_header_row(ui: &mut egui::Ui, props: &PortScannerProps<'_>) -> Option<PortScannerAction> {
-    let th = props.theme;
-    let mut out: Option<PortScannerAction> = None;
-    // 헤더 글자 선택이 창 드래그를 막지 않도록 헤더 안에서만 텍스트 선택을 끈다.
-    ui.style_mut().interaction.selectable_labels = false;
-    ui.horizontal(|ui| {
-        ui.add(icons::PORT.image(th.icon_glyph_size_md.value(), th.text_muted().into()));
-        ui.label(
-            egui::RichText::new(props.label_heading)
-                .color(th.text_primary())
-                .size(th.font_size_heading.value())
-                .strong(),
-        );
-        if let Some(tag) = header_tag_text(props) {
-            draw_header_count_tag(ui, th, &tag);
+    use tasty_ui_widgets::{PortsHeader, PortsHeaderButton};
+    let mut out = None;
+    let mut buf = props.filter.query.to_string();
+    let changed = PortsHeader {
+        heading: props.label_heading,
+        tag: header_tag_text(props).as_deref(),
+        placeholder: props.label_search_placeholder,
+    }
+    .show(ui, props.theme, &mut buf, |ui, button, resp| match button {
+        PortsHeaderButton::Columns => {
+            let popup_id = egui::Id::new(COLUMN_CHOOSER_POPUP_ID).with(ui.layer_id());
+            let columns = hover_text(resp, props.label_columns_button);
+            out = draw_column_chooser(ui, props, &columns, popup_id);
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if IconButton::new()
-                .variant(IconButtonVariant::Ghost)
-                .show(ui, th, &|ui, rect, c| {
-                    icons::CLOSE
-                        .image(th.icon_glyph_size_md.value(), c)
-                        .paint_at(ui, rect)
-                })
-                .on_hover_text(props.label_close)
-                .clicked()
-            {
-                out = Some(PortScannerAction::Close);
+        PortsHeaderButton::Refresh => {
+            if hover_text(resp, props.label_refresh).clicked() {
+                out = Some(PortScannerAction::Refresh)
             }
-            if IconButton::new()
-                .variant(IconButtonVariant::Ghost)
-                .show(ui, th, &|ui, rect, c| {
-                    icons::REFRESH
-                        .image(th.icon_glyph_size_md.value(), c)
-                        .paint_at(ui, rect)
-                })
-                .on_hover_text(props.label_refresh)
-                .clicked()
-            {
-                out = Some(PortScannerAction::Refresh);
+        }
+        PortsHeaderButton::Close => {
+            if hover_text(resp, props.label_close).clicked() {
+                out = Some(PortScannerAction::Close)
             }
-            if let Some(a) = draw_column_chooser(ui, props) {
-                out = Some(a);
-            }
-            let mut buf = props.filter.query.to_string();
-            let resp = Input::new()
-                .placeholder(props.label_search_placeholder)
-                .width(200.0)
-                .icon(&|ui, rect, c| {
-                    icons::SEARCH
-                        .image(th.icon_glyph_size_row_action.value(), c)
-                        .paint_at(ui, rect)
-                })
-                .show(ui, th, &mut buf);
-            if resp.changed() && buf != props.filter.query {
-                out = Some(PortScannerAction::SetQuery(buf));
-            }
-        });
+        }
     });
-    out
+    out.or_else(|| {
+        (changed && buf != props.filter.query).then_some(PortScannerAction::SetQuery(buf))
+    })
 }
 
 /// 컬럼별 표시 라벨 (props 의 i18n 컬럼 라벨로 투영).
@@ -1211,7 +1161,7 @@ fn column_label<'a>(col: ColumnId, props: &PortScannerProps<'a>) -> &'a str {
     }
 }
 
-/// 헤더 우측 COLUMNS IconButton + 컬럼 표시/숨김 chooser 팝업.
+/// 헤더 우측 COLUMNS 버튼(`resp`)에 붙는 컬럼 표시/숨김 chooser 팝업.
 ///
 /// 팝업 본문은 컬럼별 [`checkbox`] 목록(전체폭). Port 는 식별/기본 정렬 컬럼이라
 /// 항상 표시(checkbox disabled). 토글 시 `SetColumnVisible` 액션을 반환한다. 팝업은
@@ -1219,35 +1169,28 @@ fn column_label<'a>(col: ColumnId, props: &PortScannerProps<'a>) -> &'a str {
 fn draw_column_chooser(
     ui: &mut egui::Ui,
     props: &PortScannerProps<'_>,
+    resp: &egui::Response,
+    popup_id: egui::Id,
 ) -> Option<PortScannerAction> {
     let th = props.theme;
     let mut out: Option<PortScannerAction> = None;
-
-    let resp = IconButton::new()
-        .variant(IconButtonVariant::Ghost)
-        .show(ui, th, &|ui, rect, c| {
-            icons::COLUMNS
-                .image(th.icon_glyph_size_md.value(), c)
-                .paint_at(ui, rect)
-        })
-        .on_hover_text(props.label_columns_button);
-
-    let popup_id = ui.make_persistent_id(COLUMN_CHOOSER_POPUP_ID);
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
 
+    // 선택기 Area 는 Tab 대상이 아니다. Columns 다음 Tab 이 바로 첫 활성 체크박스로 간다. 첫 Esc 는 선택기만 닫고
+    // 포커스를 Columns 로 돌린다. 다음 Esc 가 창을 닫는다.
     tasty_egui_theme::with_popover_frame(ui, th, |ui| {
-        egui::popup_below_widget(
+        tasty_egui_theme::popup_below_widget_unfocused(
             ui,
             popup_id,
-            &resp,
+            resp,
             egui::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
                 ui.set_min_width(th.port_columns_menu_min_width().value());
                 ui.label(
                     egui::RichText::new(props.label_columns_menu_title)
-                        .color(th.text_muted())
+                        .color(th.text_muted_raised())
                         .size(th.font_size_caption.value())
                         .strong(),
                 );
@@ -1272,7 +1215,7 @@ fn draw_column_chooser(
         )
     });
     // 팝업 밖으로 나온 드롭다운도 안쪽 클릭으로 인식하도록 영역을 보고한다.
-    super::report_dropdown_overlay(ui, PORT_SCANNER_POPUP_ID, COLUMN_CHOOSER_POPUP_ID, popup_id);
+    super::report_dropdown_overlay(ui, props.instance, COLUMN_CHOOSER_POPUP_ID, popup_id);
 
     out
 }
@@ -1366,12 +1309,13 @@ fn draw_state_filter(ui: &mut egui::Ui, props: &PortScannerProps<'_>) -> Option<
     }
 
     let mut applied: Option<PortScannerAction> = None;
+    // 필터 Area 는 Tab 대상이 아니다. 버튼 다음 Tab 이 바로 첫 상태 체크박스로 간다. 열린 동안 창의 tooltip 은
+    // `hover_text` 가 숨긴다.
     tasty_egui_theme::with_popover_frame(ui, th, |ui| {
-        egui::popup::popup_above_or_below_widget(
+        tasty_egui_theme::popup_below_widget_unfocused(
             ui,
             popup_id,
             &btn,
-            egui::AboveOrBelow::Below,
             egui::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
                 ui.set_min_width(th.port_state_menu_min_width().value());
@@ -1379,7 +1323,7 @@ fn draw_state_filter(ui: &mut egui::Ui, props: &PortScannerProps<'_>) -> Option<
                     egui::RichText::new(props.label_state_filter_title)
                         .color(th.text_muted())
                         .size(th.font_size_caption.value())
-                        .monospace(),
+                        .family(tasty_ui_widgets::label_font_family()),
                 );
                 ui.add_space(th.spacing_xs.value());
 
@@ -1457,7 +1401,7 @@ fn draw_state_filter(ui: &mut egui::Ui, props: &PortScannerProps<'_>) -> Option<
             },
         )
     });
-    super::report_dropdown_overlay(ui, PORT_SCANNER_POPUP_ID, STATE_FILTER_POPUP_ID, popup_id);
+    super::report_dropdown_overlay(ui, props.instance, STATE_FILTER_POPUP_ID, popup_id);
     if applied.is_some() {
         ui.memory_mut(|m| m.close_popup());
     }
@@ -1557,7 +1501,7 @@ fn draw_favorites_section(
         // 캡션과 빈 안내 줄만 popup 좌우 여백을 둔다.
         .inner_margin(egui::Margin {
             left: 0,
-            right: PANEL_PAD_X,
+            right: panel_pad_x(th),
             top: 0,
             bottom: 0,
         })
@@ -1568,7 +1512,7 @@ fn draw_favorites_section(
                 egui::vec2(ui.available_width(), row_h),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    ui.add_space(f32::from(PANEL_PAD_X));
+                    ui.add_space(th.ports_pad_x().value());
                     let heading = if props.favorites.is_empty() {
                         props.label_favorites_heading.to_string()
                     } else {
@@ -1597,21 +1541,14 @@ fn draw_favorites_section(
                     egui::vec2(ui.available_width(), row_h),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        ui.add_space(f32::from(PANEL_PAD_X));
+                        ui.add_space(th.ports_pad_x().value());
                         ui.spacing_mut().item_spacing.x = th.spacing_xs.value();
                         let sz = th.icon_glyph_size_sm.value();
                         let (r, _) =
                             ui.allocate_exact_size(egui::vec2(sz, sz), egui::Sense::hover());
-                        // 즐겨찾기 별 아이콘 톤. 대응 토큰 없음 — 같은 아이콘이 두 곳에서
-                        // 서로 다른 값을 쓴다(수렴은 디자인 판단).
-                        const FAV_STAR_ICON_OPACITY: f32 = 0.37;
+                        // 빈 즐겨찾기 별은 탐색기 빈 별과 같은 물러나는 글리프 역할이다.
                         icons::STAR
-                            .image(
-                                sz,
-                                th.text_muted()
-                                    .to_egui()
-                                    .gamma_multiply(FAV_STAR_ICON_OPACITY),
-                            )
+                            .image(sz, th.glyph_dim().to_egui())
                             .paint_at(ui, r);
                         ui.label(
                             egui::RichText::new(props.label_favorites_empty)
@@ -1671,8 +1608,8 @@ fn draw_favorite_row(
                 egui::vec2(th.port_star_col_width().value(), row_h),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    let resp = draw_port_star_centered(ui, th, true)
-                        .on_hover_text(props.label_favorite_remove.replace("{key}", &key));
+                    let tip = props.label_favorite_remove.replace("{key}", &key);
+                    let resp = hover_text(draw_port_star_centered(ui, th, true), tip);
                     if resp.clicked() {
                         out = Some(PortScannerAction::ToggleFavorite(
                             fav.addr_display.clone(),
@@ -1707,7 +1644,7 @@ fn draw_favorite_row(
                 }
                 None => props.label_favorites_not_running.to_string(),
             };
-            ports_favorite_detail_and_state(
+            let (detail, _) = ports_favorite_detail_and_state(
                 ui,
                 th,
                 &detail,
@@ -1716,6 +1653,7 @@ fn draw_favorite_row(
                 pulse,
                 props.reduced_motion,
             );
+            detail.on_elided(hover_text);
         },
     );
     out
@@ -1865,8 +1803,7 @@ fn draw_table(
                     } else {
                         props.label_favorite_add.replace("{key}", &key)
                     };
-                    let resp =
-                        draw_port_star_centered(ui, th, row.favorited).on_hover_text(tooltip);
+                    let resp = hover_text(draw_port_star_centered(ui, th, row.favorited), tooltip);
                     if resp.clicked() {
                         fav_click = Some((row.addr_display.clone(), row.port));
                     }
@@ -1966,8 +1903,10 @@ fn column_widths(visible: &[ColumnId], th: &Theme) -> Vec<TableColumnWidth> {
 fn draw_process_cell(ui: &mut egui::Ui, th: &Theme, row: &PortRowView, pid_tooltip: &str) {
     let name = row.process_name.as_deref().unwrap_or("—");
     let pid = row.pid.map(|p| p.to_string());
-    if let (Some(resp), Some(pid)) = (ports_process_cell(ui, th, name, pid.as_deref()), &pid) {
-        resp.on_hover_text(pid_tooltip.replace("{pid}", pid));
+    let (name, tag) = ports_process_cell(ui, th, name, pid.as_deref());
+    name.on_elided(hover_text);
+    if let (Some(resp), Some(pid)) = (tag, &pid) {
+        hover_text(resp, pid_tooltip.replace("{pid}", pid));
     }
 }
 
@@ -2070,6 +2009,7 @@ mod tests {
         show_all_system: bool,
     ) -> PortScannerProps<'a> {
         PortScannerProps {
+            instance: crate::adapters::ui::popup::PopupInstanceId(1),
             theme,
             view_state,
             present_states: &[],
@@ -2154,7 +2094,7 @@ mod tests {
     }
 
     #[test]
-    fn view_returns_close_on_escape() {
+    fn the_view_does_not_read_escape() {
         let mut raw = egui::RawInput::default();
         raw.events.push(egui::Event::Key {
             key: egui::Key::Escape,
@@ -2164,7 +2104,70 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         });
         let action = run_view(raw, &[]);
-        assert_eq!(action, PortScannerAction::Close);
+        assert_eq!(action, PortScannerAction::None);
+    }
+
+    /// 팝업 그리기 함수는 Esc 를 읽지 않는다. 사유 Escape 닫기는 팝업 층 중앙 단계가 정한다(T-4a3-25).
+    #[test]
+    fn the_popup_body_does_not_read_escape() {
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let engine = session.borrow_mut();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let ctx = egui::Context::default();
+        let mut action = None;
+        drop(ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                action = Some(draw_for_test(
+                    ui,
+                    &mut state,
+                    &engine.read(),
+                    crate::adapters::ui::popup::PopupInstanceId(1),
+                ));
+            });
+        }));
+        assert!(matches!(action, Some(PopupAction::None)));
+    }
+
+    /// 닫힌 경로마다 사유가 다르고, 콘텐츠 닫기·Esc만 스캔 상태를 버린다. 바깥 클릭·명령으로
+    /// 닫으면 상태가 남는다.
+    #[test]
+    fn the_close_hook_keeps_the_scan_unless_the_popup_closed_itself() {
+        use crate::adapters::ui::popup::{ClosedPopup, PopupCloseReason, PopupScope};
+        let cases = [
+            (PopupCloseReason::Escape, true),
+            (PopupCloseReason::Content, true),
+            (PopupCloseReason::OutsideClick, false),
+            (PopupCloseReason::Command, false),
+            (PopupCloseReason::CloseButton, false),
+        ];
+        for (reason, resets) in cases {
+            let (mut state, mut session) = crate::state::tests::test_state();
+            let engine = session.borrow_mut();
+            state.port_scan = PortScanState::Failed("kept".into());
+            state.popups.open(PORT_SCANNER_POPUP_ID, PopupScope::Window);
+            state.popups.close_with(PORT_SCANNER_POPUP_ID, reason);
+            let closed: Vec<ClosedPopup> = state.popups.take_closed_queue();
+            assert_eq!(closed.len(), 1, "{reason:?}");
+            assert_eq!(closed[0].reason, reason);
+            super::super::port_scanner_close::on_close_port_scanner_popup(
+                &egui::Context::default(),
+                &mut state,
+                &engine.read(),
+                &closed[0],
+            );
+            assert_eq!(
+                matches!(state.port_scan, PortScanState::Idle),
+                resets,
+                "{reason:?}"
+            );
+        }
     }
 
     #[test]
@@ -2733,5 +2736,1466 @@ mod tests {
             });
         }));
         assert_eq!(out, PortScannerAction::None);
+    }
+
+    // ---- 팝업 층 Esc 장면(T-4a3-4·10·13·27). 창의 Esc 판정을 거친 Esc 로 팝업 층을 그린다. ----
+
+    use crate::adapters::ui::popup::window_input_test_support::{
+        layer_click as click_at, layer_escape as escape_frame, layer_frame, painted_at,
+    };
+
+    /// 결과가 있는 스캐너를 키 주인으로 연다(스캔을 새로 시작하지 않는다).
+    fn ready_scanner(state: &mut MainViewState) -> crate::adapters::ui::popup::PopupInstanceId {
+        crate::i18n::init("en");
+        for def in crate::adapters::ui::popup::defs::all_defs() {
+            state.popups.register_def(def, 1.0);
+        }
+        state.port_scan = PortScanState::Ready {
+            rows: vec![
+                row_with_state(3000, PortState::Listen),
+                row_with_state(3001, PortState::Established),
+            ],
+            scope: ScanScope::Tasty,
+        };
+        state
+            .popups
+            .open_request(
+                &crate::intent::OpenRequest::new(
+                    PORT_SCANNER_POPUP_ID,
+                    crate::adapters::ui::popup::PopupScope::Window,
+                )
+                .centered()
+                .focused(),
+                true,
+            )
+            .expect("scanner opens")
+    }
+
+    fn open_state_filter(ctx: &egui::Context, state: &mut MainViewState, engine: &EngineRead<'_>) {
+        layer_frame(ctx, state, engine, Vec::new());
+        let texts = layer_frame(ctx, state, engine, Vec::new());
+        let button = painted_at(&texts, t("port_scanner.state_filter"))
+            .or_else(|| {
+                texts
+                    .iter()
+                    .find(|(s, _)| s.starts_with(t("port_scanner.state_filter")))
+                    .map(|(_, r)| *r)
+            })
+            .expect("상태 필터 버튼");
+        let texts = click_at(ctx, state, engine, button.center());
+        assert!(
+            ctx.memory(|m| m.is_popup_open(egui::Id::new(STATE_FILTER_POPUP_ID))),
+            "상태 필터가 열렸다"
+        );
+        assert!(painted_at(&texts, t("port_scanner.state_filter_title")).is_some());
+    }
+
+    fn scanner_open(
+        state: &MainViewState,
+        iid: crate::adapters::ui::popup::PopupInstanceId,
+    ) -> bool {
+        state.popups.instance(iid).is_some_and(|p| p.open)
+    }
+
+    /// T-4a3-4: Given 상태 필터가 열린 키 주인 스캐너, When Esc 가 오면, Then 필터만 닫히고 스캐너는 열린 채이며 닫기 훅이
+    /// 스캔 상태를 버리지 않는다.
+    #[test]
+    fn escape_closes_only_the_open_state_filter() {
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let iid = ready_scanner(&mut state);
+        let ctx = egui::Context::default();
+        open_state_filter(&ctx, &mut state, &read);
+        escape_frame(&ctx, &mut state, &read);
+        assert!(!ctx.memory(|m| m.is_popup_open(egui::Id::new(STATE_FILTER_POPUP_ID))));
+        assert!(scanner_open(&state, iid), "스캐너는 열린 채다");
+        assert!(
+            matches!(state.port_scan, PortScanState::Ready { .. }),
+            "스캔 상태가 남는다"
+        );
+    }
+
+    /// T-4a3-10: Given 상태 필터가 열린 키 주인 스캐너, When Esc 가 두 패스에 하나씩 오면, Then 첫 Esc 뒤 필터만 닫히고
+    /// 스캐너가 계속 키를 받으며, 둘째 Esc 에 스캐너가 닫힌다.
+    #[test]
+    fn the_scanner_keeps_the_keys_after_escape_closes_its_filter() {
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let iid = ready_scanner(&mut state);
+        let ctx = egui::Context::default();
+        open_state_filter(&ctx, &mut state, &read);
+        escape_frame(&ctx, &mut state, &read);
+        assert!(!ctx.memory(|m| m.is_popup_open(egui::Id::new(STATE_FILTER_POPUP_ID))));
+        assert!(scanner_open(&state, iid));
+        assert_eq!(
+            state.focus_node(&read),
+            crate::state::focus_node::FocusNode::Popup(
+                crate::adapters::ui::popup::focus::PopupNode::Host(iid)
+            ),
+            "스캐너가 키를 받는다"
+        );
+        escape_frame(&ctx, &mut state, &read);
+        assert!(!scanner_open(&state, iid), "둘째 Esc 에 닫힌다");
+    }
+
+    /// T-4a3-13: Given 열 선택기가 열린 키 주인 스캐너, When Esc 가 오면, Then 열 선택기만 닫히고 스캐너는 열린 채다.
+    /// 열 선택기 버튼은 글자가 없어 검색칸 오른쪽을 차례로 눌러 찾는다(제목 글자가 칠해지면 열린 것이다).
+    #[test]
+    fn escape_closes_only_the_open_column_chooser() {
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let iid = ready_scanner(&mut state);
+        let ctx = egui::Context::default();
+        layer_frame(&ctx, &mut state, &read, Vec::new());
+        let texts = layer_frame(&ctx, &mut state, &read, Vec::new());
+        let search = painted_at(&texts, t("port_scanner.search_placeholder")).expect("검색칸");
+        let title = t("port_scanner.columns_menu_title");
+        let mut opened = false;
+        let mut x = search.right();
+        while x < search.right() + 400.0 && !opened {
+            let texts = click_at(&ctx, &mut state, &read, egui::pos2(x, search.center().y));
+            opened = painted_at(&texts, title).is_some();
+            x += 4.0;
+        }
+        assert!(opened, "열 선택기가 열렸다");
+        assert!(scanner_open(&state, iid));
+        escape_frame(&ctx, &mut state, &read);
+        let texts = layer_frame(&ctx, &mut state, &read, Vec::new());
+        assert!(painted_at(&texts, title).is_none(), "열 선택기가 닫힌다");
+        assert!(
+            !ctx.memory(|m| m.any_popup_open()),
+            "egui 팝업이 남지 않는다"
+        );
+        assert!(scanner_open(&state, iid), "스캐너는 열린 채다");
+    }
+
+    /// T-4a3-27: Given 스캔 상태가 Idle 이고 대기 요청이 없으며 즐겨찾기가 있을 때, When 스캐너의 첫 패스에 Esc 가 오면,
+    /// Then 본문이 그 패스에 두 스캔을 시작하고(본문 뒤·훅 전 `Loading { request: Some(_) }`) 사유 Escape 닫기 훅이 두
+    /// 상태를 Idle 로 되돌린다.
+    #[test]
+    fn escape_on_the_scanner_leaves_both_scans_idle() {
+        use crate::adapters::ui::popup::PopupCloseReason;
+        let (mut state, mut session) = crate::state::tests::test_state();
+        session
+            .runtime
+            .port_favorites
+            .change(|f| f.items.push(favorite("127.0.0.1", 3000)));
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let iid = ready_scanner(&mut state);
+        state.port_scan = PortScanState::Idle;
+        assert!(matches!(state.port_favorites_scan, PortScanState::Idle));
+        assert!(!read.port_favorites.is_empty(), "즐겨찾기가 있다");
+        let ctx = egui::Context::default();
+        let mut events = vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        assert!(
+            crate::adapters::ui::popup::window_input_test_support::window_escape_step(
+                &mut state,
+                &read,
+                &mut events,
+                false
+            )
+        );
+        state
+            .popups
+            .begin_key_pass(ctx.input(|i| i.key_down(egui::Key::Escape)));
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        drop(ctx.run(raw, |ctx| {
+            state.popups.prepare_frame_for_draw(ctx, None);
+            state.normalize_focus(&read);
+            state.decide_frame_key_owner(None);
+            let mut popups =
+                std::mem::replace(&mut state.popups, crate::adapters::ui::PopupManager::new());
+            let mut result = popups.draw_routed(
+                ctx,
+                // 정의 본문은 팝업 층에서만 꺼낸다(본문 호출 가드). 이 시험은 스캐너 본문을 이름으로 부른다.
+                &mut |cx, ui| {
+                    if cx.instance == iid {
+                        super::draw_for_test(ui, &mut state, &read, cx.instance)
+                    } else {
+                        PopupAction::None
+                    }
+                },
+                None,
+                &crate::adapters::ui::input::edit_key::EditBindings::default(),
+                &[],
+                None,
+            );
+            state.popups = popups;
+            actions = std::mem::take(&mut result.actions);
+        }));
+        let closing: Vec<PopupCloseReason> = actions
+            .iter()
+            .filter(|(i, _)| *i == iid)
+            .filter_map(|(_, a)| match a {
+                PopupAction::CloseBy(r) => Some(*r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            closing,
+            vec![PopupCloseReason::Escape],
+            "그 패스에 사유 Escape 로 닫는다"
+        );
+        for scan in [&state.port_scan, &state.port_favorites_scan] {
+            assert!(
+                matches!(
+                    scan,
+                    PortScanState::Loading {
+                        request: Some(_),
+                        ..
+                    }
+                ),
+                "본문 뒤·훅 전: 그 패스에 시작한 스캔"
+            );
+        }
+        state.popups.close_instance(iid, PopupCloseReason::Escape);
+        for closed in state.popups.take_closed_queue() {
+            super::super::port_scanner_close::on_close_port_scanner_popup(
+                &ctx, &mut state, &read, &closed,
+            );
+        }
+        assert!(
+            matches!(state.port_scan, PortScanState::Idle),
+            "닫기 훅 뒤 Idle"
+        );
+        assert!(
+            matches!(state.port_favorites_scan, PortScanState::Idle),
+            "즐겨찾기 스캔도 Idle"
+        );
+    }
+
+    /// 창 크기 화면에 popup 본문을 두 번 그리고(첫 프레임은 글자 배치가 비어 있을 수 있다) 마지막 프레임의
+    /// 도형을 평탄화해 돌려준다. 바깥 여백이 없는 패널에 그려 화면 아래 변이 본문 아래 변이다.
+    fn painted_chrome(theme: &Theme) -> (egui::Rect, Vec<egui::epaint::Shape>) {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 480.0));
+        let rows = [dummy_row(8080)];
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let full = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| {
+                            let view_state = PortScannerViewState::Ready {
+                                rows: &rows,
+                                total: rows.len(),
+                                listening: rows.len(),
+                            };
+                            let props = default_props(theme, view_state, "", false);
+                            draw_port_scanner_view(ui, &props);
+                        });
+                },
+            );
+            shapes.clear();
+            for clipped in full.shapes {
+                flatten_shape(clipped.shape, &mut shapes);
+            }
+        }
+        (screen, shapes)
+    }
+
+    fn flatten_shape(shape: egui::epaint::Shape, out: &mut Vec<egui::epaint::Shape>) {
+        match shape {
+            egui::epaint::Shape::Vec(v) => {
+                for s in v {
+                    flatten_shape(s, out);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+
+    /// `text` 를 그린 글자 도형. 없으면 실패한다.
+    fn text_shape<'a>(
+        shapes: &'a [egui::epaint::Shape],
+        text: &str,
+    ) -> &'a egui::epaint::TextShape {
+        shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::epaint::Shape::Text(t) if t.galley.text() == text => Some(t),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("`{text}` 글자 도형이 없다"))
+    }
+
+    /// 푸터 Close 버튼은 푸터 위 구분선과 화면 아래 변에서 각각 `spacing_sm` 만큼 떨어져 있다.
+    #[test]
+    fn the_footer_pads_its_row_by_space_sm() {
+        let theme = test_theme();
+        let (screen, shapes) = painted_chrome(&theme);
+        let label = text_shape(&shapes, "Close");
+        let at = label.pos + label.galley.rect.center().to_vec2();
+        let button = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::epaint::Shape::Rect(r) if r.rect.contains(at) => Some(r.rect),
+                _ => None,
+            })
+            .min_by(|a, b| a.area().total_cmp(&b.area()))
+            .expect("Close 버튼 사각형이 없다");
+        let pad = theme.spacing_sm.value();
+        assert!(
+            (screen.bottom() - button.bottom() - pad).abs() < 0.5,
+            "Close {button:?} 아래와 화면 아래 {} 사이가 spacing_sm {pad} 가 아니다",
+            screen.bottom()
+        );
+        let separator = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::epaint::Shape::LineSegment { points, .. }
+                    if (points[0].y - points[1].y).abs() < 0.01 && points[0].y <= button.top() =>
+                {
+                    Some(points[0].y)
+                }
+                _ => None,
+            })
+            .max_by(f32::total_cmp)
+            .expect("푸터 위 구분선이 없다");
+        assert!(
+            (button.top() - separator - pad).abs() < 0.5,
+            "푸터 구분선 {separator} 과 Close {button:?} 위 사이가 spacing_sm {pad} 가 아니다"
+        );
+    }
+
+    /// 헤더 제목은 font_size_max 로 그린다.
+    #[test]
+    fn the_heading_is_drawn_at_font_size_max() {
+        let theme = test_theme();
+        let (_, shapes) = painted_chrome(&theme);
+        let title = text_shape(&shapes, "Listening ports");
+        let size = title.galley.job.sections[0].format.font_id.size;
+        assert_eq!(
+            size,
+            theme.font_size_max.value(),
+            "제목 글자 크기 {size} 가 font_size_max 가 아니다"
+        );
+    }
+
+    /// 빈 즐겨찾기 안내 줄 앞 별 글리프의 사각형과 tint. 글리프는 SVG 그림이라 로더를 깔고 그린다.
+    fn empty_favorites_star(theme: &Theme) -> (egui::Rect, egui::Color32) {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 480.0));
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            let full = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| {
+                            let view_state = PortScannerViewState::Ready {
+                                rows: &[],
+                                total: 0,
+                                listening: 0,
+                            };
+                            let props = default_props(theme, view_state, "", false);
+                            draw_port_scanner_view(ui, &props);
+                        });
+                },
+            );
+            shapes.clear();
+            for clipped in full.shapes {
+                flatten_shape(clipped.shape, &mut shapes);
+            }
+        }
+        let label = text_shape(
+            &shapes,
+            "No favorites yet — click a star in the list below to pin a port.",
+        );
+        let line = label.visual_bounding_rect();
+        let sz = theme.icon_glyph_size_sm.value();
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::epaint::Shape::Mesh(m) => {
+                    Some((m.calc_bounds(), m.vertices.first().map(|v| v.color)?))
+                }
+                egui::epaint::Shape::Rect(r) if r.brush.is_some() => Some((r.rect, r.fill)),
+                _ => None,
+            })
+            .find(|(r, _)| {
+                (r.width() - sz).abs() < 0.5
+                    && r.right() <= line.left()
+                    && r.center().y > line.top()
+                    && r.center().y < line.bottom()
+            })
+            .expect("빈 즐겨찾기 안내 앞 별 글리프가 없다")
+    }
+
+    /// 빈 즐겨찾기 별은 투명도 배수 없이 glyph_dim 으로 칠한다(탐색기 빈 별과 같은 역할).
+    #[test]
+    fn the_empty_favorites_star_is_glyph_dim_without_an_opacity_factor() {
+        let file = tasty_themes::ThemeFile::parse(tasty_themes::LATTE_TOML_TEXT).expect("latte");
+        let (partial, is_light) = file.to_partial();
+        let mut colors = tasty_themes::mocha_fallback_colors();
+        colors.apply_partial(&partial);
+        let latte = Theme::with_colors(colors, is_light.unwrap_or(true));
+        for (name, theme) in [("mocha", test_theme()), ("latte", latte)] {
+            let (rect, tint) = empty_favorites_star(&theme);
+            assert_eq!(
+                tint,
+                theme.glyph_dim().to_egui(),
+                "{name}: 빈 즐겨찾기 별 {rect:?} 의 tint 가 glyph_dim 이 아니다"
+            );
+        }
+    }
+
+    // ---- 좁은 폭 머리(오른쪽 묶음 먼저, 왼쪽 묶음 clip). 문구는 i18n 으로 읽는다. ----
+
+    /// 머리와 선택기가 쓰는 문구를 i18n 값으로 바꾼 props.
+    fn i18n_props<'a>(
+        theme: &'a Theme,
+        view_state: PortScannerViewState<'a>,
+    ) -> PortScannerProps<'a> {
+        crate::i18n::init("en");
+        PortScannerProps {
+            label_heading: t("port_scanner.heading"),
+            label_search_placeholder: t("port_scanner.search_placeholder"),
+            label_header_tag_scanning: t("port_scanner.header_tag_scanning"),
+            label_header_tag_count: t("port_scanner.header_tag_count"),
+            label_close: t("port_scanner.close"),
+            label_refresh: t("port_scanner.refresh"),
+            label_columns_button: t("port_scanner.columns_button"),
+            label_columns_menu_title: t("port_scanner.columns_menu_title"),
+            label_column_port: t("port_scanner.column_port"),
+            label_column_proto: t("port_scanner.column_proto"),
+            label_column_address: t("port_scanner.column_address"),
+            label_column_process: t("port_scanner.column_process"),
+            label_column_workspace: t("port_scanner.column_workspace"),
+            label_column_tab: t("port_scanner.column_tab"),
+            label_column_state: t("port_scanner.column_state"),
+            label_pid_tooltip: t("port_scanner.pid_tooltip"),
+            label_favorite_add: t("port_scanner.favorite_add_tooltip"),
+            label_favorite_remove: t("port_scanner.favorite_remove_tooltip"),
+            ..default_props(theme, view_state, "", false)
+        }
+    }
+
+    /// 너비 `width` 화면에 본문을 세 번 그린 마지막 프레임의 도형(잘림 사각형과 함께). 아이콘은 SVG 그림이라
+    /// 로더를 깐다.
+    fn painted_header_at(theme: &Theme, width: f32) -> Vec<(egui::Rect, egui::epaint::Shape)> {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 480.0));
+        let rows = [dummy_row(8080)];
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            let full = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| {
+                            let view_state = PortScannerViewState::Ready {
+                                rows: &rows,
+                                total: rows.len(),
+                                listening: rows.len(),
+                            };
+                            draw_port_scanner_view(ui, &i18n_props(theme, view_state));
+                        });
+                },
+            );
+            shapes.clear();
+            for clipped in full.shapes {
+                let mut flat = Vec::new();
+                flatten_shape(clipped.shape, &mut flat);
+                shapes.extend(flat.into_iter().map(|s| (clipped.clip_rect, s)));
+            }
+        }
+        shapes
+    }
+
+    /// 머리 요소의 그린 영역. 왼쪽 묶음은 잘림 사각형과 겹친 보이는 부분이다. `right` 는 오른쪽 묶음(필터·버튼)의
+    /// 이름·그린 영역·잘림 사각형과 겹친 보이는 영역이다.
+    struct HeaderRects {
+        filter: egui::Rect,
+        buttons: Vec<egui::Rect>,
+        right: Vec<(&'static str, egui::Rect, egui::Rect)>,
+        left: Vec<(&'static str, egui::Rect)>,
+        heading_drawn: egui::Rect,
+        heading_visible: egui::Rect,
+        count_visible: egui::Rect,
+        icon_drawn: egui::Rect,
+        pill_drawn: egui::Rect,
+        pill_visible: egui::Rect,
+    }
+
+    fn header_rects(theme: &Theme, width: f32) -> HeaderRects {
+        let shapes = painted_header_at(theme, width);
+        let text = |wanted: &str| {
+            shapes
+                .iter()
+                .find_map(|(clip, s)| match s {
+                    egui::epaint::Shape::Text(t) if t.galley.text() == wanted => {
+                        Some((*clip, t.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{width}: `{wanted}` 글자 도형이 없다"))
+        };
+        let (_, placeholder) = text(t("port_scanner.search_placeholder"));
+        let (filter_clip, filter) = shapes
+            .iter()
+            .filter_map(|(clip, s)| match s {
+                egui::epaint::Shape::Rect(r)
+                    if r.stroke.width > 0.0 && r.rect.contains_rect(placeholder) =>
+                {
+                    Some((*clip, r.rect))
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.1.area().total_cmp(&b.1.area()))
+            .unwrap_or_else(|| panic!("{width}: 필터 칸 테두리가 없다"));
+        let glyph = theme.icon_glyph_size_md.value();
+        let in_row = |r: &egui::Rect| r.center().y > filter.top() && r.center().y < filter.bottom();
+        let mut icons: Vec<(egui::Rect, egui::Rect)> = shapes
+            .iter()
+            .filter_map(|(clip, s)| match s {
+                egui::epaint::Shape::Mesh(m) => Some((*clip, m.calc_bounds())),
+                egui::epaint::Shape::Rect(r) if r.brush.is_some() => Some((*clip, r.rect)),
+                _ => None,
+            })
+            .filter(|(_, r)| (r.width() - glyph).abs() < 0.5 && in_row(r))
+            .collect();
+        icons.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+        let button_icons: Vec<(egui::Rect, egui::Rect)> = icons
+            .iter()
+            .filter(|(_, r)| r.left() >= filter.right())
+            .copied()
+            .collect();
+        let buttons: Vec<egui::Rect> = button_icons.iter().map(|(_, r)| *r).collect();
+        let mut right = vec![("filter", filter, filter.intersect(filter_clip))];
+        right.extend(
+            ["Columns", "Refresh", "Close"]
+                .into_iter()
+                .zip(&button_icons)
+                .map(|(name, (clip, r))| (name, *r, r.intersect(*clip))),
+        );
+        let (port_clip, port_icon) = *icons
+            .first()
+            .filter(|(_, r)| r.left() < filter.left())
+            .unwrap_or_else(|| panic!("{width}: 포트 아이콘이 없다"));
+        let (heading_clip, heading_drawn) = text(t("port_scanner.heading"));
+        let count = t("port_scanner.header_tag_count").replace("{n}", "1");
+        // 잘림 사각형 밖으로 완전히 나간 도형은 egui 가 버린다. 그때 그 요소의 보이는 영역은 없다.
+        let count_visible = shapes
+            .iter()
+            .find_map(|(clip, s)| match s {
+                egui::epaint::Shape::Text(t) if t.galley.text() == count => {
+                    Some(t.visual_bounding_rect().intersect(*clip))
+                }
+                _ => None,
+            })
+            .unwrap_or(egui::Rect::NOTHING);
+        let (pill_drawn, pill_visible) = shapes
+            .iter()
+            .find_map(|(clip, s)| match s {
+                // Tag 배경은 같은 줄의 accent 채움이다. 필터와의 위치로 거르지 않아 필터 위에 그려져도 찾는다.
+                egui::epaint::Shape::Rect(r)
+                    if r.fill == theme.accent_primary().to_egui() && in_row(&r.rect) =>
+                {
+                    Some((r.rect, r.rect.intersect(*clip)))
+                }
+                _ => None,
+            })
+            .unwrap_or((egui::Rect::NOTHING, egui::Rect::NOTHING));
+        let heading_visible = heading_drawn.intersect(heading_clip);
+        let left = vec![
+            ("port icon", port_icon.intersect(port_clip)),
+            ("heading", heading_visible),
+            ("count", count_visible),
+            ("count pill", pill_visible),
+        ];
+        HeaderRects {
+            filter,
+            buttons,
+            right,
+            left,
+            heading_drawn,
+            heading_visible,
+            count_visible,
+            icon_drawn: port_icon,
+            pill_drawn,
+            pill_visible,
+        }
+    }
+
+    fn overlaps(a: egui::Rect, b: egui::Rect) -> bool {
+        let i = a.intersect(b);
+        i.width() > 0.0 && i.height() > 0.0
+    }
+
+    /// 좁은 폭(390·480)에서 왼쪽 묶음이 아이콘·제목·Tag 순서로 놓이고 앞이 아닌 끝에서 잘리는지 본다. 480 에서는
+    /// Tag 앞부분이 보이고 끝이 잘린다.
+    fn left_group_runs_in_order_and_is_cut_at_its_end(width: f32, h: &HeaderRects) {
+        if width < 600.0 {
+            // 왼쪽 묶음은 왼쪽 끝부터 아이콘·제목·Tag 순서로 놓이고 끝(오른쪽)에서 잘린다. 앞은 잘리지 않는다.
+            assert!(
+                (h.heading_visible.left() - h.heading_drawn.left()).abs() < 0.5,
+                "{width}: 제목 앞이 잘렸다(보이는 왼쪽 {} · 그린 왼쪽 {})",
+                h.heading_visible.left(),
+                h.heading_drawn.left()
+            );
+            assert!(
+                h.icon_drawn.left() < h.heading_drawn.left(),
+                "{width}: 아이콘 {:?} 이 제목 {:?} 왼쪽에 없다",
+                h.icon_drawn,
+                h.heading_drawn
+            );
+            if h.pill_drawn.is_positive() {
+                assert!(
+                    h.heading_drawn.left() < h.pill_drawn.left(),
+                    "{width}: 개수 Tag {:?} 가 제목 {:?} 오른쪽에 없다",
+                    h.pill_drawn,
+                    h.heading_drawn
+                );
+            }
+        }
+        if (width - 480.0).abs() < 0.5 {
+            assert!(
+                h.pill_visible.width() > 0.0,
+                "480: 개수 Tag 가 통째로 보이지 않는다(잘림이 너무 일찍 시작한다)"
+            );
+            assert!(
+                h.pill_visible.right() < h.pill_drawn.right() - 0.5,
+                "480: 개수 Tag 끝이 잘리지 않았다(보이는 {:?} · 그린 {:?})",
+                h.pill_visible,
+                h.pill_drawn
+            );
+        }
+    }
+
+    /// 좁은 폭(390·480)에서 왼쪽 묶음 요소(아이콘·제목·Tag 배경)의 보이는 영역이 서로 겹치지 않고, 오른쪽 묶음
+    /// (필터·버튼)은 보이는 영역이 그린 영역과 같다(잘리지 않는다).
+    fn left_parts_stay_apart_and_the_right_cluster_is_whole(width: f32, h: &HeaderRects) {
+        let parts = [
+            ("port icon", h.left[0].1),
+            ("heading", h.heading_visible),
+            ("count pill", h.pill_visible),
+        ];
+        for (i, (a_name, a)) in parts.iter().enumerate() {
+            for (b_name, b) in &parts[i + 1..] {
+                assert!(
+                    !overlaps(*a, *b),
+                    "{width}: 왼쪽 묶음 {a_name} {a:?} 와 {b_name} {b:?} 의 보이는 영역이 겹친다"
+                );
+            }
+        }
+        for (name, drawn, visible) in &h.right {
+            let same = (visible.min - drawn.min).length() < 0.5
+                && (visible.max - drawn.max).length() < 0.5;
+            assert!(
+                same,
+                "{width}: 오른쪽 묶음 {name} 이 잘렸다(보이는 {visible:?} · 그린 {drawn:?})"
+            );
+        }
+    }
+
+    /// 폭 390·480 에서 머리 요소의 그린 영역이 서로 겹치지 않는다. 오른쪽 묶음(필터 200·Columns·Refresh·Close)은
+    /// 크기를 지키고, 왼쪽 묶음(아이콘·제목·개수)은 아이콘·제목·Tag 순서로 놓여 남은 폭에서 끝이 잘린다(제목 앞은
+    /// 남고, 480 에서는 Tag 앞부분이 보이고 끝이 잘린다). 좁은 폭에서 왼쪽 요소끼리 보이는 영역이 겹치지 않고 오른쪽
+    /// 묶음은 잘리지 않는다. 넓은 폭에서는 잘리지 않는다.
+    #[test]
+    fn the_narrow_header_keeps_the_right_cluster_and_clips_the_left_group() {
+        let theme = test_theme();
+        for width in [390.0, 480.0, 660.0] {
+            let h = header_rects(&theme, width);
+            assert_eq!(
+                h.buttons.len(),
+                3,
+                "{width}: 필터 오른쪽 아이콘 버튼이 셋이 아니다"
+            );
+            assert!(
+                (h.filter.width() - 200.0).abs() < 0.5,
+                "{width}: 필터 폭 {} 이 200 이 아니다",
+                h.filter.width()
+            );
+            let mut right = vec![h.filter];
+            right.extend(h.buttons.iter().copied());
+            for (i, a) in right.iter().enumerate() {
+                for b in &right[i + 1..] {
+                    assert!(
+                        !overlaps(*a, *b),
+                        "{width}: 오른쪽 묶음 {a:?} 와 {b:?} 가 겹친다"
+                    );
+                }
+            }
+            for (name, rect) in &h.left {
+                for r in &right {
+                    assert!(
+                        !overlaps(*rect, *r),
+                        "{width}: 왼쪽 묶음 {name} {rect:?} 가 오른쪽 묶음 {r:?} 와 겹친다"
+                    );
+                }
+            }
+            left_group_runs_in_order_and_is_cut_at_its_end(width, &h);
+            if width < 600.0 {
+                left_parts_stay_apart_and_the_right_cluster_is_whole(width, &h);
+            }
+            let cut = h.heading_visible.width() < h.heading_drawn.width() - 0.5;
+            if width < 400.0 {
+                assert!(
+                    cut,
+                    "{width}: 제목이 잘리지 않았다(이 폭은 잘리는 경우를 잰다)"
+                );
+            }
+            if width > 600.0 {
+                assert!(!cut, "{width}: 넓은 폭에서 제목이 잘렸다");
+                assert!(
+                    h.count_visible.width() > 0.0,
+                    "{width}: 넓은 폭에서 개수 Tag 가 보이지 않는다"
+                );
+            }
+        }
+    }
+
+    /// 개수 Tag 배경은 정본 Tag 높이(tag-size)로 그린다. 머리 줄 높이(입력 높이)까지 늘지 않는다.
+    #[test]
+    fn the_count_tag_is_drawn_at_the_tag_size_height() {
+        let theme = test_theme();
+        let h = header_rects(&theme, 660.0);
+        assert_eq!(
+            h.pill_drawn.height(),
+            theme.tag_size().value(),
+            "개수 Tag 배경 높이가 tag-size 가 아니다(필터 높이 {})",
+            h.filter.height()
+        );
+    }
+
+    // ---- 머리·열 선택기 키 순서(팝업 층 하네스). 문구는 i18n 으로 읽는다. ----
+
+    fn key_press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// 머리 컨트롤의 위젯 id. 버튼은 글자가 없어 필터 오른쪽 같은 줄의 누를 수 있는 위젯을 왼쪽부터 센다.
+    struct HeaderIds {
+        filter: egui::Id,
+        columns: egui::Id,
+        refresh: egui::Id,
+        close: egui::Id,
+    }
+
+    fn header_ids(ctx: &egui::Context, texts: &[(String, egui::Rect)]) -> HeaderIds {
+        let placeholder =
+            painted_at(texts, t("port_scanner.search_placeholder")).expect("검색칸 안내 글자");
+        let filter = crate::adapters::ui::popup::window_input_test_support::click_widget_at(
+            ctx,
+            placeholder.center(),
+        );
+        let (filter, mut row) = ctx.viewport(|vp| {
+            let widgets = &vp.prev_pass.widgets;
+            let filter = filter
+                .or_else(|| {
+                    widgets
+                        .layers()
+                        .flat_map(|(_, r)| r.iter())
+                        .filter(|w| w.sense.is_focusable() && w.rect.contains(placeholder.center()))
+                        .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+                        .map(|w| w.id)
+                })
+                .expect("검색칸 위젯");
+            let filter_rect = widgets.get(filter).expect("검색칸 영역").rect;
+            let row: Vec<(f32, egui::Id)> = widgets
+                .layers()
+                .flat_map(|(_, r)| r.iter())
+                .filter(|w| {
+                    w.sense.senses_click()
+                        && w.rect.left() >= filter_rect.right()
+                        && w.rect.center().y > filter_rect.top()
+                        && w.rect.center().y < filter_rect.bottom()
+                })
+                .map(|w| (w.rect.left(), w.id))
+                .collect();
+            (filter, row)
+        });
+        row.sort_by(|a, b| a.0.total_cmp(&b.0));
+        row.dedup_by(|a, b| a.1 == b.1);
+        assert_eq!(row.len(), 3, "검색칸 오른쪽 버튼이 셋이 아니다: {row:?}");
+        HeaderIds {
+            filter,
+            columns: row[0].1,
+            refresh: row[1].1,
+            close: row[2].1,
+        }
+    }
+
+    /// 지금 포커스 위젯의 이름. 열 선택기 체크박스는 선택기 영역 안에서 그 위젯이 덮는 열 이름 글자다.
+    fn focus_name(
+        ctx: &egui::Context,
+        ids: &HeaderIds,
+        iid: crate::adapters::ui::popup::PopupInstanceId,
+        texts: &[(String, egui::Rect)],
+    ) -> String {
+        let Some(focused) = ctx.memory(|m| m.focused()) else {
+            return "(none)".into();
+        };
+        for (id, name) in [
+            (ids.filter, "Filter"),
+            (ids.columns, "Columns"),
+            (ids.refresh, "Refresh"),
+            (ids.close, "Close"),
+        ] {
+            if focused == id {
+                return name.into();
+            }
+        }
+        let chooser = super::super::child_popup_ids::child_layer_ids(ctx, iid);
+        if chooser.contains(&focused) {
+            return "(chooser area)".into();
+        }
+        let area = chooser
+            .iter()
+            .find_map(|id| ctx.memory(|m| m.area_rect(*id)));
+        let rect = ctx.viewport(|vp| vp.prev_pass.widgets.get(focused).map(|w| w.rect));
+        if let (Some(area), Some(rect)) = (area, rect) {
+            for col in ColumnId::ALL {
+                let label = t(match col {
+                    ColumnId::Port => "port_scanner.column_port",
+                    ColumnId::Proto => "port_scanner.column_proto",
+                    ColumnId::Address => "port_scanner.column_address",
+                    ColumnId::Process => "port_scanner.column_process",
+                    ColumnId::Workspace => "port_scanner.column_workspace",
+                    ColumnId::Tab => "port_scanner.column_tab",
+                    ColumnId::State => "port_scanner.column_state",
+                });
+                if texts.iter().any(|(s, r)| {
+                    s == label && area.contains(r.center()) && rect.contains(r.center())
+                }) {
+                    return label.into();
+                }
+            }
+        }
+        format!("(other {focused:?})")
+    }
+
+    /// 키 하나를 보내고 한 프레임 더 그린 뒤(Shift+Tab 은 다음 프레임에 옮겨 간다) 포커스 이름을 돌려준다.
+    fn press_and_name(
+        ctx: &egui::Context,
+        state: &mut MainViewState,
+        engine: &EngineRead<'_>,
+        ids: &HeaderIds,
+        iid: crate::adapters::ui::popup::PopupInstanceId,
+        event: egui::Event,
+    ) -> String {
+        layer_frame(ctx, state, engine, vec![event]);
+        let texts = layer_frame(ctx, state, engine, Vec::new());
+        focus_name(ctx, ids, iid, &texts)
+    }
+
+    /// 검색칸에서 Tab 으로 Columns 에 가서 Space 로 열 선택기를 연 키 주인 스캐너.
+    fn scanner_with_chooser_opened_by_keys(
+        ctx: &egui::Context,
+        state: &mut MainViewState,
+        engine: &EngineRead<'_>,
+    ) -> (crate::adapters::ui::popup::PopupInstanceId, HeaderIds) {
+        let iid = ready_scanner(state);
+        layer_frame(ctx, state, engine, Vec::new());
+        let texts = layer_frame(ctx, state, engine, Vec::new());
+        let ids = header_ids(ctx, &texts);
+        let placeholder =
+            painted_at(&texts, t("port_scanner.search_placeholder")).expect("검색칸 안내 글자");
+        let texts = click_at(ctx, state, engine, placeholder.center());
+        assert_eq!(
+            focus_name(ctx, &ids, iid, &texts),
+            "Filter",
+            "검색칸을 눌러 포커스를 준다"
+        );
+        let tab = key_press(egui::Key::Tab, egui::Modifiers::NONE);
+        assert_eq!(
+            press_and_name(ctx, state, engine, &ids, iid, tab),
+            "Columns"
+        );
+        let space = key_press(egui::Key::Space, egui::Modifiers::NONE);
+        layer_frame(ctx, state, engine, vec![space]);
+        let texts = layer_frame(ctx, state, engine, Vec::new());
+        assert!(
+            painted_at(&texts, t("port_scanner.columns_menu_title")).is_some(),
+            "Space 로 열 선택기가 열린다"
+        );
+        assert_eq!(focus_name(ctx, &ids, iid, &texts), "Columns");
+        (iid, ids)
+    }
+
+    /// 정본 키 순서: Filter → Columns → Proto → Address → Process → Workspace → Tab → State → Refresh. Port(필수)와
+    /// 선택기 영역은 건너뛰고, Shift+Tab 은 정확히 반대다.
+    #[test]
+    fn tab_walks_the_header_and_the_column_chooser_in_screen_order() {
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let ctx = egui::Context::default();
+        let (iid, ids) = scanner_with_chooser_opened_by_keys(&ctx, &mut state, &read);
+        let mut forward = vec!["Filter".to_string(), "Columns".to_string()];
+        for _ in 0..7 {
+            let tab = key_press(egui::Key::Tab, egui::Modifiers::NONE);
+            forward.push(press_and_name(&ctx, &mut state, &read, &ids, iid, tab));
+        }
+        let column = |k: &str| t(k).to_string();
+        let expected = vec![
+            "Filter".to_string(),
+            "Columns".to_string(),
+            column("port_scanner.column_proto"),
+            column("port_scanner.column_address"),
+            column("port_scanner.column_process"),
+            column("port_scanner.column_workspace"),
+            column("port_scanner.column_tab"),
+            column("port_scanner.column_state"),
+            "Refresh".to_string(),
+        ];
+        assert_eq!(forward, expected, "Tab 순서");
+        let mut backward = vec![forward.last().cloned().expect("마지막")];
+        for _ in 0..8 {
+            let shift_tab = key_press(egui::Key::Tab, egui::Modifiers::SHIFT);
+            backward.push(press_and_name(
+                &ctx, &mut state, &read, &ids, iid, shift_tab,
+            ));
+        }
+        let reversed: Vec<String> = expected.iter().rev().cloned().collect();
+        assert_eq!(backward, reversed, "Shift+Tab 순서");
+    }
+
+    /// 첫 Esc 는 열 선택기만 닫고 포커스를 Columns 로 돌린다. 둘째 Esc 가 스캐너를 닫는다.
+    #[test]
+    fn the_first_escape_closes_the_chooser_onto_columns_and_the_second_closes_the_scanner() {
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let ctx = egui::Context::default();
+        let (iid, ids) = scanner_with_chooser_opened_by_keys(&ctx, &mut state, &read);
+        let tab = key_press(egui::Key::Tab, egui::Modifiers::NONE);
+        assert_eq!(
+            press_and_name(&ctx, &mut state, &read, &ids, iid, tab),
+            t("port_scanner.column_proto"),
+            "선택기 안에서 Esc 를 받는다"
+        );
+        escape_frame(&ctx, &mut state, &read);
+        let texts = layer_frame(&ctx, &mut state, &read, Vec::new());
+        assert!(
+            painted_at(&texts, t("port_scanner.columns_menu_title")).is_none(),
+            "첫 Esc 에 선택기가 닫힌다"
+        );
+        assert!(scanner_open(&state, iid), "첫 Esc 뒤 스캐너는 열린 채다");
+        assert_eq!(
+            focus_name(&ctx, &ids, iid, &texts),
+            "Columns",
+            "포커스가 Columns 로 돌아온다"
+        );
+        escape_frame(&ctx, &mut state, &read);
+        assert!(!scanner_open(&state, iid), "둘째 Esc 에 스캐너가 닫힌다");
+    }
+
+    /// 지금 포커스 위젯의 이름. 상태 필터 팝오버 안의 위젯은 팝오버 영역 안에서 그 위젯이 덮는 글자다.
+    fn state_filter_focus_name(
+        ctx: &egui::Context,
+        button: egui::Id,
+        after: egui::Id,
+        texts: &[(String, egui::Rect)],
+    ) -> String {
+        let Some(focused) = ctx.memory(|m| m.focused()) else {
+            return "(none)".into();
+        };
+        let popup = egui::Id::new(STATE_FILTER_POPUP_ID);
+        if focused == button {
+            return "Button".into();
+        }
+        if focused == after {
+            return "After".into();
+        }
+        // egui 는 Area 의 누름·포커스를 레이어 id 의 "move" 위젯으로 받는다.
+        if focused == popup || focused == popup.with("move") {
+            return "(filter area)".into();
+        }
+        let area = ctx.memory(|m| m.area_rect(popup));
+        let rect = ctx.viewport(|vp| vp.prev_pass.widgets.get(focused).map(|w| w.rect));
+        if let (Some(area), Some(rect)) = (area, rect) {
+            let labels = [
+                PortState::Listen.label(),
+                PortState::Established.label(),
+                t("port_scanner.state_filter_select_all"),
+                t("port_scanner.state_filter_deselect_all"),
+                t("port_scanner.state_filter_reset"),
+                t("port_scanner.state_filter_apply"),
+            ];
+            for label in labels {
+                if texts.iter().any(|(s, r)| {
+                    s == label && area.contains(r.center()) && rect.contains(r.center())
+                }) {
+                    return label.into();
+                }
+            }
+        }
+        format!("(other {focused:?})")
+    }
+
+    /// 상태 필터 팝오버의 위젯은 버튼 바로 뒤 Tab 순서에 만든 순서대로 든다(상태 체크박스 → Select all → Deselect
+    /// all → Reset → Apply → 버튼의 다음 위젯). 팝오버 영역은 건너뛰고, Shift+Tab 은 정확히 반대다.
+    #[test]
+    fn tab_walks_the_state_filter_right_after_its_button() {
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let ctx = egui::Context::default();
+        let (state, read) = (&mut state, &read);
+        ready_scanner(state);
+        layer_frame(&ctx, state, read, Vec::new());
+        let texts = layer_frame(&ctx, state, read, Vec::new());
+        let label = texts
+            .iter()
+            .find(|(s, _)| s.starts_with(t("port_scanner.state_filter")))
+            .map(|(_, r)| r.center())
+            .expect("상태 필터 버튼 글자");
+        let button = ctx
+            .viewport(|vp| {
+                vp.prev_pass
+                    .widgets
+                    .layers()
+                    .flat_map(|(_, r)| r.iter())
+                    .filter(|w| w.sense.is_focusable() && w.rect.contains(label))
+                    .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+                    .map(|w| w.id)
+            })
+            .expect("상태 필터 버튼 위젯");
+        let focused = |ctx: &egui::Context| ctx.memory(|m| m.focused());
+        let tab = || key_press(egui::Key::Tab, egui::Modifiers::NONE);
+        let shift_tab = || key_press(egui::Key::Tab, egui::Modifiers::SHIFT);
+        let press = |ctx: &egui::Context, state: &mut MainViewState, event| {
+            layer_frame(ctx, state, read, vec![event]);
+            layer_frame(ctx, state, read, Vec::new())
+        };
+        let placeholder =
+            painted_at(&texts, t("port_scanner.search_placeholder")).expect("검색칸 안내 글자");
+        click_at(&ctx, state, read, placeholder.center());
+        for _ in 0..12 {
+            if focused(&ctx) == Some(button) {
+                break;
+            }
+            press(&ctx, state, tab());
+        }
+        assert_eq!(
+            focused(&ctx),
+            Some(button),
+            "Tab 으로 상태 필터 버튼에 간다"
+        );
+        press(&ctx, state, tab());
+        let after = focused(&ctx).expect("버튼 다음 위젯");
+        assert_ne!(after, button, "닫힌 상태에서 버튼 다음 위젯");
+        press(&ctx, state, shift_tab());
+        assert_eq!(
+            focused(&ctx),
+            Some(button),
+            "Shift+Tab 으로 버튼에 돌아온다"
+        );
+        press(
+            &ctx,
+            state,
+            key_press(egui::Key::Space, egui::Modifiers::NONE),
+        );
+        let texts = layer_frame(&ctx, state, read, Vec::new());
+        assert!(
+            ctx.memory(|m| m.is_popup_open(egui::Id::new(STATE_FILTER_POPUP_ID))),
+            "Space 로 상태 필터가 열린다"
+        );
+        assert_eq!(
+            state_filter_focus_name(&ctx, button, after, &texts),
+            "Button"
+        );
+        let expected: Vec<String> = [
+            "Button",
+            PortState::Listen.label(),
+            PortState::Established.label(),
+            t("port_scanner.state_filter_select_all"),
+            t("port_scanner.state_filter_deselect_all"),
+            t("port_scanner.state_filter_reset"),
+            t("port_scanner.state_filter_apply"),
+            "After",
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut forward = vec!["Button".to_string()];
+        for _ in 1..expected.len() {
+            let texts = press(&ctx, state, tab());
+            forward.push(state_filter_focus_name(&ctx, button, after, &texts));
+        }
+        assert_eq!(forward, expected, "Tab 순서");
+        let mut backward = vec!["After".to_string()];
+        for _ in 1..expected.len() {
+            let texts = press(&ctx, state, shift_tab());
+            backward.push(state_filter_focus_name(&ctx, button, after, &texts));
+        }
+        let reversed: Vec<String> = expected.iter().rev().cloned().collect();
+        assert_eq!(backward, reversed, "Shift+Tab 순서");
+    }
+
+    /// 본문을 `events` 한 프레임으로 그리고 그 프레임의 평탄화한 도형을 돌려준다.
+    fn view_frame(
+        ctx: &egui::Context,
+        theme: &Theme,
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::epaint::Shape> {
+        view_frame_at(ctx, theme, events, None)
+    }
+
+    /// [`view_frame`] 을 입력 시각 `time`(초)에 그린다. tooltip 지연처럼 시간이 흘러야 하는 동작을 잰다.
+    fn view_frame_at(
+        ctx: &egui::Context,
+        theme: &Theme,
+        events: Vec<egui::Event>,
+        time: Option<f64>,
+    ) -> Vec<egui::epaint::Shape> {
+        view_frame_with(ctx, theme, events, time, &[dummy_row(8080)], &[])
+    }
+
+    /// [`view_frame_at`] 을 표 행 `rows` 와 즐겨찾기 `favorites` 로 그린다.
+    fn view_frame_with(
+        ctx: &egui::Context,
+        theme: &Theme,
+        events: Vec<egui::Event>,
+        time: Option<f64>,
+        rows: &[PortRowView],
+        favorites: &[FavoriteRowView],
+    ) -> Vec<egui::epaint::Shape> {
+        let full = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(720.0, 480.0),
+                )),
+                events,
+                time,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        let view_state = PortScannerViewState::Ready {
+                            rows,
+                            total: rows.len(),
+                            listening: rows.len(),
+                        };
+                        let props = PortScannerProps {
+                            favorites,
+                            ..i18n_props(theme, view_state)
+                        };
+                        draw_port_scanner_view(ui, &props);
+                    });
+            },
+        );
+        let mut shapes = Vec::new();
+        for clipped in full.shapes {
+            flatten_shape(clipped.shape, &mut shapes);
+        }
+        shapes
+    }
+
+    /// 열 선택기 제목은 raised 메뉴 위라 text_muted_raised 로 칠한다(Mocha·Latte).
+    #[test]
+    fn the_column_chooser_title_is_text_muted_raised() {
+        let file = tasty_themes::ThemeFile::parse(tasty_themes::LATTE_TOML_TEXT).expect("latte");
+        let (partial, is_light) = file.to_partial();
+        let mut colors = tasty_themes::mocha_fallback_colors();
+        colors.apply_partial(&partial);
+        let latte = Theme::with_colors(colors, is_light.unwrap_or(true));
+        for (name, theme) in [("mocha", test_theme()), ("latte", latte)] {
+            let ctx = egui::Context::default();
+            view_frame(&ctx, &theme, Vec::new());
+            let texts = {
+                let shapes = view_frame(&ctx, &theme, Vec::new());
+                shapes
+                    .into_iter()
+                    .filter_map(|s| match s {
+                        egui::epaint::Shape::Text(t) => Some((
+                            t.galley.text().to_owned(),
+                            egui::Rect::from_min_size(t.pos, t.galley.size()),
+                        )),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let ids = header_ids(&ctx, &texts);
+            let at = ctx
+                .viewport(|vp| vp.prev_pass.widgets.get(ids.columns).map(|w| w.rect))
+                .expect("Columns 버튼 영역")
+                .center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            view_frame(&ctx, &theme, vec![egui::Event::PointerMoved(at)]);
+            view_frame(&ctx, &theme, vec![button(true)]);
+            view_frame(&ctx, &theme, vec![button(false)]);
+            let shapes = view_frame(&ctx, &theme, Vec::new());
+            let title = text_shape(&shapes, t("port_scanner.columns_menu_title"));
+            let ink = title.galley.job.sections[0].format.color;
+            assert_eq!(
+                ink,
+                theme.text_muted_raised().to_egui(),
+                "{name}: 열 선택기 제목 잉크가 text_muted_raised 가 아니다"
+            );
+        }
+    }
+
+    /// 표 행 프로세스 이름과 즐겨찾기 상세가 720 폭에서 잘리도록 긴 글자.
+    const LONG_PROCESS: &str = "a-process-name-long-enough-to-be-cut-in-the-process-column-and-in-the-favorite-row-detail-of-the-port-window";
+
+    /// 같은 Context 에서 tooltip 유무를 재는 하네스. egui 는 짧은 간격의 위치 기록으로 포인터 이동 시각을 정하므로
+    /// 프레임 간격을 짧게 둔다. 표 행 하나(즐겨찾기, 긴 프로세스 이름)와 그 포트의 즐겨찾기 행(긴 상세)을 그린다.
+    struct TooltipProbe<'t> {
+        ctx: egui::Context,
+        theme: &'t Theme,
+        time: f64,
+        rows: Vec<PortRowView>,
+        favorites: Vec<FavoriteRowView>,
+    }
+
+    impl<'t> TooltipProbe<'t> {
+        fn new(theme: &'t Theme) -> Self {
+            let row = PortRowView {
+                process_name: Some(LONG_PROCESS.into()),
+                favorited: true,
+                ..dummy_row(8080)
+            };
+            let favorite = FavoriteRowView {
+                addr_display: "127.0.0.1".into(),
+                port: 8080,
+                matched: Some(FavoriteMatch {
+                    process_name: Some(LONG_PROCESS.into()),
+                    pid: Some(42),
+                    workspace_name: None,
+                    state: PortState::Listen,
+                }),
+            };
+            Self {
+                ctx: egui::Context::default(),
+                theme,
+                time: 0.0,
+                rows: vec![row],
+                favorites: vec![favorite],
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::Shape> {
+            self.time += 0.02;
+            let (rows, favorites) = (&self.rows, &self.favorites);
+            view_frame_with(
+                &self.ctx,
+                self.theme,
+                events,
+                Some(self.time),
+                rows,
+                favorites,
+            )
+        }
+
+        fn texts(&mut self) -> Vec<(String, egui::Rect)> {
+            self.frame(Vec::new())
+                .into_iter()
+                .filter_map(|s| match s {
+                    egui::epaint::Shape::Text(t) => Some((
+                        t.galley.text().to_owned(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn center(&self, id: egui::Id) -> egui::Pos2 {
+            self.ctx
+                .viewport(|vp| vp.prev_pass.widgets.get(id).map(|w| w.rect))
+                .expect("머리 버튼 영역")
+                .center()
+        }
+
+        /// `text` 왼쪽 같은 줄의 누를 수 있는 위젯 중 가장 작은 것(별)의 가운데.
+        fn star_left_of(&self, text: egui::Rect) -> egui::Pos2 {
+            self.ctx
+                .viewport(|vp| {
+                    vp.prev_pass
+                        .widgets
+                        .layers()
+                        .flat_map(|(_, r)| r.iter())
+                        .filter(|w| w.sense.senses_click() && w.rect.right() <= text.left() + 0.5)
+                        .filter(|w| (w.rect.center().y - text.center().y).abs() < text.height())
+                        // 표 칸도 누를 수 있으므로 그중 가장 작은 위젯(별)을 고른다.
+                        .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+                        .map(|w| w.rect.center())
+                })
+                .expect("글자 왼쪽 별 칸")
+        }
+
+        /// 같은 글자가 본문(예: 바닥 Close)에도 있을 수 있어, hover 전보다 그 글자가 늘었는지로 tooltip 을 본다.
+        fn tip_shown(&mut self, at: egui::Pos2, tip: &str) -> bool {
+            let count = |shapes: &[egui::epaint::Shape]| {
+                shapes
+                    .iter()
+                    .filter(|s| matches!(s, egui::epaint::Shape::Text(x) if x.galley.text() == tip))
+                    .count()
+            };
+            // 앞 대상의 tooltip(별 두 칸은 같은 글자다)이 남은 채 세지 않도록 포인터를 빼고 그 tooltip 이 사라진 뒤
+            // 센다.
+            self.frame(vec![egui::Event::PointerGone]);
+            for _ in 0..5 {
+                self.frame(Vec::new());
+            }
+            let before = count(&self.frame(Vec::new()));
+            // 두 걸음으로 옮겨 egui 가 포인터 이동으로 센다(누른 Columns 가운데와도 다른 점이다).
+            self.frame(vec![egui::Event::PointerMoved(at + egui::vec2(3.0, 3.0))]);
+            self.frame(vec![egui::Event::PointerMoved(at + egui::vec2(1.0, 1.0))]);
+            (0..75).any(|_| count(&self.frame(Vec::new())) > before)
+        }
+
+        /// 머리 Columns·Refresh·Close, 본문 PID Tag, 즐겨찾기 행 별, 표 별 칸, 잘린 즐겨찾기 상세, 잘린 표 프로세스
+        /// 이름의 tooltip 유무.
+        fn tips_shown(&mut self) -> [bool; 8] {
+            // egui 는 마지막 누름이 마지막 포인터 이동보다 0.1 초 넘게 앞서지 않으면 tooltip 을 숨긴다. 시간을 흘리고
+            // 포인터를 옮겨, 그 조건이 아니라 열린 선택기 때문에 숨는지 잰다.
+            for _ in 0..30 {
+                self.frame(Vec::new());
+            }
+            let texts = self.texts();
+            let ids = header_ids(&self.ctx, &texts);
+            let painted = |s: &str| painted_at(&texts, s).unwrap_or_else(|| panic!("`{s}` 글자"));
+            let key = format_host_port("127.0.0.1", 8080);
+            let detail = format!("{LONG_PROCESS} · 42");
+            let star_tip = t("port_scanner.favorite_remove_tooltip").replace("{key}", &key);
+            [
+                (
+                    self.center(ids.columns),
+                    t("port_scanner.columns_button").to_owned(),
+                ),
+                (
+                    self.center(ids.refresh),
+                    t("port_scanner.refresh").to_owned(),
+                ),
+                (self.center(ids.close), t("port_scanner.close").to_owned()),
+                (
+                    painted("42").center(),
+                    t("port_scanner.pid_tooltip").replace("{pid}", "42"),
+                ),
+                (self.star_left_of(painted(&key)), star_tip.clone()),
+                (self.star_left_of(painted("8080")), star_tip),
+                (painted(&detail).center(), detail.clone()),
+                (painted(LONG_PROCESS).center(), LONG_PROCESS.to_owned()),
+            ]
+            .map(|(at, tip)| self.tip_shown(at, &tip))
+        }
+    }
+
+    /// 열 선택기가 열린 동안 같은 레이어의 tooltip(머리 Columns·Refresh·Close, 본문 PID Tag·별 두 칸·잘린 글자 두
+    /// 자리)은 그리지 않는다(egui 팝업이 같은 레이어 tooltip 을 숨기는 것과 같다). 같은 Context 에서 선택기를 닫으면
+    /// 같은 hover 에서 다시 그린다.
+    #[test]
+    fn layer_tooltips_stay_hidden_only_while_the_column_chooser_is_open() {
+        let theme = test_theme();
+        let mut probe = TooltipProbe::new(&theme);
+        probe.frame(Vec::new());
+        let texts = probe.texts();
+        let at = probe.center(header_ids(&probe.ctx, &texts).columns);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        probe.frame(vec![egui::Event::PointerMoved(at)]);
+        probe.frame(vec![press(true)]);
+        probe.frame(vec![press(false)]);
+        let open = |p: &TooltipProbe<'_>| p.ctx.memory(|m| m.any_popup_open());
+        assert!(open(&probe), "Columns 를 눌러 선택기가 열린다");
+        assert_eq!(
+            probe.tips_shown(),
+            [false; 8],
+            "선택기가 열린 동안 머리 버튼·PID·별·잘린 글자 tooltip 이 그려진다(순서는 tips_shown)"
+        );
+        assert!(open(&probe), "hover 만으로 선택기가 닫히지 않는다");
+        probe.frame(vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)]);
+        assert!(!open(&probe), "Esc 로 선택기가 닫힌다");
+        assert_eq!(
+            probe.tips_shown(),
+            [true; 8],
+            "선택기를 닫은 뒤 머리 버튼·PID·별·잘린 글자 tooltip 이 다시 보이지 않는다(순서는 tips_shown)"
+        );
+    }
+
+    /// 상태 필터가 열린 동안에도 같은 레이어의 tooltip 은 그리지 않고, 닫으면 같은 hover 에서 다시 그린다.
+    #[test]
+    fn layer_tooltips_stay_hidden_only_while_the_state_filter_is_open() {
+        let theme = test_theme();
+        let mut probe = TooltipProbe::new(&theme);
+        probe.frame(Vec::new());
+        let texts = probe.texts();
+        let at = texts
+            .iter()
+            .find(|(s, _)| s.starts_with(t("port_scanner.state_filter")))
+            .map(|(_, r)| r.center())
+            .expect("상태 필터 버튼 글자");
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        probe.frame(vec![egui::Event::PointerMoved(at)]);
+        probe.frame(vec![press(true)]);
+        probe.frame(vec![press(false)]);
+        let open = |p: &TooltipProbe<'_>| {
+            p.ctx
+                .memory(|m| m.is_popup_open(egui::Id::new(STATE_FILTER_POPUP_ID)))
+        };
+        assert!(open(&probe), "상태 필터 버튼을 눌러 필터가 열린다");
+        assert_eq!(
+            probe.tips_shown(),
+            [false; 8],
+            "상태 필터가 열린 동안 머리 버튼·PID·별·잘린 글자 tooltip 은 그리지 않아야 한다(순서는 tips_shown)"
+        );
+        assert!(open(&probe), "hover 만으로 상태 필터가 닫히지 않는다");
+        probe.frame(vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)]);
+        assert!(!open(&probe), "Esc 로 상태 필터가 닫힌다");
+        assert_eq!(
+            probe.tips_shown(),
+            [true; 8],
+            "상태 필터를 닫은 뒤 머리 버튼·PID·별·잘린 글자 tooltip 이 다시 보여야 한다(순서는 tips_shown)"
+        );
     }
 }

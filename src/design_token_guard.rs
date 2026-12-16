@@ -19,6 +19,7 @@ const SCAN_ROOTS: &[&str] = &[
     "src/gfx/gpu",
     "crates/tasty-gallery/src",
     "crates/tasty-ui-widgets/src",
+    "crates/tasty-sidebar/src",
     "crates/tasty-egui-theme/src",
 ];
 
@@ -568,13 +569,53 @@ fn semantic_theme_field<'a>(
 /// 값이 같은 다른 Theme 토큰으로 우회하지 않는다.
 const PATHLESS_LENGTH_TOKENS: &[(&str, &str)] = &[
     (
+        "semantic.avatar-chip-glyph-size",
+        "component `move-source-chip-glyph-size`·`attach-refusal-chip-glyph-size` 의 alias 로만 \
+         쓰인다 — 그 접근자는 역할 이름이라 이 토큰의 경로가 아니다",
+    ),
+    (
+        "semantic.avatar-chip-size",
+        "component `move-source-chip-size`·`attach-refusal-chip-size` 의 alias 로만 쓰인다 — 그 \
+         접근자는 역할 이름이라 이 토큰의 경로가 아니다",
+    ),
+    (
+        "semantic.chip-height",
+        "component `fp-host-badge-height` 의 alias 로만 쓰인다 — 그 접근자는 역할 이름이라 이 \
+         토큰의 경로가 아니다",
+    ),
+    (
+        "semantic.dropdown-max-height",
+        "component `autocomplete-max-height`·`multiselect-menu-max-height`·`trigger-menu-max-height` \
+         의 alias 로만 쓰인다 — 그 접근자는 역할 이름이라 이 토큰의 경로가 아니다",
+    ),
+    (
         "semantic.field-width-range",
         "소비처가 없어 표에 오른 적이 없다",
+    ),
+    (
+        "semantic.font-size-brand-lockup",
+        "component `loading-lockup-font-size` 의 alias 로만 쓰인다 — 그 접근자는 역할 \
+         이름이라 이 토큰의 경로가 아니다",
     ),
     (
         "semantic.font-size-brand-wordmark",
         "component `sidebar-wordmark-font-size` 의 alias 로만 쓰인다 — 그 접근자는 역할 \
          이름이라 이 토큰의 경로가 아니다",
+    ),
+    (
+        "semantic.font-size-counter",
+        "component `search-bar-counter-font-size` 의 alias 로만 쓰인다 — 그 접근자는 역할 \
+         이름이라 이 토큰의 경로가 아니다",
+    ),
+    (
+        "semantic.icon-size-window-caption",
+        "component `titlebar-caption-glyph-size` 의 alias 로만 쓰인다 — 그 접근자는 역할 \
+         이름이라 이 토큰의 경로가 아니다",
+    ),
+    (
+        "semantic.letter-spacing-brand-lockup",
+        "component `loading-lockup-tracking` 의 alias 로만 쓰인다 — 그 접근자는 역할 이름이라 \
+         이 토큰의 경로가 아니다",
     ),
     (
         "semantic.letter-spacing-ui",
@@ -591,6 +632,7 @@ const PATHLESS_LENGTH_TOKENS: &[(&str, &str)] = &[
         "component `switch-radius` 의 alias 로만 쓰인다 — 그 접근자는 역할 이름이라 이 \
          토큰의 경로가 아니다",
     ),
+    ("semantic.scrim-blur", "소비처가 없어 표에 오른 적이 없다"),
 ];
 
 fn length_const_prescription(
@@ -873,7 +915,7 @@ fn the_prescription_names_the_token_path_not_a_same_value_one() {
     // 중첩 import를 실제 파서로 읽은 결과를 넘겨 이름으로 가져온 항목을 모듈 import로 오인하지 않는지 확인한다.
     let nested = concat!(
         "use tasty_design_tokens",
-        "::generated::component::{fp::{GAP}, dag::EDGE};"
+        "::generated::component::{fp::{GAP}, workflow::EDGE};"
     );
     for (path, _) in generated_const_refs(&[nested]) {
         let broken = length_const_prescription("x.rs", 1, &path, &table);
@@ -919,7 +961,7 @@ fn group_imports_expand_to_one_path_per_item() {
     );
     let nested = concat!(
         "use tasty_design_tokens",
-        "::generated::component::{fp::{GAP}, dag::EDGE};"
+        "::generated::component::{fp::{GAP}, workflow::EDGE};"
     );
     assert_eq!(
         generated_const_refs(&[nested])

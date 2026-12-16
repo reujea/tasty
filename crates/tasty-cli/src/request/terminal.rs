@@ -84,10 +84,25 @@ pub(super) fn terminal_command_to_method_params(
             surface,
             parent_external,
             workspace,
+            format: _,
         } => {
             let mut m = Map::new();
             put_parent(&mut m, *surface, parent_external, workspace);
             ("terminal.children", Value::Object(m))
+        }
+        T::Tree {
+            surface,
+            parent_external,
+            workspace,
+            full_tree,
+            format: _,
+        } => {
+            let mut m = Map::new();
+            put_parent(&mut m, *surface, parent_external, workspace);
+            if *full_tree {
+                m.insert("full_tree".into(), Value::from(true));
+            }
+            ("terminal.tree", Value::Object(m))
         }
         T::Parent { surface } => ("terminal.parent", serde_json::json!({ "surface": surface })),
         T::State { surface } => ("terminal.state", serde_json::json!({ "surface": surface })),
@@ -122,6 +137,23 @@ pub(super) fn terminal_command_to_method_params(
             put_str(&mut m, "role", role);
             put_str(&mut m, "nickname", nickname);
             ("terminal.respawn", Value::Object(m))
+        }
+        T::SetNickname {
+            surface,
+            parent_external,
+            workspace,
+            child,
+            nickname,
+            clear,
+        } => {
+            let mut m = Map::new();
+            put_parent(&mut m, *surface, parent_external, workspace);
+            m.insert("child".into(), Value::from(*child));
+            put_str(&mut m, "nickname", nickname);
+            if *clear {
+                m.insert("clear".into(), Value::from(true));
+            }
+            ("terminal.set_nickname", Value::Object(m))
         }
         T::Broadcast {
             text,
@@ -248,6 +280,8 @@ mod tests {
             ("release", &["--child", "1"][..]),
             ("respawn", &["--child", "1"][..]),
             ("broadcast", &["hi"][..]),
+            ("set-nickname", &["--child", "1", "--clear"][..]),
+            ("tree", &[][..]),
         ] {
             let mut args = vec![
                 "tasty",
@@ -264,6 +298,83 @@ mod tests {
             assert_eq!(req.params["workspace"], "w", "{sub}");
             assert!(req.params.get("surface").is_none(), "{sub}");
         }
+    }
+
+    #[test]
+    fn children_format_stays_in_the_cli_and_accepts_only_table_and_json() {
+        use clap::Parser;
+        for args in [
+            &["tasty", "terminal", "children"][..],
+            &["tasty", "terminal", "children", "--format", "json"][..],
+        ] {
+            assert!(request(args).params.get("format").is_none(), "{args:?}");
+        }
+        let dot = crate::Cli::try_parse_from(["tasty", "terminal", "children", "--format", "dot"]);
+        assert!(dot.is_err());
+    }
+
+    #[test]
+    fn tree_sends_the_base_and_the_full_tree_flag_but_not_the_format() {
+        let plain = request(&["tasty", "terminal", "tree", "--surface", "3"]);
+        assert_eq!(plain.method, "terminal.tree");
+        assert_eq!(plain.params, serde_json::json!({ "surface": 3 }));
+        let full = request(&[
+            "tasty",
+            "terminal",
+            "tree",
+            "--surface",
+            "3",
+            "--full-tree",
+            "--format",
+            "json",
+        ]);
+        assert_eq!(
+            full.params,
+            serde_json::json!({ "surface": 3, "full_tree": true })
+        );
+    }
+
+    #[test]
+    fn set_nickname_sends_either_a_nickname_or_clear() {
+        let set = request(&[
+            "tasty",
+            "terminal",
+            "set-nickname",
+            "--surface",
+            "7",
+            "--child",
+            "2",
+            "--nickname",
+            "lane a",
+        ]);
+        assert_eq!(set.method, "terminal.set_nickname");
+        assert_eq!(
+            set.params,
+            serde_json::json!({ "surface": 7, "child": 2, "nickname": "lane a" })
+        );
+        let clear = request(&[
+            "tasty",
+            "terminal",
+            "set-nickname",
+            "--surface",
+            "7",
+            "--child",
+            "2",
+            "--clear",
+        ]);
+        assert_eq!(
+            clear.params,
+            serde_json::json!({ "surface": 7, "child": 2, "clear": true })
+        );
+    }
+
+    #[test]
+    fn set_nickname_needs_exactly_one_of_nickname_and_clear() {
+        use clap::Parser;
+        let base = ["tasty", "terminal", "set-nickname", "--child", "0"];
+        assert!(crate::Cli::try_parse_from(base).is_err());
+        let both = [&base[..], &["--nickname", "x", "--clear"]].concat();
+        assert!(crate::Cli::try_parse_from(both).is_err());
     }
 
     #[test]

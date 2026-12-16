@@ -23,13 +23,13 @@ pub(crate) fn open(
         .find_workspace_index_for_pane(pane_id)
         .and_then(|idx| engine.workspace_at(idx));
     let remote = workspace.filter(|workspace| workspace.mirror);
+    // 원격 파일은 원격 문서 viewer로 연다. 그 kind가 두 능력을 모두 선언해야 한다.
     if remote.is_some_and(|workspace| {
-        kind != "html"
-            || !engine.html_entry_available(workspace.id)
+        !engine.html_entry_available(workspace.id)
             || engine
                 .surface_registry
-                .get_live("html")
-                .is_none_or(|def| def.source.plugin_id() != Some("com.tasty.html"))
+                .get_live(kind)
+                .is_none_or(|def| !(def.capabilities.opens_url && def.capabilities.mirror_viewer))
     }) {
         state.toasts.push(
             crate::i18n::t("explorer.state.remote_open_unsupported").to_string(),
@@ -77,21 +77,31 @@ pub(crate) fn open(
         engine,
         request_id,
         location,
-        extensions.iter().map(|e| e.to_string()).collect(),
+        file_picker::FilePickerOptions {
+            filters: extensions.iter().map(|e| e.to_string()).collect(),
+            ..Default::default()
+        },
         file_picker::FilePickerOpenedBy::ContextMenu,
+        // 고른 파일로 이 pane 에 새 탭을 만든다.
+        crate::model::popup_kind::PopupScope::Pane(pane_id),
     )
     .is_err()
     {
         super::file_open_tool::report_picker_busy(state);
         return;
     }
-    state.dialogs.file_picker_callers.new_tab = Some(NewTabPickerRequest {
-        mirror,
-        request_id,
-        pane_id,
-        kind: kind.to_string(),
-        param_key: param_key.to_string(),
-    });
+    state
+        .dialogs
+        .file_picker_callers
+        .new_tab
+        .push(NewTabPickerRequest {
+            mirror,
+            request_id,
+            pane_id,
+            cwd_source: source,
+            kind: kind.to_string(),
+            param_key: param_key.to_string(),
+        });
 }
 
 /// 보관한 요청과 같은 식별자의 결과만 한 번 적용한다. 경로마다 탭을 하나씩 만든다.
@@ -102,12 +112,14 @@ pub(crate) fn apply_outcome(
     outcome: &FilePickerOutcome,
 ) {
     let callers = &mut state.dialogs.file_picker_callers;
-    if callers.new_tab.as_ref().map(|r| r.request_id) != Some(outcome.request_id) {
-        return;
-    }
-    let Some(request) = callers.new_tab.take() else {
+    let Some(index) = callers
+        .new_tab
+        .iter()
+        .position(|r| r.request_id == outcome.request_id)
+    else {
         return;
     };
+    let request = callers.new_tab.remove(index);
     if outcome.cancelled
         || !engine.has_pane(request.pane_id)
         || request
@@ -122,6 +134,7 @@ pub(crate) fn apply_outcome(
             DomainIntent::CreateTab {
                 pane_id: request.pane_id,
                 cwd: None,
+                cwd_source: request.cwd_source,
                 kind: request.kind.clone(),
                 name: None,
                 surface_params: serde_json::json!({ request.param_key.as_str(): path }),

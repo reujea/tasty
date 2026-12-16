@@ -1,5 +1,6 @@
 //! A bounded queued frame belongs to exactly one connection, never a replaceable sender slot.
 use super::client_session::OutFrame;
+use super::transport_end::{EndReason, TransportEnd};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -45,9 +46,9 @@ impl Drop for QueuedBytes {
         self.counter.fetch_sub(self.bytes, Ordering::AcqRel);
     }
 }
-/// 연결 실패를 알릴 상대 — 끊김 플래그와 깨우기 콜백. `bind_failure` 가 채우고
-/// `fail` 이 읽는다.
-type FailureObserver = (Arc<AtomicBool>, Arc<dyn Fn() + Send + Sync>);
+/// 연결 실패를 알릴 상대 — 연결의 끝과 깨우기 콜백. `bind_failure` 가 채우고
+/// `fail` 이 읽는다. 실패는 사유만 올린다. 확정은 쓰기 스레드나 reader가 한다.
+type FailureObserver = (Arc<TransportEnd>, Arc<dyn Fn() + Send + Sync>);
 pub struct ConnectionSender {
     began: std::time::Instant,
     epoch: ConnectionEpoch,
@@ -108,7 +109,7 @@ impl ConnectionSender {
             tracing::debug!("input checkpoint rejected; connection failure observer owns cleanup");
         }
     }
-    pub fn bind_failure(&self, disconnected: Arc<AtomicBool>, wake: Arc<dyn Fn() + Send + Sync>) {
+    pub fn bind_failure(&self, end: Arc<TransportEnd>, wake: Arc<dyn Fn() + Send + Sync>) {
         let mut observer = self.failure.lock().unwrap_or_else(|poison| {
             tasty_utils::poison::recover_poisoned(
                 poison,
@@ -116,10 +117,10 @@ impl ConnectionSender {
                 &FAILURE_POISON_REPORTED,
             )
         });
-        *observer = Some((disconnected.clone(), wake.clone()));
+        *observer = Some((end.clone(), wake.clone()));
         drop(observer);
         if self.failed.load(Ordering::Acquire) {
-            disconnected.store(true, Ordering::Release);
+            end.raise(EndReason::Lost);
             wake();
         }
     }
@@ -142,8 +143,8 @@ impl ConnectionSender {
                 )
             })
             .clone();
-        if let Some((disconnected, wake)) = observer {
-            disconnected.store(true, Ordering::Release);
+        if let Some((end, wake)) = observer {
+            end.raise(EndReason::Lost);
             wake();
         }
     }
@@ -161,6 +162,42 @@ impl ConnectionSender {
     pub fn send(&self, frame: OutFrame) -> Result<(), mpsc::SendError<OutFrame>> {
         let _input = self.input();
         self.send_frame(frame)
+    }
+    /// Keep input chunks together even when another producer sends a checkpoint.
+    pub fn send_mesh_input(
+        &self,
+        control: tasty_ipc::stream::StreamControl,
+        negotiated: bool,
+    ) -> anyhow::Result<()> {
+        use std::sync::atomic::AtomicU64;
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let tasty_ipc::stream::StreamControl::MeshInput { surface_id, .. } = control else {
+            anyhow::bail!("expected mesh input");
+        };
+        let payload = serde_json::to_vec(&control)?;
+        if payload.len() <= tasty_ipc::stream::MAX_FRAME_LEN as usize {
+            return self
+                .send(OutFrame {
+                    tag: tasty_ipc::stream::StreamTag::Control,
+                    payload,
+                })
+                .map_err(|_| anyhow::anyhow!("mesh input queue closed"));
+        }
+        let frames = tasty_ipc::mesh_input::chunks(
+            surface_id,
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            payload,
+            negotiated,
+        )?;
+        let _input = self.input();
+        for frame in frames {
+            self.send_frame(OutFrame {
+                tag: tasty_ipc::stream::StreamTag::MeshData,
+                payload: frame,
+            })
+            .map_err(|_| anyhow::anyhow!("mesh input queue closed"))?;
+        }
+        Ok(())
     }
     pub(crate) fn send_guarded(
         &self,
@@ -319,5 +356,65 @@ mod input_tests {
         assert!(sender.send_guarded(data(8), Arc::new(|| false)).is_err());
         assert_eq!(sender.bytes.load(Ordering::Acquire), 0);
         assert!(sender.epoch().is_active());
+    }
+}
+
+#[cfg(test)]
+mod mesh_input_tests {
+    use super::*;
+    use tasty_ipc::stream::{MAX_FRAME_LEN, StreamControl, StreamTag};
+
+    fn paste(size: usize) -> StreamControl {
+        StreamControl::MeshInput {
+            surface_id: 77,
+            input: serde_json::from_value(serde_json::json!({
+                "focused": true,
+                "events": [{"t":"paste_text","text":"a".repeat(size)}]
+            }))
+            .unwrap(),
+        }
+    }
+
+    #[test]
+    fn older_server_keeps_the_connection_and_receives_the_next_small_input() {
+        let (tx, rx) = channel();
+        assert!(
+            tx.send_mesh_input(paste(MAX_FRAME_LEN as usize), false)
+                .is_err()
+        );
+        assert!(rx.try_recv().is_err());
+        tx.send_mesh_input(paste(3), false).unwrap();
+        let next = rx.try_recv().unwrap();
+        assert_eq!(next.frame.tag, StreamTag::Control);
+        assert_eq!(next.frame.payload, serde_json::to_vec(&paste(3)).unwrap());
+        assert!(tx.epoch().is_active());
+    }
+
+    #[test]
+    fn a_large_input_is_complete_before_the_checkpoint() {
+        let (tx, rx) = channel();
+        tx.enable_input_receipts(true);
+        let input = paste(MAX_FRAME_LEN as usize + 24);
+        tx.send_mesh_input(input.clone(), true).unwrap();
+        tx.user_input_dispatched(std::time::Instant::now());
+        let mut assembly = tasty_ipc::mesh_input::InputAssembly::default();
+        let mut inputs = vec![];
+        for item in rx.try_iter() {
+            let frame = item.frame;
+            assert!(frame.payload.len() <= MAX_FRAME_LEN as usize);
+            if frame.tag == StreamTag::Control {
+                assert!(matches!(
+                    serde_json::from_slice(&frame.payload).unwrap(),
+                    StreamControl::InputCheckpoint { .. }
+                ));
+                assert_eq!(inputs, [input]);
+                return;
+            }
+            assert_eq!(frame.tag, StreamTag::MeshData);
+            if let Some((surface_id, input)) = assembly.push(&frame.payload) {
+                inputs.push(StreamControl::MeshInput { surface_id, input });
+            }
+        }
+        panic!("missing checkpoint");
     }
 }

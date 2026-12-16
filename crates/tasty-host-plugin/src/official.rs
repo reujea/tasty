@@ -1,6 +1,6 @@
 //! `com.tasty.` id 이름 공간은 Tasty 공식 플러그인 전용이다.
-//! 공식 id 목록은 번들 목록([`crate::builtin`]의 `BUILTINS`)과 따로 둔다. 번들에서 빠지고
-//! 내려받아 설치하는 공식 플러그인도 이 목록으로 판정한다.
+//! 공식 id 목록은 번들 목록([`crate::builtin`]의 `BUILTINS`)과 따로 두며 번들 목록보다 크다.
+//! 번들하지 않고 내려받아 설치하는 공식 플러그인(`com.tasty.pi`)도 이 목록으로 판정한다.
 //! 이 판정은 id만 본다. 내용이 공식인지는 서명·신뢰 판정([`crate::trust_verdict`])이 정한다.
 //! 규칙: `docs/principles/plugins.md`의 "인증과 설치 경고" 절.
 
@@ -19,7 +19,7 @@ pub const OFFICIAL_PLUGIN_IDS: &[&str] = &[
     "com.tasty.html",
     "com.tasty.image",
     "com.tasty.markdown",
-    "com.tasty.mesh-demo",
+    "com.tasty.pi",
 ];
 
 /// 공식 목록에 없는 `com.tasty.*` id. 서명 상태와 관계없이 설치·등록하지 않는다.
@@ -62,8 +62,11 @@ pub(crate) fn bundle_identity_mismatch(expected: &str, dir: &Path) -> Option<Str
     })
 }
 
-/// 번들에서 공식 id `id`의 폴더를 고른다. 폴더가 없으면 `Ok(None)`, 매니페스트가 다른 id를
-/// 선언하면 복사·권한 기록 전에 실패(`Err`)로 돌려준다.
+/// 번들에서 공식 id `id`의 폴더를 고른다. 폴더가 없으면 `Ok(None)`이다. 매니페스트를 읽거나
+/// UTF-8·TOML로 풀지 못하거나(파일이 없는 경우 제외), `min_tasty_version`이 형식 오류이거나 더 높은
+/// Tasty를 요구하거나, 다른 id를 선언하면 복사·권한 기록 전에 실패(`Err`)로 돌려준다.
+/// 버전 부족을 경고만 하는 빌드에서는 높은 요구 버전이 경고로 끝나고 id 검사를 이어 가므로
+/// `Ok(Some)`일 수 있다.
 pub(crate) fn bundle_source(bundle: &Path, id: &str) -> Result<Option<std::path::PathBuf>, String> {
     let src = bundle.join(id);
     if !src.is_dir() {
@@ -72,6 +75,10 @@ pub(crate) fn bundle_source(bundle: &Path, id: &str) -> Result<Option<std::path:
             src.display()
         );
         return Ok(None);
+    }
+    // 이 Tasty가 받아들이지 못할 번들은 복사하지 않는다. 버전 사유가 id 대조보다 먼저다.
+    if let Some(reason) = crate::builtin::file_upgrade::min_version::refuse_boot_copy(id, &src) {
+        return Err(reason);
     }
     match bundle_identity_mismatch(id, &src) {
         Some(reason) => Err(reason),

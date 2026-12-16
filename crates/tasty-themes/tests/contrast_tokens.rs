@@ -94,6 +94,29 @@ fn active_search_match_ink_meets_the_design_contrast() {
     }
 }
 
+/// 선택 위 매치는 앱 알파로 합성한 값을 잰다. Latte 현재 매치만 바탕 알파가 0xcc로 오른다.
+#[test]
+fn selected_search_match_ink_meets_the_design_contrast() {
+    let mocha = tasty_themes::mocha_fallback();
+    let latte = latte();
+    assert_eq!(latte.search_match_active_selected_bg().a(), 0xcc);
+    for (theme, ordinary, active) in [(&mocha, 5.08, 9.81), (&latte, 8.95, 8.20)] {
+        let ink = theme.search_match_selected_fg();
+        let fill = over(theme.search_match_bg, theme.selection_bg);
+        let measured = contrast(ink, fill);
+        assert!(
+            (measured - ordinary).abs() < 0.01,
+            "ordinary {measured:.2} ≠ {ordinary}"
+        );
+        let fill = over(theme.search_match_active_selected_bg(), theme.selection_bg);
+        let measured = contrast(ink, fill);
+        assert!(
+            (measured - active).abs() < 0.01,
+            "active {measured:.2} ≠ {active}"
+        );
+    }
+}
+
 /// 내장 Mocha 테마 파일과 코드 기본값이 같은 active 글자색을 쓴다.
 #[test]
 fn mocha_file_and_fallback_agree_on_the_active_match_ink() {
@@ -147,4 +170,92 @@ fn performance_apply_note_meets_text_and_glyph_contrast() {
             "glyph {measured:.2} ≠ {glyph}"
         );
     }
+}
+
+/// sRGB로 합성하고 반올림한 최종 픽셀을 OKLab 좌표로 바꾼다.
+fn oklab((r, g, b): (u8, u8, u8)) -> [f64; 3] {
+    let [r, g, b] = [r, g, b].map(|v| {
+        let c = f64::from(v) / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+    [
+        0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+    ]
+}
+
+fn distinguish(a: HexColor, b: HexColor, ground: HexColor) {
+    let left = oklab(over(a, ground));
+    let right = oklab(over(b, ground));
+    let distance = left
+        .into_iter()
+        .zip(right)
+        .map(|(x, y)| (x - y).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    assert!(distance >= 0.08, "{a:?} / {b:?} on {ground:?}: {distance}");
+}
+
+#[test]
+fn official_focus_beds_edges_and_rings_remain_distinct() {
+    let file = tasty_themes::ThemeFile::parse(tasty_themes::MOCHA_TOML_TEXT).unwrap();
+    let mut colors = tasty_themes::mocha_fallback_colors();
+    colors.apply_partial(&file.to_partial().0);
+    let fallback = Theme::with_colors(tasty_themes::mocha_fallback_colors(), false);
+    let unknown = fallback.surface("unknown");
+    assert_eq!(unknown.focused_bg, fallback.surface_bed_focused());
+    assert_eq!(unknown.unfocused_bg, fallback.surface_bed_unfocused());
+    for theme in [fallback, Theme::with_colors(colors, false), latte()] {
+        let on = theme.surface_bed_focused();
+        let off = theme.surface_bed_unfocused();
+        for kind in ["terminal", "markdown"] {
+            assert_eq!(theme.surface(kind).focused_bg, on);
+            assert_eq!(theme.surface(kind).unfocused_bg, off);
+        }
+        let edge = theme.surface_focus_edge_focused();
+        let unlit = theme.surface_focus_edge_unfocused();
+        for ground in [
+            theme.bg_app(),
+            theme.bg_sidebar(),
+            theme.bg_panel(),
+            theme.surface_raised(),
+            on,
+        ] {
+            distinguish(on, off, ground);
+            let lit = luminance(over(edge, ground));
+            for other in [ground, unlit] {
+                let base = luminance(over(other, ground));
+                assert!(
+                    (lit.max(base) + 0.05) / (lit.min(base) + 0.05) >= 3.0,
+                    "{edge:?} / {other:?}"
+                );
+            }
+            for ring in [
+                unlit,
+                theme.surface_highlight_done_border(),
+                theme.surface_highlight_input_border(),
+                theme.surface_occupied_soft_border(),
+                theme.surface_occupied_hard_border(),
+            ] {
+                distinguish(edge, ring, ground);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_custom_theme_may_use_the_same_background_in_both_states() {
+    let mut colors = tasty_themes::mocha_fallback_colors();
+    let term = colors.surface_themes.get_mut("terminal").unwrap();
+    term.focused_bg = term.unfocused_bg;
+    let theme = Theme::with_colors(colors, false);
+    assert_eq!(theme.surface_bed_focused(), theme.surface_bed_unfocused());
 }

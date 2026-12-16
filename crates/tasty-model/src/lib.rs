@@ -44,82 +44,41 @@ pub const SURFACE_BORDER_WIDTH: PhysicalPx = PhysicalPx(1.0);
 pub const DIVIDER_RATIO_MIN: f32 = 0.1;
 pub const DIVIDER_RATIO_MAX: f32 = 0.9;
 
-/// Compute the terminal area rectangle (everything right of the sidebar, below the
-/// titlebar) in physical pixels.
-///
-/// `top_inset` reserves space at the top for the custom titlebar (CSD). It is `0` until
-/// the titlebar is actually drawn, making the inset a no-op.
-///
-/// `bottom_inset` reserves space at the bottom of the work column for the StatusBar
-/// (`adapters::ui::status_bar`). Like `top_inset`, a value of `0` makes it a no-op.
-///
-pub fn compute_terminal_rect(
-    surface_width: PhysicalPx,
-    surface_height: PhysicalPx,
-    sidebar_width: LogicalPx,
-    top_inset: PhysicalPx,
-    bottom_inset: PhysicalPx,
-    scale_factor: f32,
-) -> PhysicalRect {
-    let sw = sidebar_width
-        .to_physical(scale_factor)
-        .min(surface_width - PhysicalPx(1.0));
-    PhysicalRect {
-        x: sw,
-        y: top_inset,
-        width: (surface_width - sw).max(PhysicalPx(1.0)),
-        height: (surface_height - top_inset - bottom_inset).max(PhysicalPx(1.0)),
-    }
-}
+mod layout;
+pub use layout::surface_descriptor::SurfaceDescriptor;
+mod surface;
+mod ui_kind;
 
-mod attach_mapping;
-mod attach_mesh_surface;
-pub mod banner_kind;
-mod binary_tree;
-pub mod closed_item;
-mod dag_graph_surface;
-mod empty_surface;
-mod explorer_panel;
-pub mod html_script;
-mod nav_state;
-mod pane;
-mod pane_tree;
-pub mod popup_kind;
-mod surface_descriptor;
-mod surface_layout;
-pub use surface_descriptor::SurfaceDescriptor;
-mod surface_trait;
-mod tab;
-mod terminal_surface;
-pub mod toast_kind;
-mod workspace;
-mod workspace_category;
-
-pub use attach_mapping::{WorkspaceAttachMapping, WorkspaceAttachTarget};
-pub use attach_mesh_surface::AttachMeshSurface;
-pub use binary_tree::{BinaryTree, TreeGeometry};
-pub use closed_item::{ClosedItem, ClosedItemStore};
-pub use dag_graph_surface::*;
-pub use empty_surface::*;
-pub use explorer_panel::*;
-pub use nav_state::{
+pub use layout::binary_tree::{BinaryTree, TreeGeometry};
+pub use layout::closed_item;
+pub use layout::closed_item::{ClosedItem, ClosedItemStore};
+pub use layout::pane::*;
+pub use layout::pane_tree::*;
+pub use layout::surface_layout::{SurfaceLayout, SurfaceRegion};
+pub use layout::surface_leaf::SurfaceLeaf;
+pub use layout::tab::{SurfaceTitle, Tab};
+pub use layout::workspace::*;
+pub use layout::workspace_category::*;
+pub use surface::attach_mesh_surface::AttachMeshSurface;
+pub use surface::child_graph_surface::ChildGraphSurface;
+pub use surface::empty_surface::*;
+pub use surface::explorer_panel::*;
+pub use surface::nav_state::{
     NavState, WebViewNavInfo, committed_document_url, is_same_document_fragment_move,
 };
-pub use pane::*;
-pub use pane_tree::*;
-pub use surface_trait::Surface;
-pub use tab::{SurfaceTitle, Tab};
-pub use terminal_surface::*;
-pub use workspace::*;
-pub use workspace_category::*;
+pub use surface::remote_binding::RemoteBinding;
+pub use surface::surface_trait::Surface;
+pub use surface::terminal_surface::*;
+pub use surface::workflow_graph_surface::*;
+pub use ui_kind::{banner_kind, popup_kind, toast_kind};
 
 #[cfg(test)]
 mod tests;
 
-mod structure_presentation;
-pub use structure_presentation::{
+pub use layout::structure_presentation::{
     RestoredPresentation, StructurePresentation, StructurePresentationSnapshot,
 };
 
-mod split_node_id;
-pub use split_node_id::SplitNodeId;
+pub use layout::node_key::{NodeKey, OwnedNodeKey};
+pub use layout::selection::{ChildSelection, HintCell, IdCell, SelectionCell};
+pub use layout::split_node_id::SplitNode;

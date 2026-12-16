@@ -3,6 +3,7 @@ use super::{ImageJobRejected, ImageWorker, MAX_HELD_BYTES, MAX_JOBS};
 use crate::runtime::surface_binding::SurfaceBinding;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
+use tasty_utils::test_wait::{holds_by, holds_by_every};
 
 fn worker<T: Send + 'static>() -> (ImageWorker<T>, mpsc::Receiver<()>) {
     let (wake_tx, wake_rx) = mpsc::channel();
@@ -17,14 +18,21 @@ fn worker<T: Send + 'static>() -> (ImageWorker<T>, mpsc::Receiver<()>) {
 fn wait_results<T: Send + 'static>(worker: &mut ImageWorker<T>, count: usize) -> Vec<T> {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut done = Vec::new();
-    while done.len() < count {
-        assert!(
-            Instant::now() < deadline,
-            "image job results did not arrive"
-        );
-        done.extend(worker.take_results());
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    // 원래 순서는 읽기 → 기한 검사 → 거두기 → 쉼이다. 거두기는 검사를 통과한 뒤에만 돌리고,
+    // 기한 뒤 관측 읽기에서는 끝난 결과만 거둔 뒤 한 번 더 읽는다.
+    let mut started = false;
+    assert!(
+        holds_by_every(deadline, Duration::ZERO, |last| {
+            if last || std::mem::replace(&mut started, true) {
+                done.extend(worker.take_results());
+                if !last {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            done.len() >= count
+        }),
+        "image job results did not arrive"
+    );
     done
 }
 
@@ -129,10 +137,11 @@ fn shutdown_skips_queued_jobs_and_joins_the_worker() {
 
     release.send(()).expect("job waits");
     let deadline = Instant::now() + Duration::from_secs(10);
-    while jobs.poll_shutdown() != 0 {
-        assert!(Instant::now() < deadline, "worker did not finish");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    // poll_shutdown 은 남은 결과를 버리고 끝난 worker 를 join 할 뿐 새 작업을 만들지 않는다.
+    assert!(
+        holds_by(deadline, || jobs.poll_shutdown() == 0),
+        "worker did not finish"
+    );
     assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
@@ -160,10 +169,11 @@ fn a_discarded_saved_file_is_removed() {
         .recv_timeout(Duration::from_secs(10))
         .expect("job ran");
     let deadline = Instant::now() + Duration::from_secs(10);
-    while jobs.poll_shutdown() != 0 {
-        assert!(Instant::now() < deadline, "worker did not finish");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    // poll_shutdown 은 남은 결과를 버리고 끝난 worker 를 join 할 뿐 새 작업을 만들지 않는다.
+    assert!(
+        holds_by(deadline, || jobs.poll_shutdown() == 0),
+        "worker did not finish"
+    );
     assert!(!path.exists(), "shutdown discards results and their files");
 }
 
@@ -187,6 +197,21 @@ fn request(target: SurfaceBinding, bracketed: bool) -> PasteRequest {
         target,
         origin_view: std::sync::Weak::new(),
         bracketed,
+        queue_ticket: None,
+    }
+}
+
+/// 전달되면 제품이 남기는 붙여넣기 폴더를 시험 끝에서(단언 실패·panic 포함) 지운다. 전달하지 않을
+/// 것을 기대한 시험에서도 기대가 깨져 남으면 지운다.
+struct RemoveDirOnDrop(std::path::PathBuf);
+
+impl Drop for RemoveDirOnDrop {
+    fn drop(&mut self) {
+        if self.0.exists()
+            && let Err(error) = std::fs::remove_dir_all(&self.0)
+        {
+            tracing::warn!(%error, "paste test folder cleanup failed");
+        }
     }
 }
 
@@ -200,6 +225,7 @@ fn a_saved_path_reaches_only_the_original_terminal_generation() {
 
     let saved = paste::save("paste-3.png", b"png").expect("saved");
     let path = saved.path().to_path_buf();
+    let _cleanup = RemoveDirOnDrop(path.parent().expect("own dir").to_path_buf());
     let delivery = paste::deliver(&mut engine.borrow_mut(), &request(target, true), saved);
     assert_eq!(delivery, PasteDelivery::Delivered);
     let mut expected = b"\x1b[200~".to_vec();
@@ -207,7 +233,6 @@ fn a_saved_path_reaches_only_the_original_terminal_generation() {
     expected.extend_from_slice(b"\x1b[201~");
     assert_eq!(input.try_recv().expect("path written"), expected);
     assert!(path.exists(), "the shell reads the delivered file later");
-    std::fs::remove_dir_all(path.parent().expect("own dir")).expect("test cleanup");
 }
 
 /// 같은 번호의 새 터미널에는 입력하지 않고 파일을 회수한다.
@@ -221,6 +246,7 @@ fn a_replaced_terminal_does_not_receive_the_path() {
 
     let saved = paste::save("paste-4.png", b"png").expect("saved");
     let dir = saved.path().parent().expect("own dir").to_path_buf();
+    let _cleanup = RemoveDirOnDrop(dir.clone());
     let delivery = paste::deliver(&mut engine.borrow_mut(), &request(target, false), saved);
     assert_eq!(delivery, PasteDelivery::TargetRetired);
     assert!(replacement.try_recv().is_err());
@@ -243,10 +269,78 @@ fn a_hard_occupied_terminal_does_not_receive_the_path() {
 
     let saved = paste::save("paste-5.png", b"png").expect("saved");
     let dir = saved.path().parent().expect("own dir").to_path_buf();
+    let _cleanup = RemoveDirOnDrop(dir.clone());
     let delivery = paste::deliver(&mut engine.borrow_mut(), &request(target, false), saved);
     assert_eq!(delivery, PasteDelivery::HardOccupied);
     assert!(input.try_recv().is_err());
     assert!(!dir.exists());
+}
+
+/// 저장을 기다리는 동안 최소화한 터미널에는 경로도 bracketed 표지도 보내지 않고 파일을 회수한다. 대조: 일반으로
+/// 돌린 같은 터미널(세대 유효)에는 경로가 들어간다.
+#[test]
+fn a_terminal_minimized_while_the_image_saves_receives_nothing() {
+    use crate::core::display_mode::SurfaceDisplayMode;
+    let (_state, mut engine) = crate::state::tests::test_state();
+    let sid = engine.read().workspace_at(0).unwrap().all_surface_ids()[0];
+    let input = terminal_with_sink(&mut engine, sid);
+    let target = SurfaceBinding::capture(&engine.read(), sid).expect("binding");
+    let set = |engine: &mut crate::runtime::engine_session::EngineSession, mode| {
+        engine.borrow_mut().live.display_modes.set(sid, mode);
+    };
+
+    set(&mut engine, SurfaceDisplayMode::Minimized);
+    let saved = paste::save("paste-6.png", b"png").expect("saved");
+    let dir = saved.path().parent().expect("own dir").to_path_buf();
+    let _cleanup = RemoveDirOnDrop(dir.clone());
+    let delivery = paste::deliver(
+        &mut engine.borrow_mut(),
+        &request(target.clone(), true),
+        saved,
+    );
+    assert_eq!(delivery, PasteDelivery::Minimized);
+    assert!(input.try_recv().is_err(), "경로와 표지 모두 0바이트다");
+    assert!(!dir.exists());
+
+    set(&mut engine, SurfaceDisplayMode::Normal);
+    let saved = paste::save("paste-7.png", b"png").expect("saved");
+    let path = saved.path().to_path_buf();
+    let _cleanup_normal = RemoveDirOnDrop(path.parent().expect("own dir").to_path_buf());
+    let delivery = paste::deliver(&mut engine.borrow_mut(), &request(target, true), saved);
+    assert_eq!(delivery, PasteDelivery::Delivered);
+    let mut expected = b"\x1b[200~".to_vec();
+    expected.extend_from_slice(path.to_string_lossy().as_bytes());
+    expected.extend_from_slice(b"\x1b[201~");
+    assert_eq!(input.try_recv().expect("path written"), expected);
+}
+
+/// mirror 업로드 완료도 같은 판정으로 최소화한 대상에 경로 삽입 의도를 큐에 넣지 않는다.
+#[test]
+fn a_finished_path_goes_only_into_a_surface_that_is_not_minimized() {
+    use crate::core::display_mode::SurfaceDisplayMode;
+    let (_state, mut engine) = crate::state::tests::test_state();
+    let sid = engine.read().workspace_at(0).unwrap().all_surface_ids()[0];
+    assert!(paste::takes_finished_path(engine.read().live, sid));
+    engine
+        .borrow_mut()
+        .live
+        .display_modes
+        .set(sid, SurfaceDisplayMode::Minimized);
+    assert!(!paste::takes_finished_path(engine.read().live, sid));
+}
+
+/// mirror 업로드 완료는 경로 삽입 의도를 큐에 넣기 전에 같은 판정을 본다. 완료 처리는 창이 있는 App 이 해서 단위 시험으로
+/// 만들 수 없으므로 순서를 소스로 고정한다.
+#[test]
+fn an_uploaded_path_checks_the_display_mode_before_it_is_queued() {
+    use tasty_doc_guards::match_arms::Source;
+    let source = Source::new(include_str!("../image_upload.rs"));
+    let bodies = source.fn_bodies("paste_uploaded_image_path");
+    assert_eq!(bodies.len(), 1);
+    let body = &source.code[bodies[0].clone()];
+    let gate = body.find("takes_finished_path(").expect("gate");
+    let queued = body.find("dispatch_bound_paste(").expect("queued intent");
+    assert!(gate < queued);
 }
 
 /// 붙여넣기 실행은 파일을 만들거나 경로를 입력하지 않고 저장 요청만 남긴다.
@@ -262,6 +356,7 @@ fn applying_a_local_image_paste_leaves_file_work_to_the_app() {
         bracketed: false,
         file_name: "paste-6.png".into(),
         png_bytes: b"png".to_vec(),
+        queue_ticket: None,
     }
     .apply(&mut engine.borrow_mut());
     assert!(

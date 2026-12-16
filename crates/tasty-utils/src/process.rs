@@ -5,6 +5,11 @@
 use std::ffi::OsString;
 use std::process::Command;
 
+/// 호스트가 GTK 입력 모듈을 바꾼 경우에만 보존하는 세션의 원래 값.
+#[cfg(target_os = "linux")]
+pub static SESSION_GTK_IM_MODULE: std::sync::OnceLock<std::ffi::OsString> =
+    std::sync::OnceLock::new();
+
 /// Windows 콘솔 서브시스템 자식 프로세스가 새 콘솔 창을 띄우지 않도록
 /// `CREATE_NO_WINDOW` 플래그를 적용한다. 비-Windows 에서는 아무 동작도 하지 않는다.
 ///
@@ -172,6 +177,30 @@ pub fn path_prepending_self_dir(base: Option<OsString>) -> Option<OsString> {
         entries.extend(std::env::split_paths(base));
     }
     std::env::join_paths(entries).ok()
+}
+
+/// 터미널 셸 자식이 받을 PATH. 셸 판정의 PATH 탐색과 spawn이 함께 써서 판정한 파일과 실행한 파일이
+/// 갈리지 않게 한다. 호스트 PATH 앞에 실행 파일 폴더를 붙인 값이 셸 환경변수(`extra_env`)의 PATH보다
+/// 우선한다. 그 값을 만들지 못하면 `extra_env`의 PATH, 그다음 호스트 PATH다. 셋 다 없으면 `None`.
+pub fn shell_child_path(extra_env: &[(&str, &str)]) -> Option<OsString> {
+    let host = std::env::var_os("PATH");
+    path_prepending_self_dir(host.clone())
+        .or_else(|| {
+            extra_env
+                .iter()
+                .rev()
+                .find(|(key, _)| is_path_key(key))
+                .map(|(_, value)| OsString::from(value))
+        })
+        .or(host)
+}
+
+fn is_path_key(key: &str) -> bool {
+    if cfg!(windows) {
+        key.eq_ignore_ascii_case("PATH")
+    } else {
+        key == "PATH"
+    }
 }
 
 #[cfg(test)]

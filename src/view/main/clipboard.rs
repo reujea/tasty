@@ -66,34 +66,124 @@ pub(crate) fn dispatch_bound_paste(
     );
 }
 
+/// A terminal paste whose content is still being read. It is delivered only while the surface
+/// that was focused at the key press is still focused and still the same surface.
+pub(crate) struct PendingPaste {
+    target: Option<crate::runtime::surface_binding::SurfaceBinding>,
+    scope: crate::adapters::ui::ToastScope,
+}
+
+/// What a terminal paste did by the time it returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TerminalPaste {
+    /// Text went to the terminal, or an image paste request was queued for it.
+    Delivered,
+    /// Nothing went: the clipboard was empty or unreadable, or there was no terminal to take it.
+    NotDelivered,
+    /// The clipboard is read in the background (X11 or native Wayland); the result is delivered later.
+    #[cfg(target_os = "linux")]
+    Pending,
+}
+
 impl MainView {
-    pub fn paste_to_terminal(&mut self, engine: &EngineRead<'_>) {
-        let scope = self
-            .state
-            .focused_surface_id(engine)
+    /// 클립보드를 `sid` 터미널에 붙여 넣는다. 포커스를 다시 읽지 않는다.
+    pub fn paste_to_terminal_on(
+        &mut self,
+        engine: &EngineRead<'_>,
+        sid: Option<u32>,
+    ) -> TerminalPaste {
+        let scope = sid
             .map(crate::adapters::ui::ToastScope::Surface)
             .unwrap_or(crate::adapters::ui::ToastScope::Window);
-        let content = match self.clipboard.read_paste() {
+        self.pending_terminal_paste = None;
+        let mirror = sid.is_some_and(|id| engine.mirror_workspace_of(id).is_some());
+        match self.clipboard.start_paste(mirror) {
+            crate::clipboard::terminal::PasteStart::Now(result) => {
+                if self.deliver_paste(engine, result, scope, sid) {
+                    TerminalPaste::Delivered
+                } else {
+                    TerminalPaste::NotDelivered
+                }
+            }
+            #[cfg(target_os = "linux")]
+            crate::clipboard::terminal::PasteStart::Pending => {
+                let target = sid.and_then(|sid| {
+                    crate::runtime::surface_binding::SurfaceBinding::capture(engine, sid)
+                });
+                self.pending_terminal_paste = Some(PendingPaste { target, scope });
+                TerminalPaste::Pending
+            }
+        }
+    }
+
+    /// Delivers a paste read in the background. A result for a window that lost keyboard focus, or
+    /// a surface that is no longer focused or was replaced, is dropped; so is its failure toast.
+    pub(crate) fn poll_terminal_paste(&mut self, engine: &EngineRead<'_>) {
+        if self.pending_terminal_paste.is_none() {
+            return;
+        }
+        let Some(result) = self.clipboard.poll_paste() else {
+            if !self.clipboard.paste_pending() {
+                self.pending_terminal_paste = None;
+            }
+            return;
+        };
+        let Some(pending) = self.pending_terminal_paste.take() else {
+            return;
+        };
+        if !pending_target_is_current(
+            &pending,
+            engine,
+            self.base.state.focused,
+            self.state.focused_surface_id(engine),
+        ) {
+            #[cfg(target_os = "linux")]
+            self.clipboard.discard_paste_image();
+            tracing::debug!("terminal paste dropped: its window or surface is no longer focused");
+            return;
+        }
+        let sid = pending.target.as_ref().map(|t| t.surface_id());
+        if self.deliver_paste(engine, result, pending.scope, sid) {
+            self.record_paste_typing(engine, sid, std::time::Instant::now());
+        } else {
+            tracing::debug!("background terminal paste delivered nothing");
+        }
+        #[cfg(target_os = "linux")]
+        self.clipboard.discard_paste_image();
+    }
+
+    /// A terminal paste is being read; the event loop keeps polling.
+    pub(crate) fn terminal_paste_pending(&self) -> bool {
+        self.pending_terminal_paste.is_some()
+    }
+
+    fn deliver_paste(
+        &mut self,
+        engine: &EngineRead<'_>,
+        result: Result<
+            Option<crate::clipboard::context::PasteContent>,
+            crate::clipboard::error::ClipboardError,
+        >,
+        scope: crate::adapters::ui::ToastScope,
+        sid: Option<u32>,
+    ) -> bool {
+        let content = match result {
             Ok(content) => content,
             Err(error) => {
                 self.state.clipboard_error_toast(&error, scope);
-                return;
+                return false;
             }
         };
-        let mirror = self
-            .state
-            .focused_surface_id(engine)
-            .and_then(|surface| engine.mirror_workspace_of(surface));
+        let mirror = sid.and_then(|surface| engine.mirror_workspace_of(surface));
         if let Some(path) = mirror.and_then(|workspace| {
             let paste = engine.mirror_capture_paste(workspace)?;
             let now = crate::clipboard::context::paste_fingerprint(content.as_ref());
             paste.path_for(now).map(str::to_string)
         }) {
-            self.paste_text_to_focused(engine, path);
-            return;
+            return self.paste_text_to(engine, sid, path);
         }
         let Some(content) = content else {
-            return;
+            return false;
         };
         let content = if mirror.is_some() {
             self.replace_local_capture_path(content)
@@ -102,25 +192,20 @@ impl MainView {
         };
         let image = match content {
             crate::clipboard::context::PasteContent::Text(text) => {
-                self.paste_text_to_focused(engine, text);
-                return;
+                return self.paste_text_to(engine, sid, text);
             }
             crate::clipboard::context::PasteContent::Image(image) => image,
         };
-        let Some(sid) = self.state.focused_surface_id(engine) else {
-            return;
+        let Some(sid) = sid else {
+            return false;
         };
-        let Some(bracketed) = self
-            .state
-            .focused_terminal(&engine.as_ref())
-            .map(|t| t.bracketed_paste())
-        else {
-            return;
+        let Some(bracketed) = engine.terminals.get(sid).map(|t| t.bracketed_paste()) else {
+            return false;
         };
 
         let Some(target) = crate::runtime::surface_binding::SurfaceBinding::capture(engine, sid)
         else {
-            return;
+            return false;
         };
         match encode_clipboard_image_as_png(&image) {
             Ok(png_bytes) => {
@@ -132,31 +217,40 @@ impl MainView {
                             bracketed,
                             file_name: clipboard_image_file_name(),
                             png_bytes,
+                            queue_ticket: None,
                         },
                     )
                     .from_user_shortcut("paste"),
                 );
                 self.last_terminal_paste_at = Some(std::time::Instant::now());
+                true
             }
-            Err(error) => self.state.clipboard_error_toast(
-                &crate::clipboard::error::ClipboardError::TransferFailed(error.to_string()),
-                scope,
-            ),
+            Err(error) => {
+                self.state.clipboard_error_toast(
+                    &crate::clipboard::error::ClipboardError::TransferFailed(error.to_string()),
+                    scope,
+                );
+                false
+            }
         }
     }
 }
 
 impl MainView {
-    fn paste_text_to_focused(&mut self, engine: &EngineRead<'_>, text: String) {
-        let surface_id = self.state.focused_surface_id(engine);
-        let bracketed = self
-            .state
-            .focused_terminal(&engine.as_ref())
+    /// Sends `text` to the `sid` terminal. False when there is no text or no terminal.
+    fn paste_text_to(&mut self, engine: &EngineRead<'_>, sid: Option<u32>, text: String) -> bool {
+        let bracketed = sid
+            .and_then(|sid| engine.terminals.get(sid))
             .map(|t| t.bracketed_paste());
-        if let (Some(sid), Some(bracketed)) = (surface_id, bracketed) {
-            dispatch_paste(self, sid, bracketed, text);
-            self.last_terminal_paste_at = Some(std::time::Instant::now());
+        let (Some(sid), Some(bracketed)) = (sid, bracketed) else {
+            return false;
+        };
+        if text.is_empty() {
+            return false;
         }
+        dispatch_paste(self, sid, bracketed, text);
+        self.last_terminal_paste_at = Some(std::time::Instant::now());
+        true
     }
 
     /// 로컬 캡처는 이 머신의 저장 경로와 이미지를 함께 올린다. 원격은 그 경로를 읽지 못하므로
@@ -182,6 +276,37 @@ impl MainView {
             }
         }
     }
+}
+
+/// The paste's window still has keyboard focus, and its surface is still the focused one and the
+/// same surface generation. A paste starts only from a key press, so its window had focus then. A
+/// paste asked with no focused surface stays undeliverable.
+fn pending_target_is_current(
+    pending: &PendingPaste,
+    engine: &EngineRead<'_>,
+    window_focused: bool,
+    focused: Option<u32>,
+) -> bool {
+    let target = pending.target.as_ref();
+    still_targeted(
+        target.map(|t| t.surface_id()),
+        window_focused,
+        focused,
+        || {
+            target.is_some_and(|t| {
+                t.current_in(engine) && !engine.live.display_modes.is_minimized(t.surface_id())
+            })
+        },
+    )
+}
+
+fn still_targeted(
+    asked: Option<u32>,
+    window_focused: bool,
+    focused: Option<u32>,
+    same: impl FnOnce() -> bool,
+) -> bool {
+    window_focused && asked.is_some() && asked == focused && same()
 }
 
 /// 캡처 저장 폴더 바로 아래의 파일 경로인가.
@@ -219,16 +344,44 @@ impl MainView {
         &mut self,
         text: &str,
         primary: bool,
-        key: &str,
+        toast: crate::clipboard::copy::CopyToast,
         hint: Vec<String>,
         scope: crate::adapters::ui::ToastScope,
     ) -> bool {
-        let result = if primary {
-            self.clipboard.set_text_primary(text)
-        } else {
-            self.clipboard.set_text(text)
-        };
-        self.state.clipboard_copy_feedback(result, key, hint, scope)
+        crate::clipboard::copy::copy_text(
+            &mut self.clipboard,
+            &mut self.state.toasts,
+            text,
+            primary,
+            toast,
+            hint,
+            scope,
+        )
+    }
+
+    /// Writes what a plugin popup text field of this window copied or cut through the copy door.
+    /// A popup belongs to no surface, so the toast is window wide.
+    pub(crate) fn copy_plugin_popup_text(&mut self, text: &str) {
+        self.copy_text(
+            text,
+            false,
+            crate::clipboard::copy::CopyToast::Copied,
+            Vec::new(),
+            crate::adapters::ui::ToastScope::Window,
+        );
+        self.base.mark_dirty();
+    }
+
+    /// Writes what an egui widget of this window copied through the copy door. Runs after both
+    /// render outcomes, because egui ran before presenting.
+    pub(super) fn copy_egui_text(&mut self) {
+        if crate::clipboard::copy::copy_egui_text(
+            &mut self.base.gpu,
+            &mut self.clipboard,
+            &mut self.state.toasts,
+        ) {
+            self.base.mark_dirty();
+        }
     }
 }
 
@@ -238,38 +391,73 @@ impl crate::state::MainViewState {
         error: &crate::clipboard::error::ClipboardError,
         scope: crate::adapters::ui::ToastScope,
     ) {
-        let (key, kind) = error.feedback();
-        self.toasts.push(crate::i18n::t(key), kind, scope);
+        crate::clipboard::copy::error_toast(&mut self.toasts, error, scope);
     }
 
     pub(crate) fn clipboard_copy_feedback(
         &mut self,
         result: Result<(), crate::clipboard::error::ClipboardError>,
-        key: &str,
+        toast: crate::clipboard::copy::CopyToast,
         hint: Vec<String>,
         scope: crate::adapters::ui::ToastScope,
     ) -> bool {
-        match result {
-            Ok(()) => {
-                self.toasts.push_with_hint(
-                    crate::i18n::t(key),
-                    crate::adapters::ui::ToastKind::Info,
-                    hint,
-                    scope,
-                );
-                true
-            }
-            Err(error) => {
-                self.clipboard_error_toast(&error, scope);
-                false
-            }
-        }
+        crate::clipboard::copy::copy_feedback(&mut self.toasts, result, toast, hint, scope)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Given 붙여넣기를 읽는 중, When 포커스가 바뀌거나 surface가 바뀌었다, Then 늦은 결과는 버린다.
+    #[test]
+    fn a_late_paste_reaches_only_the_surface_still_focused() {
+        assert!(still_targeted(Some(3), true, Some(3), || true));
+        assert!(!still_targeted(Some(3), true, Some(4), || true));
+        assert!(!still_targeted(Some(3), true, None, || true));
+        assert!(!still_targeted(Some(3), true, Some(3), || false));
+        assert!(!still_targeted(None, true, None, || true));
+    }
+
+    /// Given 붙여넣기를 읽는 중, When 대상 surface 를 최소화했다, Then 늦은 결과는 그 본문에 넣지 않는다.
+    #[test]
+    fn a_late_paste_is_dropped_once_its_surface_is_minimized() {
+        use crate::core::display_mode::SurfaceDisplayMode;
+        let (_state, mut session) = crate::state::tests::test_state();
+        let sid = session
+            .read()
+            .workspace_at(0)
+            .expect("workspace")
+            .all_surface_ids()[0];
+        let pending = PendingPaste {
+            target: crate::runtime::surface_binding::SurfaceBinding::capture(&session.read(), sid),
+            scope: crate::adapters::ui::ToastScope::Window,
+        };
+        assert!(pending_target_is_current(
+            &pending,
+            &session.read(),
+            true,
+            Some(sid)
+        ));
+        session
+            .borrow_mut()
+            .live
+            .display_modes
+            .set(sid, SurfaceDisplayMode::Minimized);
+        assert!(!pending_target_is_current(
+            &pending,
+            &session.read(),
+            true,
+            Some(sid)
+        ));
+    }
+
+    /// Given 창 A에서 붙여넣기를 읽는 중, When 키보드 포커스가 다른 창이나 앱으로 갔다(A 안의
+    /// surface 선택은 그대로), Then 늦은 결과와 실패 토스트를 A에 전달하지 않는다.
+    #[test]
+    fn a_late_paste_is_dropped_once_its_window_loses_focus() {
+        assert!(!still_targeted(Some(3), false, Some(3), || true));
+    }
 
     #[test]
     fn only_a_file_directly_in_the_capture_folder_is_a_capture_path() {

@@ -114,11 +114,27 @@ fn publish_wait_failure(cell: &ExitCell) {
     });
 }
 
+/// 적용하려고 꺼낸 OS 크기 예약. `changes_size`는 마지막으로 적용한 크기와 다른지다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlannedResize {
+    size: (usize, usize),
+    changes_size: bool,
+}
+
+impl PlannedResize {
+    pub fn changes_size(&self) -> bool {
+        self.changes_size
+    }
+}
+
 /// Runtime state for one OS resource; it never contains VT grid/content state.
 pub struct PtyState {
     pub(crate) pending_resize: Option<(usize, usize)>,
     pub(crate) last_resize_flush: Instant,
-    pub(crate) last_alive_check: Instant,
+    /// 마지막으로 OS에 성공적으로 적용한 크기. spawn 크기로 시작한다. 같은 크기 재적용은 앱이 다시
+    /// 그릴 이유가 없어 재그리기 구간을 열지 않는다.
+    pub(crate) os_applied: Option<(usize, usize)>,
+    pub(crate) last_alive_check: Option<Instant>,
     pub(crate) exit_observed: bool,
     pub(crate) reader_eof: Arc<AtomicBool>,
     pub(crate) exit_settled: Arc<AtomicBool>,
@@ -132,7 +148,8 @@ impl PtyState {
         Self {
             pending_resize: None,
             last_resize_flush: Instant::now(),
-            last_alive_check: Instant::now() - ALIVE_CHECK_INTERVAL,
+            os_applied: None,
+            last_alive_check: None,
             exit_observed: false,
             reader_eof: Arc::new(AtomicBool::new(false)),
             exit_settled: Arc::new(AtomicBool::new(false)),
@@ -211,12 +228,39 @@ impl Pty {
             .openpty(pty_size(config.cols, config.rows))
             .map_err(SpawnError::before_child)?;
 
+        #[cfg(not(windows))]
+        let shell = unix_shell(config.shell, config.extra_env).map_err(SpawnError::before_child)?;
+        #[cfg(windows)]
         let shell = match config.shell {
             Some(s) if !s.is_empty() => s.to_string(),
-            _ => default_shell(),
+            // COMSPEC(cmd.exe)로 조용히 빠지지 않는다.
+            _ => {
+                return Err(SpawnError::before_child(anyhow::anyhow!(
+                    tasty_i18n::t("terminal_error.git_bash_not_found").to_string()
+                )));
+            }
         };
-        // 디렉터리는 portable-pty의 실행 파일 확인(access X_OK)을 통과해 fork 뒤 exec에서 조용히 실패한다.
-        // 그 전에 원인과 함께 거절한다.
+        // Windows는 Git Bash만 실행한다. 모든 셸 실행이 여기를 지나므로 어떤 경로로 온 값도 다른 셸을 띄우지 않는다.
+        // 설정값은 `ShellConfig`가 판정에 쓴 절대 경로로 바꿔 넘긴다. 상대 값은 해석하지 못한 값이라
+        // 이 프로세스의 cwd로 다시 풀지 않고 없는 경로로 본다.
+        #[cfg(windows)]
+        if !(std::path::Path::new(&shell).is_absolute()
+            && tasty_utils::shell_family::is_git_for_windows_bash(std::path::Path::new(&shell)))
+        {
+            // 설정 판정(`ShellPathStatus`)과 같은 순서로 없는 경로를 먼저 가른다.
+            let key = if std::path::Path::new(&shell).is_absolute()
+                && std::path::Path::new(&shell).exists()
+            {
+                "terminal_error.shell_not_git_bash"
+            } else {
+                "terminal_error.shell_missing_windows"
+            };
+            return Err(SpawnError::before_child(anyhow::anyhow!(
+                tasty_i18n::t_fmt(key, &shell)
+            )));
+        }
+        // 디렉터리는 access(X_OK)를 통과한다. portable-pty도 fork 전에 거절하지만 원인 문구를 이 크레이트가 정하도록
+        // 먼저 거절한다.
         #[cfg(unix)]
         if std::path::Path::new(&shell).is_dir() {
             return Err(SpawnError::before_child(anyhow::anyhow!(
@@ -240,8 +284,10 @@ impl Pty {
 
         // From this point every fallible setup operation is protected by Pty::drop.
         tasty_reaper::adopt_pid(child.process_id());
+        let mut state = PtyState::new();
+        state.os_applied = Some((config.cols, config.rows));
         let mut pty = Self {
-            state: PtyState::new(),
+            state,
             _writer_thread: None,
             writer_wake: None,
             master: Some(pair.master),
@@ -340,35 +386,52 @@ impl Pty {
         self.state.pending_resize.is_some()
     }
 
-    /// 예약된 OS resize를 throttle에 맞춰 적용한다. 적용했으면 true, 예약이 없거나
-    /// throttle에 걸렸으면 false다(throttle이면 예약은 유지된다).
+    /// 예약된 OS resize를 throttle에 맞춰 적용한다. OS 크기를 바꿨으면 true, 예약이 없거나
+    /// throttle에 걸렸거나(예약 유지) 같은 크기 재적용이거나 실패했으면 false다.
     pub fn flush_resize(&mut self) -> bool {
-        if self.state.pending_resize.is_none() {
-            return false;
-        }
-        if self.state.last_resize_flush.elapsed() < RESIZE_THROTTLE {
-            return false;
-        }
-        self.force_flush_resize();
-        true
+        self.take_os_resize(true)
+            .is_some_and(|plan| self.apply_planned(plan))
     }
 
-    /// throttle과 무관하게 예약된 OS resize를 적용한다.
-    pub fn force_flush_resize(&mut self) {
+    /// throttle과 무관하게 예약된 OS resize를 적용한다. 반환은 [`Pty::flush_resize`]와 같다.
+    pub fn force_flush_resize(&mut self) -> bool {
+        self.take_os_resize(false)
+            .is_some_and(|plan| self.apply_planned(plan))
+    }
+
+    /// 지금 적용할 예약을 한 번 판정해 꺼낸다. 연결이 끊겼으면 예약을 버린다. `throttled`면
+    /// throttle 간격이 지나지 않았을 때 예약을 남기고 `None`이다.
+    pub fn take_os_resize(&mut self, throttled: bool) -> Option<PlannedResize> {
         if !self.state.connection.is_active() {
             self.state.pending_resize = None;
-            return;
+            return None;
         }
-        if let Some((cols, rows)) = self.state.pending_resize.take() {
-            if let Err(e) = self.apply_os_resize(cols, rows) {
+        self.state.pending_resize?;
+        if throttled && self.state.last_resize_flush.elapsed() < RESIZE_THROTTLE {
+            return None;
+        }
+        let size = self.state.pending_resize.take()?;
+        Some(PlannedResize {
+            size,
+            changes_size: self.state.os_applied != Some(size),
+        })
+    }
+
+    /// [`Pty::take_os_resize`]가 꺼낸 예약을 OS에 적용한다. 성공했고 크기가 바뀌었으면 true다.
+    pub fn apply_planned(&mut self, plan: PlannedResize) -> bool {
+        let applied = match self.apply_os_resize(plan.size.0, plan.size.1) {
+            Ok(()) => true,
+            Err(e) => {
                 tracing::warn!("PTY resize failed: {e}");
+                false
             }
-            self.state.last_resize_flush = Instant::now();
-        }
+        };
+        self.state.last_resize_flush = Instant::now();
+        applied && plan.changes_size
     }
 
     /// OS PTY에 크기를 바로 알린다. master가 없으면 아무 일도 하지 않는다.
-    pub fn apply_os_resize(&self, cols: usize, rows: usize) -> Result<()> {
+    pub fn apply_os_resize(&mut self, cols: usize, rows: usize) -> Result<()> {
         anyhow::ensure!(
             self.state.connection.is_active(),
             "PTY connection is retired"
@@ -376,6 +439,7 @@ impl Pty {
         if let Some(master) = self.master.as_ref() {
             master.resize(pty_size(cols, rows))?;
         }
+        self.state.os_applied = Some((cols, rows));
         Ok(())
     }
 
@@ -386,10 +450,15 @@ impl Pty {
             return false;
         }
         let reader_gone = self.state.reader_eof.load(Ordering::Acquire);
-        if !reader_gone && self.state.last_alive_check.elapsed() < ALIVE_CHECK_INTERVAL {
+        if !reader_gone
+            && self
+                .state
+                .last_alive_check
+                .is_some_and(|at| at.elapsed() < ALIVE_CHECK_INTERVAL)
+        {
             return false;
         }
-        self.state.last_alive_check = Instant::now();
+        self.state.last_alive_check = Some(Instant::now());
         if self.check_alive() {
             return false;
         }
@@ -611,15 +680,39 @@ pub(crate) fn run_writer_loop(
     }
 }
 
-fn default_shell() -> String {
-    #[cfg(windows)]
-    {
-        std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string())
+#[cfg(not(windows))]
+fn unix_shell(configured: Option<&str>, extra_env: &[(&str, &str)]) -> Result<String> {
+    use tasty_utils::path_resolve::{locate_command_in, resolve_command};
+    let default;
+    let raw = match configured.filter(|s| !s.is_empty()) {
+        Some(shell) => shell,
+        None => {
+            default = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
+            &default
+        }
+    };
+    if std::path::Path::new(raw).is_absolute() {
+        return Ok(raw.to_owned());
     }
-    #[cfg(not(windows))]
-    {
-        std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string())
-    }
+    let target = resolve_command(raw)?;
+    let path = tasty_utils::process::shell_child_path(extra_env).unwrap_or_default();
+    locate_command_in(&target, &path)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("Shell path is not UTF-8: {raw}"))
+}
+
+#[cfg(unix)]
+#[test]
+fn shell_names_follow_child_path_and_relative_shells_follow_launch_dir() {
+    let env = [("PATH", "/bin")];
+    let shell = std::path::PathBuf::from(unix_shell(Some("sh"), &env).unwrap());
+    assert!(shell.is_absolute() && shell.ends_with("sh") && shell.is_file());
+    assert!(unix_shell(Some("missing-tasty-shell-test"), &env).is_err());
+    assert_eq!(
+        std::path::PathBuf::from(unix_shell(Some("rel/sh"), &env).unwrap()),
+        tasty_utils::path_resolve::resolve_path("rel/sh").unwrap()
+    );
 }
 
 /// `inherited` 중 제거 대상 키(`tasty_utils::process::is_stripped_inherited_env`)를 자식 환경에서 지운다.
@@ -668,6 +761,10 @@ fn build_shell_command(
         }
     }
     drop_outer_identity_env(&mut cmd);
+    #[cfg(target_os = "linux")]
+    if let Some(module) = tasty_utils::process::SESSION_GTK_IM_MODULE.get() {
+        cmd.env("GTK_IM_MODULE", module);
+    }
     for (key, value) in extra_env {
         cmd.env(key, value);
     }
@@ -681,12 +778,9 @@ fn build_shell_command(
 
     strip_inherited_env(&mut cmd, std::env::vars_os());
 
-    // Add tasty's own binary directory to PATH so `tasty` CLI works inside the
-    // terminal. hook_runtime::trigger::spawn_shell 와 동일한 보강을 공유
-    // 헬퍼로 적용해 두 경로의 동작을 일치시킨다(패키징된 macOS `.app` 의
-    // 최소 PATH 에서 `tasty` self 호출 해결).
-    if let Some(new_path) = tasty_utils::process::path_prepending_self_dir(std::env::var_os("PATH"))
-    {
+    // Tasty 실행 파일 폴더를 붙인 PATH로 터미널 안에서 `tasty` CLI를 찾는다. 셸 판정의 PATH 탐색도
+    // 같은 함수를 써서 판정한 셸과 실행한 셸이 갈리지 않는다.
+    if let Some(new_path) = tasty_utils::process::shell_child_path(extra_env) {
         cmd.env("PATH", new_path);
     }
 
@@ -791,15 +885,34 @@ mod tests {
         );
     }
 
+    /// 판정에 쓴 절대 경로를 그대로 실행하고, PATH는 셸 판정과 같은 함수로 만든다.
+    #[test]
+    fn the_judged_shell_path_and_the_judging_path_reach_the_child() {
+        let extra = [("PATH", "/from-shell-env")];
+        let cmd = build_shell_command(
+            "/judged/launch/sh",
+            &[],
+            1,
+            Some(std::path::Path::new("/other/cwd")),
+            &extra,
+        );
+        assert_eq!(
+            cmd.get_argv().first().map(|a| a.as_os_str()),
+            Some(std::ffi::OsStr::new("/judged/launch/sh"))
+        );
+        assert_eq!(
+            cmd.get_env("PATH"),
+            tasty_utils::process::shell_child_path(&extra).as_deref()
+        );
+    }
+
     fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !cond() {
-            assert!(
-                Instant::now() < deadline,
-                "{what}: 10초 안에 일어나지 않았다"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        // 호출부의 조건은 저장된 값 읽기이거나 끝난 자식을 거두는 observe_exit·check_alive 뿐이다.
+        assert!(
+            tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(10), |_| cond()),
+            "{what}: 10초 안에 일어나지 않았다"
+        );
     }
 
     /// Terminal 없이도 raw 출력·EOF·종료 관측이 계약대로 전달된다.
@@ -867,16 +980,13 @@ mod tests {
         // 상한은 자식의 `sleep 60` 보다 길다. 최종 kill 이 빠지면 자식이 먼저 끝나 아래 단언이 잡고,
         // 회수 결과가 기록되지 않으면 이 상한이 잡는다. 유예(200ms)와 거리가 멀어 부하로 넘지 않는다.
         let limit = Instant::now() + Duration::from_secs(120);
-        while !matches!(
-            retired.observation().phase,
-            PtyPhase::Reaped | PtyPhase::WaitFailed
-        ) {
-            assert!(
-                Instant::now() < limit,
-                "retire did not record an exit within 120s"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        assert!(
+            tasty_utils::test_wait::holds_by_every(limit, Duration::from_millis(10), |_| matches!(
+                retired.observation().phase,
+                PtyPhase::Reaped | PtyPhase::WaitFailed
+            )),
+            "retire did not record an exit within 120s"
+        );
         let observed = retired.observation();
         assert_eq!(observed.phase, PtyPhase::Reaped);
         let exit = observed.exit.expect("a reaped child has an exit");
@@ -949,8 +1059,8 @@ mod tests {
         assert!(error.to_string().contains("tasty-test-shell"), "{error}");
     }
 
-    /// A directory would pass the executable check and fail exec silently after fork, so it is
-    /// refused before any child with the cause in the message.
+    /// A directory passes access(X_OK), so it is refused before any child with the cause in the
+    /// message.
     #[test]
     fn a_directory_shell_fails_before_any_child_with_the_cause() {
         let error = spawn_shell("/").err().expect("a directory cannot start");
@@ -1029,5 +1139,53 @@ mod tests {
             }),
             "legacy wait failure response must terminate polling without claiming reap"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_shell_tests {
+    use crate::{SpawnError, TerminalConfig, spawn_terminal};
+    use std::sync::Arc;
+
+    fn spawn(shell: Option<&str>) -> Result<(crate::Terminal, crate::Pty), SpawnError> {
+        spawn_terminal(
+            TerminalConfig {
+                cols: 80,
+                rows: 24,
+                shell,
+                args: &[],
+                surface_id: 0,
+                working_dir: None,
+                initial_input: None,
+                extra_env: &[],
+            },
+            Arc::new(|| {}),
+        )
+    }
+
+    /// 허용하지 않는 셸과 빈 값은 COMSPEC 없이 자식을 만들기 전에 원인과 함께 거절한다.
+    #[test]
+    fn only_git_bash_reaches_the_spawn() {
+        let comspec = std::env::var("COMSPEC").expect("COMSPEC");
+        let no_shell = tasty_i18n::t("terminal_error.git_bash_not_found").to_string();
+        let cases = [
+            (
+                Some(comspec.as_str()),
+                tasty_i18n::t_fmt("terminal_error.shell_not_git_bash", &comspec),
+            ),
+            (
+                Some("cmd.exe"),
+                tasty_i18n::t_fmt("terminal_error.shell_missing_windows", "cmd.exe"),
+            ),
+            (Some(""), no_shell.clone()),
+            (None, no_shell),
+        ];
+        for (shell, expected) in cases {
+            let Err(error) = spawn(shell) else {
+                panic!("{shell:?} must not start");
+            };
+            assert!(error.is_before_child(), "{shell:?}: {error}");
+            assert_eq!(error.to_string(), expected, "{shell:?}");
+        }
     }
 }

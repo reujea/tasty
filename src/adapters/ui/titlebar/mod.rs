@@ -11,6 +11,8 @@ use crate::state::MainViewState;
 use crate::theme;
 use tasty_type_geometry::length::PhysicalPx;
 
+#[cfg(target_os = "linux")]
+pub use view::{DRAG_AREA_ID, TitlebarDrawResult};
 pub use view::{TitlebarAction, TitlebarControls, TitlebarProps, draw_titlebar_view};
 
 /// macOS 네이티브 신호등(standardWindowButton) 클러스터가 차지하는 좌측 폭
@@ -41,6 +43,16 @@ fn os_controls() -> Option<TitlebarControls> {
     })
 }
 
+/// Linux 설정창 제목 줄의 버튼. 닫기 하나를 오른쪽에 둔다.
+#[cfg(target_os = "linux")]
+pub(crate) fn close_only_controls() -> TitlebarControls {
+    use view::{ControlSide, WindowButton};
+    TitlebarControls {
+        buttons: vec![WindowButton::Close],
+        side: ControlSide::Right,
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 fn os_controls() -> Option<TitlebarControls> {
     None
@@ -66,17 +78,27 @@ pub fn draw_titlebar(
         left_inset,
         controls: os_controls(),
         maximized: window.is_maximized(),
+        keyboard_focus: false,
+        primary_drag_only: false,
+        popup_owns_keys: false,
     };
 
     let result = draw_titlebar_view(ctx, &props);
     state.resize_edge_widget_hovered = result.resize_priority_hovered;
     state.titlebar_close_rect = result.close_rect;
+    state.titlebar_rect = Some(physical_panel_rect(
+        result.panel_rect,
+        ctx.pixels_per_point(),
+    ));
     for action in result.actions {
         match action {
             TitlebarAction::StartDrag => {
                 // 창 이동은 마우스를 누른 상태에서 시작해야 한다. 실패하면 로그를 남긴다.
                 if let Err(e) = window.drag_window() {
                     tracing::warn!("titlebar drag_window failed: {e}");
+                } else {
+                    // OS가 뗌까지 가져갈 수 있다. 창에 돌아온 이동을 드래그로 잡아두지 않는다.
+                    state.pointer_grabs.release(winit::event::MouseButton::Left);
                 }
             }
             TitlebarAction::ToggleMaximize => {
@@ -90,6 +112,20 @@ pub fn draw_titlebar(
             }
         }
     }
+}
+
+/// 패널 배치 영역을 그 패스의 배율로 물리 좌표에 옮긴다. 포인터 사건 좌표(물리)와 비교하는 데 쓴다.
+pub(crate) fn physical_panel_rect(
+    rect: egui::Rect,
+    pixels_per_point: f32,
+) -> crate::model::PhysicalRect {
+    crate::model::LogicalRect {
+        x: crate::model::LogicalPx(rect.min.x),
+        y: crate::model::LogicalPx(rect.min.y),
+        width: crate::model::LogicalPx(rect.width()),
+        height: crate::model::LogicalPx(rect.height()),
+    }
+    .to_physical(pixels_per_point)
 }
 
 /// 창 리사이즈 방향을 egui 커서로 바꾼다.

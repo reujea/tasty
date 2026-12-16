@@ -9,13 +9,13 @@ pub(crate) use browse::FieldBrowseRequest;
 
 use tasty_type_appearance::theme::Theme;
 use tasty_ui_widgets::tokens::STRUCT_GAP_3;
-use tasty_ui_widgets::{Button, ButtonVariant, Input, select};
+use tasty_ui_widgets::{Button, ButtonVariant, Input, SelectOption, select_by_id};
 
 use crate::adapters::ui::icons;
 use crate::i18n::{t, t_fmt};
 use crate::runtime::surface_registry::{PresetFieldInput, PresetFieldSpec, PresetFieldTarget};
 
-use super::demo_layout::{KindCatalog, LeafDraft, LeafLocation, kind_accent};
+use super::demo_layout::{KindCatalog, LeafDraft, LeafLocation};
 
 /// 대상 leaf, 초안과 변경 비교 기준. 다른 프리셋으로 바뀌면 적용하지 않고 버린다.
 #[derive(Clone, Debug)]
@@ -98,11 +98,11 @@ pub(super) fn draw_surface_settings(
 ) -> CfgOutcome {
     // 키는 위젯보다 먼저 읽는다 — Kind 드롭다운이 열려 있을 때의 Esc 는 드롭다운을
     // 닫는 키이지 화면을 닫는 키가 아니고, 그 popup 은 이번 프레임 안에서 닫힌다.
-    let chooser_open = crate::view::file_chooser::owns_input(ui.ctx());
+    // 파일 선택 창이 키 주인이면 창 `render`가 이 화면을 키 없이 그린다(W1).
     let (esc, enter) = ui.input(|i| {
         (
-            !chooser_open && ui.is_enabled() && i.key_pressed(egui::Key::Escape),
-            !chooser_open && ui.is_enabled() && i.key_pressed(egui::Key::Enter),
+            ui.is_enabled() && i.key_pressed(egui::Key::Escape),
+            ui.is_enabled() && i.key_pressed(egui::Key::Enter),
         )
     });
     let popup_open = ui.memory(|m| m.any_popup_open());
@@ -191,14 +191,37 @@ fn draw_header(
         let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
         catalog
             .kind_icon(kind)
-            .image(size, kind_accent(theme, kind))
+            .image(size, catalog.kind_accent(theme, kind))
             .paint_at(ui, icon_rect);
-        ui.label(
-            egui::RichText::new(catalog.label(kind))
-                .size(theme.font_size_max.value())
-                .strong()
-                .color(theme.text_primary().to_egui()),
-        );
+        let missing = catalog.is_missing(kind);
+        let note = t("plugins.attn_not_registered");
+        let reserve = if missing {
+            ui.painter()
+                .layout_no_wrap(note.to_string(), egui::FontId::proportional(caption), muted)
+                .size()
+                .x
+                + theme.spacing_sm.value()
+        } else {
+            0.0
+        };
+        let name_width = (ui.available_width() - reserve).max(0.0);
+        ui.scope(|ui| {
+            ui.set_max_width(name_width);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(catalog.label(kind))
+                        .size(theme.font_size_max.value())
+                        .strong()
+                        .color(theme.text_primary().to_egui()),
+                )
+                .truncate(),
+            );
+        });
+        if missing {
+            ui.add(
+                egui::Label::new(egui::RichText::new(note).size(caption).color(muted)).truncate(),
+            );
+        }
         if !path.is_empty() {
             ui.add(
                 egui::Label::new(
@@ -260,20 +283,20 @@ fn draw_form(
 ) {
     let gap = theme.preset_cfg_field_gap().value();
 
-    // Kind. 후보는 저장본 kind 기준으로 만든다 — plugin 이 꺼져 catalog 에 없는 원래
-    // kind 로도 되돌아갈 수 있어야 한다.
+    // 등록 해제된 종류는 현재 초안이 그 종류일 때만 표시한다.
     field_label(ui, theme, t("preset.edit.kind"));
-    let mut candidates = catalog.candidates(cfg.orig.kind());
-    if !candidates.iter().any(|k| k == cfg.draft.kind()) {
-        candidates.push(cfg.draft.kind().to_string());
-    }
+    let candidates = catalog.candidates(cfg.draft.kind());
     let labels: Vec<String> = candidates.iter().map(|k| catalog.label(k)).collect();
-    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let label_refs: Vec<_> = candidates
+        .iter()
+        .zip(&labels)
+        .map(|(id, label)| SelectOption { id, label })
+        .collect();
     let mut idx = candidates
         .iter()
         .position(|k| k == cfg.draft.kind())
         .unwrap_or(0);
-    if select(ui, theme, "preset_cfg_kind", &mut idx, &label_refs, w, true) {
+    if select_by_id(ui, theme, "preset_cfg_kind", &mut idx, &label_refs, w, true) {
         cfg.switch_kind(&candidates[idx], catalog);
     }
 
@@ -369,11 +392,11 @@ fn field_label_text(field: &PresetFieldSpec) -> String {
     }
 }
 
-/// 필드 라벨 — mono micro, uppercase, muted. 입력과의 간격은 디자인 `Field` 의 3px.
+/// 필드 라벨 — font-label micro, uppercase, muted. 입력과의 간격은 디자인 `Field` 의 3px.
 fn field_label(ui: &mut egui::Ui, theme: &Theme, text: &str) {
     ui.label(
         egui::RichText::new(text.to_uppercase())
-            .monospace()
+            .family(tasty_ui_widgets::label_font_family())
             .size(theme.font_size_micro.value())
             .color(theme.text_muted().to_egui()),
     );

@@ -26,10 +26,8 @@ impl KeybindingSettings {
         "focus_surface_next",
         "focus_surface_prev",
         "close_surface",
-        "open_markdown",
         "open_explorer",
         "convert_surface",
-        "convert_to_markdown",
         "convert_to_explorer",
         "close_active",
         "next_tab",
@@ -97,7 +95,7 @@ mod tests {
         assert!(KeybindingSettings::is_double_tap_spelling("Shift+Shift"));
         assert!(KeybindingSettings::is_double_tap_spelling("alt+alt"));
         assert!(!KeybindingSettings::is_double_tap_spelling("shift+s"));
-        assert!(!KeybindingSettings::is_double_tap_spelling("option+option"));
+        assert!(!KeybindingSettings::is_double_tap_spelling("extra+extra"));
     }
 
     #[test]

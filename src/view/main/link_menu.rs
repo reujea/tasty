@@ -54,33 +54,6 @@ impl MainView {
         })
     }
 
-    /// copy_link 단축키: 마우스 포인터 아래 링크를 복사한다. 링크 클릭 수식키는 요구하지 않는다.
-    /// 메뉴·팝업·배너가 포인터를 덮고 있거나 링크가 없으면 false를 반환해 키를 다음 경로로 넘긴다.
-    /// 키보드에서 실행했으므로 toast에 단축키 hint를 붙이지 않는다.
-    pub(crate) fn run_copy_link(&mut self, engine: &EngineRead<'_>) -> bool {
-        if self.mouse_overlay_open() || self.state.popup_hovered || self.state.banner_hovered {
-            return false;
-        }
-        let Some(hovered) = self.compute_hovered_link(engine) else {
-            return false;
-        };
-        let Some((_, _, text)) = hovered_link_text(engine, &hovered) else {
-            return false;
-        };
-        if text.is_empty() {
-            return false;
-        }
-        self.copy_text(
-            &text,
-            false,
-            "toast.copied",
-            Vec::new(),
-            crate::adapters::ui::ToastScope::Surface(hovered.surface_id),
-        );
-        self.mark_dirty();
-        true
-    }
-
     /// 링크 메뉴에 사용한 press와 release를 모두 로컬에서 소비한다.
     /// 한쪽만 앱에 보내면 짝이 없는 버튼 이벤트가 된다.
     pub(super) fn queue_terminal_link_menu(
@@ -128,8 +101,8 @@ impl MainView {
                     this.copy_text(
                         &link.text,
                         false,
-                        "toast.copied",
-                        crate::adapters::ui::toast::binding_hint(engine.settings, "copy_link"),
+                        crate::clipboard::copy::CopyToast::Copied,
+                        Vec::new(),
                         crate::adapters::ui::ToastScope::Surface(link.surface_id),
                     );
                 }
@@ -149,42 +122,63 @@ impl MainView {
         if crate::selection::extract_selected_text(terminal, &sel) != link.text {
             return;
         }
-        self.text_selection = Some(sel);
+        self.presentation.selection.mouse = Some(sel);
         self.mark_dirty();
     }
 
     /// 자동 실행이나 detector 조회 없이 전체 핸들러 선택창을 연다.
-    /// 원격 경로에는 후보와 최근 사용 목록을 표시하지 않는다.
+    /// 원격 경로에는 원격에 열 수 있는 핸들러만 표시한다.
     fn open_link_handler_picker(
         &mut self,
         engine: &crate::runtime::engine_read::EngineRead<'_>,
         link: &TerminalLinkMenu,
     ) {
-        let Some(target) = link.open_with.clone() else {
-            return;
-        };
-        match target {
-            crate::file::dispatch::DispatchTarget::File(file) if link.remote_path => {
-                crate::file::dispatch::open_remote_placeholder_picker(&mut self.state, file);
-            }
-            target => {
-                let all = engine.file_handler.all_handlers();
-                crate::file::dispatch::open_picker_from_read(
-                    &mut self.state,
-                    engine,
-                    target,
-                    None,
-                    all,
-                    true,
-                    crate::file::dispatch::FileDispatchPolicy {
-                        dispatch_origin: crate::file::dispatch::FileDispatchOrigin::User,
-                        ignore_size_limit: false,
-                        run: None,
-                    },
-                );
-            }
-        }
+        open_link_handler_picker(&mut self.state, engine, link);
         self.mark_dirty();
+    }
+}
+
+/// 링크의 "연결 동작". 링크를 누른 터미널 surface 가 선택창의 출처이자 범위다.
+fn open_link_handler_picker(
+    state: &mut crate::state::RequestContext,
+    engine: &crate::runtime::engine_read::EngineRead<'_>,
+    link: &TerminalLinkMenu,
+) {
+    let Some(target) = link.open_with.clone() else {
+        return;
+    };
+    match target {
+        crate::file::dispatch::DispatchTarget::File(file) if link.remote_path => {
+            crate::file::dispatch::remote::open_remote_link_picker(
+                state,
+                engine,
+                file,
+                link.surface_id,
+            );
+        }
+        target => {
+            let all = engine.file_handler.all_handlers();
+            crate::file::dispatch::open_picker_from_read(
+                state,
+                engine,
+                target,
+                None,
+                all,
+                true,
+                // 선택창은 링크를 누른 터미널에 뜬다. 고른 처리기는 출처 없이(로컬 파일로) 실행하고,
+                // 결과 탭은 링크를 누른 터미널의 pane 에 연다.
+                crate::file::dispatch::PickerOrigin::ShownIn(link.surface_id),
+                crate::file::dispatch::FileDispatchPolicy {
+                    dispatch_origin: crate::file::dispatch::FileDispatchOrigin::User,
+                    ignore_size_limit: false,
+                    run: None,
+                    result_place: engine.find_pane_for_surface(link.surface_id).map_or(
+                        crate::file::dispatch::FileResultPlace::Unbound,
+                        crate::file::dispatch::FileResultPlace::Pane,
+                    ),
+                },
+            );
+        }
     }
 }
 
@@ -366,5 +360,116 @@ mod tests {
         );
         assert!(remote);
         assert!(!link_open_target("file:///home/u/a.md", false).1);
+    }
+
+    /// 로컬 링크의 "연결 동작"에서 고른 처리기의 결과 탭은 링크를 누른 터미널의 pane 에 열린다.
+    /// 처리기는 출처 없이(로컬 파일로) 실행한다.
+    #[test]
+    fn open_with_on_a_local_link_names_the_pane_of_the_link() {
+        let (mut state, mut session) = crate::state::tests::two_pane_fixture();
+        let engine = session.borrow_mut();
+        assert_eq!(state.focused_pane_id(&engine.read()), 20);
+        let mut link = link_on(101, "https://example.com/a");
+        link.open_with = Some(DispatchTarget::File(crate::file::format::FileTarget::new(
+            "/tmp/a.md",
+        )));
+        super::open_link_handler_picker(&mut state, &engine.read(), &link);
+        let picker = crate::adapters::ui::popup::file_handler_picker::opened_picker(&mut state)
+            .expect("picker opens");
+        assert_eq!(picker.origin_surface_id, None);
+        assert_eq!(
+            picker.result_place,
+            crate::file::dispatch::FileResultPlace::Pane(10)
+        );
+    }
+
+    fn link_on(surface_id: u32, url: &str) -> TerminalLinkMenu {
+        TerminalLinkMenu {
+            surface_id,
+            start: pt(0, 0),
+            end: pt(5, 0),
+            text: url.into(),
+            open_with: DispatchTarget::http_url(url),
+            remote_path: false,
+        }
+    }
+
+    fn picker_scope_after(
+        open: impl FnOnce(
+            &mut crate::state::RequestContext,
+            &crate::runtime::engine_read::EngineRead<'_>,
+            u32,
+        ),
+    ) -> (
+        Option<crate::adapters::ui::popup::PopupScope>,
+        Option<u32>,
+        u32,
+    ) {
+        use crate::adapters::ui::popup::file_handler_picker::PICKER_POPUP_ID;
+        let (mut state, mut session) = crate::state::tests::two_pane_fixture();
+        let mut engine = session.borrow_mut();
+        for def in crate::adapters::ui::popup::defs::all_defs() {
+            state.popups.register_def(def, 1.0);
+        }
+        // 포커스가 아닌 pane 의 surface 에서 연다.
+        let other = 101;
+        assert_ne!(state.focused_surface_id(&engine.read()), Some(other));
+        open(&mut state, &engine.read(), other);
+        for intent in state.take_pending_intents() {
+            crate::intent::popup::handle(&mut state, &mut engine, &intent);
+        }
+        let origin = crate::adapters::ui::popup::file_handler_picker::open_pickers(&state)
+            .next()
+            .and_then(|(_, p)| p.origin_surface_id);
+        (
+            state.popups.open_scope(PICKER_POPUP_ID).cloned(),
+            origin,
+            other,
+        )
+    }
+
+    /// 링크의 연결 동작은 링크를 누른 터미널 범위로 선택창을 연다. 고른 처리기는 지금처럼 출처 없이 실행한다.
+    #[test]
+    fn the_link_handler_picker_opens_in_the_linked_terminal() {
+        let (scope, origin, sid) = picker_scope_after(|state, engine, sid| {
+            open_link_handler_picker(state, engine, &link_on(sid, "https://example.com/a"))
+        });
+        assert_eq!(
+            scope,
+            Some(crate::adapters::ui::popup::PopupScope::Surface(sid))
+        );
+        assert_eq!(origin, None);
+    }
+
+    /// 출처 surface 가 있는 요청은 그 surface 범위, 없는 요청은 창 범위로 연다.
+    #[test]
+    fn the_handler_picker_scope_follows_its_origin() {
+        use crate::adapters::ui::popup::PopupScope;
+        use crate::file::dispatch::PickerOrigin;
+        let open = |origin: fn(u32) -> PickerOrigin| {
+            move |state: &mut crate::state::RequestContext,
+                  engine: &crate::runtime::engine_read::EngineRead<'_>,
+                  sid: u32| {
+                crate::file::dispatch::open_picker_from_read(
+                    state,
+                    engine,
+                    DispatchTarget::http_url("https://example.com/b").unwrap(),
+                    None,
+                    engine.file_handler.all_handlers(),
+                    true,
+                    origin(sid),
+                    crate::file::dispatch::FileDispatchPolicy {
+                        dispatch_origin: crate::file::dispatch::FileDispatchOrigin::User,
+                        ignore_size_limit: false,
+                        run: None,
+                        result_place: Default::default(),
+                    },
+                )
+            }
+        };
+        let (scope, origin, sid) = picker_scope_after(open(PickerOrigin::Surface));
+        assert_eq!((scope, origin), (Some(PopupScope::Surface(sid)), Some(sid)));
+        let (scope, origin, _) = picker_scope_after(open(|_| PickerOrigin::Window));
+        assert_eq!((scope, origin), (Some(PopupScope::Window), None));
     }
 }

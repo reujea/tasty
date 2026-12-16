@@ -1,6 +1,6 @@
 //! remote/debug attach의 공용 세션 처리. mirror-dump는 화면을 재구성해 출력하고,
 //! raw bridge는 stdin과 stdout을 연결한다. Ctrl+\로 detach하며 완전한 raw TTY 설정은 하지 않는다.
-//! --send 입력은 Loss 복구를 위한 재attach에서 반복하지 않는다.
+//! --send 입력은 attached를 받은 첫 연결에만 보내고, Loss 복구 재attach와 SSH 재연결에서 반복하지 않는다.
 //! 핸드셰이크 뒤 attached/attached_workspace 또는 attach_error를 받고, Data로 snapshot과 delta를 받는다.
 //! force-detach는 force_detached Control과 Detach로 전달된다.
 //! ClientLossNotify를 선언하고 Loss를 받으면 다시 attach해 snapshot을 받는다.
@@ -11,20 +11,233 @@ mod stdin;
 use stdin::{StdinEofLatch, StdinSlot, route_stdin_chunk, route_stdin_eof};
 use stdin::{install_sender, stdin_router};
 
+use std::cell::Cell;
 use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use tasty_ipc::stream::{self, STREAM_PROTO, StreamControl, StreamFrame, StreamTag};
+use tasty_ipc::client::{StreamConnection, StreamWriter};
+use tasty_ipc::remote_link::{
+    self, AttachTarget, AttemptCancel, ConnectError, Connection, Endpoint, HandshakeError,
+    LinkError, RawChannel,
+};
+use tasty_ipc::stream::{self, DEFAULT_LINK_READ_TIMEOUT, StreamControl, StreamFrame, StreamTag};
 use tasty_terminal::Terminal;
 
 use crate::out::outln;
-use crate::ssh::{self, Backoff, PortMode, SshTarget, SshTunnel};
-use tasty_ipc::client::StreamConnection;
+use crate::ssh::{self, AttachRoute, Backoff, PortMode, SshTarget};
+
+/// attach할 끝점. 직접 포트(로컬 loopback)는 그 포트와 연결 레코드 토큰, SSH는 라이브러리가 연
+/// 연결(터널과 아직 쓰지 않은 첫 채널)이다. 터널은 끝점과 그 위 채널이 쥐고, 마지막 것이 놓이면 끝난다.
+pub(crate) struct AttachPoint {
+    endpoint: Endpoint,
+    /// 첫 링크가 쓸 채널. 쓰면 비고, 다음 링크(손실 뒤 재attach)는 끝점에서 새 채널을 연다.
+    first: Cell<Option<RawChannel>>,
+    /// 직접 포트. 연결 실패 문구에 쓴다. SSH 경로는 로컬 포트가 드러나지 않는다.
+    port: Option<u16>,
+}
+
+impl AttachPoint {
+    /// 127.0.0.1의 `port`와 그 너머 Tasty의 연결 레코드 토큰. 로컬 loopback attach는 debug 빌드에만 있다.
+    #[cfg(debug_assertions)]
+    pub(crate) fn direct(port: u16, token: tasty_ipc::connection_record::ConnectionToken) -> Self {
+        Self {
+            endpoint: remote_link::loopback_endpoint(
+                port,
+                token,
+                remote_link::LOCAL_CONNECT_TIMEOUT,
+            ),
+            first: Cell::new(None),
+            port: Some(port),
+        }
+    }
+
+    /// SSH 경로가 연 연결([`ssh::connect_attach`]).
+    fn over_ssh(connection: Connection) -> Self {
+        Self {
+            endpoint: connection.endpoint,
+            first: Cell::new(Some(connection.channel)),
+            port: None,
+        }
+    }
+
+    /// 다음 링크가 handshake할 연결: 남은 첫 채널, 없으면 끝점의 새 채널.
+    fn connection(&self, cancel: &AttemptCancel) -> Result<Connection, LinkError> {
+        let channel = match self.first.take() {
+            Some(channel) => channel,
+            None => self.endpoint.connect_more(cancel)?,
+        };
+        Ok(Connection {
+            channel,
+            endpoint: self.endpoint.clone(),
+        })
+    }
+}
+
+/// 상대 Tasty와 판이 맞지 않으면 안내 한 줄을 stderr에 쓰고 종료 코드 1로 끝낸다. 다시 걸지 않는다.
+/// 터널은 호출자가 먼저 놓는다(ssh 자식을 남기지 않게).
+fn exit_incompatible() -> ! {
+    crate::out::errln!("{}", tasty_i18n::t("cli.attach.incompatible"));
+    std::process::exit(1);
+}
+
+/// 판이 맞지 않는 실패면 [`exit_incompatible`]로 끝낸다. 아니면 오류를 그대로 돌려준다. 쓰는 곳(로컬
+/// loopback attach)이 debug 빌드에만 있다.
+#[cfg(debug_assertions)]
+pub(crate) fn exit_if_incompatible(error: anyhow::Error) -> anyhow::Error {
+    if remote_link::is_incompatible(&error) {
+        exit_incompatible();
+    }
+    error
+}
+
+/// `point`에 handshake v2 attach 링크를 연다. 연결 자체가 안 되면 종전의 연결 실패 문구로 바꾼다.
+pub(crate) fn open_link(
+    point: &AttachPoint,
+    target: AttachTarget,
+) -> Result<(StreamConnection, u32)> {
+    let config = remote_link::dial_config(remote_link::device_key()?, DEFAULT_LINK_READ_TIMEOUT);
+    let cancel = AttemptCancel::new();
+    point
+        .connection(&cancel)
+        .map_err(anyhow::Error::from)
+        .and_then(|connection| StreamConnection::open_on(connection, &config, target, &cancel))
+        .map_err(|error| {
+            match (
+                point.port,
+                remote_link::link_error(&error).map(LinkError::handshake_error),
+            ) {
+                (Some(port), Some(HandshakeError::Connect(ConnectError::Io(io)))) => {
+                    anyhow::anyhow!(
+                        "{}",
+                        tasty_i18n::t_fmt2(
+                            "cli.request.connect_failed",
+                            &port.to_string(),
+                            &io.to_string()
+                        )
+                    )
+                }
+                _ => error,
+            }
+        })
+}
+
+/// SSH attach 실패를 사용자 문구로 돈다. 라이브러리가 채널이 닫힌 것을 원격 포트에 리스너가 없다고
+/// 판정했으면 그 안내([`ssh::RemoteListenerAbsent`])를 앞에 둔다.
+fn explain_ssh_failure(error: anyhow::Error) -> anyhow::Error {
+    match ssh::listener_absent_port(&error) {
+        Some(remote_port) => error.context(ssh::RemoteListenerAbsent { remote_port }),
+        None => error,
+    }
+}
+
+/// 터널을 연 뒤 링크 handshake가 실패했을 때 다시 걸지. 재연결이 켜져 있고 라이브러리 분류가 일시
+/// 실패(상대 busy·시간 초과·채널 닫힘 등)일 때만이다. 영구 거절(토큰·서명·자기 자신 등)과 링크가
+/// 아닌 오류는 그대로 돌려준다. GUI 재연결과 같은 라이브러리 분류([`LinkError::is_retryable`])다.
+fn retries_link_failure(reconnect: bool, error: &anyhow::Error) -> bool {
+    reconnect && remote_link::link_error(error).is_some_and(LinkError::is_retryable)
+}
+
+/// SSH로 원격 Tasty에 첫 채널까지 연다. 판이 맞지 않으면 [`exit_incompatible`]로 끝낸다. 다시 걸어도
+/// 같은 실패(포트 발견과 터널의 대상 불일치·자기 자신)와 재연결을 끈 실패는 오류로 돌려준다. 다시 걸
+/// 실패는 안내를 쓰고 `None`이며, 기다리는 일은 [`ssh_attach_loop`]가 한다.
+fn connect_ssh_or_report(route: &AttachRoute, reconnect: bool) -> Result<Option<AttachPoint>> {
+    let error = match ssh::connect_attach(route, &AttemptCancel::new()) {
+        Ok(connection) => return Ok(Some(AttachPoint::over_ssh(connection))),
+        Err(error) => error,
+    };
+    if remote_link::is_incompatible(&error) {
+        exit_incompatible();
+    }
+    if !reconnect || remote_link::is_permanent(&error) || remote_link::is_self_attach(&error) {
+        return Err(error);
+    }
+    let key = if error.downcast_ref::<ssh::PortDiscoveryError>().is_some() {
+        "cli.attach.port_discovery_failed_retry"
+    } else {
+        "cli.attach.tunnel_failed_retry"
+    };
+    crate::out::errln!("{}", tasty_i18n::t_fmt(key, &error.to_string()));
+    Ok(None)
+}
+
+/// SSH attach의 바깥 루프. `connect`가 터널과 첫 채널을 열고 `attach`가 그 위에서 attach한다.
+/// `send`는 루프 전체가 한 번만 쓰며, `attach`가 attached를 받은 뒤 꺼내므로 다시 걸린 회차에는 비어 있다.
+/// 백오프는 attach가 성립해 돌아왔을 때만 처음으로 돌리므로, handshake가 거듭 일시 거절되면 대기가 늘어난다.
+/// `wait`는 대기 시간만큼 멈춘다(시험은 멈추지 않고 기록한다).
+fn ssh_attach_loop<'s, P>(
+    reconnect: bool,
+    send: Option<&'s str>,
+    mut connect: impl FnMut() -> Result<Option<P>>,
+    mut attach: impl FnMut(&P, &mut Option<&'s str>) -> Result<AttachExit>,
+    mut wait: impl FnMut(Duration),
+) -> Result<()> {
+    let mut send = send;
+    let mut backoff = Backoff::new();
+    let mut pause = |backoff: &mut Backoff| {
+        wait(backoff.current());
+        backoff.advance();
+    };
+    loop {
+        // ① 원격 레코드 발견과 터널, 첫 채널(라이브러리 SSH 전송). 터널은 연결이 쥔다(원격 데몬은 생존).
+        let Some(point) = connect()? else {
+            pause(&mut backoff);
+            continue;
+        };
+
+        // ② attach. 끊긴 첫 채널은 라이브러리가 리스너 판정으로 설명한다.
+        let attached = match attach(&point, &mut send) {
+            Ok(exit) => exit,
+            Err(e) if remote_link::is_incompatible(&e) => {
+                drop(point);
+                exit_incompatible();
+            }
+            Err(e) if retries_link_failure(reconnect, &e) => {
+                crate::out::errln!(
+                    "{}",
+                    tasty_i18n::t_fmt("cli.attach.tunnel_failed_retry", &e.to_string())
+                );
+                drop(point);
+                pause(&mut backoff);
+                continue;
+            }
+            Err(e) => return Err(explain_ssh_failure(e)),
+        };
+        backoff.reset();
+        match attached {
+            AttachExit::Completed => return Ok(()),
+            AttachExit::Disconnected if reconnect => {
+                crate::out::errln!("{}", tasty_i18n::t("cli.attach.disconnected_reconnect"));
+                drop(point); // 터널을 놓고 다시 연다.
+                pause(&mut backoff);
+                continue;
+            }
+            AttachExit::Disconnected => return Ok(()),
+        }
+    }
+}
+
+/// SSH attach 경로 설정: ssh 실행 파일, 포트 발견 모드, 검증 환경 여부.
+fn attach_route(
+    target: SshTarget,
+    remote_tasty: &str,
+    port_mode: &str,
+    port_file: Option<&str>,
+) -> Result<AttachRoute> {
+    Ok(AttachRoute {
+        ssh: ssh::resolve_ssh_path(),
+        target,
+        remote_tasty: remote_tasty.to_string(),
+        mode: PortMode::parse(port_mode)?,
+        // 자동 검증 한정 host key accept-new. 변수가 없으면 host key 옵션을 넘기지 않고 사용자 ssh 설정을 따른다.
+        verify: std::env::var("TASTY_SSH_VERIFY").is_ok(),
+        debug: cfg!(debug_assertions),
+        port_file: port_file.map(str::to_string),
+    })
+}
 
 /// attach 종료 사유. 호출자가 백오프 재연결 여부를 정한다.
 pub(crate) enum AttachExit {
@@ -46,87 +259,14 @@ enum SessionEnd {
 /// raw bridge는 사용자가 종료할 수 있어 이 횟수 제한을 적용하지 않는다.
 const DUMP_RESYNC_LIMIT: u32 = 3;
 
-/// 긴 dump 중 서버의 heartbeat timeout으로 점유가 풀리지 않게 Ping을 보낸다.
-/// 첫 Ping은 한 주기 뒤에 보내며 raw bridge와 같은 주기를 쓴다.
-struct DumpHeartbeat {
-    every: Duration,
-    next: Instant,
-    /// Ping 쓰기가 실패했다 — 연결이 끊겼다는 뜻이라 수집 루프는 `Disconnected` 로 끝낸다.
-    broken: bool,
+/// dump 수집 창의 남은 시간. 창이 끝났으면 `None`이다. 연결 유지 Ping은 라이브러리 채널이 보낸다.
+fn remaining_until(deadline: Instant) -> Option<Duration> {
+    Some(deadline.saturating_duration_since(Instant::now())).filter(|left| !left.is_zero())
 }
 
-impl DumpHeartbeat {
-    fn start(now: Instant) -> Self {
-        let every = dump_heartbeat_interval();
-        Self {
-            every,
-            next: now + every,
-            broken: false,
-        }
-    }
-
-    /// 수집 루프 머리: 주기가 됐으면 Ping 을 보내고, 다음 대기 시간(창 끝과 다음 Ping 중
-    /// 이른 쪽)을 돌려준다. 창이 끝났거나 Ping 을 못 썼으면 `None` — 루프를 끝낸다.
-    fn next_wait(&mut self, writer: &mut TcpStream, deadline: Instant) -> Option<Duration> {
-        let (ping, wait) = self.plan(dump_now(), deadline)?;
-        if ping && let Err(e) = stream::write_frame(writer, StreamTag::Ping, &[]) {
-            tracing::warn!("attach: mirror-dump heartbeat was not written: {e}");
-            self.broken = true;
-            return None;
-        }
-        Some(wait)
-    }
-
-    /// 시각 `now` 의 할 일 — 창이 끝났으면 `None`, 아니면 (Ping 을 보낼지, 다음 대기 시간).
-    /// 늦게 깨어나도 Ping 은 한 번만 보내고 다음 주기를 `now` 에서 다시 센다.
-    fn plan(&mut self, now: Instant, deadline: Instant) -> Option<(bool, Duration)> {
-        let remaining = deadline.saturating_duration_since(now);
-        if remaining.is_zero() {
-            return None;
-        }
-        let ping = now >= self.next;
-        if ping {
-            self.next = now + self.every;
-        }
-        Some((
-            ping,
-            remaining.min(self.next.saturating_duration_since(now)),
-        ))
-    }
-}
-
-/// 수집 루프가 `wait` 동안 다음 프레임을 기다린다. 시험의 가짜 시계는 실제 경과 대신
-/// 루프가 넘긴 이 대기만큼 간다 — 루프가 계산과 다른 시간을 기다리면 Ping 수가 달라진다.
-fn dump_recv<T>(rx: &mpsc::Receiver<T>, wait: Duration) -> Result<T, mpsc::RecvTimeoutError> {
-    #[cfg(test)]
-    dump_heartbeat_tests::advance_fake(wait);
-    rx.recv_timeout(wait)
-}
-
-/// dump 수집 창과 heartbeat 이 읽는 시계. 시험은 스레드별 가짜 시계를 끼워 스케줄러
-/// 지연과 무관하게 Ping 수를 잰다.
-fn dump_now() -> Instant {
-    #[cfg(test)]
-    if let Some(now) = dump_heartbeat_tests::fake_now() {
-        return now;
-    }
-    Instant::now()
-}
-
-/// dump heartbeat 주기. 시험의 수집 루프는 주기마다 실제로 `recv_timeout` 을 기다리므로 주기를 줄인다.
-fn dump_heartbeat_interval() -> Duration {
-    #[cfg(test)]
-    {
-        Duration::from_millis(50)
-    }
-    #[cfg(not(test))]
-    {
-        stream::HEARTBEAT_INTERVAL
-    }
-}
-
-/// 손실 통지를 받겠다고 선언한다. 선언이 없으면 서버는 그 연결에서 종전대로 조용히
-/// 버린다. 보내지 못해도 attach 는 이어간다 — 그 연결은 종전 동작이 될 뿐이다.
+/// 손실 통지를 받겠다고 선언한다. 선언이 없으면 서버는 그 연결의 StreamHub 누적 손실을 종전대로
+/// 조용히 버린다(터미널 구독 넘침은 선언과 무관하게 Loss { frames: 1 }를 시도하고 연결을 끝낸다 —
+/// tasty_attach_protocol 의 StreamControl::Loss). 보내지 못해도 attach 는 이어간다 — 그 연결은 종전 동작이 될 뿐이다.
 fn declare_loss_notify(conn: &mut StreamConnection) {
     let declare = match serde_json::to_vec(&StreamControl::ClientLossNotify {}) {
         Ok(d) => d,
@@ -137,7 +277,7 @@ fn declare_loss_notify(conn: &mut StreamConnection) {
     };
     if let Err(e) = conn.send(StreamTag::Control, &declare) {
         tracing::warn!(
-            "attach: loss-notify declaration was not sent; this session will not hear of gaps: {e}"
+            "attach: loss-notify declaration was not sent; this session will not hear of StreamHub queue gaps: {e}"
         );
     }
 }
@@ -153,30 +293,68 @@ fn classify_control(payload: &[u8]) -> ControlSignal {
     if let Ok(StreamControl::Loss { frames }) = serde_json::from_slice(payload) {
         return ControlSignal::Loss(frames);
     }
-    if String::from_utf8_lossy(payload).contains("force_detached") {
+    if tasty_ipc::stream::force_detach_notice(payload).is_some() {
         return ControlSignal::ForceDetached;
     }
     ControlSignal::Other
 }
 
-/// loopback 또는 SSH 터널의 로컬 포트에 attach한다. Loss면 다시 연결한다.
-/// send는 첫 연결에만 적용해 원격 명령이 중복 실행되지 않게 한다.
+/// loopback 포트나 SSH 연결에 attach한다. Loss면 다시 연결한다.
+/// send는 attached를 받은 연결이 꺼내 쓰므로 원격 명령이 중복 실행되지 않는다. 호출자가 같은 값을
+/// 다음 연결에 넘기면 비어 있다.
 pub(crate) fn run_attach_on_port(
-    port: u16,
+    point: &AttachPoint,
     surface: u32,
     dump_after: Option<u64>,
-    send: Option<&str>,
+    send: &mut Option<&str>,
     raw: bool,
 ) -> Result<AttachExit> {
-    let mut send = send;
+    attach_with_raw_output(
+        std::io::stdout(),
+        raw,
+        send,
+        |send, resync_allowed, mut out| {
+            attach_surface_once(
+                point,
+                surface,
+                dump_after,
+                send,
+                raw,
+                resync_allowed,
+                &mut out,
+            )
+        },
+    )
+}
+
+/// 재동기화로 이어지는 raw 세션들이 함께 쓰는 정리 경계를 하나 만들어 반복 전체를 감싼다.
+/// 경계는 이 함수를 벗어날 때 한 번 정리된다. SSH 재연결은 이 함수를 다시 부르므로 연결
+/// 회차마다 끊길 때 한 번 정리하고, 새 첫 화면이 모드를 다시 켠다.
+fn attach_with_raw_output(
+    out: impl Write,
+    raw: bool,
+    send: &mut Option<&str>,
+    mut once: impl FnMut(&mut Option<&str>, bool, &mut dyn Write) -> Result<SessionEnd>,
+) -> Result<AttachExit> {
+    let mut out = RawOutput::new(out);
+    attach_with_resync(raw, send, |send, resync_allowed| {
+        once(send, resync_allowed, &mut out)
+    })
+}
+
+/// 연결 한 번(`once`)을 손실 통지마다 다시 부른다. send는 attached를 받은 연결이 꺼내 쓴다.
+fn attach_with_resync(
+    raw: bool,
+    send: &mut Option<&str>,
+    mut once: impl FnMut(&mut Option<&str>, bool) -> Result<SessionEnd>,
+) -> Result<AttachExit> {
     let mut resyncs = 0u32;
     loop {
         let resync_allowed = raw || resyncs < DUMP_RESYNC_LIMIT;
-        match attach_surface_once(port, surface, dump_after, send, raw, resync_allowed)? {
+        match once(send, resync_allowed)? {
             SessionEnd::Exit(exit) => return Ok(exit),
             SessionEnd::Desynced(frames) => {
                 resyncs += 1;
-                send = None;
                 crate::out::errln!(
                     "{}",
                     tasty_i18n::t_count("cli.attach.resyncing", frames, &[&frames.to_string()])
@@ -186,29 +364,15 @@ pub(crate) fn run_attach_on_port(
     }
 }
 
-/// [`run_attach_on_port`] 의 연결 한 번.
-fn attach_surface_once(
-    port: u16,
-    surface: u32,
-    dump_after: Option<u64>,
-    send: Option<&str>,
-    raw: bool,
-    resync_allowed: bool,
-) -> Result<SessionEnd> {
-    let sock = TcpStream::connect(("127.0.0.1", port)).map_err(|e| {
-        anyhow::anyhow!(
-            "{}",
-            tasty_i18n::t_fmt2(
-                "cli.request.connect_failed",
-                &port.to_string(),
-                &e.to_string()
-            )
-        )
-    })?;
-    let (mut conn, client_id) = StreamConnection::open_attach(sock, STREAM_PROTO, surface)?;
-
-    // 핸드셰이크 ack 다음의 attach 결과 Control 프레임.
-    let first = conn.recv()?;
+/// 핸드셰이크 ack 다음의 attach 결과 Control 프레임을 읽는다. `attached`면 그 Control과 함께 입력을
+/// 꺼내 이 연결에 넘긴다. 입력은 attach가 성립한 연결의 몫이라, 뒤의 재attach와 재연결에는 비어 있다.
+/// 거절(`attach_error`, 문구 키 `rejected_key`)이나 예상 밖 프레임이면 입력을 그대로 두고 오류다.
+fn take_on_attached<'s>(
+    first: &StreamFrame,
+    attached: &str,
+    rejected_key: &str,
+    send: &mut Option<&'s str>,
+) -> Result<(serde_json::Value, Option<&'s str>)> {
     if first.tag != StreamTag::Control {
         bail!(
             "{}",
@@ -220,19 +384,35 @@ fn attach_surface_once(
     }
     let ctrl: serde_json::Value = serde_json::from_slice(&first.payload)?;
     match ctrl.get("event").and_then(|v| v.as_str()) {
-        Some("attached") => {}
+        Some(event) if event == attached => Ok((ctrl, send.take())),
         Some("attach_error") => {
             let reason = ctrl
                 .get("reason")
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown");
-            bail!("{}", tasty_i18n::t_fmt("cli.attach.rejected", reason));
+            bail!("{}", tasty_i18n::t_fmt(rejected_key, reason));
         }
         other => bail!(
             "{}",
             tasty_i18n::t_fmt("cli.attach.unexpected_control_event", &format!("{other:?}"))
         ),
     }
+}
+
+/// [`run_attach_on_port`] 의 연결 한 번.
+fn attach_surface_once(
+    point: &AttachPoint,
+    surface: u32,
+    dump_after: Option<u64>,
+    send: &mut Option<&str>,
+    raw: bool,
+    resync_allowed: bool,
+    raw_out: &mut impl Write,
+) -> Result<SessionEnd> {
+    let (mut conn, client_id) = open_link(point, AttachTarget::Surface(surface))?;
+
+    // 핸드셰이크 ack 다음의 attach 결과 Control 프레임.
+    let (ctrl, send) = take_on_attached(&conn.recv()?, "attached", "cli.attach.rejected", send)?;
     let cols = ctrl.get("cols").and_then(|v| v.as_u64()).unwrap_or(80) as usize;
     let rows = ctrl.get("rows").and_then(|v| v.as_u64()).unwrap_or(24) as usize;
     declare_loss_notify(&mut conn);
@@ -250,13 +430,13 @@ fn attach_surface_once(
     );
 
     if raw {
-        run_raw_bridge(conn, send)
+        run_raw_bridge(conn, send, raw_out)
     } else {
         run_mirror_dump(conn, cols, rows, dump_after, send, resync_allowed)
     }
 }
 
-/// 원격 포트를 찾아 SSH 터널로 attach한다. 끊기면 터널과 연결을 다시 만들며
+/// 원격 레코드를 찾아 SSH 터널로 attach한다. 끊기면 터널과 연결을 다시 만들며
 /// --no-reconnect로 재연결을 끌 수 있다. 원격 세션은 서버에 남는다.
 #[allow(clippy::too_many_arguments)]
 pub fn run_attach_ssh(
@@ -270,75 +450,14 @@ pub fn run_attach_ssh(
     raw: bool,
     reconnect: bool,
 ) -> Result<()> {
-    let ssh = ssh::resolve_ssh_path();
-    let dest = target.destination.clone();
-    let mode = PortMode::parse(port_mode)?;
-    // 자동 검증 한정 host key accept-new. 변수가 없으면 host key 옵션을 넘기지 않고 사용자 ssh 설정을 따른다.
-    let verify = std::env::var("TASTY_SSH_VERIFY").is_ok();
-    let debug = cfg!(debug_assertions);
-
-    let mut backoff = Backoff::new();
-    loop {
-        // ① 원격 포트 발견.
-        let remote_port = match ssh::discover_remote_port(
-            &ssh,
-            &target,
-            remote_tasty,
-            mode,
-            verify,
-            debug,
-            port_file,
-        ) {
-            Ok(p) => p,
-            Err(e) if reconnect => {
-                crate::out::errln!(
-                    "{}",
-                    tasty_i18n::t_fmt("cli.attach.port_discovery_failed_retry", &e.to_string())
-                );
-                backoff.sleep();
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-
-        // ② ssh -L 터널 (Drop 시 자식 ssh 자동 kill — 원격 데몬은 생존).
-        let tunnel = match SshTunnel::establish(&ssh, &target, remote_port, verify) {
-            Ok(t) => t,
-            Err(e) if reconnect => {
-                crate::out::errln!(
-                    "{}",
-                    tasty_i18n::t_fmt("cli.attach.tunnel_failed_retry", &e.to_string())
-                );
-                backoff.sleep();
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        crate::out::errln!(
-            "{}",
-            tasty_i18n::t_args(
-                "cli.attach.tunnel_established",
-                &[
-                    &tunnel.local_port.to_string(),
-                    &dest,
-                    &remote_port.to_string()
-                ]
-            )
-        );
-        backoff.reset();
-
-        // ③ 단계 4 attach (터널 localport 로).
-        match run_attach_on_port(tunnel.local_port, surface, dump_after, send, raw)? {
-            AttachExit::Completed => return Ok(()),
-            AttachExit::Disconnected if reconnect => {
-                crate::out::errln!("{}", tasty_i18n::t("cli.attach.disconnected_reconnect"));
-                drop(tunnel); // 자식 ssh kill 후 재수립.
-                backoff.sleep();
-                continue;
-            }
-            AttachExit::Disconnected => return Ok(()),
-        }
-    }
+    let route = attach_route(target, remote_tasty, port_mode, port_file)?;
+    ssh_attach_loop(
+        reconnect,
+        send,
+        || connect_ssh_or_report(&route, reconnect),
+        |point, send| run_attach_on_port(point, surface, dump_after, send, raw),
+        std::thread::sleep,
+    )
 }
 
 /// workspace attach(로컬/SSH 공용). 핸드셰이크 → `attached_workspace` 디스크립터
@@ -346,21 +465,19 @@ pub fn run_attach_ssh(
 ///
 /// 손실 통지로 끝난 연결은 [`run_attach_on_port`] 와 같은 규칙으로 다시 붙는다.
 pub(crate) fn run_attach_workspace_on_port(
-    port: u16,
+    point: &AttachPoint,
     workspace: u32,
     dump_after: Option<u64>,
-    send: Option<&str>,
+    send: &mut Option<&str>,
     send_to: Option<u32>,
 ) -> Result<AttachExit> {
-    let mut send = send;
     let mut resyncs = 0u32;
     loop {
         let resync_allowed = resyncs < DUMP_RESYNC_LIMIT;
-        match attach_workspace_once(port, workspace, dump_after, send, send_to, resync_allowed)? {
+        match attach_workspace_once(point, workspace, dump_after, send, send_to, resync_allowed)? {
             SessionEnd::Exit(exit) => return Ok(exit),
             SessionEnd::Desynced(frames) => {
                 resyncs += 1;
-                send = None;
                 crate::out::errln!(
                     "{}",
                     tasty_i18n::t_count("cli.attach.resyncing", frames, &[&frames.to_string()])
@@ -372,54 +489,21 @@ pub(crate) fn run_attach_workspace_on_port(
 
 /// [`run_attach_workspace_on_port`] 의 연결 한 번.
 fn attach_workspace_once(
-    port: u16,
+    point: &AttachPoint,
     workspace: u32,
     dump_after: Option<u64>,
-    send: Option<&str>,
+    send: &mut Option<&str>,
     send_to: Option<u32>,
     resync_allowed: bool,
 ) -> Result<SessionEnd> {
-    let sock = TcpStream::connect(("127.0.0.1", port)).map_err(|e| {
-        anyhow::anyhow!(
-            "{}",
-            tasty_i18n::t_fmt2(
-                "cli.request.connect_failed",
-                &port.to_string(),
-                &e.to_string()
-            )
-        )
-    })?;
-    let (mut conn, client_id) =
-        StreamConnection::open_attach_workspace(sock, STREAM_PROTO, workspace)?;
+    let (mut conn, client_id) = open_link(point, AttachTarget::Workspace(workspace))?;
 
-    let first = conn.recv()?;
-    if first.tag != StreamTag::Control {
-        bail!(
-            "{}",
-            tasty_i18n::t_fmt(
-                "cli.attach.unexpected_first_frame",
-                &format!("{:?}", first.tag)
-            )
-        );
-    }
-    let ctrl: serde_json::Value = serde_json::from_slice(&first.payload)?;
-    match ctrl.get("event").and_then(|v| v.as_str()) {
-        Some("attached_workspace") => {}
-        Some("attach_error") => {
-            let reason = ctrl
-                .get("reason")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown");
-            bail!(
-                "{}",
-                tasty_i18n::t_fmt("cli.attach.workspace_rejected", reason)
-            );
-        }
-        other => bail!(
-            "{}",
-            tasty_i18n::t_fmt("cli.attach.unexpected_control_event", &format!("{other:?}"))
-        ),
-    }
+    let (ctrl, send) = take_on_attached(
+        &conn.recv()?,
+        "attached_workspace",
+        "cli.attach.workspace_rejected",
+        send,
+    )?;
 
     // surfaces 디스크립터 → 터미널 mirror + 비-터미널 placeholder. 트리 순서 보존.
     let surfaces = ctrl
@@ -485,76 +569,18 @@ pub fn run_attach_workspace_ssh(
     send_to: Option<u32>,
     reconnect: bool,
 ) -> Result<()> {
-    let ssh = ssh::resolve_ssh_path();
-    let dest = target.destination.clone();
-    let mode = PortMode::parse(port_mode)?;
-    let verify = std::env::var("TASTY_SSH_VERIFY").is_ok();
-    let debug = cfg!(debug_assertions);
-
-    let mut backoff = Backoff::new();
-    loop {
-        let remote_port = match ssh::discover_remote_port(
-            &ssh,
-            &target,
-            remote_tasty,
-            mode,
-            verify,
-            debug,
-            port_file,
-        ) {
-            Ok(p) => p,
-            Err(e) if reconnect => {
-                crate::out::errln!(
-                    "{}",
-                    tasty_i18n::t_fmt("cli.attach.port_discovery_failed_retry", &e.to_string())
-                );
-                backoff.sleep();
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-
-        let tunnel = match SshTunnel::establish(&ssh, &target, remote_port, verify) {
-            Ok(t) => t,
-            Err(e) if reconnect => {
-                crate::out::errln!(
-                    "{}",
-                    tasty_i18n::t_fmt("cli.attach.tunnel_failed_retry", &e.to_string())
-                );
-                backoff.sleep();
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        crate::out::errln!(
-            "{}",
-            tasty_i18n::t_args(
-                "cli.attach.tunnel_established",
-                &[
-                    &tunnel.local_port.to_string(),
-                    &dest,
-                    &remote_port.to_string()
-                ]
-            )
-        );
-        backoff.reset();
-
-        match run_attach_workspace_on_port(tunnel.local_port, workspace, dump_after, send, send_to)?
-        {
-            AttachExit::Completed => return Ok(()),
-            AttachExit::Disconnected if reconnect => {
-                crate::out::errln!("{}", tasty_i18n::t("cli.attach.disconnected_reconnect"));
-                drop(tunnel);
-                backoff.sleep();
-                continue;
-            }
-            AttachExit::Disconnected => return Ok(()),
-        }
-    }
+    let route = attach_route(target, remote_tasty, port_mode, port_file)?;
+    ssh_attach_loop(
+        reconnect,
+        send,
+        || connect_ssh_or_report(&route, reconnect),
+        |point, send| run_attach_workspace_on_port(point, workspace, dump_after, send, send_to),
+        std::thread::sleep,
+    )
 }
 
-fn send_detach_notice(writer: &mut TcpStream) {
-    if let Err(error) = stream::write_frame(writer, StreamTag::Detach, &[]) {
+fn send_detach_notice(writer: &StreamWriter) {
+    if let Err(error) = writer.send(StreamTag::Detach, &[]) {
         tracing::debug!(%error, "detach notice could not reach the closing server");
     }
 }
@@ -595,10 +621,11 @@ fn run_workspace_mirror_dump(
         }
     }
 
-    let mut writer = conn.try_clone_writer()?;
+    // 링크 소유권(`_link`)은 이 함수가 끝날 때까지 쥔다. 놓으면 링크가 양방향으로 닫힌다.
+    let (mut frames, writer, _link) = conn.into_parts();
     let (tx, rx) = mpsc::channel::<StreamFrame>();
     let reader = thread::spawn(move || {
-        while let Ok(frame) = conn.recv() {
+        while let Ok(frame) = frames.read_frame() {
             let stop = frame.tag == StreamTag::Detach;
             if tx.send(frame).is_err() || stop {
                 break;
@@ -606,14 +633,13 @@ fn run_workspace_mirror_dump(
         }
     });
 
-    let deadline = dump_now() + Duration::from_millis(collect_ms);
+    let deadline = Instant::now() + Duration::from_millis(collect_ms);
     let mut forced = false;
     let mut disconnected = false;
     let mut desynced = false;
     let mut lost = 0u64;
-    let mut heartbeat = DumpHeartbeat::start(dump_now());
-    while let Some(wait) = heartbeat.next_wait(&mut writer, deadline) {
-        match dump_recv(&rx, wait) {
+    while let Some(wait) = remaining_until(deadline) {
+        match rx.recv_timeout(wait) {
             Ok(frame) => match frame.tag {
                 StreamTag::Data => {
                     if let Some((sid, payload)) = stream::decode_mux(&frame.payload)
@@ -640,8 +666,7 @@ fn run_workspace_mirror_dump(
                     forced = true;
                     break;
                 }
-                // 서버 heartbeat — read 자체가 이미 소켓 read timeout 을 리셋하므로 별도
-                // 처리 불필요. 반대 방향(client 발)은 위 `heartbeat` 가 보낸다.
+                // 라이브러리 채널이 Ping을 읽어 버리고 보내기도 한다. 여기에는 오지 않는다.
                 StreamTag::Ping => {}
                 // CLI mirror-dump 는 terminal grid 재구성만 한다 — mesh 바이트를
                 // 디코드/렌더할 GPU 파이프라인이 없으므로 무시(attach mesh mirror
@@ -649,7 +674,7 @@ fn run_workspace_mirror_dump(
                 // mirror 채널" 절).
                 StreamTag::MeshData => {}
             },
-            // deadline 이나 heartbeat 주기 — 루프 머리가 어느 쪽인지 가른다.
+            // 수집 창이 끝났다. 루프 머리가 끝낸다.
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 disconnected = true;
@@ -658,7 +683,6 @@ fn run_workspace_mirror_dump(
         }
     }
 
-    disconnected |= heartbeat.broken;
     if desynced {
         return Ok(SessionEnd::Desynced(release_for_resync(
             writer, reader, lost,
@@ -675,7 +699,7 @@ fn run_workspace_mirror_dump(
     }
 
     if !forced && !disconnected {
-        send_detach_notice(&mut writer);
+        send_detach_notice(&writer);
     } else if forced {
         crate::out::errln!("{}", tasty_i18n::t("cli.attach.force_detached"));
     }
@@ -707,10 +731,11 @@ fn run_mirror_dump(
 
     // reader thread → channel; 메인은 deadline 까지 수집해 mirror 에 feed.
     // (소켓 read timeout 은 프레임 중간에 잘릴 수 있어 thread+channel 로 분리.)
-    let mut writer = conn.try_clone_writer()?;
+    // 링크 소유권(`_link`)은 이 함수가 끝날 때까지 쥔다. 놓으면 링크가 양방향으로 닫힌다.
+    let (mut frames, writer, _link) = conn.into_parts();
     let (tx, rx) = mpsc::channel::<StreamFrame>();
     let reader = thread::spawn(move || {
-        while let Ok(frame) = conn.recv() {
+        while let Ok(frame) = frames.read_frame() {
             let stop = frame.tag == StreamTag::Detach;
             if tx.send(frame).is_err() || stop {
                 break;
@@ -719,14 +744,13 @@ fn run_mirror_dump(
     });
 
     let mut mirror = Terminal::new_detached(cols, rows);
-    let deadline = dump_now() + Duration::from_millis(collect_ms);
+    let deadline = Instant::now() + Duration::from_millis(collect_ms);
     let mut forced = false;
     let mut disconnected = false;
     let mut desynced = false;
     let mut lost = 0u64;
-    let mut heartbeat = DumpHeartbeat::start(dump_now());
-    while let Some(wait) = heartbeat.next_wait(&mut writer, deadline) {
-        match dump_recv(&rx, wait) {
+    while let Some(wait) = remaining_until(deadline) {
+        match rx.recv_timeout(wait) {
             Ok(frame) => match frame.tag {
                 StreamTag::Data => {
                     mirror.feed_bytes(&frame.payload);
@@ -749,13 +773,12 @@ fn run_mirror_dump(
                     forced = true;
                     break;
                 }
-                // 서버 heartbeat — read 자체가 이미 소켓 read timeout 을 리셋하므로 별도
-                // 처리 불필요. 반대 방향(client 발)은 위 `heartbeat` 가 보낸다.
+                // 라이브러리 채널이 Ping을 읽어 버리고 보내기도 한다. 여기에는 오지 않는다.
                 StreamTag::Ping => {}
                 // 위와 동일 사유 — CLI dump 는 mesh 를 소비하지 않는다.
                 StreamTag::MeshData => {}
             },
-            // deadline 이나 heartbeat 주기 — 루프 머리가 어느 쪽인지 가른다.
+            // 수집 창이 끝났다. 루프 머리가 끝낸다.
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 // reader 스레드 종료 = 소켓 끊김(터널/서버 단절) → 재연결 대상.
@@ -765,7 +788,6 @@ fn run_mirror_dump(
         }
     }
 
-    disconnected |= heartbeat.broken;
     if desynced {
         return Ok(SessionEnd::Desynced(release_for_resync(
             writer, reader, lost,
@@ -777,7 +799,7 @@ fn run_mirror_dump(
 
     // 정상 종료 시 detach 통지(force-detach/단절이면 서버가 이미 끊음).
     if !forced && !disconnected {
-        send_detach_notice(&mut writer);
+        send_detach_notice(&writer);
     } else if forced {
         crate::out::errln!("{}", tasty_i18n::t("cli.attach.force_detached"));
     }
@@ -794,8 +816,8 @@ fn run_mirror_dump(
 /// 때까지(reader 스레드가 EOF 로 끝날 때까지) 기다린다. 서버는 점유 해제를 inbound 에
 /// 넣은 **뒤에** 소켓을 닫으므로, 이 함수가 돌아온 뒤 여는 새 연결의 attach 요청은 그
 /// 해제 뒤에 처리된다 — 점유가 옛 연결에 남아 재attach 가 거절되는 경합이 없다.
-fn release_for_resync(mut writer: TcpStream, reader: thread::JoinHandle<()>, lost: u64) -> u64 {
-    if let Err(e) = stream::write_frame(&mut writer, StreamTag::Detach, &[]) {
+fn release_for_resync(writer: StreamWriter, reader: thread::JoinHandle<()>, lost: u64) -> u64 {
+    if let Err(e) = writer.send(StreamTag::Detach, &[]) {
         // 이미 끊기는 중이면 서버가 곧 소켓을 닫는다 — 기다림은 그대로 유효하다.
         tracing::warn!("attach: detach before re-attach was not written: {e}");
     }
@@ -827,53 +849,19 @@ enum RawEvent {
     ServerRecvErr,
 }
 
-/// 소켓 writer의 poison은 로그를 남기고 세션을 끝낸다. 복구해서 이어 쓰지 않는다.
-/// 이전 쓰기가 프레임 중간에서 끝났을 수 있어 이후 프레임도 잘못 해석될 수 있다.
-fn note_writer_poisoned(during: &str) {
-    tracing::error!(
-        "attach: writer lock poisoned while {during} — a thread panicked while holding it; \
-         ending this attach session rather than writing onto a half-written frame"
-    );
-}
-
 /// stdin→서버, 서버→stdout을 연결한다. Ctrl+\(0x1c)로 detach한다.
 /// 서버 reader와 공용 stdin 리더의 이벤트를 채널에서 받아 단절 사유를 반환한다.
 /// 세션마다 stdin sender만 교체하며, 전환 중 입력은 유실될 수 있다.
-fn run_raw_bridge(conn: StreamConnection, send: Option<&str>) -> Result<SessionEnd> {
-    // 입력/Detach/heartbeat 송신용 단일 writer(여러 스레드가 공유 — 프레임 인터리브 방지).
-    let writer = Arc::new(Mutex::new(conn.try_clone_writer()?));
+fn run_raw_bridge(
+    conn: StreamConnection,
+    send: Option<&str>,
+    out: &mut impl Write,
+) -> Result<SessionEnd> {
+    // 입력·Detach 송신용 writer. 여러 스레드가 나눠 써도 프레임이 섞이지 않는다. 조용한 동안의 Ping은
+    // 라이브러리 채널이 보낸다.
+    let writer = conn.writer();
     if let Some(s) = send {
-        // 아직 이 writer 를 공유하는 스레드가 없다(heartbeat/stdin 라우팅은 아래에서
-        // 시작한다) — poison 이 발생할 수 있는 다른 홀더가 존재하지 않는 지점이다.
-        let mut w = writer
-            .lock()
-            .expect("attach writer before any other thread exists");
-        stream::write_frame(&mut *w, StreamTag::Data, &decode_escapes(s))?;
-        drop(w);
-    }
-
-    // heartbeat thread: 이 세션은 raw 브리지라 stdin 이 조용하면(사용자가 그냥 보기만
-    // 하는 동안) 오래 idle 할 수 있다 — 주기적으로 Ping 을 보내 서버측 read timeout 을
-    // 갱신한다(반대 방향은 서버 write thread 의 동일 로직이 처리). 별도 종료 신호 없이
-    // 프로세스 종료(main 함수 반환)에 맡긴다 — CLI 프로세스라 스레드 정리를 기다릴
-    // 이유가 없다.
-    {
-        let writer = writer.clone();
-        thread::spawn(move || {
-            loop {
-                thread::sleep(stream::HEARTBEAT_INTERVAL);
-                let sent = match writer.lock() {
-                    Ok(mut w) => stream::write_frame(&mut *w, StreamTag::Ping, &[]).is_ok(),
-                    Err(_) => {
-                        note_writer_poisoned("sending a heartbeat");
-                        false
-                    }
-                };
-                if !sent {
-                    break;
-                }
-            }
-        });
+        writer.send(StreamTag::Data, &decode_escapes(s))?;
     }
 
     let (tx, rx) = mpsc::channel::<RawEvent>();
@@ -883,7 +871,7 @@ fn run_raw_bridge(conn: StreamConnection, send: Option<&str>) -> Result<SessionE
     let (slot, eof_latch) = stdin_router();
     install_sender(slot, eof_latch, tx.clone());
 
-    // server reader thread: 서버 출력 → 채널. `conn.recv()` 가 `Err` 면 명시적으로
+    // server reader thread: 서버 출력 → 채널. 링크도 이 스레드가 쥔다. `conn.recv()` 가 `Err` 면 명시적으로
     // `ServerRecvErr` 를 보낸다(채널 drop 감지에 기대지 않음 — tx clone 이 stdin
     // 라우팅 슬롯에도 남아있어 drop 만으로는 신호가 안 된다).
     {
@@ -915,16 +903,65 @@ fn run_raw_bridge(conn: StreamConnection, send: Option<&str>) -> Result<SessionE
     drop(tx); // 남은 건 stdin 슬롯과 server 스레드가 쥔 clone 뿐 — 원본은 더 필요 없음.
 
     // main: 채널 이벤트를 기다린다(더 이상 stdin syscall 에 직접 블록하지 않음).
-    // `Stdout` 은 쓸 때마다 잠근다 — 이전 코드가 프레임마다 `lock()` 하던 것과 같다.
+    // 실제 출력은 `Stdout` 이고 쓸 때마다 잠근다 — 이전 코드가 프레임마다 `lock()` 하던 것과 같다.
     // `StdoutLock` 을 넘기면 루프가 도는 내내 잠금을 붙들어 다른 스레드가 막힌다.
-    let mut out = std::io::stdout();
-    raw_bridge_main_loop(rx, writer, &mut out)
+    raw_bridge_main_loop(rx, writer, out)
+}
+
+/// raw attach 가 끝날 때 호출 터미널에 쓰는 바이트. 첫 화면이 원본의 현재 펜과 입력 모드를 싣고
+/// PTY 출력도 그것을 남겨서, 그대로 두면 사용자 셸이 그 속성과 마우스 보고를 이어받는다.
+/// SGR 을 초기화하고 마우스 추적(1000/1002/1003)·SGR 마우스(1006)·포커스 보고(1004)·
+/// bracketed paste(2004)·애플리케이션 커서 키(1)를 끄고 커서를 표시한다. 대체 화면은 호출
+/// 터미널이 지금 그 화면인지 알 수 없어 건드리지 않는다.
+const RAW_END_RESET: &[u8] =
+    b"\x1b[0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[?1l\x1b[?25h";
+
+/// 재동기화로 이어지는 raw 세션들이 호출 터미널에 쓰는 출력이자 정리 경계. 한 번이라도 쓰기를
+/// 시도했으면 경계를 벗어날 때(반환, 패닉 unwind) [`RAW_END_RESET`] 을 한 번 쓴다. 재동기화
+/// 사이에는 쓰지 않는다(새 첫 화면이 곧 이어진다). SSH 재연결마다 경계가 새로 생기므로 끊길
+/// 때 한 번 쓰고, 새 첫 화면이 모드를 다시 켠다. 신호·abort·강제 종료에는 돌지 않는다.
+struct RawOutput<W: Write> {
+    out: W,
+    dirty: bool,
+}
+
+impl<W: Write> RawOutput<W> {
+    fn new(out: W) -> Self {
+        Self { out, dirty: false }
+    }
+}
+
+impl<W: Write> Write for RawOutput<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.dirty = true;
+        self.out.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+impl<W: Write> Drop for RawOutput<W> {
+    fn drop(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        if let Err(error) = self
+            .out
+            .write_all(RAW_END_RESET)
+            .and_then(|()| self.out.flush())
+            && error.kind() != std::io::ErrorKind::BrokenPipe
+        {
+            tracing::warn!(%error, "terminal modes could not be reset after the raw attach ended");
+        }
+    }
 }
 
 /// 실제 stdin·소켓을 읽는 스레드와 분리한 이벤트 처리. 시험은 RawEvent를 직접 보낸다.
 fn raw_bridge_main_loop(
     rx: mpsc::Receiver<RawEvent>,
-    writer: Arc<Mutex<TcpStream>>,
+    writer: StreamWriter,
     out: &mut impl Write,
 ) -> Result<SessionEnd> {
     use AttachExit::{Completed, Disconnected};
@@ -934,37 +971,15 @@ fn raw_bridge_main_loop(
             Ok(RawEvent::Stdin(data)) => {
                 if let Some(pos) = data.iter().position(|&b| b == 0x1c) {
                     // Ctrl+\ 이전 바이트만 보내고 detach.
-                    if pos > 0 {
-                        match writer.lock() {
-                            Ok(mut w) => {
-                                if let Err(error) =
-                                    stream::write_frame(&mut *w, StreamTag::Data, &data[..pos])
-                                {
-                                    tracing::warn!(%error, "input could not be flushed before detach");
-                                }
-                            }
-                            Err(_) => note_writer_poisoned("flushing input before detach"),
-                        }
+                    if pos > 0
+                        && let Err(error) = writer.send(StreamTag::Data, &data[..pos])
+                    {
+                        tracing::warn!(%error, "input could not be flushed before detach");
                     }
-                    match writer.lock() {
-                        Ok(mut w) => {
-                            if let Err(error) = stream::write_frame(&mut *w, StreamTag::Detach, &[])
-                            {
-                                tracing::debug!(%error, "detach notice could not reach the closing server");
-                            }
-                        }
-                        Err(_) => note_writer_poisoned("sending the detach notice"),
-                    }
+                    send_detach_notice(&writer);
                     return done(Completed);
                 }
-                let write_ok = match writer.lock() {
-                    Ok(mut w) => stream::write_frame(&mut *w, StreamTag::Data, &data).is_ok(),
-                    Err(_) => {
-                        note_writer_poisoned("forwarding stdin");
-                        false
-                    }
-                };
-                if !write_ok {
+                if writer.send(StreamTag::Data, &data).is_err() {
                     return done(Completed);
                 }
             }
@@ -991,8 +1006,7 @@ fn raw_bridge_main_loop(
                     }
                     ControlSignal::Other => {}
                 },
-                // heartbeat — read 자체가 이미 소켓 read timeout 을 리셋하므로 별도
-                // 처리 불필요.
+                // 라이브러리 채널이 Ping을 읽어 버린다. 여기에는 오지 않는다.
                 StreamTag::Ping => {}
                 // raw 브리지는 순수 PTY passthrough — mesh 는 소비 대상이 아니다.
                 StreamTag::MeshData => {}
@@ -1007,22 +1021,17 @@ fn raw_bridge_main_loop(
 }
 
 /// Detach를 보내고 서버의 Detach 또는 EOF를 기다린다. 일반 입력은 이 동안 버린다.
-/// HEARTBEAT_TIMEOUT이 지나면 다시 attach하므로 서버의 점유 해제와 경합할 수 있다.
+/// 링크 읽기 제한(DEFAULT_LINK_READ_TIMEOUT)이 지나면 다시 attach하므로 서버의 점유 해제와 경합할 수 있다.
 /// stdin EOF와 Ctrl+\는 버리지 않고 세션을 끝낸다. 삼키면 다음 세션이 종료 신호를 받지 못한다.
 fn release_raw_for_resync(
     rx: &mpsc::Receiver<RawEvent>,
-    writer: &Arc<Mutex<TcpStream>>,
+    writer: &StreamWriter,
     frames: u64,
 ) -> SessionEnd {
-    match writer.lock() {
-        Ok(mut w) => {
-            if let Err(e) = stream::write_frame(&mut *w, StreamTag::Detach, &[]) {
-                tracing::warn!("attach: detach before re-attach was not written: {e}");
-            }
-        }
-        Err(_) => note_writer_poisoned("sending the detach before a re-attach"),
+    if let Err(e) = writer.send(StreamTag::Detach, &[]) {
+        tracing::warn!("attach: detach before re-attach was not written: {e}");
     }
-    let deadline = Instant::now() + stream::HEARTBEAT_TIMEOUT;
+    let deadline = Instant::now() + DEFAULT_LINK_READ_TIMEOUT;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(remaining) {
@@ -1035,7 +1044,7 @@ fn release_raw_for_resync(
             Ok(_) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 tracing::warn!(
-                    "attach: the old connection did not close before the heartbeat timeout; re-attaching anyway"
+                    "attach: the old connection did not close before the link read timeout; re-attaching anyway"
                 );
                 break;
             }
@@ -1102,6 +1111,128 @@ fn decode_escapes(s: &str) -> Vec<u8> {
 mod tests {
     use super::decode_escapes;
 
+    /// SSH attach 루프가 링크 handshake 실패를 다시 걸지: 일시 거절(busy)은 재연결이 켜져 있을 때만
+    /// 다시 걸고, 영구 거절(틀린 토큰)과 링크가 아닌 오류는 재연결이 켜져 있어도 끝낸다.
+    #[test]
+    fn only_a_passing_link_refusal_is_tried_again() {
+        use super::retries_link_failure;
+        use tasty_ipc::remote_link::{HandshakeError, LinkError, RejectReason};
+        let refused = |reason| {
+            anyhow::Error::new(LinkError::from(HandshakeError::Rejected {
+                reason,
+                error: String::new(),
+                ext: None,
+            }))
+        };
+        assert!(retries_link_failure(true, &refused(RejectReason::Busy)));
+        assert!(!retries_link_failure(false, &refused(RejectReason::Busy)));
+        assert!(!retries_link_failure(
+            true,
+            &refused(RejectReason::TokenInvalid)
+        ));
+        assert!(!retries_link_failure(
+            true,
+            &anyhow::anyhow!("not a link failure")
+        ));
+    }
+
+    /// attach 결과 Control: 거절이면 입력을 남겨 다음 연결이 보내고, attached를 받은 연결만 입력을
+    /// 꺼내므로 그 뒤의 연결(Loss 재attach, SSH 재연결)은 빈 입력을 받는다. surface·workspace 공통이다.
+    #[test]
+    fn only_the_attached_connection_takes_the_input() {
+        use super::take_on_attached;
+        use tasty_ipc::stream::{StreamFrame, StreamTag};
+        let control = |json: serde_json::Value| {
+            StreamFrame::new(StreamTag::Control, serde_json::to_vec(&json).unwrap())
+        };
+        for (attached, rejected) in [
+            ("attached", "cli.attach.rejected"),
+            ("attached_workspace", "cli.attach.workspace_rejected"),
+        ] {
+            let mut send = Some("echo once\\r");
+            let refused =
+                control(serde_json::json!({"event": "attach_error", "reason": "already_attached"}));
+            assert!(take_on_attached(&refused, attached, rejected, &mut send).is_err());
+            assert_eq!(
+                send,
+                Some("echo once\\r"),
+                "{attached}: a refusal keeps the input"
+            );
+            let data = StreamFrame::new(StreamTag::Data, Vec::new());
+            assert!(take_on_attached(&data, attached, rejected, &mut send).is_err());
+            assert_eq!(
+                send,
+                Some("echo once\\r"),
+                "{attached}: a stray frame keeps the input"
+            );
+
+            let ok = control(serde_json::json!({"event": attached, "cols": 80, "rows": 24}));
+            let (ctrl, first) =
+                take_on_attached(&ok, attached, rejected, &mut send).expect("attached");
+            assert_eq!(ctrl["cols"], 80);
+            assert_eq!(
+                first,
+                Some("echo once\\r"),
+                "{attached}: the attached connection sends"
+            );
+            assert_eq!(send, None, "{attached}: the slot is empty after the attach");
+            let (_, again) =
+                take_on_attached(&ok, attached, rejected, &mut send).expect("attached");
+            assert_eq!(
+                again, None,
+                "{attached}: a later connection does not send again"
+            );
+        }
+    }
+
+    /// SSH 바깥 루프: 첫 연결이 입력을 보낸 뒤 재동기화 handshake가 busy로 거절돼 다시 걸려도 입력은
+    /// 다시 보내지 않고, busy가 거듭되는 동안 대기는 500ms에서 두 배로 늘며, attach가 성립하면 처음으로 돌아간다.
+    #[test]
+    fn a_retried_ssh_attach_sends_once_and_backs_off_until_attached() {
+        use super::{AttachExit, ssh_attach_loop};
+        use std::time::Duration;
+        use tasty_ipc::remote_link::{HandshakeError, LinkError, RejectReason};
+        let busy = || {
+            anyhow::Error::new(LinkError::from(HandshakeError::Rejected {
+                reason: RejectReason::Busy,
+                error: String::new(),
+                ext: None,
+            }))
+        };
+        let mut sent: Vec<Option<String>> = Vec::new();
+        let mut waits: Vec<Duration> = Vec::new();
+        let mut round = 0u32;
+        ssh_attach_loop(
+            true,
+            Some("echo once\\r"),
+            || Ok(Some(())),
+            |_point, send| {
+                round += 1;
+                match round {
+                    // attached를 받아 입력을 보낸 연결이 Loss로 끝나고 재attach가 busy다.
+                    1 => {
+                        sent.push(send.take().map(str::to_string));
+                        Err(busy())
+                    }
+                    2 | 3 => Err(busy()),
+                    4 => {
+                        sent.push(send.take().map(str::to_string));
+                        Ok(AttachExit::Disconnected)
+                    }
+                    _ => {
+                        sent.push(send.take().map(str::to_string));
+                        Ok(AttachExit::Completed)
+                    }
+                }
+            },
+            |d| waits.push(d),
+        )
+        .expect("the loop ends when the attach completes");
+        assert_eq!(sent, vec![Some("echo once\\r".to_string()), None, None]);
+        let ms = |n| Duration::from_millis(n);
+        assert_eq!(waits, vec![ms(500), ms(1000), ms(2000), ms(500)]);
+    }
+
     #[test]
     fn decode_basic_escapes() {
         assert_eq!(decode_escapes("echo hi\\r"), b"echo hi\r".to_vec());
@@ -1132,18 +1263,40 @@ mod raw_bridge_tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, mpsc};
     use std::thread;
+    use std::time::Duration;
 
+    use tasty_ipc::client::{StreamConnection, StreamWriter};
+    use tasty_ipc::remote_link::{ChannelConfig, HeartbeatPolicy, RawChannel};
     use tasty_ipc::stream::{StreamFrame, StreamTag};
 
     use super::{
-        AttachExit, RawEvent, SessionEnd, StdinEofLatch, StdinSlot, install_sender,
-        raw_bridge_main_loop, route_stdin_chunk, route_stdin_eof,
+        AttachExit, RawEvent, RawOutput, SessionEnd, StdinEofLatch, StdinSlot,
+        attach_with_raw_output, install_sender, raw_bridge_main_loop, route_stdin_chunk,
+        route_stdin_eof,
     };
 
-    /// writer.lock() 이 실제로 잠글 대상이 필요할 뿐 내용은 검사하지 않으므로,
-    /// loopback 소켓 한쪽을 열어 반대쪽에서 계속 읽어 버림으로써 send-buffer 가
-    /// 차 write 가 막히는 일이 없게 한다.
-    fn dummy_writer() -> Arc<Mutex<TcpStream>> {
+    /// handshake 없이 소켓을 프레임 채널로 감싼다. Ping이 시험 중에 끼어들지 않게 주기를 길게 둔다.
+    /// 연결(읽기 반쪽)은 상대가 닫을 때까지 스레드가 쥔다.
+    fn framed_writer(client: TcpStream) -> StreamWriter {
+        let long = Duration::from_secs(600);
+        let config = ChannelConfig {
+            read_timeout: long,
+            write_timeout: long,
+            heartbeat: HeartbeatPolicy::WhenIdle,
+            heartbeat_interval: long,
+            drain_cap: Duration::from_secs(2),
+        };
+        let mut conn =
+            StreamConnection::from_framed(RawChannel::from_tcp(client).expect("channel"), &config)
+                .expect("framed");
+        let writer = conn.writer();
+        thread::spawn(move || while conn.recv().is_ok() {});
+        writer
+    }
+
+    /// 쓰기 대상이 필요할 뿐 내용은 검사하지 않으므로, loopback 소켓 한쪽을 열어 반대쪽에서 계속
+    /// 읽어 버림으로써 send-buffer 가 차 write 가 막히는 일이 없게 한다.
+    fn dummy_writer() -> StreamWriter {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("local_addr");
         let client = TcpStream::connect(addr).expect("connect");
@@ -1156,7 +1309,7 @@ mod raw_bridge_tests {
                 }
             }
         });
-        Arc::new(Mutex::new(client))
+        framed_writer(client)
     }
 
     struct FailedOutput {
@@ -1175,6 +1328,220 @@ mod raw_bridge_tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Err(std::io::Error::from(self.kind))
         }
+    }
+
+    /// What the boundary writes when the raw attach ends: SGR reset, the input modes off, the cursor shown.
+    const END_RESET: &[u8] = b"\x1b[0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[?1l\x1b[?25h";
+
+    fn loss_frame() -> RawEvent {
+        let loss =
+            serde_json::to_vec(&tasty_ipc::stream::StreamControl::Loss { frames: 1 }).unwrap();
+        RawEvent::Server(StreamFrame::new(StreamTag::Control, loss))
+    }
+
+    /// Whichever way the session ends, the outer terminal keeps neither the mirrored pen nor
+    /// its input modes, and the reset follows the last output once.
+    #[test]
+    fn ending_a_session_resets_sgr_and_input_modes_after_the_last_output() {
+        let ends: [&[fn() -> RawEvent]; 7] = [
+            &[|| RawEvent::Stdin(vec![0x1c])],
+            &[|| RawEvent::StdinEof],
+            &[|| RawEvent::Server(StreamFrame::new(StreamTag::Detach, Vec::new()))],
+            &[|| {
+                RawEvent::Server(StreamFrame::new(
+                    StreamTag::Control,
+                    br#"{"event":"force_detached"}"#.to_vec(),
+                ))
+            }],
+            &[|| RawEvent::ServerRecvErr],
+            &[loss_frame, || RawEvent::StdinEof],
+            &[loss_frame, || RawEvent::Stdin(vec![0x1c])],
+        ];
+        for end in ends {
+            let (tx, rx) = mpsc::channel();
+            tx.send(RawEvent::Server(StreamFrame::new(
+                StreamTag::Data,
+                b"\x1b[41;4mX".to_vec(),
+            )))
+            .unwrap();
+            for event in end {
+                tx.send(event()).unwrap();
+            }
+            let mut kept = Vec::new();
+            {
+                let mut out = RawOutput::new(&mut kept);
+                let result = raw_bridge_main_loop(rx, dummy_writer(), &mut out).unwrap();
+                assert!(matches!(result, SessionEnd::Exit(_)));
+            }
+            assert_eq!(kept, [b"\x1b[41;4mX".as_slice(), END_RESET].concat());
+        }
+    }
+
+    /// A resync redraws through the next snapshot, so the session writes nothing of its own.
+    #[test]
+    fn a_resync_leaves_the_output_alone() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(RawEvent::Server(StreamFrame::new(
+            StreamTag::Data,
+            b"X".to_vec(),
+        )))
+        .unwrap();
+        tx.send(loss_frame()).unwrap();
+        tx.send(RawEvent::ServerRecvErr).unwrap();
+        let mut kept = Vec::new();
+        let mut out = RawOutput::new(&mut kept);
+        let result = raw_bridge_main_loop(rx, dummy_writer(), &mut out).unwrap();
+        assert!(matches!(result, SessionEnd::Desynced(1)));
+        assert_eq!(*out.out, b"X");
+    }
+
+    /// Records what reaches it and fails the first write or the first flush.
+    struct Recorder {
+        fail_write: bool,
+        fail_flush: bool,
+        kept: Vec<u8>,
+        flushes: usize,
+    }
+
+    impl std::io::Write for Recorder {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if std::mem::take(&mut self.fail_write) {
+                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            }
+            self.kept.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushes += 1;
+            if std::mem::take(&mut self.fail_flush) {
+                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            }
+            Ok(())
+        }
+    }
+
+    /// An output error ends the session with that error, and the reset is still written and flushed.
+    #[test]
+    fn an_output_error_is_returned_and_the_reset_is_still_written() {
+        for (fail_write, fail_flush, kept, flushes) in [
+            (true, false, END_RESET.to_vec(), 1),
+            (false, true, [b"X".as_slice(), END_RESET].concat(), 2),
+        ] {
+            let (tx, rx) = mpsc::channel();
+            tx.send(RawEvent::Server(StreamFrame::new(
+                StreamTag::Data,
+                b"X".to_vec(),
+            )))
+            .unwrap();
+            let mut recorder = Recorder {
+                fail_write,
+                fail_flush,
+                kept: Vec::new(),
+                flushes: 0,
+            };
+            {
+                let mut out = RawOutput::new(&mut recorder);
+                let error = raw_bridge_main_loop(rx, dummy_writer(), &mut out)
+                    .err()
+                    .expect("the output error is returned");
+                assert_eq!(
+                    error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                    std::io::ErrorKind::PermissionDenied
+                );
+            }
+            assert_eq!(recorder.kept, kept);
+            assert_eq!(recorder.flushes, flushes);
+        }
+    }
+
+    /// The reset is written once when the attach finally ends, after any number of resyncs,
+    /// and never when nothing reached the terminal. It goes through the boundary that
+    /// run_attach_on_port uses, so a boundary made per connection would be caught.
+    #[test]
+    fn the_reset_is_written_once_when_the_attach_ends() {
+        enum Step {
+            Session(Result<SessionEnd, ()>),
+            ConnectFails,
+        }
+        let cases: [(bool, Vec<Step>, bool, usize); 5] = [
+            // Two losses, then the user detaches.
+            (
+                true,
+                vec![
+                    Step::Session(Ok(SessionEnd::Desynced(1))),
+                    Step::Session(Ok(SessionEnd::Desynced(2))),
+                    Step::Session(Ok(SessionEnd::Exit(AttachExit::Completed))),
+                ],
+                true,
+                1,
+            ),
+            // Loss, then the re-attach cannot connect.
+            (
+                true,
+                vec![
+                    Step::Session(Ok(SessionEnd::Desynced(1))),
+                    Step::ConnectFails,
+                ],
+                false,
+                1,
+            ),
+            // Loss, re-attach, then an output error.
+            (
+                true,
+                vec![
+                    Step::Session(Ok(SessionEnd::Desynced(1))),
+                    Step::Session(Err(())),
+                ],
+                false,
+                1,
+            ),
+            // The first connection fails.
+            (true, vec![Step::ConnectFails], false, 0),
+            // A dump never writes through the raw output.
+            (false, vec![Step::ConnectFails], false, 0),
+        ];
+        for (raw, steps, ok, resets) in cases {
+            let mut kept = Vec::new();
+            let mut steps = steps.into_iter();
+            let result = attach_with_raw_output(&mut kept, raw, &mut None, |_, _, out| match steps
+                .next()
+                .unwrap()
+            {
+                Step::ConnectFails => Err(anyhow::anyhow!("connect failed")),
+                Step::Session(end) => {
+                    out.write_all(b"snapshot").unwrap();
+                    end.map_err(|()| anyhow::anyhow!("output error"))
+                }
+            });
+            assert_eq!(result.is_ok(), ok, "raw={raw}");
+            assert!(steps.next().is_none());
+            let count = kept
+                .windows(END_RESET.len())
+                .filter(|w| *w == END_RESET)
+                .count();
+            assert_eq!(count, resets, "raw={raw}");
+            if resets > 0 {
+                assert!(kept.ends_with(END_RESET));
+            }
+        }
+    }
+
+    #[test]
+    fn a_closed_stdout_at_the_end_of_a_session_is_not_an_error() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(RawEvent::Server(StreamFrame::new(
+            StreamTag::Data,
+            b"X".to_vec(),
+        )))
+        .unwrap();
+        tx.send(RawEvent::StdinEof).unwrap();
+        let mut out = RawOutput::new(FailedOutput {
+            kind: std::io::ErrorKind::BrokenPipe,
+            fail_flush: false,
+        });
+        let result = raw_bridge_main_loop(rx, dummy_writer(), &mut out).unwrap();
+        assert!(matches!(result, SessionEnd::Exit(AttachExit::Completed)));
+        // Dropping `out` tries the reset on the closed stdout without panicking.
     }
 
     #[test]
@@ -1248,7 +1615,7 @@ mod raw_bridge_tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
         let (mut server_side, _) = listener.accept().expect("accept");
-        let writer = Arc::new(Mutex::new(client));
+        let writer = framed_writer(client);
 
         let (tx, rx) = mpsc::channel::<RawEvent>();
         let loss = serde_json::to_vec(&tasty_ipc::stream::StreamControl::Loss { frames: 4 })
@@ -1266,7 +1633,7 @@ mod raw_bridge_tests {
             "재attach 를 요청해야 한다"
         );
 
-        drop(writer);
+        writer.shutdown_write().expect("half close");
         let first = tasty_ipc::stream::read_frame(&mut server_side).expect("a frame");
         assert_eq!(
             first.tag,
@@ -1342,6 +1709,13 @@ mod raw_bridge_tests {
         ));
         assert!(matches!(
             super::classify_control(br#"{"event":"resize","surface_id":1,"cols":2,"rows":3}"#),
+            super::ControlSignal::Other
+        ));
+        // 값에 같은 문자열이 든 정상 Control은 강제 끊기가 아니다.
+        assert!(matches!(
+            super::classify_control(
+                br#"{"event":"list_dir_result","entries":[{"name":"force_detached.txt"}]}"#
+            ),
             super::ControlSignal::Other
         ));
     }
@@ -1479,204 +1853,5 @@ mod raw_bridge_tests {
 
         // 패닉하지 않고 정상 진행되면 통과.
         route_stdin_chunk(&slot, b"after poison");
-    }
-}
-
-/// 서버 시한보다 긴 dump에서 Ping으로 연결을 유지하는지 확인한다.
-/// 수집 창과 Ping 주기는 가짜 시계로 잰다 — 실제 시계로 재면 부하로 스레드가 주기보다
-/// 오래 못 돌 때 Ping 이 늦어 시험이 실패한다(제품의 주기 5 s·시한 30 s 와 달리 시험 크기에서는
-/// 여유가 훨씬 작다). 서버의 read timeout 은 Detach 가 오지 않을 때 멈추지 않게 하는 상한이다.
-#[cfg(test)]
-mod dump_heartbeat_tests {
-    use std::cell::Cell;
-    use std::io::{BufRead, BufReader};
-    use std::net::{TcpListener, TcpStream};
-    use std::thread;
-    use std::time::{Duration, Instant};
-
-    use tasty_ipc::client::StreamConnection;
-    use tasty_ipc::stream::{self, STREAM_PROTO, StreamTag};
-
-    use super::{
-        AttachExit, DumpHeartbeat, SessionEnd, dump_heartbeat_interval, run_mirror_dump,
-        run_workspace_mirror_dump,
-    };
-
-    thread_local! {
-        /// 설정된 스레드의 가짜 현재 시각. 읽어도 가지 않고 `dump_recv` 의 대기만큼만 간다.
-        static FAKE_CLOCK: Cell<Option<Instant>> = const { Cell::new(None) };
-    }
-
-    pub(super) fn fake_now() -> Option<Instant> {
-        FAKE_CLOCK.with(Cell::get)
-    }
-
-    pub(super) fn advance_fake(wait: Duration) {
-        FAKE_CLOCK.with(|c| c.set(c.get().map(|now| now + wait)));
-    }
-
-    /// `f` 를 가짜 시계로 돌린다. 시험 스레드에만 걸리고 reader 스레드는 시계를 읽지 않는다.
-    fn with_fake_clock<R>(f: impl FnOnce() -> R) -> R {
-        FAKE_CLOCK.with(|c| c.set(Some(Instant::now())));
-        let out = f();
-        FAKE_CLOCK.with(|c| c.set(None));
-        out
-    }
-
-    /// 가짜 서버가 dump 동안 본 것.
-    struct Seen {
-        pings: usize,
-        timed_out: bool,
-        detached: bool,
-    }
-
-    fn fake_server(listener: TcpListener) -> thread::JoinHandle<Seen> {
-        thread::spawn(move || {
-            let (sock, _) = listener.accept().expect("accept");
-            let mut reader = BufReader::new(sock.try_clone().expect("clone"));
-            let mut writer = sock;
-            let mut line = String::new();
-            reader.read_line(&mut line).expect("handshake line");
-            let ack = serde_json::json!({ "ok": true, "client_id": 7 });
-            stream::write_frame(
-                &mut writer,
-                StreamTag::Control,
-                &serde_json::to_vec(&ack).expect("ack json"),
-            )
-            .expect("ack");
-            reader
-                .get_ref()
-                .set_read_timeout(Some(Duration::from_secs(30)))
-                .expect("read timeout");
-            let mut seen = Seen {
-                pings: 0,
-                timed_out: false,
-                detached: false,
-            };
-            loop {
-                match stream::read_frame(&mut reader) {
-                    Ok(f) if f.tag == StreamTag::Ping => seen.pings += 1,
-                    Ok(f) if f.tag == StreamTag::Detach => {
-                        seen.detached = true;
-                        break;
-                    }
-                    Ok(_) => {}
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                        ) =>
-                    {
-                        seen.timed_out = true;
-                        break;
-                    }
-                    Err(_) => break,
-                }
-            }
-            seen
-        })
-    }
-
-    /// 수집 창의 주기 수 — 서버 시한(주기 × 6)의 두 배.
-    const LONG_DUMP_PERIODS: u32 = 12;
-
-    fn long_dump_ms() -> u64 {
-        (dump_heartbeat_interval() * LONG_DUMP_PERIODS).as_millis() as u64
-    }
-
-    fn connect() -> (StreamConnection, thread::JoinHandle<Seen>) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let server = fake_server(listener);
-        let sock = TcpStream::connect(addr).expect("connect");
-        let (conn, _) = StreamConnection::open(sock, STREAM_PROTO).expect("open");
-        (conn, server)
-    }
-
-    fn assert_kept_alive(end: SessionEnd, server: thread::JoinHandle<Seen>) {
-        assert!(matches!(end, SessionEnd::Exit(AttachExit::Completed)));
-        let seen = server.join().expect("server thread");
-        assert!(!seen.timed_out, "dump 가 끝났는데 Detach 가 오지 않았다");
-        assert!(seen.detached, "dump 가 끝나면 Detach 로 놓아야 한다");
-        // 가짜 시계는 루프가 기다린 만큼 간다. 첫 Ping 은 한 주기 뒤이고 창 끝에서는 보내지
-        // 않으므로, 창 안의 주기 경계마다 한 번씩 창의 주기 수보다 하나 적게 나간다.
-        assert_eq!(
-            seen.pings,
-            (LONG_DUMP_PERIODS - 1) as usize,
-            "창 동안 주기마다 Ping 을 보내야 한다"
-        );
-    }
-
-    #[test]
-    fn a_surface_dump_longer_than_the_server_timeout_keeps_the_connection_alive() {
-        let (conn, server) = connect();
-        let end = with_fake_clock(|| {
-            run_mirror_dump(conn, 80, 24, Some(long_dump_ms()), None, false).expect("dump")
-        });
-        assert_kept_alive(end, server);
-    }
-
-    #[test]
-    fn a_workspace_dump_longer_than_the_server_timeout_keeps_the_connection_alive() {
-        let (conn, server) = connect();
-        let end = with_fake_clock(|| {
-            run_workspace_mirror_dump(
-                conn,
-                Vec::new(),
-                Vec::new(),
-                Some(long_dump_ms()),
-                None,
-                None,
-                false,
-            )
-            .expect("dump")
-        });
-        assert_kept_alive(end, server);
-    }
-
-    fn heartbeat_at(t0: Instant) -> (DumpHeartbeat, Duration) {
-        let every = dump_heartbeat_interval();
-        let hb = DumpHeartbeat {
-            every,
-            next: t0 + every,
-            broken: false,
-        };
-        (hb, every)
-    }
-
-    #[test]
-    fn the_first_ping_waits_one_period_and_the_wait_ends_at_it() {
-        let t0 = Instant::now();
-        let (mut hb, every) = heartbeat_at(t0);
-        let deadline = t0 + every * 10;
-        assert_eq!(hb.plan(t0, deadline), Some((false, every)));
-        let quarter = every / 4;
-        assert_eq!(
-            hb.plan(t0 + quarter, deadline),
-            Some((false, every - quarter))
-        );
-        assert_eq!(hb.plan(t0 + every, deadline), Some((true, every)));
-        assert_eq!(hb.plan(t0 + every, deadline), Some((false, every)));
-    }
-
-    #[test]
-    fn a_late_wakeup_sends_one_ping_and_counts_the_next_period_from_then() {
-        let t0 = Instant::now();
-        let (mut hb, every) = heartbeat_at(t0);
-        let deadline = t0 + every * 10;
-        let late = t0 + every * 3 + every / 2;
-        assert_eq!(hb.plan(late, deadline), Some((true, every)));
-        assert_eq!(hb.plan(late, deadline), Some((false, every)));
-        assert_eq!(hb.plan(late + every, deadline), Some((true, every)));
-    }
-
-    #[test]
-    fn the_wait_stops_at_the_window_end_and_the_window_end_finishes() {
-        let t0 = Instant::now();
-        let (mut hb, every) = heartbeat_at(t0);
-        let deadline = t0 + every / 2;
-        assert_eq!(hb.plan(t0, deadline), Some((false, every / 2)));
-        assert_eq!(hb.plan(deadline, deadline), None);
-        assert_eq!(hb.plan(deadline + every, deadline), None);
     }
 }

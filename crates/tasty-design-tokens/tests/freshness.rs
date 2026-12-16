@@ -32,6 +32,10 @@ const COMMITTED_TYPE_APPEARANCE: &[(&str, &str)] = &[
         "generated_tracking.rs",
         include_str!("../../tasty-type-appearance/src/generated_tracking.rs"),
     ),
+    (
+        "generated_ink_grounds.rs",
+        include_str!("../../tasty-type-appearance/src/generated_ink_grounds.rs"),
+    ),
 ];
 
 /// 토큰 수 스냅샷. 원격 토큰을 갱신할 때 추가·삭제된 항목을 확인한 뒤 함께 갱신한다.
@@ -40,20 +44,20 @@ fn token_census_matches_design_export() {
     let set = dtcg::parse(DTCG_JSON).expect("vendor json must parse");
     assert_eq!(
         set.tier_count(dtcg::Tier::Primitive),
-        144,
+        171,
         "primitive census drift"
     );
     assert_eq!(
         set.tier_count(dtcg::Tier::Semantic),
-        245,
+        274,
         "semantic census drift"
     );
     assert_eq!(
         set.tier_count(dtcg::Tier::Component),
-        1105,
+        1390,
         "component census drift"
     );
-    assert_eq!(set.len(), 1494, "total census drift");
+    assert_eq!(set.len(), 1835, "total census drift");
 }
 
 /// in-memory 재생성 결과가 커밋된 생성물 텍스트와 완전히 일치해야 한다.
@@ -61,6 +65,11 @@ fn token_census_matches_design_export() {
 fn committed_generated_files_are_fresh() {
     let set = dtcg::parse(DTCG_JSON).expect("vendor json must parse");
     let generated = dtcg::generate(&set);
+    assert!(
+        generated.errors.is_empty(),
+        "생성 오류: {}",
+        generated.errors.join("\n")
+    );
     assert_eq!(
         generated.files.len(),
         COMMITTED.len(),

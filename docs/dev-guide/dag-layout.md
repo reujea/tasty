@@ -4,8 +4,8 @@ Task DAG 를 화면에 그리기 전에 필요한 **"어느 노드를 어디에 
 만들고 아무것도 그리지 않는다.
 
 - crate: [`crates/tasty-dag-layout`](../../crates/tasty-dag-layout)
-- 공개 API: `layout_dag(node_ids, edges, cfg) -> GraphLayout`
-- 소비처: DAG surface / popup / 미니맵 / 갤러리 specimen (렌더는 이 crate 밖)
+- 공개 API: `layout_dag(node_ids, edges, cfg) -> GraphLayout`, `layout_run(node_ids, edges, shape, cfg) -> GraphLayout`
+- 소비처: workflow surface / popup / 미니맵 / 갤러리 specimen (렌더는 이 crate 밖)
 
 ## 공개 API
 
@@ -36,6 +36,14 @@ pub struct EdgeRoute {
 `component_gap` 이며 **전부 `LogicalPx`** 다 (raw `f32` 미노출 —
 [typed-length](../concepts/typed-length.md)).
 
+### 실행 배치 (`layout_run`)
+
+workflow 실행은 task 를 job 틀로 묶어 놓는다. `layout_run` 은 `RunShape { jobs: Vec<RunJob { needs, nodes }>, from_job: Vec<(job, node)> }` 를 받아 job 을 `needs` 최장 경로로 층에 놓고, job 마다 그 task 만으로 `layout_dag` 를 돌려 틀 안에 배치한다. 결과의 `GraphLayout::frames`(`FrameBox` — 틀 사각형과 층)와 `frame_edges`(`FrameEdgeRoute` — 틀에서 틀 또는 task 로 가는 경로)가 채워지고, `nodes`·`edges` 계약은 `layout_dag` 와 같다. `layout_dag` 결과에서는 두 벡터가 비어 있다.
+
+- 치수는 `LayoutConfig::run`(`RunLayoutConfig`: 틀 안쪽 여백 · 머리 띠 높이 · needs 선과 job 결과 선의 꺾임 거리 · 꺾임 사이 간격 · 카드 변과 틀 변에서 띄우는 거리)에서 읽는다.
+- 틀에서 나가는 선은 층 사이 틈에서만 꺾인다. 한 틈을 지나는 선이 많으면 선마다 자리를 하나씩 받고 틈이 그만큼 넓어진다(배치를 두 번 한다: 넉넉한 틈으로 경로를 세고, 쓴 자리 수로 다시 놓는다).
+- `shape.jobs` 에 속하지 않은 노드가 하나라도 있으면 틀 없이 `layout_dag` 결과를 돌려준다.
+
 ### 계약
 
 - `nodes[i].id == node_ids[i]` — 길이·순서가 입력과 같다. 내부 dummy vertex 는
@@ -54,8 +62,8 @@ pub struct EdgeRoute {
 
 ## Theme 를 의존하지 않는 이유
 
-`LayoutConfig` 기본값이 디자인 확정치(`component.dag-node-width/height` = 168×48,
-`dag-layer-gap` = 32, `dag-sibling-gap` = 24)와 같지만, crate 는 `Theme` 를 의존하지
+`LayoutConfig` 기본값이 디자인 확정치(`component.workflow-node-width/height` = 168×48,
+`workflow-layer-gap` = 32, `workflow-sibling-gap` = 24)와 같지만, crate 는 `Theme` 를 의존하지
 않고 **호출자가 토큰 값을 주입**한다. 순수 계산 crate 가 appearance 레이어를 끌어오면
 필요 없는 외부 의존성이 생긴다.
 
@@ -121,7 +129,7 @@ pub struct EdgeRoute {
 ## 엣지 라우팅
 
 `EdgeRoute.points` 는 **꺾임점 좌표까지만** 책임진다. 직교(orthogonal) 세그먼트와
-elbow 반경(`component.dag-edge-corner-radius`), 화살촉은 렌더가 이 폴리라인을 펴서
+elbow 반경(`component.workflow-edge-corner-radius`), 화살촉은 렌더가 이 폴리라인을 펴서
 만든다.
 
 꺾임점이 이 crate 의 책임인 이유: 레이어를 건너뛰는 엣지가 어디를 지나야 하는지는
@@ -161,7 +169,7 @@ elbow 반경(`component.dag-edge-corner-radius`), 화살촉은 렌더가 이 폴
 수십 노드라 그 구간에서는 품질 이득을 그대로 가져가고, 큰 그래프에서만 교차 일부를
 허용하고 계산 비용을 줄인다.
 
-> **소비처 주의**: 200 노드 구간이 한 프레임(16ms)에 아슬아슬하다. DAG 화면은
+> **소비처 주의**: 200 노드 구간이 한 프레임(16ms)에 아슬아슬하다. workflow 화면은
 > **매 프레임 재계산하지 말고 캐시**한다. 위치 안정성 불변식대로 캐시 키는
 > `(node_ids, edges, LayoutConfig)` 뿐이고 task 상태는 넣지 않는다 — 그래야 0.5 초
 > 폴링에서 상태만 바뀔 때 재계산이 아예 일어나지 않는다.

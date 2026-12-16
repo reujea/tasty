@@ -101,6 +101,9 @@ pub struct TestWorkspace {
     pub surface_id: u64,
 }
 
+/// 공용 인스턴스의 포트 파일 이름. 격리 홈(`tasty-test-home-<pid>-<무작위>`) 바로 아래에 있다.
+pub const TEST_PORT_FILE: &str = "tasty-test.port";
+
 pub struct TastyInstance {
     process: Child,
     port: u16,
@@ -109,6 +112,9 @@ pub struct TastyInstance {
     /// 부팅 실패를 진단할 stderr 꼬리와 마지막 출력 시각.
     stderr: StderrCapture,
     startup: StartupTimeline,
+    /// `isolated_home`을 소유한다. 마지막 필드라 Drop 본문이 자식을 회수한 뒤 지워진다. 정적 공유 인스턴스는
+    /// drop되지 않으므로 atexit 정리가 회수를 확인한 뒤 직접 지운다.
+    home_owner: tempfile::TempDir,
 }
 
 /// 격리 설정의 셸이다. 사용자 셸 설정에 의존하지 않도록 /bin/sh, Windows는 시험용 Git Bash를 쓴다.
@@ -119,7 +125,12 @@ pub const ISOLATED_SHELL: &str = if cfg!(windows) {
     "/bin/sh"
 };
 
-fn write_isolated_config(isolated_home: &std::path::Path, inherit_cwd: bool, restore_layout: bool) {
+fn write_isolated_config(
+    isolated_home: &std::path::Path,
+    inherit_cwd: bool,
+    restore_layout: bool,
+    extra: &str,
+) {
     let tasty_dir = isolated_home.join(".tasty");
     std::fs::create_dir_all(&tasty_dir).expect("failed to create isolated .tasty dir");
 
@@ -128,7 +139,6 @@ fn write_isolated_config(isolated_home: &std::path::Path, inherit_cwd: bool, res
     let config = format!(
         r#"[general]
 shell = "{shell}"
-shell_mode = "default"
 shell_args = ""
 startup_command = ""
 language = "en"
@@ -145,7 +155,7 @@ link_click_modifier = "ctrl"
         inherit_cwd = inherit_cwd,
         restore_layout = restore_layout
     );
-    std::fs::write(tasty_dir.join("config.toml"), config)
+    std::fs::write(tasty_dir.join("config.toml"), config + extra)
         .expect("failed to write isolated config.toml");
 }
 
@@ -206,42 +216,51 @@ impl TastyInstance {
 
     /// inherit_cwd 시작 설정을 바꿔 cwd 전달을 검증할 전용 인스턴스를 만든다.
     pub fn spawn_with_inherit_cwd(inherit_cwd: bool) -> Self {
-        Self::spawn_configured(inherit_cwd, false, &[])
+        Self::spawn_configured(inherit_cwd, false, &[], "")
     }
 
     /// 추가 환경변수로 실행할 전용 인스턴스를 만든다.
     pub fn spawn_with_env(extra_env: &[(&str, &str)]) -> Self {
-        Self::spawn_configured(false, false, extra_env)
+        Self::spawn_configured(false, false, extra_env, "")
+    }
+
+    /// 격리 설정 끝에 표 하나 이상(`extra`, TOML)을 더해 실행할 전용 인스턴스를 만든다.
+    pub fn spawn_with_config(extra: &str) -> Self {
+        Self::spawn_configured(false, false, &[], extra)
     }
 
     /// restore_layout을 켜야 하는 시작 동작은 별도 인스턴스에서 확인한다.
     pub fn spawn_with_restore_layout() -> Self {
-        Self::spawn_configured(false, true, &[])
+        Self::spawn_configured(false, true, &[], "")
     }
 
     fn spawn_configured(
         inherit_cwd: bool,
         restore_layout: bool,
         extra_env: &[(&str, &str)],
+        extra_config: &str,
     ) -> Self {
-        // 시계 해상도와 무관하게 같은 프로세스의 반복 호출을 구별하도록 단조 카운터를 쓴다.
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let unique = format!(
-            "{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
-        let port_file = std::env::temp_dir().join(format!("tasty-test-{}.port", unique));
-
-        // 사용자의 셸 설정과 Tasty 상태를 읽지 않도록 홈을 격리한다.
-        let isolated_home = std::env::temp_dir().join(format!("tasty-test-home-{}", unique));
-        std::fs::create_dir_all(&isolated_home).expect("failed to create isolated home");
+        // 사용자의 셸 설정과 Tasty 상태를 읽지 않도록 홈을 격리한다. 만든 즉시 소유해 아래 준비·spawn·포트
+        // 대기 중 panic해도 지운다. 이름 접두는 attach_common이 연결 레코드를 찾을 때 쓴다.
+        let home_owner =
+            spawn_diag::owned_root(&format!("tasty-test-home-{}-", std::process::id()));
+        let isolated_home = home_owner.path().to_path_buf();
+        // 서버는 포트 파일 옆에 연결 레코드를 게시한다. 사용자 지정 포트 파일의 폴더는 권한을 바꾸지 않고,
+        // 남에게 열려 있으면 레코드 없이 뜬다. 그래서 공용 temp 폴더가 아니라 이 실행만의 홈 안에 두고,
+        // 그 홈을 소유자 전용으로 만든다. 데이터 루트(`.tasty`) 밖이다.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&isolated_home, std::fs::Permissions::from_mode(0o700))
+                .expect("failed to make the isolated home private");
+        }
+        let port_file = isolated_home.join(TEST_PORT_FILE);
         // ZDOTDIR이 가리키는 격리 홈에 빈 셸 설정을 둔다.
         std::fs::write(isolated_home.join(".zshrc"), "").ok();
         std::fs::write(isolated_home.join(".bashrc"), "").ok();
 
         // 셸을 명시한 설정을 미리 써 사용자 환경의 자동 탐지를 피한다.
-        write_isolated_config(&isolated_home, inherit_cwd, restore_layout);
+        write_isolated_config(&isolated_home, inherit_cwd, restore_layout, extra_config);
 
         let mut command = Command::new(spawn_diag::instance_bin());
         command
@@ -269,16 +288,19 @@ impl TastyInstance {
         // 부모가 종료돼 Drop이 실행되지 않는 경우의 자식 정리는 spawn_child가 맡는다. Self 생성 전 panic도 process 소유 객체가 처리한다.
         let started = Instant::now();
         let process = spawn_diag::spawn_child(command).expect("failed to spawn tasty");
-        Self::finish_startup(process, port_file, isolated_home, started)
+        Self::finish_startup(process, port_file, home_owner, started)
     }
 
     /// 소유한 자식으로 정상 시작 절차를 진행한다. 회귀 시험은 모의 자식을 주입한다.
+    /// 홈은 인자로 받은 소유 객체가 지운다. 인자는 지역 변수(`ChildReaper`)보다 늦게 drop되므로 시작이
+    /// 실패해 panic하면 자식을 회수한 뒤에 홈이 지워진다.
     pub(super) fn finish_startup(
         process: Child,
         port_file: PathBuf,
-        isolated_home: PathBuf,
+        home_owner: tempfile::TempDir,
         started: Instant,
     ) -> Self {
+        let isolated_home = home_owner.path().to_path_buf();
         let mut process = spawn_diag::ChildReaper::new(process);
         let startup = StartupTimeline::new(started, process.child().id());
         let _failure = StartupFailure::new(&startup, None);
@@ -286,46 +308,46 @@ impl TastyInstance {
         // 파이프가 차서 자식이 멈추지 않도록 별도 스레드에서 stderr를 계속 읽는다.
         let mut stderr = StderrCapture::start(process.child().stderr.take(), STDERR_TAIL_LINES);
 
-        let start = Instant::now();
-        let port = loop {
-            if start.elapsed() > SPAWN_PORT_TIMEOUT {
-                // Self 생성 전이므로 process 소유 객체가 panic 시 자식을 정리한다.
-                let _ = std::fs::remove_file(&port_file);
-                let _ = std::fs::remove_dir_all(&isolated_home);
-                // panic 인자에 MutexGuard를 남기면 unwind 중 락이 오염될 수 있어 메서드 안에서 락을 해제한 진단값만 받는다.
-                panic!(
-                    "{}",
-                    spawn_diag::spawn_timeout_message(
-                        "tasty failed to start",
-                        SPAWN_PORT_TIMEOUT,
-                        stderr.tail_lines(),
-                        &stderr.tail(),
-                        stderr.last_line_age(),
-                    )
-                );
-            }
-            if let Ok(content) = std::fs::read_to_string(&port_file)
-                && let Ok(port) = content.trim().parse::<u16>()
-            {
-                startup.port_found();
-                break port;
-            }
-            // 자식이 이미 끝났다면 전체 시작 제한 시간까지 기다리지 않는다.
-            if let Ok(Some(status)) = process.child().try_wait() {
-                let _ = std::fs::remove_file(&port_file);
-                let _ = std::fs::remove_dir_all(&isolated_home);
-                panic!(
-                    "{}",
-                    spawn_diag::early_exit_message(
-                        &status.to_string(),
-                        stderr.tail_lines(),
-                        // 자식 종료 직후에는 stderr 읽기가 덜 끝났을 수 있어 배출을 기다린 꼬리를 받는다.
-                        &stderr.tail_after_exit(spawn_diag::STDERR_SETTLE_BUDGET),
-                    )
-                );
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        };
+        let deadline = Instant::now() + SPAWN_PORT_TIMEOUT;
+        let mut published = None;
+        let written =
+            tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(100), |_| {
+                if let Ok(content) = std::fs::read_to_string(&port_file)
+                    && let Ok(port) = content.trim().parse::<u16>()
+                {
+                    published = Some(port);
+                    return true;
+                }
+                // 자식이 이미 끝났다면 전체 시작 제한 시간까지 기다리지 않는다.
+                if let Ok(Some(status)) = process.child().try_wait() {
+                    panic!(
+                        "{}",
+                        spawn_diag::early_exit_message(
+                            &status.to_string(),
+                            stderr.tail_lines(),
+                            // 자식 종료 직후에는 stderr 읽기가 덜 끝났을 수 있어 배출을 기다린 꼬리를 받는다.
+                            &stderr.tail_after_exit(spawn_diag::STDERR_SETTLE_BUDGET),
+                        )
+                    );
+                }
+                false
+            });
+        if !written {
+            // Self 생성 전이므로 process 소유 객체가 panic 시 자식을 정리하고, 그 뒤 home_owner가 홈을 지운다.
+            // panic 인자에 MutexGuard를 남기면 unwind 중 락이 오염될 수 있어 메서드 안에서 락을 해제한 진단값만 받는다.
+            panic!(
+                "{}",
+                spawn_diag::spawn_timeout_message(
+                    "tasty failed to start",
+                    SPAWN_PORT_TIMEOUT,
+                    stderr.tail_lines(),
+                    &stderr.tail(),
+                    stderr.last_line_age(),
+                )
+            );
+        }
+        startup.port_found();
+        let port = published.expect("written implies a parsed port");
 
         let instance = Self {
             process: process.release(),
@@ -334,6 +356,7 @@ impl TastyInstance {
             isolated_home,
             stderr,
             startup: startup.clone(),
+            home_owner,
         };
 
         instance.wait_for_shell(instance.first_surface_id());
@@ -344,26 +367,27 @@ impl TastyInstance {
 
     /// 새 surface를 사용하기 전에 PTY의 첫 출력을 기다린다.
     pub fn wait_for_shell(&self, surface_id: u64) {
-        let start = Instant::now();
-        loop {
-            let text = self.screen_text_of(surface_id);
-            if !text.trim().is_empty() {
-                return;
-            }
-            if start.elapsed() > SPAWN_SHELL_TIMEOUT {
-                panic!(
-                    "{}",
-                    spawn_diag::spawn_timeout_message(
-                        "shell did not produce output",
-                        SPAWN_SHELL_TIMEOUT,
-                        self.stderr.tail_lines(),
-                        &self.stderr.tail(),
-                        self.stderr.last_line_age(),
-                    )
-                );
-            }
-            std::thread::sleep(Duration::from_millis(50));
+        let deadline = Instant::now() + SPAWN_SHELL_TIMEOUT;
+        let produced =
+            tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(50), |_| {
+                !self.screen_text_of(surface_id).trim().is_empty()
+            });
+        if !produced {
+            panic!(
+                "{}",
+                spawn_diag::spawn_timeout_message(
+                    "shell did not produce output",
+                    SPAWN_SHELL_TIMEOUT,
+                    self.stderr.tail_lines(),
+                    &self.stderr.tail(),
+                    self.stderr.last_line_age(),
+                )
+            );
         }
+    }
+
+    pub fn stderr_tail(&self) -> String {
+        self.stderr.tail()
     }
 
     /// 추가 IPC 없이 이미 수집한 제한된 진단 기록을 읽는다.
@@ -478,20 +502,21 @@ impl TastyInstance {
     }
 
     pub fn wait_for_output(&self, surface_id: u64, expected: &str, timeout: Duration) -> String {
-        let start = Instant::now();
-        loop {
-            let output = self.read_since_mark(surface_id);
-            if output.contains(expected) {
-                return output;
-            }
-            if start.elapsed() > timeout {
-                panic!(
-                    "timeout waiting for '{}' in output. Got:\n{}",
-                    expected, output
-                );
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let mut output = String::new();
+        let found = tasty_utils::test_wait::holds_by_every(
+            Instant::now() + timeout,
+            Duration::from_millis(50),
+            |_| {
+                output = self.read_since_mark(surface_id);
+                output.contains(expected)
+            },
+        );
+        assert!(
+            found,
+            "timeout waiting for '{}' in output. Got:\n{}",
+            expected, output
+        );
+        output
     }
 
     pub fn screen_text_of(&self, surface_id: u64) -> String {
@@ -512,6 +537,29 @@ impl TastyInstance {
         self.process.id()
     }
 
+    #[allow(dead_code)]
+    pub fn loopback_profile(&self, port: u16) -> String {
+        use std::io::Write;
+        let name = format!("loopback-{port}");
+        let file = self.tasty_home().join("remote-profiles.toml");
+        let _held = tasty_utils::file_replace::lock(&file).unwrap();
+        if !std::fs::read_to_string(&file)
+            .unwrap_or_default()
+            .contains(&format!("name = '{name}'"))
+        {
+            let mut out = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&file)
+                .unwrap();
+            let text = format!(
+                "\n[[profile]]\nname = '{name}'\nkind = 'tasty-attach'\n[profile.fields]\nhost = '127.0.0.1:{port}'\n"
+            );
+            out.write_all(text.as_bytes()).unwrap();
+        }
+        name
+    }
+
     /// 설정 변경·reload 시험에 쓰는 격리 TASTY_HOME.
     #[allow(dead_code)] // 일부 test binary 만 사용
     pub fn tasty_home(&self) -> PathBuf {
@@ -522,6 +570,18 @@ impl TastyInstance {
     #[allow(dead_code)] // 일부 test binary 만 사용
     pub fn os_open_log(&self) -> PathBuf {
         self.isolated_home.join(spawn_diag::OS_OPEN_LOG_FILE)
+    }
+
+    /// 이 인스턴스가 포트 파일 옆에 게시한 연결 레코드의 경로.
+    #[allow(dead_code)] // 일부 test binary 만 사용
+    pub fn connection_record_path(&self) -> PathBuf {
+        tasty_ipc::connection_record::record_path_for(&self.port_file)
+    }
+
+    /// 이 인스턴스의 사용자 홈(`HOME`). 알려진 데이터 루트(`~/.tasty`·`~/.tasty-debug`)가 이 아래에 있다.
+    #[allow(dead_code)] // 일부 test binary 만 사용
+    pub fn user_home(&self) -> &std::path::Path {
+        &self.isolated_home
     }
 
     /// raw attach 연결 등에 쓰는 loopback IPC 포트.
@@ -555,14 +615,23 @@ impl TastyInstance {
         let _ = BufReader::new(&stream).read_line(&mut line);
     }
 
-    /// 공유 인스턴스의 atexit 정리. 정적 &self만 있어 PID로 종료를 요청하고 자식 wait는 수행하지 않는다.
+    /// 공유 인스턴스의 atexit 정리. 정적 &self만 있어 `Child::wait` 대신 기록한 PID로 회수를 확인하고,
+    /// 회수한 뒤에만 홈을 지운다. 상한 안에 회수하지 못하면 살아 있는 자식이 홈을 다시 만들지 않도록 남긴다.
     fn terminate(&self) {
         self.shutdown();
-        std::thread::sleep(Duration::from_millis(200));
-        force_kill(self.process.id());
-        // atexit에서는 출력 대상도 닫혔을 수 있어 정리 실패를 무시한다.
-        let _ = std::fs::remove_file(&self.port_file);
-        let _ = std::fs::remove_dir_all(&self.isolated_home);
+        #[cfg(unix)]
+        let reaped = spawn_diag::reap_or_kill(self.process.id(), Duration::from_millis(200));
+        #[cfg(not(unix))]
+        let reaped = {
+            std::thread::sleep(Duration::from_millis(200));
+            // taskkill /F /T 는 끝날 때까지 기다린다.
+            force_kill(self.process.id());
+            true
+        };
+        if reaped {
+            // atexit에서는 출력 대상도 닫혔을 수 있어 정리 실패를 무시한다.
+            let _ = std::fs::remove_dir_all(self.home_owner.path());
+        }
     }
 }
 
@@ -575,7 +644,98 @@ impl Drop for TastyInstance {
         let _ = self.process.wait();
         // 자식이 종료돼야 stderr EOF가 오므로 종료 뒤 배출 스레드를 join한다.
         self.stderr.join();
-        let _ = std::fs::remove_file(&self.port_file);
-        let _ = std::fs::remove_dir_all(&self.isolated_home);
+        // 홈(과 그 안의 포트 파일)은 이 뒤 home_owner 필드가 drop되며 지운다.
+    }
+}
+
+/// 여러 호스트가 같은 데이터 홈을 쓰는 프로세스 시험의 격리 루트. 공용 인스턴스와 달리 `--port-file`을
+/// 주지 않으므로 호스트는 기본 포트 파일(`<홈>/tasty.port`)을 쓰고 부팅 때 그 홈의 `notify/`를 정리한다.
+/// 프로세스 수명은 호출자가 [`spawn_diag::ChildReaper`]로 관리하고, 루트는 이 값이 drop될 때 지운다.
+pub struct SharedHome {
+    root: PathBuf,
+    /// `root`를 만든 즉시 소유한다. 준비 도중 panic해도, 이 값이 drop될 때도 지운다.
+    _owner: tempfile::TempDir,
+    /// 번들 준비가 정한 환경변수. 준비는 생성 때 한 번만 하고 호스트 명령마다 이 값만 다시 붙인다.
+    /// 호스트 명령을 만들 때마다 준비하면 실행 중인 호스트의 `plugins/`를 시험이 다시 채운다.
+    bundle_env: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
+}
+
+impl SharedHome {
+    pub fn new() -> Self {
+        let owner =
+            spawn_diag::owned_root(&format!("tasty-test-shared-home-{}-", std::process::id()));
+        let root = owner.path().to_path_buf();
+        std::fs::write(root.join(".zshrc"), "").ok();
+        std::fs::write(root.join(".bashrc"), "").ok();
+        write_isolated_config(&root, false, false, "");
+        let mut probe = Command::new("tasty-bundle-env-probe");
+        spawn_diag::apply_bundle_opt_in(&mut probe, &root.join(".tasty"));
+        let bundle_env = probe
+            .get_envs()
+            .map(|(k, v)| (k.to_owned(), v.map(|v| v.to_owned())))
+            .collect();
+        Self {
+            root,
+            _owner: owner,
+            bundle_env,
+        }
+    }
+
+    /// 호스트가 쓰는 데이터 홈(`TASTY_HOME`).
+    pub fn tasty_home(&self) -> PathBuf {
+        self.root.join(".tasty")
+    }
+
+    /// 기본 포트 파일에 적힌 포트. 파일이 없거나 숫자가 아니면 `None`.
+    pub fn published_port(&self) -> Option<u16> {
+        std::fs::read_to_string(self.tasty_home().join("tasty.port"))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    /// 이 홈으로 호스트를 실행할 명령. stderr는 호출자가 읽도록 파이프로 둔다.
+    pub fn host_command(&self) -> Command {
+        let mut command = Command::new(spawn_diag::instance_bin());
+        command
+            .env("HOME", &self.root)
+            .env("TASTY_HOME", self.tasty_home())
+            .env("ZDOTDIR", &self.root)
+            .env_remove("OH_MY_ZSH")
+            .env_remove("ZSH")
+            .env_remove("SHELL")
+            .env_remove("TASTY_SURFACE_ID")
+            .env(spawn_diag::LOG_ENV, spawn_diag::LOG_FILTER)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        for (key, value) in &self.bundle_env {
+            match value {
+                Some(value) => command.env(key, value),
+                None => command.env_remove(key),
+            };
+        }
+        spawn_diag::apply_os_open_record(&mut command, &self.root);
+        spawn_diag::apply_display_policy(&mut command);
+        command
+    }
+
+    /// 실제 `tasty list info`를 이 홈으로 실행해 기본 포트 파일이 가리키는 인스턴스의 `instance_id`를 읽는다.
+    /// CLI가 실패하거나 JSON이 아니면 `None`.
+    pub fn cli_instance_id(&self) -> Option<String> {
+        let output = Command::new(spawn_diag::instance_bin())
+            .args(["list", "info"])
+            .env("HOME", &self.root)
+            .env("TASTY_HOME", self.tasty_home())
+            .env_remove("TASTY_SURFACE_ID")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let info: Value = serde_json::from_slice(&output.stdout).ok()?;
+        info["instance_id"].as_str().map(str::to_string)
     }
 }

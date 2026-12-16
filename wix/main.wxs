@@ -37,7 +37,7 @@
         Id='*'
         Name='tasty'
         UpgradeCode='722A590A-68BF-43EF-9743-EF276DA349FC'
-        Manufacturer='zilhak'
+        Manufacturer='tasty-terminal'
         Language='1033'
         Codepage='1252'
         Version='$(var.Version)'>
@@ -45,7 +45,7 @@
         <Package Id='*'
             Keywords='Installer'
             Description='Cross-platform GPU-accelerated terminal emulator for AI coding agents'
-            Manufacturer='zilhak'
+            Manufacturer='tasty-terminal'
             InstallerVersion='$(var.PackageInstallerVersion)'
             Languages='1033'
             Compressed='yes'
@@ -91,6 +91,27 @@
                         <Component Id='NoticeMermaid' Guid='*'>
                             <File Id='NoticeMermaidFile' Name='mermaid-MIT.txt' DiskId='1' Source='LICENSES\mermaid-MIT.txt' KeyPath='yes'/>
                         </Component>
+                        <Component Id='NoticeHack' Guid='*'>
+                            <File Id='NoticeHackFile' Name='Hack-MIT-Bitstream-Vera.txt' DiskId='1' Source='LICENSES\Hack-MIT-Bitstream-Vera.txt' KeyPath='yes'/>
+                        </Component>
+                        <Component Id='NoticeNotoEmoji' Guid='*'>
+                            <File Id='NoticeNotoEmojiFile' Name='NotoEmoji-OFL-1.1.txt' DiskId='1' Source='LICENSES\NotoEmoji-OFL-1.1.txt' KeyPath='yes'/>
+                        </Component>
+                        <Component Id='NoticeUbuntu' Guid='*'>
+                            <File Id='NoticeUbuntuFile' Name='Ubuntu-Ubuntu-font-1.0.txt' DiskId='1' Source='LICENSES\Ubuntu-Ubuntu-font-1.0.txt' KeyPath='yes'/>
+                        </Component>
+                        <Component Id='NoticeEmojiIcon' Guid='*'>
+                            <File Id='NoticeEmojiIconFile' Name='emoji-icon-font-MIT.txt' DiskId='1' Source='LICENSES\emoji-icon-font-MIT.txt' KeyPath='yes'/>
+                        </Component>
+                        <Component Id='NoticeLucide' Guid='*'>
+                            <File Id='NoticeLucideFile' Name='Lucide-ISC.txt' DiskId='1' Source='LICENSES\Lucide-ISC.txt' KeyPath='yes'/>
+                        </Component>
+                        <Component Id='NoticeFeather' Guid='*'>
+                            <File Id='NoticeFeatherFile' Name='Feather-MIT.txt' DiskId='1' Source='LICENSES\Feather-MIT.txt' KeyPath='yes'/>
+                        </Component>
+                        <Component Id='NoticeOpenSSH' Guid='*'>
+                            <File Id='NoticeOpenSSHFile' Name='OpenSSH-LICENCE.txt' DiskId='1' Source='LICENSES\OpenSSH-LICENCE.txt' KeyPath='yes'/>
+                        </Component>
                     </Directory>
 
                     <Directory Id='Bin' Name='bin'>
@@ -111,166 +132,22 @@
                                 DiskId='1'
                                 Source='$(var.CargoTargetBinDir)\tasty.exe'
                                 KeyPath='yes'/>
+                            <File Id='GuiMsiLayout' Name='tasty-msi.layout' DiskId='1'
+                                  Source='$(var.CargoTargetBinDir)\tasty-msi.layout'/>
+                            <!-- Symbols for the exe above, so panic backtraces name functions.
+                                 build-windows.ps1 checks that the pair matches. -->
+                            <File
+                                Id='pdb0'
+                                Name='tasty.pdb'
+                                DiskId='1'
+                                Source='$(var.CargoTargetBinDir)\tasty.pdb'/>
                         </Component>
 
                         <!-- Install plugins under bin/plugins/<id> for bundle_root().
-                             Keep this list aligned with BUILTINS and build-windows.ps1. -->
-                        <Directory Id='PluginsDir' Name='plugins'>
-                            <Directory Id='PluginClaudeDir' Name='com.tasty.claude'>
-                                <Component Id='PluginClaudeBin' Guid='*'>
-                                    <File Id='PluginClaudeBinFile' Source='$(var.CargoTargetBinDir)\tasty-plugin-claude.exe' KeyPath='yes'/>
-                                </Component>
-                                <Component Id='PluginClaudeManifest' Guid='*'>
-                                    <File Id='PluginClaudeManifestFile' Source='crates\tasty-plugin-claude\tasty-plugin.toml' KeyPath='yes'/>
-                                </Component>
-                                <Component Id='PluginClaudeSig' Guid='*'>
-                                    <File Id='PluginClaudeSigFile' Source='crates\tasty-plugin-claude\tasty-plugin.toml.sig' KeyPath='yes'/>
-                                </Component>
-                                <Directory Id='PluginClaudeLangDir' Name='lang'>
-                                    <Component Id='PluginClaudeLangEn' Guid='*'>
-                                        <File Id='PluginClaudeLangEnFile' Source='crates\tasty-plugin-claude\lang\en.toml' KeyPath='yes'/>
-                                    </Component>
-                                    <Component Id='PluginClaudeLangJa' Guid='*'>
-                                        <File Id='PluginClaudeLangJaFile' Source='crates\tasty-plugin-claude\lang\ja.toml' KeyPath='yes'/>
-                                    </Component>
-                                    <Component Id='PluginClaudeLangKo' Guid='*'>
-                                        <File Id='PluginClaudeLangKoFile' Source='crates\tasty-plugin-claude\lang\ko.toml' KeyPath='yes'/>
-                                    </Component>
-                                </Directory>
-                            </Directory>
-                            <Directory Id='PluginClipboardViewerDir' Name='com.tasty.clipboard-viewer'>
-                                <Component Id='PluginClipboardViewerBin' Guid='*'>
-                                    <File Id='PluginClipboardViewerBinFile' Source='$(var.CargoTargetBinDir)\tasty-plugin-clipboard-viewer.exe' KeyPath='yes'/>
-                                </Component>
-                                <Component Id='PluginClipboardViewerManifest' Guid='*'>
-                                    <File Id='PluginClipboardViewerManifestFile' Source='crates\tasty-plugin-clipboard-viewer\tasty-plugin.toml' KeyPath='yes'/>
-                                </Component>
-                                <Component Id='PluginClipboardViewerSig' Guid='*'>
-                                    <File Id='PluginClipboardViewerSigFile' Source='crates\tasty-plugin-clipboard-viewer\tasty-plugin.toml.sig' KeyPath='yes'/>
-                                </Component>
-                                <Directory Id='PluginClipboardViewerLangDir' Name='lang'>
-                                    <Component Id='PluginClipboardViewerLangEn' Guid='*'>
-                                        <File Id='PluginClipboardViewerLangEnFile' Source='crates\tasty-plugin-clipboard-viewer\lang\en.toml' KeyPath='yes'/>
-                                    </Component>
-                                    <Component Id='PluginClipboardViewerLangJa' Guid='*'>
-                                        <File Id='PluginClipboardViewerLangJaFile' Source='crates\tasty-plugin-clipboard-viewer\lang\ja.toml' KeyPath='yes'/>
-                                    </Component>
-                                    <Component Id='PluginClipboardViewerLangKo' Guid='*'>
-                                        <File Id='PluginClipboardViewerLangKoFile' Source='crates\tasty-plugin-clipboard-viewer\lang\ko.toml' KeyPath='yes'/>
-                                    </Component>
-                                </Directory>
-                            </Directory>
-                            <Directory Id='PluginCodexDir' Name='com.tasty.codex'>
-                                <Component Id='PluginCodexBin' Guid='*'>
-                                    <File Id='PluginCodexBinFile' Source='$(var.CargoTargetBinDir)\tasty-plugin-codex.exe' KeyPath='yes'/>
-                                </Component>
-                                <Component Id='PluginCodexManifest' Guid='*'>
-                                    <File Id='PluginCodexManifestFile' Source='crates\tasty-plugin-codex\tasty-plugin.toml' KeyPath='yes'/>
-                                </Component>
-                                <Component Id='PluginCodexSig' Guid='*'>
-                                    <File Id='PluginCodexSigFile' Source='crates\tasty-plugin-codex\tasty-plugin.toml.sig' KeyPath='yes'/>
-                                </Component>
-                                <Directory Id='PluginCodexLangDir' Name='lang'>
-                                    <Component Id='PluginCodexLangEn' Guid='*'>
-                                        <File Id='PluginCodexLangEnFile' Source='crates\tasty-plugin-codex\lang\en.toml' KeyPath='yes'/>
-                                    </Component>
-                                    <Component Id='PluginCodexLangJa' Guid='*'>
-                                        <File Id='PluginCodexLangJaFile' Source='crates\tasty-plugin-codex\lang\ja.toml' KeyPath='yes'/>
-                                    </Component>
-                                    <Component Id='PluginCodexLangKo' Guid='*'>
-                                        <File Id='PluginCodexLangKoFile' Source='crates\tasty-plugin-codex\lang\ko.toml' KeyPath='yes'/>
-                                    </Component>
-                                </Directory>
-                            </Directory>
-                            <Directory Id='PluginGitViewerDir' Name='com.tasty.git-viewer'>
-                                <Component Id='PluginGitViewerBin' Guid='*'>
-                                    <File Id='PluginGitViewerBinFile' Source='$(var.CargoTargetBinDir)\tasty-plugin-git-viewer.exe' KeyPath='yes'/>
-                                </Component>
-                                <Component Id='PluginGitViewerManifest' Guid='*'>
-                                    <File Id='PluginGitViewerManifestFile' Source='crates\tasty-plugin-git-viewer\tasty-plugin.toml' KeyPath='yes'/>
-                                </Component>
-                                <Component Id='PluginGitViewerSig' Guid='*'>
-                                    <File Id='PluginGitViewerSigFile' Source='crates\tasty-plugin-git-viewer\tasty-plugin.toml.sig' KeyPath='yes'/>
-                                </Component>
-                                <Directory Id='PluginGitViewerLangDir' Name='lang'>
-                                    <Component Id='PluginGitViewerLangEn' Guid='*'>
-                                        <File Id='PluginGitViewerLangEnFile' Source='crates\tasty-plugin-git-viewer\lang\en.toml' KeyPath='yes'/>
-                                    </Component>
-                                    <Component Id='PluginGitViewerLangJa' Guid='*'>
-                                        <File Id='PluginGitViewerLangJaFile' Source='crates\tasty-plugin-git-viewer\lang\ja.toml' KeyPath='yes'/>
-                                    </Component>
-                                    <Component Id='PluginGitViewerLangKo' Guid='*'>
-                                        <File Id='PluginGitViewerLangKoFile' Source='crates\tasty-plugin-git-viewer\lang\ko.toml' KeyPath='yes'/>
-                                    </Component>
-                                </Directory>
-                            </Directory>
-                            <Directory Id='PluginHtmlDir' Name='com.tasty.html'>
-                                <Component Id='PluginHtmlBin' Guid='*'>
-                                    <File Id='PluginHtmlBinFile' Source='$(var.CargoTargetBinDir)\tasty-plugin-html.exe' KeyPath='yes'/>
-                                </Component>
-                                <Component Id='PluginHtmlManifest' Guid='*'>
-                                    <File Id='PluginHtmlManifestFile' Source='crates\tasty-plugin-html\tasty-plugin.toml' KeyPath='yes'/>
-                                </Component>
-                                <Component Id='PluginHtmlSig' Guid='*'>
-                                    <File Id='PluginHtmlSigFile' Source='crates\tasty-plugin-html\tasty-plugin.toml.sig' KeyPath='yes'/>
-                                </Component>
-                                <Directory Id='PluginHtmlLangDir' Name='lang'>
-                                    <Component Id='PluginHtmlLangEn' Guid='*'>
-                                        <File Id='PluginHtmlLangEnFile' Source='crates\tasty-plugin-html\lang\en.toml' KeyPath='yes'/>
-                                    </Component>
-                                    <Component Id='PluginHtmlLangJa' Guid='*'>
-                                        <File Id='PluginHtmlLangJaFile' Source='crates\tasty-plugin-html\lang\ja.toml' KeyPath='yes'/>
-                                    </Component>
-                                    <Component Id='PluginHtmlLangKo' Guid='*'>
-                                        <File Id='PluginHtmlLangKoFile' Source='crates\tasty-plugin-html\lang\ko.toml' KeyPath='yes'/>
-                                    </Component>
-                                </Directory>
-                            </Directory>
-                            <Directory Id='PluginImageDir' Name='com.tasty.image'>
-                                <Component Id='PluginImageBin' Guid='*'>
-                                    <File Id='PluginImageBinFile' Source='$(var.CargoTargetBinDir)\tasty-plugin-image.exe' KeyPath='yes'/>
-                                </Component>
-                                <Component Id='PluginImageManifest' Guid='*'>
-                                    <File Id='PluginImageManifestFile' Source='crates\tasty-plugin-image\tasty-plugin.toml' KeyPath='yes'/>
-                                </Component>
-                                <Component Id='PluginImageSig' Guid='*'>
-                                    <File Id='PluginImageSigFile' Source='crates\tasty-plugin-image\tasty-plugin.toml.sig' KeyPath='yes'/>
-                                </Component>
-                                <Directory Id='PluginImageLangDir' Name='lang'>
-                                    <Component Id='PluginImageLangEn' Guid='*'>
-                                        <File Id='PluginImageLangEnFile' Source='crates\tasty-plugin-image\lang\en.toml' KeyPath='yes'/>
-                                    </Component>
-                                    <Component Id='PluginImageLangJa' Guid='*'>
-                                        <File Id='PluginImageLangJaFile' Source='crates\tasty-plugin-image\lang\ja.toml' KeyPath='yes'/>
-                                    </Component>
-                                    <Component Id='PluginImageLangKo' Guid='*'>
-                                        <File Id='PluginImageLangKoFile' Source='crates\tasty-plugin-image\lang\ko.toml' KeyPath='yes'/>
-                                    </Component>
-                                </Directory>
-                            </Directory>
-                            <Directory Id='PluginMarkdownDir' Name='com.tasty.markdown'>
-                                <Component Id='PluginMarkdownBin' Guid='*'>
-                                    <File Id='PluginMarkdownBinFile' Source='$(var.CargoTargetBinDir)\tasty-plugin-markdown.exe' KeyPath='yes'/>
-                                </Component>
-                                <Component Id='PluginMarkdownManifest' Guid='*'>
-                                    <File Id='PluginMarkdownManifestFile' Source='crates\tasty-plugin-markdown\tasty-plugin.toml' KeyPath='yes'/>
-                                </Component>
-                                <Component Id='PluginMarkdownSig' Guid='*'>
-                                    <File Id='PluginMarkdownSigFile' Source='crates\tasty-plugin-markdown\tasty-plugin.toml.sig' KeyPath='yes'/>
-                                </Component>
-                                <Directory Id='PluginMarkdownLangDir' Name='lang'>
-                                    <Component Id='PluginMarkdownLangEn' Guid='*'>
-                                        <File Id='PluginMarkdownLangEnFile' Source='crates\tasty-plugin-markdown\lang\en.toml' KeyPath='yes'/>
-                                    </Component>
-                                    <Component Id='PluginMarkdownLangJa' Guid='*'>
-                                        <File Id='PluginMarkdownLangJaFile' Source='crates\tasty-plugin-markdown\lang\ja.toml' KeyPath='yes'/>
-                                    </Component>
-                                    <Component Id='PluginMarkdownLangKo' Guid='*'>
-                                        <File Id='PluginMarkdownLangKoFile' Source='crates\tasty-plugin-markdown\lang\ko.toml' KeyPath='yes'/>
-                                    </Component>
-                                </Directory>
-                            </Directory>
-                        </Directory>
+                             build-windows.ps1 generates target\bundled-plugins.wxs from the received
+                             official plugin folders; it fills this directory and defines the
+                             BundledPlugins component group referenced by the Binaries feature. -->
+                        <Directory Id='PluginsDir' Name='plugins'/>
                     </Directory>
                 </Directory>
             </Directory>
@@ -287,7 +164,7 @@
                             Icon='ProductIcon.ico'/>
                         <RemoveFolder Id='RemoveApplicationProgramsFolder' On='uninstall'/>
                         <RegistryValue Root='HKCU'
-                            Key='Software\zilhak\Tasty'
+                            Key='Software\tasty-terminal\Tasty'
                             Name='installed'
                             Type='integer'
                             Value='1'
@@ -315,53 +192,18 @@
             <ComponentRef Id='NoticeKaTeX'/>
             <ComponentRef Id='NoticeHighlightjs'/>
             <ComponentRef Id='NoticeMermaid'/>
+            <ComponentRef Id='NoticeHack'/>
+            <ComponentRef Id='NoticeNotoEmoji'/>
+            <ComponentRef Id='NoticeUbuntu'/>
+            <ComponentRef Id='NoticeEmojiIcon'/>
+            <ComponentRef Id='NoticeLucide'/>
+            <ComponentRef Id='NoticeFeather'/>
+            <ComponentRef Id='NoticeOpenSSH'/>
             <ComponentRef Id='binary0'/>
             <ComponentRef Id='ApplicationShortcut'/>
 
-            <!-- Builtin plugin components — keep order/list aligned with the
-                 Directory tree above and BUILTINS in tasty-host-plugin. -->
-            <ComponentRef Id='PluginClaudeBin'/>
-            <ComponentRef Id='PluginClaudeManifest'/>
-            <ComponentRef Id='PluginClaudeSig'/>
-            <ComponentRef Id='PluginClaudeLangEn'/>
-            <ComponentRef Id='PluginClaudeLangJa'/>
-            <ComponentRef Id='PluginClaudeLangKo'/>
-            <ComponentRef Id='PluginClipboardViewerBin'/>
-            <ComponentRef Id='PluginClipboardViewerManifest'/>
-            <ComponentRef Id='PluginClipboardViewerSig'/>
-            <ComponentRef Id='PluginClipboardViewerLangEn'/>
-            <ComponentRef Id='PluginClipboardViewerLangJa'/>
-            <ComponentRef Id='PluginClipboardViewerLangKo'/>
-            <ComponentRef Id='PluginCodexBin'/>
-            <ComponentRef Id='PluginCodexManifest'/>
-            <ComponentRef Id='PluginCodexSig'/>
-            <ComponentRef Id='PluginCodexLangEn'/>
-            <ComponentRef Id='PluginCodexLangJa'/>
-            <ComponentRef Id='PluginCodexLangKo'/>
-            <ComponentRef Id='PluginGitViewerBin'/>
-            <ComponentRef Id='PluginGitViewerManifest'/>
-            <ComponentRef Id='PluginGitViewerSig'/>
-            <ComponentRef Id='PluginGitViewerLangEn'/>
-            <ComponentRef Id='PluginGitViewerLangJa'/>
-            <ComponentRef Id='PluginGitViewerLangKo'/>
-            <ComponentRef Id='PluginHtmlBin'/>
-            <ComponentRef Id='PluginHtmlManifest'/>
-            <ComponentRef Id='PluginHtmlSig'/>
-            <ComponentRef Id='PluginHtmlLangEn'/>
-            <ComponentRef Id='PluginHtmlLangJa'/>
-            <ComponentRef Id='PluginHtmlLangKo'/>
-            <ComponentRef Id='PluginImageBin'/>
-            <ComponentRef Id='PluginImageManifest'/>
-            <ComponentRef Id='PluginImageSig'/>
-            <ComponentRef Id='PluginImageLangEn'/>
-            <ComponentRef Id='PluginImageLangJa'/>
-            <ComponentRef Id='PluginImageLangKo'/>
-            <ComponentRef Id='PluginMarkdownBin'/>
-            <ComponentRef Id='PluginMarkdownManifest'/>
-            <ComponentRef Id='PluginMarkdownSig'/>
-            <ComponentRef Id='PluginMarkdownLangEn'/>
-            <ComponentRef Id='PluginMarkdownLangJa'/>
-            <ComponentRef Id='PluginMarkdownLangKo'/>
+            <!-- Bundled plugin files come from the generated target\bundled-plugins.wxs. -->
+            <ComponentGroupRef Id='BundledPlugins'/>
 
             <Feature
                 Id='Environment'
@@ -375,33 +217,66 @@
 
         <SetProperty Id='ARPINSTALLLOCATION' Value='[APPLICATIONFOLDER]' After='CostFinalize'/>
 
-        <!-- On a full uninstall, try to remove the invoking user's runtime-created
-             %USERPROFILE%\.tasty directory. The MSI file list does not include it.
-             Use the invoking user's token; ignore removal failures such as locked files.
-             Skip partial removals and upgrades so they preserve user data. -->
-        <CustomAction Id='PurgeTastyUserData'
-            Directory='APPLICATIONFOLDER'
-            ExeCommand='cmd.exe /c rmdir /s /q "%USERPROFILE%\.tasty"'
-            Execute='deferred'
-            Impersonate='yes'
+        <!-- Only the removal dialog can ask for %USERPROFILE%\.tasty to be deleted, and the MSI file
+             list does not include that folder. The action runs in the client UI sequence after
+             ExecuteAction, so silent and basic-UI removals never reach it, a failed or cancelled
+             removal never deletes data, and it runs as the user who started the removal.
+             TastyRemoveUserData is private so a command line cannot set it. The condition reads
+             WixUI_InstallMode because the Remove control event sets REMOVE only for the server
+             side, so REMOVE is empty here after the wizard. A file that cannot be
+             deleted does not fail the removal; the user is told that the folder remains. -->
+        <Property Id='TastyRemoveUserDataCommand' Value='cmd.exe /c rmdir /s /q "%USERPROFILE%\.tasty" &amp; if exist "%USERPROFILE%\.tasty" powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "(New-Object -ComObject WScript.Shell).Popup(&apos;Tasty was uninstalled, but some data remains in the .tasty folder in your Windows user folder. Close Tasty if it is still running, then delete that folder manually.&apos;,0,&apos;Tasty data deletion incomplete&apos;,48)"'/>
+        <!-- The command lives in a property because the CustomAction target column holds 255 characters. -->
+        <CustomAction Id='RemoveTastyUserData'
+            Directory='TARGETDIR'
+            ExeCommand='[TastyRemoveUserDataCommand]'
+            Execute='immediate'
             Return='ignore'/>
 
-        <InstallExecuteSequence>
-            <Custom Action='PurgeTastyUserData' Before='RemoveFiles'>REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
-        </InstallExecuteSequence>
+        <InstallUISequence>
+            <Custom Action='RemoveTastyUserData' After='ExecuteAction'>TastyRemoveUserData="1" AND WixUI_InstallMode="Remove" AND NOT UPGRADINGPRODUCTCODE</Custom>
+        </InstallUISequence>
 
 
         <Icon Id='ProductIcon.ico' SourceFile='assets\icons\icon.ico'/>
         <Property Id='ARPPRODUCTICON' Value='ProductIcon.ico' />
 
-        <Property Id='ARPHELPLINK' Value='https://github.com/zilhak/tasty'/>
+        <Property Id='ARPHELPLINK' Value='https://github.com/tasty-terminal/tasty'/>
 
         <UI>
             <UIRef Id='WixUI_FeatureTree'/>
 
+            <!-- The geometry follows the WixUI dialogs this one sits between. -->
+            <Dialog Id='TastyRemoveDataDlg' Width='370' Height='270' Title='!(loc.VerifyReadyDlg_Title)'>
+                <Control Id='Back' Type='PushButton' X='180' Y='243' Width='56' Height='17' Text='!(loc.WixUIBack)'>
+                    <Condition Action='disable'>Preselected</Condition>
+                    <Condition Action='enable'>NOT Preselected</Condition>
+                    <Publish Event='NewDialog' Value='MaintenanceTypeDlg'>NOT Preselected</Publish>
+                </Control>
+                <Control Id='Next' Type='PushButton' X='236' Y='243' Width='56' Height='17' Default='yes' Text='!(loc.WixUINext)'>
+                    <Publish Property='WixUI_InstallMode' Value='Remove' Order='1'>1</Publish>
+                    <Publish Event='NewDialog' Value='VerifyReadyDlg' Order='2'>1</Publish>
+                </Control>
+                <Control Id='Cancel' Type='PushButton' X='304' Y='243' Width='56' Height='17' Cancel='yes' Text='!(loc.WixUICancel)'>
+                    <Publish Event='SpawnDialog' Value='CancelDlg'>1</Publish>
+                </Control>
+                <Control Id='BannerBitmap' Type='Bitmap' X='0' Y='0' Width='370' Height='44' TabSkip='no' Text='!(loc.VerifyReadyDlgBannerBitmap)'/>
+                <Control Id='BannerLine' Type='Line' X='0' Y='44' Width='370' Height='0'/>
+                <Control Id='BottomLine' Type='Line' X='0' Y='234' Width='370' Height='0'/>
+                <Control Id='Title' Type='Text' X='15' Y='15' Width='300' Height='15' Transparent='yes' NoPrefix='yes' Text='{\WixUI_Font_Title}Uninstall Tasty'/>
+                <Control Id='RemoveUserData' Type='CheckBox' X='25' Y='70' Width='320' Height='17' Property='TastyRemoveUserData' CheckBoxValue='1' Text='Permanently delete settings, history, saved logins and profiles in .tasty'/>
+                <Control Id='RemoveUserDataDescription' Type='Text' X='37' Y='89' Width='308' Height='56' Text='This includes the entire .tasty folder in your Windows user folder, including themes, layouts, agent memory and plugin copies. Deletion happens only after a successful uninstall. Data stored elsewhere and Tasty hooks are kept.'/>
+            </Dialog>
 
+            <!-- A later NewDialog event replaces the WixUI target of the same control. -->
+            <Publish Dialog='MaintenanceTypeDlg' Control='RemoveButton' Event='NewDialog' Value='TastyRemoveDataDlg' Order='3'>1</Publish>
+            <Publish Dialog='VerifyReadyDlg' Control='Back' Event='NewDialog' Value='TastyRemoveDataDlg' Order='4'>WixUI_InstallMode = "Remove"</Publish>
 
-
+            <!-- msiexec /x with full UI skips the WixUI maintenance dialogs and would show ResumeDlg. -->
+            <InstallUISequence>
+                <Show Dialog='ResumeDlg' Before='ProgressDlg'>Installed AND (RESUME OR (Preselected AND NOT REMOVE="ALL"))</Show>
+                <Show Dialog='TastyRemoveDataDlg' Before='ProgressDlg'>Installed AND Preselected AND NOT RESUME AND REMOVE="ALL"</Show>
+            </InstallUISequence>
         </UI>
 
 

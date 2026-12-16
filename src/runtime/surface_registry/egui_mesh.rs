@@ -65,11 +65,17 @@ pub fn register_egui_mesh_kind(
         return false;
     }
     if let Some(existing) = registry.get_live(&decl.kind) {
-        return accept_existing_registration(&existing, plugin_id, decl);
+        if !accept_existing_registration(&existing, plugin_id, decl) {
+            return false;
+        }
+    } else {
+        let kind_static = build_and_register_egui_mesh_kind_def(registry, plugin_id, decl);
+        log_egui_mesh_kind_registered(kind_static, plugin_id);
     }
-
-    let kind_static = build_and_register_egui_mesh_kind_def(registry, plugin_id, decl);
-    log_egui_mesh_kind_registered(kind_static, plugin_id);
+    tasty_themes::add_plugin_surface_default(
+        &decl.kind,
+        decl.default_colors.clone().unwrap_or_default(),
+    );
     true
 }
 
@@ -131,6 +137,7 @@ fn build_and_register_egui_mesh_kind_def(
     let i18n_key_static: &'static str = leak_str(&decl.display_name_i18n_key);
     let plugin_id_for_create = plugin_id.to_string();
     let plugin_id_for_restore = plugin_id.to_string();
+    let capabilities = super::KindCapabilities::resolve(&decl.capabilities, &decl.kind, plugin_id);
 
     registry.register(SurfaceKindDef {
         kind: kind_static,
@@ -163,6 +170,12 @@ fn build_and_register_egui_mesh_kind_def(
         param_aliases: decl.param_aliases.clone(),
         default_params: decl.default_params.clone(),
         consumes_egui_input: decl.consumes_egui_input,
+        #[cfg(feature = "gui")]
+        key_handler: if decl.consumes_egui_input {
+            crate::input::tree::egui_surface
+        } else {
+            crate::input::tree::yielding_surface
+        },
         zoomable: decl.zoomable,
         egui_copy: decl.egui_copy,
         copy_path: decl.copy_path,
@@ -175,6 +188,7 @@ fn build_and_register_egui_mesh_kind_def(
             .convert_input_popup
             .as_ref()
             .map(|p| format!("{plugin_id}/{p}")),
+        capabilities,
     });
     kind_static
 }
@@ -235,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn bundled_kinds_still_register() {
+    fn the_bundled_image_kind_still_registers() {
         let reg = SurfaceKindRegistry::new();
         assert!(register_egui_mesh_kind(
             &reg,
@@ -243,21 +257,10 @@ mod tests {
             &decl("image"),
             HOST_API_VERSION
         ));
-        assert!(register_egui_mesh_kind(
-            &reg,
-            "com.tasty.mesh-demo",
-            &decl("mesh_demo"),
-            HOST_API_VERSION
-        ));
         assert!(is_registered_egui_mesh_kind(
             &reg,
             "image",
             "com.tasty.image"
-        ));
-        assert!(is_registered_egui_mesh_kind(
-            &reg,
-            "mesh_demo",
-            "com.tasty.mesh-demo"
         ));
     }
 
@@ -334,11 +337,11 @@ mod tests {
         let reg = SurfaceKindRegistry::new();
         assert!(!register_egui_mesh_kind(
             &reg,
-            "com.tasty.mesh-demo",
-            &decl("mesh_demo"),
+            "com.example.demo",
+            &decl("demo"),
             "999"
         ));
-        assert!(!reg.contains("mesh_demo"));
+        assert!(!reg.contains("demo"));
     }
 
     #[test]
@@ -346,15 +349,15 @@ mod tests {
         let reg = SurfaceKindRegistry::new();
         assert!(register_egui_mesh_kind(
             &reg,
-            "com.tasty.mesh-demo",
-            &decl("mesh_demo"),
+            "com.example.demo",
+            &decl("demo"),
             HOST_API_VERSION
         ));
-        let def = reg.get("mesh_demo").unwrap();
+        let def = reg.get("demo").unwrap();
         let s = (def.create)(5, None, &json!({"display_name": "Readme"}))
             .and_then(|prepared| prepared.publish())
             .unwrap();
-        assert_eq!(s.kind(), "mesh_demo");
+        assert_eq!(s.kind(), "demo");
         assert_eq!(s.type_name(), "EguiMesh");
         assert_eq!(s.surface_id(), Some(5));
         assert_eq!(s.display_name(), "Readme");
@@ -363,7 +366,7 @@ mod tests {
         let restored = (def.restore)(5, None, &snap)
             .and_then(|prepared| prepared.publish())
             .unwrap();
-        assert_eq!(restored.kind(), "mesh_demo");
+        assert_eq!(restored.kind(), "demo");
         assert_eq!(restored.display_name(), "Readme");
     }
 
@@ -372,11 +375,11 @@ mod tests {
         let reg = SurfaceKindRegistry::new();
         assert!(register_egui_mesh_kind(
             &reg,
-            "com.tasty.mesh-demo",
-            &decl("mesh_demo"),
+            "com.example.demo",
+            &decl("demo"),
             HOST_API_VERSION
         ));
-        let def = reg.get("mesh_demo").unwrap();
+        let def = reg.get("demo").unwrap();
         let s = (def.create)(7, None, &json!({ "display_name": "Demo" }))
             .and_then(|prepared| prepared.publish())
             .unwrap();
@@ -399,7 +402,7 @@ mod tests {
     #[test]
     fn register_forwards_capability_flags() {
         let decl: SurfaceKindDecl = serde_json::from_value(json!({
-            "kind": "mesh_demo",
+            "kind": "demo",
             "display_name_i18n_key": "surface.kind.markdown",
             "rendering": "egui-mesh",
             "zoomable": true,
@@ -409,11 +412,11 @@ mod tests {
         let reg = SurfaceKindRegistry::new();
         assert!(register_egui_mesh_kind(
             &reg,
-            "com.tasty.mesh-demo",
+            "com.example.demo",
             &decl,
             HOST_API_VERSION
         ));
-        let def = reg.get("mesh_demo").unwrap();
+        let def = reg.get("demo").unwrap();
         assert!(def.zoomable);
         assert!(def.egui_copy);
         assert!(!def.egui_paste);
@@ -421,20 +424,48 @@ mod tests {
     }
 
     #[test]
+    fn only_an_accepted_declaration_replaces_the_surface_palette() {
+        let reg = SurfaceKindRegistry::new();
+        let id = "com.example.palette";
+        let kind = "test_palette";
+        let mut first = decl(kind);
+        let fields = serde_json::from_value(json!({"focused_bg":"#123456"})).unwrap();
+        first.default_colors = Some(fields);
+        assert!(register_egui_mesh_kind(&reg, id, &first, HOST_API_VERSION));
+        let mut expected = tasty_themes::mocha_fallback();
+        tasty_themes::apply_plugin_defaults_to(&mut expected);
+        let initial = expected.surface(kind).clone();
+        let empty = decl(kind);
+        assert!(!register_egui_mesh_kind(
+            &reg,
+            "com.example.other",
+            &empty,
+            HOST_API_VERSION
+        ));
+        assert!(!register_egui_mesh_kind(&reg, id, &empty, "0.0.0"));
+        tasty_themes::apply_plugin_defaults_to(&mut expected);
+        assert_eq!(expected.surface(kind), &initial);
+        assert!(register_egui_mesh_kind(&reg, id, &empty, HOST_API_VERSION));
+        tasty_themes::apply_plugin_defaults_to(&mut expected);
+        assert_ne!(expected.surface(kind), &initial);
+        assert_eq!(expected.surface(kind), expected.surface("missing_palette"));
+    }
+
+    #[test]
     fn register_is_idempotent() {
         let reg = SurfaceKindRegistry::new();
         assert!(register_egui_mesh_kind(
             &reg,
-            "com.tasty.mesh-demo",
-            &decl("mesh_demo"),
+            "com.example.demo",
+            &decl("demo"),
             HOST_API_VERSION
         ));
         assert!(register_egui_mesh_kind(
             &reg,
-            "com.tasty.mesh-demo",
-            &decl("mesh_demo"),
+            "com.example.demo",
+            &decl("demo"),
             HOST_API_VERSION
         ));
-        assert!(reg.contains("mesh_demo"));
+        assert!(reg.contains("demo"));
     }
 }

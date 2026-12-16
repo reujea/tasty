@@ -7,10 +7,10 @@
 //! 클라이언트가 거절 응답 대신 `ECONNRESET` 을 받았다(닫기 전 단계가 없던 때). 받는 쪽이 응답을
 //! 버리는 경우에도 성립하도록 macOS 는 Windows 와 같은 경로를 쓴다.
 //!
-//! 세 경로가 있다.
-//! - [`drain_before_close`]: 연결 스레드의 -32060 거절(Linux 밖, 즉 Windows 와 macOS). 쓰기 쪽을 먼저 닫고(FIN) 상대가 보내는
+//! 세 경로가 있다. 연결 스레드의 거절은 [`close_after_refusal`]이 OS에 맞는 앞의 두 경로 중 하나를 고른다.
+//! - [`drain_before_close`]: 연결 스레드의 -32060 거절과 첫 줄 -32700 거절(Linux 밖, 즉 Windows 와 macOS). 쓰기 쪽을 먼저 닫고(FIN) 상대가 보내는
 //!   바이트를 짧게 기다리며 읽어 버린다. 시간과 바이트에 상한을 둔다.
-//! - [`half_close_and_discard_arrived`]: 연결 스레드의 -32060 거절(Linux). 쓰기 쪽을 먼저 닫고 이미
+//! - [`half_close_and_discard_arrived`]: 연결 스레드의 -32060 거절과 첫 줄 -32700 거절(Linux). 쓰기 쪽을 먼저 닫고 이미
 //!   도착한 바이트만 기다리지 않고 읽어 버린다. 줄 상한을 넘은 요청의 나머지가 수신 큐에 남은 채
 //!   닫으면, 요청을 다 보낸 Linux 클라이언트도 응답을 읽은 뒤 연결 재설정을 받는다.
 //! - [`discard_arrived_then_close`]: accept 스레드의 -32062 포화 거절(모든 OS). accept 를 막지 않도록
@@ -29,20 +29,32 @@ const DRAIN_WINDOW: Duration = Duration::from_millis(500);
 /// 새 바이트가 이만큼 오지 않으면 상대가 보내기를 마친 것으로 보고 멈춘다.
 #[cfg(not(target_os = "linux"))]
 const DRAIN_IDLE: Duration = Duration::from_millis(50);
-/// -32060 경로가 비우는 바이트 상한. 요청 한 줄의 상한과 같다.
+/// 연결 스레드의 거절(-32060·첫 줄 -32700)이 비우는 바이트 상한. 요청 한 줄의 상한과 같다.
 const DRAIN_MAX_BYTES: usize = crate::ipc::protocol::MAX_REQUEST_LINE_BYTES;
 /// -32062 경로가 비우는 바이트 상한. 과부하 때 accept 스레드에서 읽으므로 요청 줄 상한보다 작게 둔다.
 /// 이보다 큰 요청을 이미 보낸 클라이언트는 거절 대신 연결 재설정을 받을 수 있다.
 const SATURATED_DISCARD_MAX_BYTES: usize = 1024 * 1024;
 
+/// 연결 스레드가 거절 응답을 쓴 뒤 닫기 전에 부른다. OS마다 아래 두 경로 중 하나를 쓴다.
+/// `refusal` 은 진단 로그에 남길 거절 이름이다(`"oversize"` 는 -32060, `"first-line"` 은 첫 줄 -32700).
+pub(super) fn close_after_refusal(stream: &mut TcpStream, refusal: &str) {
+    #[cfg(not(target_os = "linux"))]
+    drain_before_close(stream, refusal);
+    #[cfg(target_os = "linux")]
+    half_close_and_discard_arrived(stream, refusal);
+}
+
 #[cfg(not(target_os = "linux"))]
-pub(super) fn drain_before_close(stream: &mut TcpStream) {
+pub(super) fn drain_before_close(stream: &mut TcpStream, refusal: &str) {
+    // 읽기 기한은 쓰기 쪽을 닫기 전에 건다. macOS 는 상대가 이미 FIN 을 보낸 소켓의 쓰기 쪽까지 닫으면
+    // 옵션 설정을 `EINVAL` 로 거절한다. 그 뒤에 걸면 수신 큐에 남은 바이트를 비우지 못한 채 닫는다.
+    let armed = stream.set_read_timeout(Some(DRAIN_IDLE));
     if let Err(e) = stream.shutdown(Shutdown::Write) {
-        tracing::debug!("IPC refusal half-close failed: {e}");
+        tracing::debug!("IPC {refusal} refusal half-close failed: {e}");
         return;
     }
-    if let Err(e) = stream.set_read_timeout(Some(DRAIN_IDLE)) {
-        tracing::debug!("IPC refusal drain could not set a read timeout: {e}");
+    if let Err(e) = armed {
+        tracing::debug!("IPC {refusal} refusal drain could not set a read timeout: {e}");
         return;
     }
     let deadline = Instant::now() + DRAIN_WINDOW;
@@ -62,12 +74,12 @@ pub(super) fn drain_before_close(stream: &mut TcpStream) {
                 return;
             }
             Err(e) => {
-                tracing::debug!("IPC refusal drain ended on a read error: {e}");
+                tracing::debug!("IPC {refusal} refusal drain ended on a read error: {e}");
                 return;
             }
         }
     }
-    tracing::debug!("IPC refusal drain stopped at its limit after {drained} bytes");
+    tracing::debug!("IPC {refusal} refusal drain stopped at its limit after {drained} bytes");
 }
 
 /// 포화 거절을 쓴 연결의 쓰기 쪽을 닫고, 이미 도착한 바이트만 읽어 버린 뒤 닫는다.
@@ -86,10 +98,10 @@ pub(super) fn discard_arrived_then_close(mut stream: TcpStream) {
     }
 }
 
-/// -32060 거절을 쓴 연결의 쓰기 쪽을 닫고, 이미 도착한 바이트만 기다리지 않고 읽어 버린다(Linux).
-/// 소켓은 호출한 쪽이 닫는다. 연결 스레드에서 부르지만 Windows 처럼 기다리지는 않는다.
+/// 연결 스레드의 거절(-32060·첫 줄 -32700)을 쓴 연결의 쓰기 쪽을 닫고, 이미 도착한 바이트만 기다리지 않고
+/// 읽어 버린다(Linux). 소켓은 호출한 쪽이 닫는다. 연결 스레드에서 부르지만 Windows 처럼 기다리지는 않는다.
 #[cfg(target_os = "linux")]
-pub(super) fn half_close_and_discard_arrived(stream: &mut TcpStream) {
+pub(super) fn half_close_and_discard_arrived(stream: &mut TcpStream, refusal: &str) {
     match stream
         .set_nonblocking(true)
         .and_then(|()| stream.shutdown(Shutdown::Write))
@@ -97,9 +109,9 @@ pub(super) fn half_close_and_discard_arrived(stream: &mut TcpStream) {
     {
         Ok(None) => {}
         Ok(Some(n)) => {
-            tracing::debug!("IPC oversize refusal discard stopped at its limit after {n} bytes")
+            tracing::debug!("IPC {refusal} refusal discard stopped at its limit after {n} bytes")
         }
-        Err(e) => tracing::debug!("IPC oversize refusal half-close or discard failed: {e}"),
+        Err(e) => tracing::debug!("IPC {refusal} refusal half-close or discard failed: {e}"),
     }
 }
 

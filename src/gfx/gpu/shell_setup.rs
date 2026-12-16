@@ -19,31 +19,52 @@ fn shell_check(path: &str) -> ShellSetupCheck {
     }
 }
 
+/// 판정 통과 문구. Windows는 무엇이 통과했는지 Git Bash로 말한다.
+fn valid_line() -> &'static str {
+    if cfg!(windows) {
+        t("boot.shell_setup.check_valid_git_bash")
+    } else {
+        t("boot.shell_setup.check_valid")
+    }
+}
+
 impl GpuState {
-    /// 첫 실행 셸 설정 화면을 그린다. 터미널 없이 egui만 사용한다.
+    pub(crate) fn git_bash_notice(detected: Option<&str>) -> String {
+        match detected {
+            Some(path) => crate::i18n::t_fmt(
+                "boot.shell_setup.git_bash_required",
+                &tasty_ui_widgets::git_bash_display_path(path),
+            ),
+            None => t("boot.shell_setup.git_bash_missing").to_owned(),
+        }
+    }
+
+    /// 첫 실행 셸 설정 화면을 그린다. 터미널 없이 egui만 사용한다. `toasts`는 이 화면의 복사 결과다.
     pub fn render_shell_setup(
         &mut self,
         window: &Window,
+        setup: Option<&mut crate::app::first_run::Screen>,
         shell_path: &mut String,
+        git_bash_notice: Option<&str>,
+        toasts: &mut crate::adapters::ui::ToastManager,
     ) -> Result<ShellSetupAction, wgpu::SurfaceError> {
+        let mut wizard_screen = setup;
         let th = crate::theme::theme();
         let output = self.acquire_surface()?;
         let view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        let raw_input = self.egui_state.take_egui_input(window);
+        let raw_input = self.take_egui_input(window);
         let mut action = ShellSetupAction::None;
 
         let title = t("boot.shell_setup.title");
         let subtitle = t("boot.shell_setup.subtitle");
-        // 이 화면은 설정 셸이 무효이고 bash 자동 탐지가 실패했을 때 뜬다. Git Bash 안내는 Windows에만 해당한다.
-        let git_bash_notice = cfg!(windows).then(|| t("boot.shell_setup.git_bash_missing"));
         let missing = t("boot.shell_setup.check_missing");
         let not_shell = t("boot.shell_setup.check_not_shell");
         let directory = t("boot.shell_setup.check_directory");
         let not_executable = t("boot.shell_setup.check_not_executable");
-        let valid = t("boot.shell_setup.check_valid");
+        let valid = valid_line();
         let quit = t("button.quit");
         let confirm = t("settings.terminal.shell_confirm");
         let placeholder = if cfg!(windows) {
@@ -71,6 +92,10 @@ impl GpuState {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(th.bg_app().into()))
                 .show(ctx, |ui| {
+                    if let Some(wizard) = wizard_screen.as_deref_mut() {
+                        wizard.draw(ui);
+                        return;
+                    }
                     let out = shell_setup_screen(ui, &th, &setup, shell_path);
                     if out.confirm {
                         action = ShellSetupAction::Confirmed;
@@ -78,10 +103,14 @@ impl GpuState {
                         action = ShellSetupAction::Exit;
                     }
                 });
+            toasts.draw(
+                ctx,
+                &crate::adapters::ui::LayoutContext::window_only(),
+                false,
+            );
         });
 
-        self.egui_state
-            .handle_platform_output(window, full_output.platform_output);
+        self.apply_egui_output(window, full_output.platform_output);
 
         let screen_descriptor = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [self.size.width, self.size.height],
@@ -148,6 +177,54 @@ impl GpuState {
         }
 
         Ok(action)
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::GpuState;
+
+    #[test]
+    fn the_detected_path_is_formatted_only_in_the_notice() {
+        let path = r"C:\Program Files (x86)\Git\bin\bash.exe";
+        let notice = GpuState::git_bash_notice(Some(path));
+        assert!(notice.contains("C:/Program\u{a0}Files\u{a0}(x86)/Git/bin/bash.exe"));
+        assert!(!notice.contains("{}"));
+        assert_eq!(
+            GpuState::git_bash_notice(None),
+            super::t("boot.shell_setup.git_bash_missing")
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// 첫 실행 화면은 설정 판정과 같은 결론을 낸다. 허용하지 않는 값은 확정할 수 없다.
+    /// 이름만 쓴 값은 PATH에서 찾으므로 찾으면 `NotShell`, 못 찾으면 `Missing`이다. 시험이 PATH를 정하지 않으므로
+    /// `cmd.exe`는 설정 판정 결과와 대응하는지만 본다.
+    #[test]
+    fn the_setup_check_rejects_what_the_settings_judgement_rejects() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cmd = dir.path().join("cmd.exe");
+        std::fs::write(&cmd, "").expect("write fixture");
+        let absent = dir.path().join("absent").join("bash.exe");
+        assert_eq!(shell_check(""), ShellSetupCheck::Empty);
+        let bare = match ShellPathStatus::of("cmd.exe") {
+            ShellPathStatus::Missing => ShellSetupCheck::Missing,
+            ShellPathStatus::NotShell => ShellSetupCheck::NotShell,
+            other => panic!("cmd.exe must be rejected: {other:?}"),
+        };
+        assert_eq!(shell_check("cmd.exe"), bare);
+        assert_eq!(
+            shell_check(&absent.to_string_lossy()),
+            ShellSetupCheck::Missing
+        );
+        assert_eq!(
+            shell_check(&cmd.to_string_lossy()),
+            ShellSetupCheck::NotShell
+        );
     }
 }
 

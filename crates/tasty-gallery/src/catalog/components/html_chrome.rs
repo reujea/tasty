@@ -3,11 +3,11 @@
 
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
-use tasty_ui_widgets::{HtmlAddressKind, Spinner, SurfaceFocusEdge};
+use tasty_ui_widgets::{HtmlAddressKind, SurfaceFocusEdge, WebviewPageState, webview_page_tile};
 
-use crate::catalog::icons;
 use crate::catalog::spec::{self, StageVariant, TokenChip};
 use crate::catalog::{Section, Spec};
+use crate::i18n::t;
 
 /// chrome 타일 폭(시안 `HtmlTile` width 220).
 const TILE_W: LogicalPx = LogicalPx(220.0);
@@ -33,46 +33,28 @@ pub(crate) const TILE_STATES: [(TileState, &str); 4] = [
     (TileState::Error, "error"),
 ];
 
-/// 상태 타일 하나. `bed`는 타일 바탕, `idle_glyph`는 페이지 없음 글리프 색이다.
-pub(crate) fn state_tile(
-    ui: &mut egui::Ui,
-    theme: &Theme,
-    state: TileState,
-    bed: egui::Color32,
-    idle_glyph: tasty_type_appearance::color::HexColor,
-) {
-    tile(ui, theme, bed, |ui| match state {
-        // 메뉴·팝업이 불러온 페이지를 잠시 숨기는 동안 보이는 자리다. 글리프·라벨·URL 없이 타일만 그린다.
-        TileState::Boundary => {}
-        TileState::Placeholder => {
-            glyph(
-                ui,
-                icons::HTML,
-                theme.icon_glyph_size_md.value(),
-                idle_glyph,
-            );
-            gap(ui, theme);
-            label(ui, theme, "No page loaded", theme.text_muted());
-        }
-        TileState::Loading => {
-            Spinner::new()
-                .size(theme.spinner_size.value())
-                .show(ui, theme);
-            gap(ui, theme);
-            label(ui, theme, "Loading…", theme.text_muted());
-        }
-        TileState::Error => {
-            glyph(
-                ui,
-                icons::ALERT_CIRCLE,
-                theme.icon_glyph_size_md.value(),
-                theme.accent_danger_raised(),
-            );
-            gap(ui, theme);
-            label(ui, theme, "Failed to load", theme.accent_danger_raised());
-            url_line(ui, theme, "https://offline.example");
-        }
-    });
+/// Fixed-size specimen using the same page state renderer as the host.
+pub(crate) fn state_tile(ui: &mut egui::Ui, theme: &Theme, state: TileState, bed: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(TILE_W.value(), TILE_H.value()),
+        egui::Sense::hover(),
+    );
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    let state = match state {
+        TileState::Boundary => WebviewPageState::Boundary,
+        TileState::Placeholder => WebviewPageState::Empty {
+            title: t("webview.no_page"),
+        },
+        TileState::Loading => WebviewPageState::Loading {
+            title: t("webview.loading"),
+        },
+        TileState::Error => WebviewPageState::Failed {
+            title: t("webview.error"),
+            caption: Some("https://offline.example"),
+        },
+    };
+    webview_page_tile(&mut child, theme, bed, rect, state, None);
 }
 
 pub fn section() -> Section {
@@ -88,6 +70,7 @@ pub fn section() -> Section {
                 ),
                 draw,
             },
+            super::html_display_backend::spec(),
             Spec {
                 id: "html-focus-edge",
                 title: "HTML — focus edge above the band",
@@ -131,13 +114,7 @@ fn draw_focus_edge(ui: &mut egui::Ui, theme: &Theme) {
             for (focused, word) in [(true, "focused"), (false, "unfocused")] {
                 spec::cluster(ui, theme, &format!("{name}, {word}"), |ui| {
                     leaf(ui, theme, TILE_W.value(), focused, |ui| {
-                        state_tile(
-                            ui,
-                            theme,
-                            state,
-                            theme.bg_panel().to_egui(),
-                            theme.text_disabled(),
-                        );
+                        state_tile(ui, theme, state, theme.bg_panel().to_egui());
                     });
                 });
             }
@@ -216,13 +193,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             (TileState::Error, "error — load failed"),
         ] {
             spec::cluster(ui, theme, name, |ui| {
-                state_tile(
-                    ui,
-                    theme,
-                    state,
-                    theme.bg_panel().to_egui(),
-                    theme.text_disabled(),
-                );
+                state_tile(ui, theme, state, theme.bg_panel().to_egui());
             });
         }
     });
@@ -238,23 +209,30 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
                 "boundary",
                 "plain tile only — while an egui overlay hides a loaded page; no glyph, label or URL",
             ),
-            ("placeholder", "globe (disabled) + 'No page loaded'"),
+            ("placeholder", "globe (glyph-dim) + 'No page loaded'"),
             ("loading", "Spinner (ui-widgets)"),
-            ("error", "alertCircle · accent-danger-raised"),
-            ("frame", "bg-panel · 1px border-default"),
+            (
+                "error",
+                "alertCircle · accent-danger, title · accent-danger-raised",
+            ),
+            ("frame", "bg-panel · no border"),
         ],
         &[
             TokenChip::new("bg-panel", "tile", theme.bg_panel().to_egui()),
-            TokenChip::new("border-default", "tile", theme.border_default().to_egui()),
+            TokenChip::new(
+                "accent-danger",
+                "error glyph",
+                theme.accent_danger().to_egui(),
+            ),
             TokenChip::new(
                 "text-muted",
                 "placeholder / loading label",
                 theme.text_muted().to_egui(),
             ),
             TokenChip::new(
-                "text-disabled",
+                "glyph-dim",
                 "placeholder glyph",
-                theme.text_disabled().to_egui(),
+                theme.glyph_dim().to_egui(),
             ),
             TokenChip::new(
                 "spinner-indicator",
@@ -281,56 +259,37 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
     );
 }
 
-/// 고정 W×H 테두리 타일, 콘텐츠를 상단에서 가운데 정렬로 쌓는다. 내용과 무관하게 크기가 같다.
-/// 좌우에는 시안 `HtmlTile`의 내용 padding 16(space-lg)을 두며 바깥 폭은 그대로다.
-fn tile(ui: &mut egui::Ui, theme: &Theme, bed: egui::Color32, add: impl FnOnce(&mut egui::Ui)) {
-    let pad_x = theme.spacing_lg.value();
-    egui::Frame::new()
-        .fill(bed)
-        .stroke(egui::Stroke::new(
-            theme.border_width.value(),
-            theme.border_default().to_egui(),
-        ))
-        .corner_radius(theme.corner_radius.value())
-        .inner_margin(egui::Margin::symmetric(pad_x as i8, 0))
-        .show(ui, |ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(TILE_W.value() - pad_x * 2.0, TILE_H.value()),
-                egui::Layout::top_down(egui::Align::Center),
-                |ui| {
-                    // 시안 타일은 내용과 무관하게 고정 크기다. 내용이 없는 boundary 도 같은 크기로 그린다.
-                    ui.set_min_size(ui.available_size());
-                    ui.add_space(theme.spacing_xl.value() * 2.0);
-                    add(ui);
-                },
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::components::painted::{mocha_latte, paint};
+
+    #[test]
+    fn failed_tile_has_no_frame_and_uses_distinct_glyph_and_title_inks() {
+        for (_, theme) in mocha_latte() {
+            let bg = theme.bg_panel().to_egui();
+            let p = paint(|ui| state_tile(ui, &theme, TileState::Error, bg));
+            let tile = p
+                .shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Rect(r)
+                        if r.rect.size() == egui::vec2(TILE_W.value(), TILE_H.value())
+                            && r.fill == bg =>
+                    {
+                        Some(r)
+                    }
+                    _ => None,
+                })
+                .expect("page bed");
+            assert!(tile.stroke.is_empty());
+            assert!(
+                p.glyphs
+                    .iter()
+                    .any(|(_, color)| *color == theme.accent_danger().to_egui())
             );
-        });
-}
-
-fn glyph(ui: &mut egui::Ui, g: icons::MockGlyph, size: f32, color: impl Into<egui::Color32>) {
-    ui.add(g.image(size, color.into()));
-}
-
-fn label(ui: &mut egui::Ui, theme: &Theme, text: &str, color: impl Into<egui::Color32>) {
-    ui.label(
-        egui::RichText::new(text)
-            .size(theme.font_size_body.value())
-            .color(color.into()),
-    );
-}
-
-/// URL 줄 — 시안 `HtmlTile`의 sub 줄(mono caption 11 · text-muted · 한 줄 말줄임).
-fn url_line(ui: &mut egui::Ui, theme: &Theme, text: &str) {
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(text)
-                .font(egui::FontId::monospace(theme.font_size_caption.value()))
-                .color(theme.text_muted().to_egui()),
-        )
-        .truncate(),
-    );
-}
-
-fn gap(ui: &mut egui::Ui, theme: &Theme) {
-    ui.add_space(theme.spacing_sm.value());
+            assert!(p.texts.iter().any(|text| text.text == t("webview.error")
+                && text.color == theme.accent_danger_raised().to_egui()));
+        }
+    }
 }

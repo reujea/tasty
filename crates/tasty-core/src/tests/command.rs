@@ -154,3 +154,256 @@ fn a_recreated_split_with_the_same_leaves_rejects_the_old_revision() {
     );
     assert_eq!(model, before);
 }
+
+fn remote_row(after: Option<u32>, category: u32) -> RemoteRow {
+    RemoteRow {
+        name: "build".into(),
+        subtitle: String::new(),
+        description: String::new(),
+        category,
+        after,
+        rank: 0,
+        binding: tasty_model::RemoteBinding {
+            profile: "mac".into(),
+            remote_workspace: 4,
+        },
+    }
+}
+
+#[test]
+fn a_saved_remote_row_is_stored_changed_and_removed_without_touching_local_order() {
+    let mut model = initial();
+    let order = model.workspace_order.clone();
+    execute(
+        &mut model,
+        &StructuralCommand::SetRemoteRow {
+            id: 50,
+            row: remote_row(None, 999),
+        },
+    );
+    assert_eq!(
+        model.remote_rows[&50].category,
+        tasty_model::NORMAL_CATEGORY_ID
+    );
+    assert_eq!(model.workspace_order, order);
+    let same = execute(
+        &mut model,
+        &StructuralCommand::SetRemoteRow {
+            id: 50,
+            row: remote_row(None, 999),
+        },
+    );
+    assert!(same.events.is_empty(), "an unchanged row emits nothing");
+    execute(&mut model, &StructuralCommand::DeleteCategory { id: 1 });
+    assert!(
+        decide_structure(
+            &model,
+            &StructuralCommand::SetRemoteRow {
+                id: order[0],
+                row: remote_row(None, 0),
+            },
+        )
+        .is_err(),
+        "a local workspace id cannot become a remote row"
+    );
+    execute(&mut model, &StructuralCommand::RemoveRemoteRow { id: 50 });
+    assert!(model.remote_rows.is_empty());
+    let missing = execute(&mut model, &StructuralCommand::RemoveRemoteRow { id: 50 });
+    assert!(missing.events.is_empty());
+}
+
+#[test]
+fn deleting_a_category_moves_its_saved_remote_rows_to_normal() {
+    let mut model = initial();
+    execute(
+        &mut model,
+        &StructuralCommand::SetRemoteRow {
+            id: 50,
+            row: remote_row(None, 1),
+        },
+    );
+    assert_eq!(model.remote_rows[&50].category, 1);
+    execute(&mut model, &StructuralCommand::DeleteCategory { id: 1 });
+    assert_eq!(
+        model.remote_rows[&50].category,
+        tasty_model::NORMAL_CATEGORY_ID
+    );
+}
+
+fn structure_only(model: &mut JournalModel) {
+    // live projection은 metadata를 따로 싣는다. 구조 비교만 남긴다.
+    model
+        .workspaces
+        .values_mut()
+        .for_each(|w| w.metadata.clear());
+    model.surfaces.values_mut().for_each(|s| s.metadata.clear());
+}
+
+fn set_row(model: &mut JournalModel, id: u32, after: Option<u32>, rank: usize) {
+    execute(
+        model,
+        &StructuralCommand::SetRemoteRow {
+            id,
+            row: RemoteRow {
+                rank,
+                ..remote_row(after, 0)
+            },
+        },
+    );
+}
+
+fn restored(model: &JournalModel) -> Vec<u32> {
+    let mut core = CoreState::new_base();
+    projection::bootstrap::initialize(&mut core, model).unwrap();
+    core.workspaces().into_iter().map(|w| w.id).collect()
+}
+
+#[test]
+fn bootstrap_places_saved_remote_rows_as_bare_mirrors_after_their_local() {
+    let mut model = initial();
+    structure_only(&mut model);
+    let order = model.workspace_order.clone();
+    set_row(&mut model, 50, None, 0);
+    set_row(&mut model, 51, order.last().copied(), 1);
+    let ids = restored(&model);
+    assert_eq!(ids.first(), Some(&50));
+    assert_eq!(ids.last(), Some(&51));
+    let mut core = CoreState::new_base();
+    projection::bootstrap::initialize(&mut core, &model).unwrap();
+    let row = core.workspace_at(0).unwrap();
+    assert!(row.is_saved_remote_row() && row.is_bare());
+    assert_eq!(row.remote_row.as_ref().unwrap().profile, "mac");
+}
+
+/// Given 화면 [로컬 A, 저장 R, 로컬 B], When A를 닫고 재시작하면, Then R은 B 앞 맨 앞에 돌아온다.
+#[test]
+fn closing_the_local_before_a_saved_row_keeps_the_row_in_place() {
+    let mut model = initial();
+    structure_only(&mut model);
+    let order = model.workspace_order.clone();
+    assert!(order.len() >= 2, "{order:?}");
+    let (a, b) = (order[0], order[1]);
+    set_row(&mut model, 50, Some(a), 0);
+    assert_eq!(&restored(&model)[..3], &[a, 50, b]);
+
+    let input = batch(
+        model.applied.batch.unwrap() + 1,
+        model.applied.revision.unwrap(),
+        &[DomainEvent::WorkspaceClosed { id: a }],
+    );
+    evolve(&mut model, &input).unwrap();
+    assert_eq!(model.remote_rows[&50].after, None);
+    assert_eq!(&restored(&model)[..2], &[50, b]);
+}
+
+/// Given 화면 [저장 S, 저장 R, 로컬 L](또는 S 자리에 에이전트 mirror), When S를 지우고 재시작하면,
+/// Then R은 L 앞에 돌아온다. 저장 행의 자리는 다른 원격 행의 수에 기대지 않는다.
+#[test]
+fn removing_a_row_before_a_saved_row_keeps_the_row_in_place() {
+    let mut model = initial();
+    structure_only(&mut model);
+    let first = model.workspace_order[0];
+    set_row(&mut model, 50, None, 0);
+    set_row(&mut model, 51, None, 1);
+    assert_eq!(&restored(&model)[..3], &[50, 51, first]);
+    execute(&mut model, &StructuralCommand::RemoveRemoteRow { id: 50 });
+    assert_eq!(&restored(&model)[..2], &[51, first]);
+}
+
+/// Given 화면 [로컬 L0, 로컬 A, 저장 R, 로컬 B], When A의 마지막 pane을 B의 pane 자리로 옮겨(교체 이동)
+/// A가 없어지고 재시작하면, Then R은 L0과 B 사이에 돌아온다. 닫기와 같은 규칙이다.
+#[test]
+fn a_replace_move_that_empties_the_local_before_a_saved_row_keeps_the_row_in_place() {
+    let mut model = initial();
+    structure_only(&mut model);
+    let created = batch(
+        model.applied.batch.unwrap() + 1,
+        model.applied.revision.unwrap(),
+        &[
+            DomainEvent::WorkspaceCreated {
+                id: 60,
+                name: "b".into(),
+                category: 0,
+                index: 2,
+                pane: 9,
+            },
+            DomainEvent::TabCreated {
+                id: 9,
+                pane: 9,
+                index: 0,
+                name: "b".into(),
+                surface: super::common::surface(90, "terminal"),
+            },
+        ],
+    );
+    evolve(&mut model, &created).unwrap();
+    let order = model.workspace_order.clone();
+    let (l0, a, b) = (order[0], order[1], order[2]);
+    assert_eq!(b, 60);
+    assert_eq!(model.workspaces[&a].layout.leaves(), vec![3]);
+    set_row(&mut model, 50, Some(a), 0);
+    assert_eq!(restored(&model), vec![l0, a, 50, b]);
+
+    let replacement = Replacement {
+        source: EntityId {
+            kind: IdKind::Pane,
+            id: 3,
+        },
+        target: EntityId {
+            kind: IdKind::Pane,
+            id: 9,
+        },
+    };
+    let (_, removed) = replacement.simulate(&model).unwrap();
+    let input = batch(
+        model.applied.batch.unwrap() + 1,
+        model.applied.revision.unwrap(),
+        &[DomainEvent::StructureReplaced {
+            replacement,
+            removed,
+        }],
+    );
+    evolve(&mut model, &input).unwrap();
+    assert!(!model.workspaces.contains_key(&a));
+    assert_eq!(model.remote_rows[&50].after, Some(l0));
+    assert_eq!(restored(&model), vec![l0, 50, b]);
+}
+
+/// Given 화면 [로컬 L, 저장 R0, 저장 R1, 저장 R2], When R0과 R1을 지우고 새 저장 행 T를 맨 뒤에 더한 뒤
+/// 재시작하면, Then 순서는 [L, R2, T]다. 지운 행의 rank 빈칸이 남지 않는다.
+#[test]
+fn removing_saved_rows_renumbers_the_rest_so_a_new_row_stays_last() {
+    let mut model = initial();
+    structure_only(&mut model);
+    let order = model.workspace_order.clone();
+    let l = order[0];
+    for (id, rank) in [(50, 0), (51, 1), (52, 2)] {
+        set_row(&mut model, id, Some(l), rank);
+    }
+    assert_eq!(&restored(&model)[..4], &[l, 50, 51, 52]);
+    execute(&mut model, &StructuralCommand::RemoveRemoteRow { id: 50 });
+    execute(&mut model, &StructuralCommand::RemoveRemoteRow { id: 51 });
+    assert_eq!(model.remote_rows[&52].rank, 0);
+    // 화면 [L, R2, T]에서 T 앞의 저장 행은 R2 하나다.
+    set_row(&mut model, 53, Some(l), 1);
+    assert_eq!(&restored(&model)[..3], &[l, 52, 53]);
+}
+
+#[test]
+fn a_remote_projection_keeps_the_saved_row_name_and_binding() {
+    let mut core = CoreState::new_base();
+    let binding = tasty_model::RemoteBinding {
+        profile: "mac".into(),
+        remote_workspace: 4,
+    };
+    let mut row = tasty_model::Workspace::new_remote_row(50, "mine".into(), binding.clone());
+    row.category = 3;
+    core.insert_mirror_workspace(0, row);
+    let mut remote = tasty_model::Workspace::new_with_pane(50, "theirs".into(), Default::default());
+    remote.mirror = true;
+    assert!(core.replace_mirror_workspace(remote).is_ok());
+    let ws = core.workspace_at(0).unwrap();
+    assert_eq!(ws.name, "mine");
+    assert_eq!(ws.category, 3);
+    assert_eq!(ws.remote_row.as_ref(), Some(&binding));
+}

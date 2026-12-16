@@ -77,6 +77,8 @@ pub enum KeybindingsSubTab {
     Scripts,
     Preset,
     Plugins,
+    #[cfg(target_os = "macos")]
+    AltKey,
     /// 구성 전량 내보내기 · 파일에서 가져오기(미리보기 후 적용).
     ImportExport,
 }
@@ -87,15 +89,18 @@ const ENTRY_PLACEMENT: &[(&str, KeybindingsSubTab, Option<&str>)] = &[
     // General
     ("toggle_settings", KeybindingsSubTab::General, None),
     ("toggle_notifications", KeybindingsSubTab::General, None),
-    ("toggle_dag_list", KeybindingsSubTab::General, None),
+    ("toggle_child_graph", KeybindingsSubTab::General, None),
+    ("toggle_workflow_list", KeybindingsSubTab::General, None),
     ("open_port_scanner", KeybindingsSubTab::General, None),
     ("open_remote_tool", KeybindingsSubTab::General, None),
     ("open_preset_window", KeybindingsSubTab::General, None),
     ("open_tutorial", KeybindingsSubTab::General, None),
     ("open_file_picker", KeybindingsSubTab::General, None),
     ("toggle_command_palette", KeybindingsSubTab::General, None),
-    ("toggle_sidebar", KeybindingsSubTab::General, None),
-    ("toggle_sidebar_collapse", KeybindingsSubTab::General, None),
+    ("toggle_left_sidebar", KeybindingsSubTab::General, None),
+    ("toggle_right_sidebar", KeybindingsSubTab::General, None),
+    ("toggle_top_bar", KeybindingsSubTab::General, None),
+    ("toggle_bottom_bar", KeybindingsSubTab::General, None),
     (
         "fullscreen_stage_exit",
         KeybindingsSubTab::General,
@@ -147,7 +152,6 @@ const ENTRY_PLACEMENT: &[(&str, KeybindingsSubTab, Option<&str>)] = &[
     ("close_pane", KeybindingsSubTab::Pane, None),
     // Tab
     ("new_tab", KeybindingsSubTab::Tab, None),
-    ("open_markdown", KeybindingsSubTab::Tab, None),
     ("open_explorer", KeybindingsSubTab::Tab, None),
     ("next_tab", KeybindingsSubTab::Tab, None),
     ("prev_tab", KeybindingsSubTab::Tab, None),
@@ -164,7 +168,6 @@ const ENTRY_PLACEMENT: &[(&str, KeybindingsSubTab, Option<&str>)] = &[
     ("focus_surface_next", KeybindingsSubTab::Surface, None),
     ("focus_surface_prev", KeybindingsSubTab::Surface, None),
     ("convert_surface", KeybindingsSubTab::Surface, None),
-    ("convert_to_markdown", KeybindingsSubTab::Surface, None),
     ("convert_to_explorer", KeybindingsSubTab::Surface, None),
     (
         "refresh",
@@ -177,7 +180,6 @@ const ENTRY_PLACEMENT: &[(&str, KeybindingsSubTab, Option<&str>)] = &[
     // Clipboard
     ("copy", KeybindingsSubTab::Clipboard, None),
     ("copy_path", KeybindingsSubTab::Clipboard, None),
-    ("copy_link", KeybindingsSubTab::Clipboard, None),
     ("cut", KeybindingsSubTab::Clipboard, None),
     ("select_all", KeybindingsSubTab::Clipboard, None),
     ("paste", KeybindingsSubTab::Clipboard, None),
@@ -250,6 +252,10 @@ const ENTRY_PLACEMENT: &[(&str, KeybindingsSubTab, Option<&str>)] = &[
 /// 그 서브탭이 바인딩 엔트리 목록을 그리는가. Scripts/Preset/Plugins/ImportExport 는 자기
 /// 화면을 따로 그린다.
 fn draws_entries(sub_tab: KeybindingsSubTab) -> bool {
+    #[cfg(target_os = "macos")]
+    if sub_tab == KeybindingsSubTab::AltKey {
+        return false;
+    }
     !matches!(
         sub_tab,
         KeybindingsSubTab::Scripts
@@ -460,6 +466,8 @@ pub fn draw_keybindings_tab(
                 },
             );
         }
+        #[cfg(target_os = "macos")]
+        KeybindingsSubTab::AltKey => super::tabs::draw_alt_key(ui, settings),
         KeybindingsSubTab::ImportExport => {
             draw_import_export_subtab(
                 ui,
@@ -510,6 +518,7 @@ use entries_scripts::draw_script_bindings;
 use import_export::draw_import_export_subtab;
 pub(crate) use import_export::{
     EXPORT_CONSUMER, IMPORT_CONSUMER, ImportExportRequest, ImportExportState, PluginBundleContext,
+    export_default_name,
 };
 use plugins::draw_plugins_subtab;
 use preset::draw_preset_subtab;

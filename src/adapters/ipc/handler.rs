@@ -11,7 +11,9 @@ mod completion_strategy;
 #[cfg(all(debug_assertions, feature = "gui"))]
 mod debug;
 #[cfg(debug_assertions)]
-mod debug_attach;
+mod debug_display_mode;
+#[cfg(all(debug_assertions, feature = "gui"))]
+mod debug_empty_reason;
 #[cfg(all(debug_assertions, feature = "gui"))]
 mod debug_html_script;
 #[cfg(debug_assertions)]
@@ -25,6 +27,8 @@ mod debug_terminal;
 #[cfg(all(debug_assertions, feature = "gui"))]
 mod debug_webview_overlay;
 pub(crate) mod deferred;
+#[cfg(test)]
+mod engine_socket_tests;
 mod file_handler;
 #[cfg(feature = "gui")]
 pub(crate) mod file_picker;
@@ -37,14 +41,14 @@ mod hook_handler;
 pub(crate) mod idempotency;
 #[cfg(test)]
 mod intent_order_tests;
+#[cfg(test)]
+mod message_queue_notice_tests;
 // 창 라우터 호출자 검사는 해당 라우터와 같은 GUI 조건에서 실행한다.
 #[cfg(all(test, feature = "gui"))]
 mod window_router_caller_tests;
 // `list_global` 이 두 hook 목록을 합산하므로 크레이트 안에서 보여야 한다.
 pub(crate) mod hooks;
-// image.list는 호스트의 전 창 합산 조회에서 사용한다.
-#[cfg(feature = "gui")]
-pub(crate) mod image;
+// surface.file.list는 호스트의 전 창 합산 조회에서 사용한다.
 #[cfg(all(debug_assertions, target_os = "macos", feature = "gui"))]
 mod input_source;
 #[cfg(feature = "gui")]
@@ -56,6 +60,8 @@ mod message;
 mod meta;
 pub(crate) mod notification;
 pub(crate) mod notification_channel;
+#[cfg(feature = "gui")]
+pub(crate) mod surface_file;
 // 증명을 남기는 file_picker 와 소비하는 markdown 이 GUI 전용이다.
 #[cfg(feature = "gui")]
 pub(crate) mod picker_proofs;
@@ -84,6 +90,7 @@ mod terminal_input;
 pub(crate) mod theme;
 #[cfg(all(debug_assertions, feature = "gui"))]
 mod tool;
+mod tree_busy;
 mod webhook;
 pub(crate) mod webview;
 pub(crate) mod workspace;
@@ -105,10 +112,11 @@ pub mod session;
 
 #[cfg(feature = "gui")]
 pub(crate) use checked::check_without_engine;
-pub(crate) use checked::{CheckedRequest, OwnedCheckedRequest};
-pub(crate) use deferred::{Handled, ReplyTo};
+pub(crate) use checked::{AdmittedIpc, CheckedRequest, IpcAdmission, OwnedCheckedRequest};
+pub(crate) use deferred::{Accepted, Handled, ReplyTo};
 #[cfg(test)]
 pub(crate) use gate::check_request;
+pub(crate) use terminal_input::refuse_outside_plugin_start;
 
 use crate::runtime::engine_access::EngineMut;
 use std::borrow::Cow;
@@ -173,32 +181,106 @@ fn route_checked_request(
     engine: &mut EngineMut<'_>,
     checked: &CheckedRequest<'_>,
 ) -> Handled {
-    let request = checked.request();
-    let caller = checked.caller();
-    let id = request.id.clone().unwrap_or(serde_json::Value::Null);
-    let (_, routed) = canonicalize_and_route(request);
-    let request = routed.as_ref();
+    let scope = crate::ipc::request_scope::RequestScope::capture(
+        state,
+        engine.core,
+        #[cfg(feature = "gui")]
+        Some(core.navigation_proofs.clone()),
+    );
+    let (reply, effects) = dispatch_engine(core, scope, engine, checked);
+    if let Some(effects) = effects {
+        effects.apply(state, engine.core);
+    }
+    reply.finish(core, |core, request, id| {
+        dispatch_window(core, state, engine, checked, request, id)
+    })
+}
 
-    // alias 정규화 뒤 같은 멱등 키를 확인해 재시도는 handler를 다시 실행하지 않는다.
-    let pending = match idempotency::begin(core.now_instant(), caller, request, &id) {
+pub(crate) enum EngineDispatch<'a> {
+    Cached(JsonRpcResponse),
+    Reply {
+        response: JsonRpcResponse,
+        pending: Option<idempotency::Pending>,
+    },
+    Window {
+        request: Cow<'a, JsonRpcRequest>,
+        pending: Option<idempotency::Pending>,
+    },
+}
+
+impl EngineDispatch<'_> {
+    pub(crate) fn finish(
+        self,
+        core: &mut crate::app::services::AppServices,
+        window: impl FnOnce(
+            &mut crate::app::services::AppServices,
+            &JsonRpcRequest,
+            serde_json::Value,
+        ) -> JsonRpcResponse,
+    ) -> Handled {
+        match self {
+            Self::Cached(answer) => Handled::Now(answer),
+            Self::Reply { response, pending } => finish_dispatch(core, pending, response),
+            Self::Window { request, pending } => {
+                let id = request.id.clone().unwrap_or(serde_json::Value::Null);
+                let response = window(core, &request, id);
+                finish_dispatch(core, pending, response)
+            }
+        }
+    }
+}
+
+/// The authorized engine phase can finish on the session owner even when its originating
+/// window cannot receive effects. A window continuation retains the pending idempotency record.
+pub(crate) fn dispatch_engine<'a>(
+    core: &mut crate::app::services::AppServices,
+    mut scope: crate::ipc::request_scope::RequestScope,
+    engine: &mut EngineMut<'_>,
+    checked: &CheckedRequest<'a>,
+) -> (
+    EngineDispatch<'a>,
+    Option<crate::ipc::request_scope::RequestOutputs>,
+) {
+    let (_, request) = canonicalize_and_route(checked.request());
+    let id = request.id.clone().unwrap_or(serde_json::Value::Null);
+    let pending = match idempotency::begin(core.now_instant(), checked.caller(), &request, &id) {
         Ok(pending) => pending,
-        Err(answer) => return Handled::Now(answer),
+        Err(answer) => return (EngineDispatch::Cached(answer), None),
     };
     if let Some(stale) = core.memory_replies().take_parked() {
         tracing::error!(id = %stale.id(), "a deferred memory reply was parked outside a request");
     }
-    let response = dispatch_routed(core, state, engine, checked, request, id);
-    // 핸들러가 writer 결과를 기다리면 멱등 키 기록도 그 결과와 함께 끝낸다.
+    if let Some(stale) = core.memory_replies().take_accepted() {
+        tracing::error!(id = %stale.response.id, "an accepted reply was left outside a request");
+    }
+    let mut out = crate::ipc::window_port::IntentOutbox::default();
+    let response = crate::remote::agent_children::driving_scope(checked.caller(), || {
+        route_engine_handler(core, &mut scope, &mut out, engine, checked, &request, id)
+    });
+    let reply = match response {
+        Some(response) => EngineDispatch::Reply { response, pending },
+        None => EngineDispatch::Window { request, pending },
+    };
+    (reply, Some(scope.finish_with(out)))
+}
+
+fn finish_dispatch(
+    core: &mut crate::app::services::AppServices,
+    pending: Option<idempotency::Pending>,
+    response: JsonRpcResponse,
+) -> Handled {
     if let Some(deferred) = core.memory_replies().take_parked() {
         let pending = idempotency::hold(core.now_instant(), pending);
         return Handled::Later(deferred.with_idempotency(pending));
     }
     idempotency::finish(core.now_instant(), pending, &response);
+    if let Some(accepted) = core.memory_replies().take_accepted() {
+        return Handled::Accepted(accepted);
+    }
     Handled::Now(response)
 }
 
-/// 모든 반환값을 기록할 수 있도록 멱등 저장소 처리는 이 함수 밖에 둔다.
-fn dispatch_routed(
+fn dispatch_window(
     core: &mut crate::app::services::AppServices,
     state: &mut RequestContext,
     engine: &mut EngineMut<'_>,
@@ -206,32 +288,10 @@ fn dispatch_routed(
     request: &JsonRpcRequest,
     id: serde_json::Value,
 ) -> JsonRpcResponse {
-    // 요청에서 생성한 intent를 순서대로 해당 창 큐에 옮긴다.
-    let mut scope = crate::ipc::request_scope::RequestScope::capture(
-        state,
-        engine.core,
-        #[cfg(feature = "gui")]
-        Some(core.navigation_proofs.clone()),
-    );
-    let mut out = crate::ipc::window_port::IntentOutbox::default();
-    let routed = crate::remote::agent_children::driving_scope(checked.caller(), || {
-        route_engine_handler(
-            core,
-            &mut scope,
-            &mut out,
-            engine,
-            checked,
-            request,
-            id.clone(),
-        )
-    });
-    scope.enqueue_intents(out);
-    let outputs = scope.finish();
-    outputs.apply(state, engine.core);
-    if let Some(resp) = routed {
-        return resp;
-    }
-
+    #[cfg(not(any(feature = "gui", debug_assertions)))]
+    let _ = (core, state, engine); // Release headless builds have neither window nor debug handlers.
+    #[cfg(not(feature = "gui"))]
+    let _ = checked; // Only the GUI picker consumes caller identity in this phase.
     #[cfg(feature = "gui")]
     if let Some(resp) = route_window_handler(
         &core.navigation_proofs,
@@ -279,7 +339,7 @@ fn canonicalize_and_route(request: &JsonRpcRequest) -> (&str, Cow<'_, JsonRpcReq
 /// Agent의 권한 부족은 공유 approval store에 승인 요청도 만든다.
 pub(crate) fn check_permission_gate(
     core: &mut crate::app::services::AppServices,
-    window: &mut dyn IpcWindow,
+    window: &mut crate::ipc::request_scope::GateScope,
     engine: &mut EngineMut<'_>,
     caller: &CallerContext,
     canonical: &str,
@@ -301,7 +361,7 @@ pub(crate) fn check_permission_gate(
         let mut response =
             JsonRpcResponse::error(id.clone(), -32001, format!("permission_denied: {e}"));
         // 알 수 없는 메서드·plugin 호출 금지는 권한을 추가해도 해결되지 않는다.
-        // Plugin 권한은 매니페스트·grant로 관리하므로 Agent 승인 요청을 만들지 않는다.
+        // Plugin 호출자는 권한 토큰을 쓰지 않으므로 승인 요청은 Agent에만 만든다.
         if let (
             tasty_ipc::caller::CallerError::MissingPermission { permission, .. },
             CallerContext::Agent { agent_id, .. },
@@ -390,12 +450,10 @@ pub(crate) fn display_plugin_rss_anomalies(
     engine: &mut crate::runtime::engine_access::EngineMut<'_>,
     anomalies: &[tasty_telemetry::Anomaly],
 ) {
-    let mut out = crate::ipc::window_port::IntentOutbox::default();
-    let mut scope = crate::ipc::request_scope::RequestScope::capture(state, engine, None);
+    let mut scope = crate::ipc::request_scope::GateScope::capture(state, engine);
     for anomaly in anomalies {
-        telemetry::fire_anomaly_notification(&mut scope, &mut out, engine, anomaly);
+        telemetry::fire_anomaly_notification(&mut scope, engine, anomaly);
     }
-    scope.enqueue_intents(out);
     let outputs = scope.finish();
     outputs.apply(state, engine);
 }
@@ -450,7 +508,7 @@ pub(crate) fn hard_occupied_structural_guard(
             let pane_id = engine.find_pane_for_tab(tab_id)?;
             engine.find_workspace_index_for_pane(pane_id)?
         }
-        "surface.close" | "markdown.navigate" | "image.open" => {
+        "surface.close" | "markdown.navigate" | "surface.file.open" => {
             let surface_id = params::read_int::<u32>(params, "surface_id")
                 .ok()
                 .flatten()?;
@@ -540,7 +598,7 @@ fn route_engine_handler(
     id: serde_json::Value,
 ) -> Option<JsonRpcResponse> {
     let caller = checked.caller();
-    if tasty_ipc::method_meta::has_structure_journal_contract(&request.method) {
+    if crate::app::journal::commands::handles(&request.method) {
         return Some(JsonRpcResponse::internal_error(
             id,
             "structural request bypassed journal admission",
@@ -556,13 +614,13 @@ fn route_engine_handler(
         return Some(resp);
     }
     Some(match request.method.as_str() {
+        "clipboard.set_text" => crate::app::services::clipboard_set_text(core, id, &request.params),
         "system.info" => handle_system_info(window, &engine.read(), id),
-        // 외부 IPC 는 App 층이 먼저 답한다. plugin 호출은 그 층을 안 거치고 여기로 온다.
-        "clipboard.set_text" => {
-            crate::app::services::clipboard_set_text(&*core, id, &request.params)
-        }
         "system.pressure" => pressure::handle_system_pressure(&*core, &engine.as_ref(), id),
         "workspace.list" => workspace::handle_workspace_list(window, &engine.as_ref(), id),
+        "workspace.overview" => {
+            workspace::overview_response(id, workspace::overview_workspaces(&engine.as_ref()))
+        }
         "workspace_category.list" => {
             workspace_category::handle_list(window.presentation(), engine, id)
         }
@@ -573,11 +631,15 @@ fn route_engine_handler(
         // terminal: child-terminal 관리와 점유 검사 (docs/dev-guide/attach-behavior.md)
         "terminal.tell" => terminal::handle_tell(engine, id, &request.params),
         "terminal.children" => terminal::handle_children(engine, id, &request.params),
+        "terminal.tree" => {
+            terminal::route_tree(core, engine, id, &request.params, checked.open_surfaces())
+        }
         "terminal.parent" => terminal::handle_parent(engine, id, &request.params),
         "terminal.state" => terminal::handle_state(engine, id, &request.params),
         "terminal.respawn" => terminal::handle_respawn(engine, id, &request.params),
         "terminal.broadcast" => terminal::handle_broadcast(engine, id, &request.params),
         "terminal.set_state" => terminal::handle_set_state(core, engine, id, &request.params),
+        "terminal.set_nickname" => terminal::handle_set_nickname(core, engine, id, &request.params),
         "terminal.adopt" => terminal::handle_adopt(core, engine, id, &request.params),
         "terminal.release" => terminal::handle_release(core, engine, id, &request.params),
         // Surface에 연결하지 않은 백그라운드 PTY.
@@ -653,11 +715,9 @@ fn route_engine_handler(
         "surface.fire_hook" => {
             hooks::handle_surface_fire_hook(core, window, engine, id, &request.params)
         }
-        "surface.meta.set" => meta::relayed(engine, &request.params, true)
-            .unwrap_or_else(|| meta::handle_surface_meta_set(core, engine, id, &request.params)),
+        "surface.meta.set" => meta::handle_surface_meta_set(core, engine, id, &request.params),
         "surface.meta.get" => meta::handle_surface_meta_get(core, engine, id, &request.params),
-        "surface.meta.unset" => meta::relayed(engine, &request.params, false)
-            .unwrap_or_else(|| meta::handle_surface_meta_unset(core, engine, id, &request.params)),
+        "surface.meta.unset" => meta::handle_surface_meta_unset(core, engine, id, &request.params),
         "surface.meta.list" => meta::handle_surface_meta_list(core, engine, id, &request.params),
         "surface.set_cwd" => surface::handle_set_cwd(&engine.as_ref(), id, &request.params),
         "hook.set" => hooks::handle_hook_set(core, engine, id, &request.params),
@@ -676,9 +736,9 @@ fn route_engine_handler(
         #[cfg(feature = "gui")]
         "webview.post_message" => webview::post_message(engine, caller, id, request),
         #[cfg(feature = "gui")]
-        "surface.html_script" => surface::handle_html_script(&engine.as_ref(), id, &request.params),
+        "surface.script_gate" => surface::handle_html_script(&engine.as_ref(), id, &request.params),
         #[cfg(feature = "gui")]
-        "surface.html_script_allow" => {
+        "surface.script_gate_allow" => {
             surface::handle_html_script_allow(&engine.as_ref(), id, &request.params)
         }
         #[cfg(feature = "gui")]
@@ -765,27 +825,22 @@ fn route_engine_handler(
         "recent.query" => recent::handle_query(window, id, request.params.clone()),
         // 결과를 전달하는 App::dispatch_pending_git_query_forwards가 GUI 전용이다(docs/features/remote-attach/index.md).
         #[cfg(feature = "gui")]
-        "git_viewer.query" => git_viewer::handle_query(
-            engine,
-            id,
-            &request.params,
-            matches!(caller, tasty_ipc::caller::CallerContext::Plugin { plugin_id, .. } if plugin_id == "com.tasty.git-viewer"),
-        ),
+        "mirror.git.query" => git_viewer::handle_query(engine, id, &request.params, caller),
         // mirror 원문도 GUI의 전달 큐에서 처리한다(docs/features/remote-attach/index.md).
         #[cfg(feature = "gui")]
-        "markdown_mirror.content_request" => markdown_mirror::handle_content_request(
-            engine,
-            id,
-            &request.params,
-            matches!(caller, tasty_ipc::caller::CallerContext::Plugin { plugin_id, .. } if plugin_id == "com.tasty.markdown"),
-        ),
+        "mirror.content.request" => {
+            markdown_mirror::handle_content_request(engine, id, &request.params, caller)
+        }
         // host는 surface 변환·목록만 처리하고 픽셀 편집은 plugin이 처리한다.
         #[cfg(feature = "gui")]
-        "image.open" => {
+        "surface.file.open" => {
             JsonRpcResponse::internal_error(id, "host conversion bypassed journal admission")
         }
         #[cfg(feature = "gui")]
-        "image.list" => image::handle_list(&engine.as_ref(), id),
+        "surface.file.list" => match surface_file::kind(&request.params, &id) {
+            Ok(kind) => surface_file::handle_list(&engine.as_ref(), id, kind),
+            Err(err) => err,
+        },
         "memory.put" => memory::handle_put(core, engine, caller, id, &request.params),
         "memory.get" => memory::handle_get(core, engine, caller, id, &request.params),
         "memory.delete" => memory::handle_delete(core, engine, caller, id, &request.params),
@@ -892,6 +947,7 @@ fn route_engine_handler(
         | "settings.initialize_input_rule" => terminal_input::handle_input_rule_update(
             core,
             out,
+            &engine.read(),
             caller,
             id,
             &request.params,
@@ -958,14 +1014,31 @@ fn route_engine_handler(
         "agent.task_graph_submit" => {
             agent::handle_task_graph_submit(core, engine, caller, id, &request.params)
         }
-        "agent.dag_list" => agent::handle_dag_list(core, engine, caller, id, &request.params),
-        "agent.dag_get" => agent::handle_dag_get(core, engine, caller, id, &request.params),
-        "agent.dag_report" => agent::handle_dag_report(core, engine, caller, id, &request.params),
+        "agent.workflow_submit" => agent::handle_workflow_submit(core, engine, caller, id, request),
+        "agent.workflow_delete" => {
+            agent::handle_workflow_delete(core, engine, caller, id, &request.params)
+        }
+        "agent.workflow_list" => {
+            agent::handle_workflow_list(core, engine, caller, id, &request.params)
+        }
+        "agent.workflow_get" => {
+            agent::handle_workflow_get(core, engine, caller, id, &request.params)
+        }
+        "agent.workflow_report" => {
+            agent::handle_workflow_report(core, engine, caller, id, &request.params)
+        }
         "agent.report_append" => {
             agent::handle_report_append(core, engine, caller, id, &request.params)
         }
         "agent.task_set_result" => {
             agent::handle_task_set_result(core, engine, caller, id, &request.params)
+        }
+        "agent.task_answer" => agent::handle_task_answer(core, engine, caller, id, &request.params),
+        "agent.task_await_input" => {
+            agent::handle_task_await_input(core, engine, caller, id, &request.params)
+        }
+        "agent.task_input_state" => {
+            agent::handle_task_input_state(core, engine, caller, id, &request.params)
         }
         "agent.task_submit_result" => agent::task_submit(core, engine, caller, id, &request.params),
         "agent.task_turn_report" => agent::task_turn_report(core, caller, id, &request.params),
@@ -984,6 +1057,11 @@ fn route_engine_handler(
         "agent.barrier_state" => {
             agent::handle_barrier_state(core, engine, caller, id, &request.params)
         }
+        "agent.budget_reserve" => agent::budget::handle_budget_reserve(core, id, &request.params),
+        "agent.budget_get" => agent::budget::handle_budget_get(core, id, &request.params),
+        "agent.budget_release" => agent::budget::handle_budget_release(core, id, &request.params),
+        "agent.budget_list" => agent::budget::handle_budget_list(core, id, &request.params),
+        "agent.budget_set" => agent::budget::handle_budget_set(core, out, id, &request.params),
         "agent.semaphore_create" => {
             agent::handle_semaphore_create(core, engine, caller, id, &request.params)
         }
@@ -1033,6 +1111,10 @@ fn route_engine_handler(
         "session.list" => session::handle_list(core, id),
         "attach.acquire" => attach::handle_acquire(engine, id, &request.params),
         "attach.release" => attach::handle_release(engine, id, &request.params),
+        "attach.force_detach" => attach::handle_force_detach(engine, id, &request.params),
+        "attach.force_detach_workspace" => {
+            attach::handle_force_detach_workspace(engine, id, &request.params)
+        }
         // attach.into_gui는 GUI App 층이 답한다. 헤드리스에는 mirror 큐를 처리할 쪽이 없으므로
         // 접수하지 않고 미라우팅 응답(-32017, 메서드 이름 포함)으로 거절한다.
         "attach.list" => attach::handle_list(&engine.read(), id),
@@ -1146,11 +1228,8 @@ fn route_debug_handler(
         "debug.switch_tab" => {
             debug_nav::handle_debug_switch_tab(state, engine, id, &request.params)
         }
-        "debug.attach.force_detach" => {
-            debug_attach::handle_force_detach(engine, id, &request.params)
-        }
-        "debug.attach.force_detach_workspace" => {
-            debug_attach::handle_force_detach_workspace(engine, id, &request.params)
+        "debug.surface.set_display_mode" => {
+            debug_display_mode::handle_set_display_mode(state, engine, id, &request.params)
         }
         #[cfg(feature = "gui")]
         "debug.tool.list" => tool::handle_list(state, engine, id),
@@ -1173,6 +1252,11 @@ fn route_debug_handler(
         #[cfg(feature = "gui")]
         "debug.modifier_hint.state" => {
             debug::handle_debug_modhint_state(state, &engine.as_ref(), id)
+        }
+        // plugin 때문에 빈 자리가 된 사유를 응답·모델에 재현한다(docs/surfaces/empty/index.md).
+        #[cfg(feature = "gui")]
+        "debug.surface.set_empty_reason" => {
+            debug_empty_reason::handle_set_empty_reason(engine, id, &request.params)
         }
         #[cfg(feature = "gui")]
         "debug.banner.list" => debug::handle_debug_banner_list(state, id),
@@ -1205,11 +1289,18 @@ pub(super) fn require_surface_id(
     params: &serde_json::Value,
     id: &serde_json::Value,
 ) -> Result<u32, JsonRpcResponse> {
-    let raw = params::require_u32(params, "surface_id", id)?;
+    surface_id_param(params).map_err(|msg| JsonRpcResponse::invalid_params(id.clone(), msg))
+}
+
+/// [`require_surface_id`]의 검사를 응답 없이 한다. 라우터가 핸들러와 같은 규칙으로 id를 판정할 때 쓴다.
+pub(crate) fn surface_id_param(params: &serde_json::Value) -> Result<u32, String> {
+    let raw = match crate::core::param_bag::read_u32(params, "surface_id")? {
+        Some(raw) => raw,
+        None => return Err("missing 'surface_id'".to_owned()),
+    };
     if !crate::runtime::terminal_store::is_surface_id_space(raw) {
-        return Err(JsonRpcResponse::invalid_params(
-            id.clone(),
-            format!("'surface_id' {raw} is inside the headless PTY id space"),
+        return Err(format!(
+            "'surface_id' {raw} is inside the headless PTY id space"
         ));
     }
     Ok(raw)
@@ -1222,8 +1313,9 @@ fn require_pane_id(
     params::require_u32(params, "pane_id", id)
 }
 
-/// 알림을 돌려줄 caller_surface_id는 부가 정보다.
-/// 범위는 검사하되 잘못된 값 때문에 본 요청을 거절하지는 않는다.
+/// caller_surface_id는 부가 정보다. close 계열의 자기 보호와
+/// task_create·task_graph_submit의 생성자 기록(created_by_surface)에 쓴다.
+/// 범위는 검사하되 잘못된 값 때문에 본 요청을 거절하지는 않는다. 그 경우 None이다.
 pub(crate) fn caller_surface_id(params: &serde_json::Value) -> Option<u32> {
     params::read_int::<u32>(params, "caller_surface_id")
         .ok()
@@ -1237,12 +1329,38 @@ fn handle_system_info(
     id: serde_json::Value,
 ) -> JsonRpcResponse {
     let mut info = system_info_fields(engine, window.active_workspace_index(engine));
-    info["capabilities"] = tasty_ipc::capability::capabilities_json();
+    info["capabilities"] = host_capabilities();
     // 프로세스마다 다르다. SSH 너머의 상대가 이 프로세스 자신인지 판정할 때 쓴다.
     info["instance_id"] = tasty_ipc::instance::instance_id().into();
     // 재시도 가능 여부를 판단할 수 있도록 보존 시간·개수·응답 크기도 제공한다.
     info["idempotency"] = idempotency::declaration();
     JsonRpcResponse::success(id, info)
+}
+
+/// 이 빌드가 구현한 capability. 헤드리스는 `attach.into_gui`를 처리하지 않으므로(-32017) 그 인자인
+/// 연결 레코드 기능을 선언하지 않는다. 선언하면 새 CLI의 사전 확인이 통과해 본 요청을 보낸 뒤에야 거절된다.
+pub(crate) fn host_capabilities() -> serde_json::Value {
+    #[cfg_attr(feature = "gui", allow(unused_mut))]
+    let mut caps = tasty_ipc::capability::capabilities_json();
+    #[cfg(not(all(feature = "gui", debug_assertions)))]
+    if let Some(list) = caps.as_array_mut() {
+        list.retain(|c| c["name"] != tasty_ipc::attach_record::CAPABILITY);
+    }
+    caps
+}
+
+#[cfg(feature = "gui")]
+pub(crate) fn window_info_fields(
+    window: winit::window::WindowId,
+    focused: bool,
+    engine: &crate::runtime::engine_read::EngineRead<'_>,
+    active: usize,
+) -> serde_json::Value {
+    let mut info = system_info_fields(engine, active);
+    info["id"] = json!(u64::from(window));
+    info["focused"] = json!(focused);
+    info["title"] = json!(engine.workspace_at(active).map(|w| &w.name));
+    info
 }
 
 /// Version is process-wide; the legacy count/index describe this engine. Include
@@ -1297,79 +1415,10 @@ pub(crate) fn build_engine_tree(
             });
             t["active"] = json!(i == active_workspace);
             t["busy_count"] = json!(engine.busy_count(&ws.all_surface_ids()));
-            annotate_tree_busy(&mut t, engine);
+            tree_busy::annotate_tree_busy(&mut t, &|sid| engine.is_surface_busy(sid));
             t
         })
         .collect()
-}
-
-/// Walk a workspace tree JSON value and annotate every node that owns surface
-/// ids with a `busy_count` field. Surface-leaf nodes also get a `busy` boolean.
-fn annotate_tree_busy(
-    node: &mut serde_json::Value,
-    engine: &crate::runtime::engine_read::EngineRead<'_>,
-) {
-    if let Some(obj) = node.as_object_mut() {
-        // Surface leaf: has "id" but no "tabs"/"panes"/"first"/"second"
-        let is_leaf = !obj.contains_key("tabs")
-            && !obj.contains_key("panes")
-            && !obj.contains_key("first")
-            && !obj.contains_key("second")
-            && obj.get("id").is_some();
-        if is_leaf {
-            if let Some(sid) = obj.get("id").and_then(|v| v.as_u64()) {
-                obj.insert("busy".into(), json!(engine.is_surface_busy(sid as u32)));
-            }
-            return;
-        }
-
-        for key in ["panes", "tabs"] {
-            if let Some(arr) = obj.get_mut(key).and_then(|v| v.as_array_mut()) {
-                for child in arr.iter_mut() {
-                    annotate_tree_busy(child, engine);
-                }
-            }
-        }
-        for key in ["first", "second", "surface"] {
-            if let Some(child) = obj.get_mut(key) {
-                annotate_tree_busy(child, engine);
-            }
-        }
-
-        let mut count: u64 = 0;
-        for key in ["panes", "tabs"] {
-            if let Some(arr) = obj.get(key).and_then(|v| v.as_array()) {
-                for child in arr {
-                    count += child
-                        .get("busy_count")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
-                    if child.get("busy").and_then(|v| v.as_bool()).unwrap_or(false)
-                        && child.get("busy_count").is_none()
-                    {
-                        count += 1;
-                    }
-                }
-            }
-        }
-        for key in ["first", "second", "surface"] {
-            if let Some(child) = obj.get(key) {
-                count += child
-                    .get("busy_count")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                if child.get("busy").and_then(|v| v.as_bool()).unwrap_or(false)
-                    && child.get("busy_count").is_none()
-                {
-                    count += 1;
-                }
-            }
-        }
-        // Workspaces already had busy_count set by the caller; only insert if missing.
-        if !obj.contains_key("busy_count") {
-            obj.insert("busy_count".into(), json!(count));
-        }
-    }
 }
 
 fn handle_is_typing(
@@ -1502,10 +1551,10 @@ mod system_info_tests {
     /// 패키지 버전과 별도로 서버 capability를 제공한다.
     #[test]
     fn system_info_declares_what_this_server_can_negotiate() {
-        let (mut state, mut engine_session) = crate::state::tests::test_state();
+        let (state, mut engine_session) = crate::state::tests::test_state();
         let engine = engine_session.borrow_mut();
         let scope = crate::adapters::ipc::request_scope::RequestScope::capture(
-            &mut state,
+            &state,
             engine.core,
             #[cfg(feature = "gui")]
             None,
@@ -1527,10 +1576,10 @@ mod system_info_tests {
     /// client가 요구하는 capability가 응답에 실제로 포함되는지 확인한다.
     #[test]
     fn system_info_declares_the_capability_name_the_client_asks_for() {
-        let (mut state, mut engine_session) = crate::state::tests::test_state();
+        let (state, mut engine_session) = crate::state::tests::test_state();
         let engine = engine_session.borrow_mut();
         let scope = crate::adapters::ipc::request_scope::RequestScope::capture(
-            &mut state,
+            &state,
             engine.core,
             #[cfg(feature = "gui")]
             None,
@@ -1549,12 +1598,40 @@ mod system_info_tests {
         );
     }
 
+    /// 연결 레코드 인자는 `attach.into_gui`를 처리하는 GUI 빌드만 선언한다. 헤드리스는 그 메서드를
+    /// -32017로 거절하므로 인자 기능도 선언하지 않는다(대조: 모든 빌드가 선언하는 idempotency 이름).
     #[test]
-    fn system_info_declares_the_bounds_of_the_idempotency_guarantee() {
-        let (mut state, mut engine_session) = crate::state::tests::test_state();
+    fn the_record_argument_is_declared_only_where_attach_into_gui_runs() {
+        let (state, mut engine_session) = crate::state::tests::test_state();
         let engine = engine_session.borrow_mut();
         let scope = crate::adapters::ipc::request_scope::RequestScope::capture(
-            &mut state,
+            &state,
+            engine.core,
+            #[cfg(feature = "gui")]
+            None,
+        );
+        let resp = handle_system_info(&scope, &engine.read(), serde_json::json!(1));
+        let result = resp.result.expect("성공 응답이어야 한다");
+        let names: Vec<&str> = result["capabilities"]
+            .as_array()
+            .expect("배열")
+            .iter()
+            .filter_map(|c| c["name"].as_str())
+            .collect();
+        assert!(names.contains(&tasty_ipc::client::IDEMPOTENCY_CAPABILITY));
+        assert_eq!(
+            names.contains(&tasty_ipc::attach_record::CAPABILITY),
+            cfg!(all(feature = "gui", debug_assertions)),
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn system_info_declares_the_bounds_of_the_idempotency_guarantee() {
+        let (state, mut engine_session) = crate::state::tests::test_state();
+        let engine = engine_session.borrow_mut();
+        let scope = crate::adapters::ipc::request_scope::RequestScope::capture(
+            &state,
             engine.core,
             #[cfg(feature = "gui")]
             None,

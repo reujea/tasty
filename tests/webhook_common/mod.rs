@@ -76,7 +76,6 @@ fn config_toml() -> String {
     format!(
         r#"[general]
 shell = "{shell}"
-shell_mode = "default"
 shell_args = ""
 startup_command = ""
 language = "en"
@@ -140,10 +139,11 @@ pub struct WebhookInstance {
     webhook_port: u16,
     port_file: PathBuf,
     home: PathBuf,
-    shell_home: PathBuf,
-    own_home: bool,
     /// 부팅 실패 진단에 쓸 stderr 꼬리와 마지막 수집 시각이다. 시각만으로 정지와 진행을 구별하지는 않는다.
     stderr: StderrCapture,
+    /// 포트 파일 폴더, 셸 홈, 하네스가 만든 `TASTY_HOME`을 담는 시험 루트. 마지막 필드라 Drop 본문이 자식을
+    /// 회수한 뒤 지워진다. 호출자가 넘긴 홈은 루트 밖에 있어 호출자가 정리한다.
+    root: tempfile::TempDir,
 }
 
 impl WebhookInstance {
@@ -226,25 +226,21 @@ impl WebhookInstance {
             env: env_args,
             files,
         } = spec;
-        // PID와 프로세스 내 카운터로 임시 경로를 구별한다.
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let unique = format!(
-            "{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
-        let port_file = std::env::temp_dir().join(format!("tasty-wh-test-{unique}.port"));
+        // 경로를 정한 즉시 시험 루트를 소유한다. 아래 준비·spawn·포트 대기 중 panic해도 자식 회수(ChildReaper)
+        // 뒤 지운다.
+        let root = spawn_diag::owned_root(&format!("tasty-wh-test-{}-", std::process::id()));
+        // 서버가 포트 파일 옆에 만드는 레코드·잠금 파일도 루트 안에 남도록 전용 폴더에 둔다. 권한은 예전 경로
+        // (임시 폴더 바로 아래)의 게시 여부를 따른다.
+        // 이유: 만들지 않는 경로다. 예전 위치였다면 서버가 연결 레코드를 게시했을지 판정하는 데만 쓴다.
+        let legacy_port_file = std::env::temp_dir().join("tasty-wh-test.port");
+        let port_file =
+            spawn_diag::private_port_dir(root.path(), &legacy_port_file).join("tasty-wh-test.port");
 
-        let (home, own_home) = match home_arg {
-            Some(h) => (h, false),
-            None => (
-                std::env::temp_dir().join(format!("tasty-wh-home-{unique}")),
-                true,
-            ),
-        };
+        // 데이터 루트는 포트 파일 폴더와 다른 하위 폴더다(서버가 포트 파일 폴더가 데이터 루트면 notify를 지운다).
+        let home = home_arg.unwrap_or_else(|| root.path().join("home"));
         std::fs::create_dir_all(&home).expect("create TASTY_HOME");
 
-        let shell_home = std::env::temp_dir().join(format!("tasty-wh-shellhome-{unique}"));
+        let shell_home = root.path().join("shell");
         std::fs::create_dir_all(&shell_home).expect("create shell HOME");
         std::fs::write(shell_home.join(".zshrc"), "").ok();
         std::fs::write(shell_home.join(".bashrc"), "").ok();
@@ -299,39 +295,43 @@ impl WebhookInstance {
         // 파이프가 차서 자식이 멈추지 않도록 stderr를 계속 읽는다.
         let mut stderr = StderrCapture::start(process.child().stderr.take(), STDERR_TAIL_LINES);
 
-        let start = Instant::now();
-        let port = loop {
-            if start.elapsed() > SPAWN_PORT_TIMEOUT {
-                // panic 인자에 락 가드가 남지 않도록 메서드에서 시각을 읽는다.
-                panic!(
-                    "{}",
-                    spawn_diag::spawn_timeout_message(
-                        "tasty failed to start",
-                        SPAWN_PORT_TIMEOUT,
-                        stderr.tail_lines(),
-                        &stderr.tail(),
-                        stderr.last_line_age(),
-                    )
-                );
-            }
-            if let Ok(content) = std::fs::read_to_string(&port_file)
-                && let Ok(port) = content.trim().parse::<u16>()
-            {
-                break port;
-            }
-            if let Ok(Some(status)) = process.child().try_wait() {
-                panic!(
-                    "{}",
-                    spawn_diag::early_exit_message(
-                        &status.to_string(),
-                        stderr.tail_lines(),
-                        // 종료 확인이 배출보다 빠를 수 있어 남은 stderr 수집을 기다린다.
-                        &stderr.tail_after_exit(spawn_diag::STDERR_SETTLE_BUDGET),
-                    )
-                );
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        };
+        let deadline = Instant::now() + SPAWN_PORT_TIMEOUT;
+        let mut published = None;
+        let written =
+            tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(100), |_| {
+                if let Ok(content) = std::fs::read_to_string(&port_file)
+                    && let Ok(port) = content.trim().parse::<u16>()
+                {
+                    published = Some(port);
+                    return true;
+                }
+                if let Ok(Some(status)) = process.child().try_wait() {
+                    panic!(
+                        "{}",
+                        spawn_diag::early_exit_message(
+                            &status.to_string(),
+                            stderr.tail_lines(),
+                            // 종료 확인이 배출보다 빠를 수 있어 남은 stderr 수집을 기다린다.
+                            &stderr.tail_after_exit(spawn_diag::STDERR_SETTLE_BUDGET),
+                        )
+                    );
+                }
+                false
+            });
+        if !written {
+            // panic 인자에 락 가드가 남지 않도록 메서드에서 시각을 읽는다.
+            panic!(
+                "{}",
+                spawn_diag::spawn_timeout_message(
+                    "tasty failed to start",
+                    SPAWN_PORT_TIMEOUT,
+                    stderr.tail_lines(),
+                    &stderr.tail(),
+                    stderr.last_line_age(),
+                )
+            );
+        }
+        let port = published.expect("written implies a parsed port");
 
         let instance = Self {
             process: process.release(),
@@ -339,30 +339,29 @@ impl WebhookInstance {
             webhook_port,
             port_file,
             home,
-            shell_home,
-            own_home,
             stderr,
+            root,
         };
 
-        let start = Instant::now();
-        loop {
-            let text = instance.screen_text_of(instance.first_surface_id());
-            if !text.trim().is_empty() {
-                break;
-            }
-            if start.elapsed() > SPAWN_SHELL_TIMEOUT {
-                panic!(
-                    "{}",
-                    spawn_diag::spawn_timeout_message(
-                        "shell produced no output",
-                        SPAWN_SHELL_TIMEOUT,
-                        instance.stderr.tail_lines(),
-                        &instance.stderr.tail(),
-                        instance.stderr.last_line_age(),
-                    )
-                );
-            }
-            std::thread::sleep(Duration::from_millis(50));
+        let deadline = Instant::now() + SPAWN_SHELL_TIMEOUT;
+        let produced =
+            tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(50), |_| {
+                !instance
+                    .screen_text_of(instance.first_surface_id())
+                    .trim()
+                    .is_empty()
+            });
+        if !produced {
+            panic!(
+                "{}",
+                spawn_diag::spawn_timeout_message(
+                    "shell produced no output",
+                    SPAWN_SHELL_TIMEOUT,
+                    instance.stderr.tail_lines(),
+                    &instance.stderr.tail(),
+                    instance.stderr.last_line_age(),
+                )
+            );
         }
 
         (instance, seeded)
@@ -395,6 +394,8 @@ impl WebhookInstance {
 
     /// TCP 연결 성공, bind 실패 로그, 시간 제한 초과를 구별한다. 연결을 수락한 프로세스의 신원까지 확인하지는 않는다.
     fn wait_webhook_bound(&self) -> BindOutcome {
+        // 기한 뒤 읽기 하나로 바꾸지 않는다. Bound 의 근거는 TCP 연결 성공뿐이라 연결 시도 없이는 관측할 수 없고,
+        // 기한 뒤 연결을 시도하면 원래 루프가 허용하지 않던 새 연결을 만든다.
         let start = Instant::now();
         let addr = format!("127.0.0.1:{}", self.webhook_port);
         loop {
@@ -576,11 +577,7 @@ impl Drop for WebhookInstance {
         let _ = self.process.wait();
         // stderr join이 EOF를 기다리므로 자식 종료·회수 뒤 호출한다.
         self.stderr.join();
-        let _ = std::fs::remove_file(&self.port_file);
-        let _ = std::fs::remove_dir_all(&self.shell_home);
-        if self.own_home {
-            let _ = std::fs::remove_dir_all(&self.home);
-        }
+        // 포트 파일·셸 홈·하네스가 만든 홈은 이 뒤 root 필드가 drop되며 함께 지운다.
     }
 }
 

@@ -1,14 +1,15 @@
 //! 마우스 캡처 배너의 더보기 메뉴. 대상 surface는 dialogs에 보관한다.
 //! 알림 끄기는 배너를 닫고, 캡처 비활성화는 배너를 남긴다.
 //! 행은 공용 `banner_more_row` 다. 프로그램 이름만 줄이고, 고정 문구가 상한 폭을 넘으면 그 행만 줄을 바꾼다.
-//! 프로그램 이름을 모르면(원격 mirror, 첫 foreground 조회 전, 조회 실패) 같은 메뉴를 이름 미상 형태로 연다.
+//! 프로그램 이름을 모르면(첫 foreground 조회 전, 조회 실패, 원격 mirror의 첫 값 수신 전·구버전 서버) 같은 메뉴를
+//! 이름 미상 형태로 연다. mirror는 서버가 보낸 원격 foreground 이름을 쓴다.
 //! 사유 줄과 비활성 두 행이며(공용 `banner_more_unknown`), 행을 눌러도 저장·닫기 없이 메뉴와 배너가 남는다.
 
 use crate::adapters::ui::banner::BannerScope;
 use crate::adapters::ui::icons;
-use crate::adapters::ui::popup::PopupAction;
+use crate::adapters::ui::popup::PopupChoice;
 use crate::i18n::t;
-use crate::intent::{OpenPopupMode, UiIntent};
+use crate::intent::UiIntent;
 use crate::state::MainViewState;
 use crate::theme::{self, Theme};
 use tasty_icons::Icon;
@@ -52,13 +53,45 @@ pub fn menu_default_size() -> egui::Vec2 {
     menu_size_for(&th, LogicalPx(min), th.menu_item_height().value() * 2.0)
 }
 
+/// 메뉴 인스턴스의 데이터.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MenuPayload {
+    /// 배너가 있는 surface. 메뉴 범위도 이 surface다.
+    pub surface_id: u32,
+    /// 이 버튼에서 시작한 누름은 바깥 클릭으로 닫지 않고 버튼을 놓을 때 토글한다.
+    pub trigger_rect: egui::Rect,
+    /// 열 때 프로그램 이름을 몰라 이름 미상 형태(사유 줄 + 비활성 두 행)로 열었는지.
+    pub unknown: bool,
+    /// 열 때 잰 셸 크기(폭, 높이).
+    pub size: (LogicalPx, LogicalPx),
+}
+
+fn payload_of(payload: &crate::adapters::ui::popup::PopupPayload) -> Option<&MenuPayload> {
+    match payload {
+        crate::adapters::ui::popup::PopupPayload::MouseCaptureMenu(m) => Some(m),
+        _ => None,
+    }
+}
+
+/// 메뉴가 열려 있는 surface들.
+pub(crate) fn open_targets(state: &MainViewState) -> impl Iterator<Item = u32> + '_ {
+    state
+        .popups
+        .instances_of(MOUSE_CAPTURE_BANNER_MENU_POPUP_ID)
+        .filter_map(|p| payload_of(&p.payload).map(|m| m.surface_id))
+}
+
 /// `PopupDef.sizer` — 열 때 잰 크기를 쓴다. 매 프레임 호출되므로 글꼴 측정은 열 때 한 번만 한다.
 pub fn menu_sizer(
-    state: &MainViewState,
+    _state: &MainViewState,
     _engine: &crate::runtime::engine_read::EngineRead<'_>,
+    payload: &crate::adapters::ui::popup::PopupPayload,
 ) -> egui::Vec2 {
-    match state.dialogs.mouse_capture_banner_menu_size {
-        Some((width, height)) => egui::vec2(width.value(), height.value()),
+    match payload_of(payload) {
+        Some(MenuPayload {
+            size: (width, height),
+            ..
+        }) => egui::vec2(width.value(), height.value()),
         None => menu_default_size(),
     }
 }
@@ -137,16 +170,18 @@ pub fn open(
     let BannerScope::Surface(surface_id) = scope else {
         return;
     };
-    state.dialogs.mouse_capture_banner_menu_target = Some(*surface_id);
-
     let th = theme::theme();
     let app_name = known_app_name(engine, *surface_id);
-    state.dialogs.mouse_capture_banner_menu_unknown = app_name.is_none();
     let (width, height) = match app_name {
         Some(name) => measured_size(ctx, &th, &row_labels(name)),
         None => unknown_size(ctx, &th),
     };
-    state.dialogs.mouse_capture_banner_menu_size = Some((width, height));
+    let menu = MenuPayload {
+        surface_id: *surface_id,
+        trigger_rect,
+        unknown: app_name.is_none(),
+        size: (width, height),
+    };
     let size = egui::vec2(width.value(), height.value());
     // 셸 테두리는 바깥으로 그리므로 border-box 의 오른쪽 끝이 트리거 오른쪽에 맞도록 테두리만큼 당긴다.
     let bw = th.border_width.value();
@@ -161,58 +196,85 @@ pub fn open(
     }
 
     state.dispatch_intent(
-        UiIntent::OpenPopup {
-            id: MOUSE_CAPTURE_BANNER_MENU_POPUP_ID,
-            mode: OpenPopupMode::AtFocused(pos),
-        }
+        // 메뉴는 배너가 있는 surface 하나에 작용한다. 배너와 같은 surface 범위로 연다.
+        // 같은 패스에 여러 요청이 있어도 처리 순서대로 그때의 상태를 토글한다.
+        UiIntent::TogglePopup(
+            crate::intent::OpenRequest::new(
+                MOUSE_CAPTURE_BANNER_MENU_POPUP_ID,
+                crate::model::popup_kind::PopupScope::Surface(*surface_id),
+            )
+            .at(pos)
+            .focused()
+            .with_payload(crate::adapters::ui::popup::PopupPayload::MouseCaptureMenu(
+                menu,
+            )),
+        )
         .from_user_menu("mouse_capture_banner"),
     );
 }
 
-/// `PopupDef.draw_fn` — 메뉴 콘텐츠만 그린다(셸은 headless popup 시스템이 그림).
-pub fn draw_menu(
+pub(crate) enum MenuChoice {
+    SuppressHint { surface: u32, app: String },
+    DisableCapture(String),
+}
+
+/// 열린 메뉴의 행에서 고른 설정만 돌려준다.
+pub(crate) fn draw_menu<'a>(
     ui: &mut egui::Ui,
-    state: &mut MainViewState,
-    engine: &crate::runtime::engine_read::EngineRead<'_>,
-) -> PopupAction {
-    if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
-        return PopupAction::Close;
-    }
-    let Some(surface_id) = state.dialogs.mouse_capture_banner_menu_target else {
-        return PopupAction::Close;
+    payload: &crate::adapters::ui::popup::PopupPayload,
+    foreground_name: impl FnOnce(u32) -> Option<&'a str>,
+) -> PopupChoice<MenuChoice> {
+    let Some(&MenuPayload {
+        surface_id,
+        unknown,
+        ..
+    }) = payload_of(payload)
+    else {
+        return PopupChoice::Close;
     };
     let th = theme::theme();
-    if state.dialogs.mouse_capture_banner_menu_unknown {
+    if unknown {
         // 비활성 행은 클릭을 받지 않는다. 저장·닫기 없이 메뉴를 유지하고 Esc·바깥 클릭으로만 닫는다.
         let _rows = draw_unknown_rows(ui, &th);
-        return PopupAction::None;
+        return PopupChoice::Stay;
     }
-    let app_name = engine.foreground_name(surface_id).unwrap_or("").to_string();
-    let (suppress_resp, disable_resp) = draw_menu_rows(ui, &th, row_labels(&app_name));
+    let app_name = foreground_name(surface_id).unwrap_or("");
+    let (suppress_resp, disable_resp) = draw_menu_rows(ui, &th, row_labels(app_name));
 
     if suppress_resp.clicked() {
-        state.dispatch_intent(
-            crate::intent::Intent::PatchSettings(
-                crate::app::engine_action::SettingsPatch::SuppressMouseHint(app_name.clone()),
-            )
-            .from_user_context_menu(),
-        );
-        state.banners.close_shown_if_id(
-            &BannerScope::Surface(surface_id),
-            crate::adapters::ui::banner::defs::BANNER_MOUSE_CAPTURE,
-        );
-        return PopupAction::Close;
+        PopupChoice::Submit(MenuChoice::SuppressHint {
+            surface: surface_id,
+            app: app_name.to_owned(),
+        })
+    } else if disable_resp.clicked() {
+        PopupChoice::Submit(MenuChoice::DisableCapture(app_name.to_owned()))
+    } else {
+        PopupChoice::Stay
     }
-    if disable_resp.clicked() {
-        state.dispatch_intent(
-            crate::intent::Intent::PatchSettings(
-                crate::app::engine_action::SettingsPatch::DisableMouseCapture(app_name),
-            )
-            .from_user_context_menu(),
-        );
-        return PopupAction::Close;
+}
+
+impl MenuChoice {
+    pub(crate) fn apply(self, state: &mut MainViewState) {
+        use crate::app::engine_action::SettingsPatch;
+        match self {
+            Self::SuppressHint { surface, app } => {
+                state.dispatch_intent(
+                    crate::intent::Intent::PatchSettings(SettingsPatch::SuppressMouseHint(app))
+                        .from_user_context_menu(),
+                );
+                state.banners.close_shown_if_id(
+                    &BannerScope::Surface(surface),
+                    crate::adapters::ui::banner::defs::BANNER_MOUSE_CAPTURE,
+                );
+            }
+            Self::DisableCapture(app) => {
+                state.dispatch_intent(
+                    crate::intent::Intent::PatchSettings(SettingsPatch::DisableMouseCapture(app))
+                        .from_user_context_menu(),
+                );
+            }
+        }
     }
-    PopupAction::None
 }
 
 /// 두 행을 간격 없이 붙여 그린다. 셸 높이(`measured_size`)도 간격 없이 잰다.
@@ -259,6 +321,76 @@ fn draw_menu_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::ui::popup::PopupAction;
+
+    /// 메뉴가 어떤 사유로 닫히든 그 surface 메뉴의 데이터가 남지 않는다.
+    #[test]
+    fn closing_the_menu_drops_its_target_for_every_reason() {
+        use crate::adapters::ui::popup::PopupCloseReason;
+        for reason in [
+            PopupCloseReason::Content,
+            PopupCloseReason::OutsideClick,
+            PopupCloseReason::Escape,
+            PopupCloseReason::TargetGone,
+        ] {
+            let (mut state, mut session) = crate::state::tests::test_state();
+            let engine = session.borrow_mut();
+            open_menu(&mut state, &engine.read(), 3);
+            assert_eq!(open_targets(&state).collect::<Vec<_>>(), vec![3]);
+            state
+                .popups
+                .close_with(MOUSE_CAPTURE_BANNER_MENU_POPUP_ID, reason);
+            let _closed = state.popups.take_closed_queue();
+            assert_eq!(open_targets(&state).count(), 0, "{reason:?}");
+            assert!(
+                state
+                    .popups
+                    .entries_of(MOUSE_CAPTURE_BANNER_MENU_POPUP_ID)
+                    .all(|p| payload_of(&p.payload).is_none()),
+                "{reason:?}"
+            );
+        }
+    }
+
+    /// 두 surface의 배너 메뉴는 각자 열리고 각자의 대상을 가진다.
+    #[test]
+    fn menus_of_two_surfaces_keep_their_own_targets() {
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let e = session.borrow_mut();
+        e.live.foreground_names.insert(42, "vim".into());
+        open_menu(&mut state, &e.read(), 42);
+        open_menu(&mut state, &e.read(), 43);
+        let mut targets: Vec<u32> = open_targets(&state).collect();
+        targets.sort_unstable();
+        assert_eq!(targets, vec![42, 43]);
+        assert!(!menu(&state, 42).unknown);
+        assert!(menu(&state, 43).unknown);
+    }
+
+    /// `surface_id` 메뉴 인스턴스의 데이터.
+    fn menu(state: &crate::state::MainViewState, surface_id: u32) -> MenuPayload {
+        let scope = crate::model::popup_kind::PopupScope::Surface(surface_id);
+        let instance = state
+            .popups
+            .instance_for(MOUSE_CAPTURE_BANNER_MENU_POPUP_ID, &scope)
+            .expect("open");
+        *payload_of(&state.popups.instance(instance).expect("instance").payload).expect("payload")
+    }
+
+    /// 메뉴 데이터 `m` 으로 그리기 함수를 부른다.
+    fn draw_with(
+        ui: &mut egui::Ui,
+        state: &mut crate::state::MainViewState,
+        engine: &crate::runtime::engine_read::EngineRead<'_>,
+        m: MenuPayload,
+        focused: bool,
+    ) -> PopupAction {
+        let payload = crate::adapters::ui::popup::PopupPayload::MouseCaptureMenu(m);
+        crate::adapters::ui::popup::body_keys::with_body_keys(&ui.ctx().clone(), focused, || {
+            draw_menu(ui, &payload, |id| engine.foreground_name(id))
+                .finish(|choice| choice.apply(state))
+        })
+    }
 
     /// 테두리까지 포함한 바깥 폭. 셸 폭에 바깥으로 그리는 테두리 두 줄을 더한다.
     fn outer(th: &Theme, widest: f32) -> f32 {
@@ -333,8 +465,16 @@ mod tests {
         row: usize,
     ) -> Vec<crate::intent::DispatchedIntent> {
         let th = theme::theme();
-        state.dialogs.mouse_capture_banner_menu_target = Some(surface_id);
         let width = th.banner_more_menu_max_width().value();
+        let m = MenuPayload {
+            surface_id,
+            trigger_rect: egui::Rect::NOTHING,
+            unknown: false,
+            size: (
+                LogicalPx(width),
+                LogicalPx(th.menu_item_height().value() * 2.0),
+            ),
+        };
         let h = th.menu_item_height().value();
         let at = egui::pos2(width * 0.5, h * (row as f32 + 0.5));
         let ctx = egui::Context::default();
@@ -366,7 +506,7 @@ mod tests {
                     .show(ctx, |ui| {
                         ui.set_width(width);
                         ui.set_max_width(width);
-                        let _action = draw_menu(ui, state, engine);
+                        let _action = draw_with(ui, state, engine, m, true);
                     });
             });
         }
@@ -429,21 +569,37 @@ mod tests {
                 trigger,
             );
         });
-        let _open_intents = state.take_pending_intents();
+        for intent in state.take_pending_intents() {
+            if let crate::intent::Intent::Ui(UiIntent::TogglePopup(request)) = &intent.body {
+                crate::intent::popup::toggle(state, request, true);
+            }
+        }
     }
 
     /// 열린 메뉴(열 때 잰 크기)를 그리고 `events` 프레임을 차례로 보낸다. 나온 요청과 Close 여부를 돌려준다.
     fn run_menu(
         state: &mut crate::state::MainViewState,
         engine: &crate::runtime::engine_read::EngineRead<'_>,
+        surface_id: u32,
         frames: Vec<Vec<egui::Event>>,
     ) -> (Vec<crate::intent::DispatchedIntent>, bool) {
-        let (width, _) = state
-            .dialogs
-            .mouse_capture_banner_menu_size
-            .expect("opened");
+        let (intents, closed, _) = run_menu_focused(state, engine, surface_id, frames, true);
+        (intents, closed)
+    }
+
+    /// `run_menu`와 같지만 메뉴 인스턴스의 포커스를 정하고, 닫기 사유가 Escape였는지도 돌려준다.
+    fn run_menu_focused(
+        state: &mut crate::state::MainViewState,
+        engine: &crate::runtime::engine_read::EngineRead<'_>,
+        surface_id: u32,
+        frames: Vec<Vec<egui::Event>>,
+        focused: bool,
+    ) -> (Vec<crate::intent::DispatchedIntent>, bool, bool) {
+        let m = menu(state, surface_id);
+        let (width, _) = m.size;
         let ctx = egui::Context::default();
         let mut closed = false;
+        let mut escaped = false;
         for events in std::iter::once(vec![]).chain(frames) {
             let input = egui::RawInput {
                 events,
@@ -455,21 +611,24 @@ mod tests {
                     .show(ctx, |ui| {
                         ui.set_width(width.value());
                         ui.set_max_width(width.value());
-                        if matches!(draw_menu(ui, state, engine), PopupAction::Close) {
-                            closed = true;
-                        }
+                        closed |= match draw_with(ui, state, engine, m, focused) {
+                            PopupAction::Close => true,
+                            PopupAction::CloseBy(reason) => {
+                                escaped =
+                                    reason == crate::adapters::ui::popup::PopupCloseReason::Escape;
+                                true
+                            }
+                            _ => false,
+                        };
                     });
             });
         }
-        (state.take_pending_intents(), closed)
+        (state.take_pending_intents(), closed, escaped)
     }
 
     /// 메뉴 높이 전체를 위에서 아래로 4px 간격으로 누르고 떼는 프레임들. 사유 줄·구분선·두 행을 모두 지난다.
-    fn sweep_clicks(state: &crate::state::MainViewState) -> Vec<Vec<egui::Event>> {
-        let (width, height) = state
-            .dialogs
-            .mouse_capture_banner_menu_size
-            .expect("opened");
+    fn sweep_clicks(state: &crate::state::MainViewState, surface_id: u32) -> Vec<Vec<egui::Event>> {
+        let (width, height) = menu(state, surface_id).size;
         let x = width.value() * 0.5;
         let mut frames = Vec::new();
         let mut y = 1.0;
@@ -530,13 +689,10 @@ mod tests {
         e.live.foreground_names.insert(44, "  ".into());
         for (sid, unknown) in [(42, true), (43, false), (44, true)] {
             open_menu(&mut state, &e.read(), sid);
-            assert_eq!(state.dialogs.mouse_capture_banner_menu_target, Some(sid));
-            assert_eq!(
-                state.dialogs.mouse_capture_banner_menu_unknown, unknown,
-                "{sid}"
-            );
+            assert_eq!(menu(&state, sid).surface_id, sid);
+            assert_eq!(menu(&state, sid).unknown, unknown, "{sid}");
             if unknown {
-                let (width, height) = state.dialogs.mouse_capture_banner_menu_size.expect("size");
+                let (width, height) = menu(&state, sid).size;
                 assert_eq!(
                     width.value() + th.border_width.value() * 2.0,
                     th.banner_more_menu_max_width().value()
@@ -560,11 +716,11 @@ mod tests {
         assert_eq!(e.foreground_name(42), None);
         push_banner(&mut state, 42);
         open_menu(&mut state, &e.read(), 42);
-        let frames = sweep_clicks(&state);
-        let (intents, closed) = run_menu(&mut state, &e.read(), frames);
+        let frames = sweep_clicks(&state, 42);
+        let (intents, closed) = run_menu(&mut state, &e.read(), 42, frames);
         assert!(intents.is_empty(), "{} intents", intents.len());
         assert!(!closed, "the menu stays open");
-        assert_eq!(state.dialogs.mouse_capture_banner_menu_target, Some(42));
+        assert_eq!(open_targets(&state).collect::<Vec<_>>(), vec![42]);
         assert!(banner_shown(&state, 42), "the banner stays");
     }
 
@@ -577,8 +733,24 @@ mod tests {
         e.live.foreground_names.insert(42, "vimtest".into());
         push_banner(&mut state, 42);
         open_menu(&mut state, &e.read(), 42);
-        let frames = sweep_clicks(&state);
-        let (intents, closed) = run_menu(&mut state, &e.read(), frames);
+        let frames = sweep_clicks(&state, 42);
+        let (intents, closed) = run_menu(&mut state, &e.read(), 42, frames);
+        assert!(!intents.is_empty());
+        assert!(closed);
+    }
+
+    /// mirror는 서버가 보낸 원격 이름으로 같은 행을 활성화하고 그 이름을 저장한다.
+    #[test]
+    fn a_mirror_name_from_the_server_enables_the_rows() {
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let mut e = session.borrow_mut();
+        e.set_mirror_surface_foreground(42, Some("vimtest".into()));
+        assert_eq!(known_app_name(&e.read(), 42), Some("vimtest"));
+        push_banner(&mut state, 42);
+        open_menu(&mut state, &e.read(), 42);
+        assert!(!menu(&state, 42).unknown);
+        let frames = sweep_clicks(&state, 42);
+        let (intents, closed) = run_menu(&mut state, &e.read(), 42, frames);
         assert!(!intents.is_empty());
         assert!(closed);
     }
@@ -590,18 +762,20 @@ mod tests {
         let e = session.borrow_mut();
         open_menu(&mut state, &e.read(), 42);
         e.live.foreground_names.insert(42, "vimtest".into());
-        let frames = sweep_clicks(&state);
-        let (intents, closed) = run_menu(&mut state, &e.read(), frames);
+        let frames = sweep_clicks(&state, 42);
+        let (intents, closed) = run_menu(&mut state, &e.read(), 42, frames);
         assert!(intents.is_empty() && !closed);
-        assert!(state.dialogs.mouse_capture_banner_menu_unknown);
+        assert!(menu(&state, 42).unknown);
         open_menu(&mut state, &e.read(), 42);
-        assert!(!state.dialogs.mouse_capture_banner_menu_unknown);
+        assert_eq!(open_targets(&state).count(), 0);
+        open_menu(&mut state, &e.read(), 42);
+        assert!(!menu(&state, 42).unknown);
     }
 
     /// 이름 미상 형태에서 화살표·Tab·Enter·Space 는 저장도 닫기도 하지 않고, Esc 만 평소처럼 닫는다.
     /// 비활성 행이 포커스를 받지 않는다는 근거는 위젯 시험 `the_disabled_rows_never_take_focus` 다.
     #[test]
-    fn unknown_form_keys_save_nothing_and_escape_closes() {
+    fn unknown_form_keys_save_nothing_and_escape_is_left_to_the_popup_layer() {
         let (mut state, mut session) = crate::state::tests::test_state();
         let e = session.borrow_mut();
         push_banner(&mut state, 42);
@@ -615,12 +789,37 @@ mod tests {
             egui::Key::Tab,
             egui::Key::Enter,
         ];
-        let (intents, closed) = run_menu(&mut state, &e.read(), keys.map(key).to_vec());
+        let (intents, closed) = run_menu(&mut state, &e.read(), 42, keys.map(key).to_vec());
         assert!(intents.is_empty() && !closed);
         assert!(banner_shown(&state, 42));
-        let (intents, closed) = run_menu(&mut state, &e.read(), vec![key(egui::Key::Escape)]);
+        let (intents, closed) = run_menu(&mut state, &e.read(), 42, vec![key(egui::Key::Escape)]);
         assert!(intents.is_empty());
-        assert!(closed);
+        // 본문은 Esc 를 읽지 않는다. 닫기는 팝업 층 중앙 단계가 선언대로 정한다(T-4a3-25).
+        assert!(!closed);
+    }
+
+    /// Given 다른 surface의 메뉴가 포커스를 가졌을 때, When Escape를 누르면, Then 포커스 없는 이 메뉴는 열린 채다.
+    #[test]
+    fn an_unfocused_menu_ignores_escape() {
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let e = session.borrow_mut();
+        push_banner(&mut state, 42);
+        open_menu(&mut state, &e.read(), 42);
+        let escape = vec![key(egui::Key::Escape)];
+        let (_, closed, _) = run_menu_focused(&mut state, &e.read(), 42, escape, false);
+        assert!(!closed);
+    }
+
+    /// When 포커스를 가진 메뉴에서 Escape를 누르면, Then 본문은 닫지 않는다. 본문은 Esc 를 읽지 않는다. 닫기는 팝업 층 중앙 단계가 선언대로 정한다(T-4a3-25).
+    #[test]
+    fn the_menu_body_leaves_escape_to_the_popup_layer() {
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let e = session.borrow_mut();
+        push_banner(&mut state, 42);
+        open_menu(&mut state, &e.read(), 42);
+        let escape = vec![key(egui::Key::Escape)];
+        let (_, closed, escaped) = run_menu_focused(&mut state, &e.read(), 42, escape, true);
+        assert!(!closed && !escaped);
     }
 
     /// ja 처럼 고정 문구가 상한 폭을 넘는 행이 있으면 메뉴는 288 에 머물고 셸이 그 행만큼 높아진다.
@@ -664,5 +863,60 @@ mod tests {
         let rows = height.value() - pad * 2.0;
         assert!(rows > th.menu_item_height().value() * 2.0, "a row wrapped");
         assert_eq!(drawn.expect("drawn"), rows);
+    }
+
+    /// 메뉴는 배너가 있는 surface 하나에 작용하므로 그 surface 범위로 연다.
+    #[test]
+    fn two_activations_in_one_pass_close_the_same_menu() {
+        let (mut state, mut session) = crate::state::tests::two_pane_fixture();
+        for def in crate::adapters::ui::popup::defs::all_defs() {
+            state.popups.register_def(def, 1.0);
+        }
+        let ctx = egui::Context::default();
+        let mut engine = session.borrow_mut();
+        let _frame = ctx.run(egui::RawInput::default(), |ctx| {
+            for _ in 0..2 {
+                open(
+                    &mut state,
+                    &engine.read(),
+                    ctx,
+                    &BannerScope::Surface(101),
+                    egui::Rect::from_min_size(egui::pos2(300.0, 40.0), egui::vec2(24.0, 24.0)),
+                );
+            }
+        });
+        let intents = state.take_pending_intents();
+        assert_eq!(intents.len(), 2);
+        for (i, intent) in intents.into_iter().enumerate() {
+            crate::intent::popup::handle(&mut state, &mut engine, &intent);
+            assert_eq!(open_targets(&state).count(), 1 - i);
+        }
+    }
+
+    #[test]
+    fn the_menu_opens_in_the_banner_surface() {
+        let (mut state, mut session) = crate::state::tests::two_pane_fixture();
+        let mut engine = session.borrow_mut();
+        for def in crate::adapters::ui::popup::defs::all_defs() {
+            state.popups.register_def(def, 1.0);
+        }
+        let ctx = egui::Context::default();
+        let trigger = egui::Rect::from_min_size(egui::pos2(300.0, 40.0), egui::vec2(24.0, 24.0));
+        let _frame = ctx.run(egui::RawInput::default(), |ctx| {
+            open(
+                &mut state,
+                &engine.read(),
+                ctx,
+                &BannerScope::Surface(101),
+                trigger,
+            );
+        });
+        for intent in state.take_pending_intents() {
+            crate::intent::popup::handle(&mut state, &mut engine, &intent);
+        }
+        assert_eq!(
+            state.popups.open_scope(MOUSE_CAPTURE_BANNER_MENU_POPUP_ID),
+            Some(&crate::model::popup_kind::PopupScope::Surface(101))
+        );
     }
 }

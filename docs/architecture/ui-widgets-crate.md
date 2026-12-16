@@ -12,7 +12,7 @@ tasty-ui-widgets     layout / 위젯 primitive (본 문서)
    tasty (본체)    tasty-gallery
 ```
 
-- 의존: `egui`, `egui_extras`, `tasty-icons`, `tasty-egui-theme`, `tasty-type-appearance`(Theme schema), `tasty-type-geometry`(`LogicalPx`/`PhysicalPx`), `icu_normalizer`·`unicode-segmentation`(표시용 NFC와 원문 강조 범위 대응).
+- 의존: `egui`, `egui_extras`, `tasty-icons`, `tasty-egui-theme`, `tasty-type-appearance`(Theme schema), `tasty-type-geometry`(`LogicalPx`/`PhysicalPx`), `tasty-dag-layout`(공통 그래프 뷰의 레이어 배치), `icu_normalizer`·`unicode-segmentation`(표시용 NFC와 원문 강조 범위 대응).
 - **본체(`tasty`) 미의존** — widgets crate 는 본체 state·plugin·전역 `theme()` 를 모른다. 그리기 함수는 `&Theme` 을 **명시적 인자**로 받는다.
 - 갤러리는 본체 빌드와 분리 — `cargo build` 기본 타깃이 `tasty-gallery` 를 의존하지 않는다. `cargo run -p tasty-gallery` 로만 실행되는 standalone 데모.
 
@@ -29,7 +29,7 @@ tasty-ui-widgets     layout / 위젯 primitive (본 문서)
 | `DrillDown::show(ui, theme, list, detail, actions)` | master→detail content-swap idiom — controlled `view`, 디테일 back bar(←+제목+actions) + 내부 스크롤 |
 | `ListCtrl::show(ui, theme, items, selected)` | 행 선택형 내비게이션 리스트 — DrillDown 과 짝 (`clicked` 인덱스 반환) |
 
-사용 사이트: `DrillDown`/`ListCtrl` — 본체 settings Keybindings(프리셋·import/export)와 DAG 목록 popup, 갤러리 데모. 나머지 넷 — 갤러리 데모만.
+사용 사이트: `DrillDown`/`ListCtrl` — 본체 settings Keybindings(프리셋·import/export)와 workflow 목록 popup, 갤러리 데모. 나머지 넷 — 갤러리 데모만.
 
 ## Layout 토큰 (`tokens` 모듈)
 
@@ -143,6 +143,12 @@ if let Some(new) = selected_new { *sub_tab = new; }
 - [design/systems/theme](../design/systems/theme.md#ui-디자인-규칙-필수) — 4px 그리드·1px 보더 등 UI 디자인 규칙 — 위젯 내부 색·간격·상태 오버레이가 따르는 시각 규칙
 - [dev-guide/model-view-split](../dev-guide/model-view-split.md) — Model 에 `egui::*` 를 두지 않는 분리 원칙(위젯은 View 측 primitive).
 
+## 선택 가능한 표시 텍스트
+
+`selectable_text`·`selectable_label`(모듈 `selectable_text`)은 선택 가능한 표시 텍스트이며 편집 위젯이 아니다. 드래그로 글자를 선택하고 복사(Ctrl+C, macOS Cmd+C)할 수 있다. 캐럿을 그리지 않고 키 입력과 IME 조합을 받지 않는다. 클릭하면 포커스는 받으므로 포커스 중 화살표·Shift 선택 확장과 전체 선택은 동작한다. 원격 행 제목(`remote_row_title` 안의 이름·라벨 줄)도 같은 방식으로 그린다. 길이 인자(글자 크기 `size`, 자간 `tracking`, 말줄임 폭 `TextWrap::Truncate`)는 `LogicalPx`로 받고 egui에 넘기는 경계에서만 숫자로 꺼낸다.
+
+`egui::Label::selectable(true)`는 포인터가 위젯 밖으로 가로로 나가면 드래그 선택이 멈추므로(egui #3816) `TextEdit`을 쓴다. `TextEdit::interactive(false)`는 선택까지 막아 쓰지 않는다. 대신 변경할 수 없는 `&str` 버퍼를 넘긴다. egui는 이 버퍼에 캐럿과 IME 출력을 내지 않고 글자를 넣거나 지우지 않는다. 회귀 검사는 `crates/tasty-ui-widgets/tests/selectable_text.rs`다. 실제 egui Context로 프레임을 돌려 클릭 뒤 캐럿·IME 출력이 없는지, 글자·IME 입력 뒤 표시 글자가 그대로인지, 위젯 밖 오른쪽까지 끈 드래그 선택 뒤 복사가 줄 전체를 내는지 본다.
+
 ## 행 선택 표의 클릭과 복사
 
 `Table::selectable(true)`는 본문 셀에서 기본 라벨 텍스트 선택을 끈다. 파일 이름 글자 위에서도 행 선택·우클릭·더블클릭이 작동해야 하기 때문이다. 헤더의 명시적인 정렬 클릭은 유지한다. 행 선택을 사용하지 않는 `selectable(false)` 표는 기본 텍스트 선택을 유지한다.
@@ -167,6 +173,10 @@ Table 빌더의 길이 setter(`header_pad_x`·`header_pad_right`·`header_height
 
 `AutoComplete`는 자기 드롭다운 안의 주 버튼 누름에서만 입력 포커스를 유지한다. 후보를 떼기 전에 TextEdit의 blur가 호출자에게 원복으로 전달되지 않게 하며, 행 안에서 버튼을 떼면 원문 후보를 `Pick`으로 반환하고 입력 포커스를 해제한다. 후보 밖에서 떼면 선택하지 않는다. 다른 영역을 누르는 blur와 Enter·Esc는 이 포커스 유지에서 제외한다. `PathField`는 기존 우선순위인 취소 → 후보/버퍼 확정 → Go → 확정 없는 blur 원복을 적용한다. 공개 API와 일반 `Input`의 포커스 동작은 같고, 단독 AutoComplete의 버퍼 갱신은 호출자 책임이다.
 
+## 공통 그래프 뷰
+
+`graph_view` 모듈(crate 루트 재수출)은 노드·간선 그래프의 캔버스, 줌 클러스터, 미니맵, LOD 칩, 상세 Drawer 틀, workflow 카드를 제공한다. 데이터는 `GraphData` 계약으로, 카드 내용과 간선 잉크는 `GraphPainter`로, 문구는 `GraphChromeLabels`·`WorkflowCardView`로 받는다. 본체 workflow surface·popup과 갤러리 workflow 예제가 함께 쓴다. 계약과 책임 경계는 [공통 그래프 뷰](../design/systems/graph-view.md)에 있다.
+
 ## 폴더 선택 footer
 
 `FolderPickerFooter`(`folder_picker` 모듈, crate 루트 재수출)는 갤러리와 호스트 파일 선택기가 함께 쓰는 3행 footer다.
@@ -187,6 +197,15 @@ and emits Back, Forward, Reload, Open and Revert actions without doing I/O or na
 The host HTML surface calls it from `src/adapters/ui/surface/html_address.rs`.
 `html_address_field_id` names the field's egui id inside a band id, so the host can give up
 the field focus after an open or when the native page takes the keyboard.
+
+`webview_page_tile` draws the host tile under a native WebView: Loading (Spinner and title),
+Failed (alert glyph, title and mono URL line), the empty notice (page glyph, title and hint)
+and the bare boundary. It fills the whole region without a border and
+clips glyphs and text to the native content rect. A passed empty hint is drawn only under
+the empty notice, but its row stays in the vertical layout for every state. Callers pass translated strings, the URL
+line and the background, so the main app keeps the focus decision (`WebviewTile`) and the
+gallery passes `bg-panel` for the html kind. The main app calls it from
+`src/adapters/ui/surface/webview_chrome.rs`; the gallery calls it for the loading, empty, failed and boundary specimens.
 
 All lengths use LogicalPx and existing HTML address/input/banner Theme tokens. The band
 is 40 logical pixels high, with a 24-pixel error row when needed and an inside separator.

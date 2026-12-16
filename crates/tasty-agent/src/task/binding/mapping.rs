@@ -143,7 +143,15 @@ pub(super) fn check_mapping(
         defs.resolve(input).map(|r| r.kind.clone()),
         Ok(TypeKind::Unit)
     );
-    if !input_is_unit && is_agent && !mapping.input_block {
+    // `from_input` 세션은 입력을 세션 선택에 쓰므로 입력 블록 없이도 입력이 쓰인다.
+    let selects_session = matches!(
+        command,
+        TaskCommand::Agent {
+            session: crate::task::agent::AgentSession::FromInput { .. },
+            ..
+        }
+    );
+    if !input_is_unit && is_agent && !mapping.input_block && !selects_session {
         return Err(fail(
             "agent input reaches the session only through input_mapping input_block".into(),
             loc,
@@ -291,7 +299,7 @@ fn check_barrier_source(
 }
 
 /// `path` 가 지금 읽을 수 있는 일반 파일인가. 상대 경로는 run 의 `cwd` 기준이며, `cwd` 가 없으면
-/// 받지 않는다(Tasty 의 작업 디렉터리는 DAG 를 짜는 쪽이 알 수 없다). 내용은 읽지 않는다.
+/// 받지 않는다(Tasty 의 작업 디렉터리는 workflow 를 짜는 쪽이 알 수 없다). 내용은 읽지 않는다.
 pub(super) fn check_readable_file(path: &str, cwd: Option<&std::path::Path>) -> Result<(), String> {
     let p = std::path::Path::new(path);
     let full = if p.is_absolute() {

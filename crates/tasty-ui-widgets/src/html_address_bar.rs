@@ -113,21 +113,6 @@ pub fn html_address_height(theme: &Theme, kind: HtmlAddressKind, error: bool) ->
     }
 }
 
-/// Shared inset arithmetic; banner heights are measured by their views in size→script order.
-pub fn html_address_content_inset(
-    theme: &Theme,
-    band: LogicalPx,
-    banners: &[LogicalPx],
-) -> LogicalPx {
-    if banners.is_empty() {
-        band
-    } else {
-        banners.iter().fold(band + theme.banner_margin(), |h, b| {
-            h + *b + theme.banner_inset_gap()
-        })
-    }
-}
-
 fn nav(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -141,14 +126,6 @@ fn nav(
         .show(ui, theme, &|ui, rect, color| {
             icon.image(rect.height(), color).paint_at(ui, rect);
         });
-    if resp.has_focus() {
-        ui.painter().rect_stroke(
-            resp.rect,
-            theme.icon_button_radius().value(),
-            egui::Stroke::new(theme.focus_ring_width.value(), theme.border_focus()),
-            egui::StrokeKind::Outside,
-        );
-    }
     if tooltip_hover_delay_elapsed(ui.ctx(), theme, resp.id, resp.hovered()) {
         Tooltip::new(label)
             .placement(TooltipPlacement::Top)

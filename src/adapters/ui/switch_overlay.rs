@@ -40,12 +40,12 @@ pub fn switch_target_for(
     ctrl: bool,
     shift: bool,
     alt: bool,
-    option: bool,
+    extra: bool,
 ) -> Option<SwitchTarget> {
     let held = Combo {
         ctrl,
         alt,
-        option,
+        extra,
         shift,
     };
     if Combo::parse_modifiers(&kb.tab_switch_modifier) == Some(held) {
@@ -67,8 +67,8 @@ pub fn workspace_switch_held(
     super_held: bool,
     kb: &KeybindingSettings,
 ) -> bool {
-    let (alt, option) = tasty_key_match::token_axes_egui(&mods, super_held);
-    switch_target_for(kb, mods.ctrl, mods.shift, alt, option) == Some(SwitchTarget::Workspace)
+    let (alt, extra) = tasty_key_match::token_axes_egui(&mods, super_held);
+    switch_target_for(kb, mods.ctrl, mods.shift, alt, extra) == Some(SwitchTarget::Workspace)
 }
 
 /// 같은 정규화로 카테고리 전환 조합을 확인한다. 카테고리 기능 사용 여부는 호출부에서 확인한다.
@@ -78,8 +78,8 @@ pub fn category_switch_held(
     super_held: bool,
     kb: &KeybindingSettings,
 ) -> bool {
-    let (alt, option) = tasty_key_match::token_axes_egui(&mods, super_held);
-    switch_target_for(kb, mods.ctrl, mods.shift, alt, option) == Some(SwitchTarget::Category)
+    let (alt, extra) = tasty_key_match::token_axes_egui(&mods, super_held);
+    switch_target_for(kb, mods.ctrl, mods.shift, alt, extra) == Some(SwitchTarget::Category)
 }
 
 /// 탭 슬롯 `index` 에 표시할 키캡 문자. 설정된 `tab_switch_slot_keys[index]` 를 그대로
@@ -103,25 +103,6 @@ pub fn tab_keycap_for(
     }
 }
 
-/// 워크스페이스 슬롯 **로컬 인덱스**(카테고리 토글 on 이면 active 카테고리 내 로컬 순서,
-/// off 면 전역 순서) → 키캡 문자. 설정된 `workspace_switch_slot_keys[local_idx]` 를
-/// 그대로 돌려준다. 슬롯 범위 밖(local_idx ≥ 9)이거나 비어 있으면 `None`.
-pub fn workspace_digit(kb: &KeybindingSettings, local_idx: usize) -> Option<&str> {
-    kb.workspace_slot_key(local_idx).filter(|s| !s.is_empty())
-}
-
-/// 카테고리 슬롯 **섹션 인덱스**(0=reserved normal, 1.. = 사용자 카테고리) → 키캡 문자.
-/// 설정된 `category_switch_slot_keys[index]`(1..10)를 그대로 돌려준다. 범위 밖(index ≥ 10)
-/// 이거나 비어 있으면 `None` — 11번째+ 카테고리는 키캡 없음(누를 키 없는 번호 미표시).
-pub fn category_digit(kb: &KeybindingSettings, index: usize) -> Option<&str> {
-    kb.category_slot_key(index).filter(|s| !s.is_empty())
-}
-
-/// 배율이 반영된 Theme의 키캡 크기.
-pub fn keycap_size(theme: &Theme) -> f32 {
-    theme.switch_overlay_size().value()
-}
-
 /// 공용 위젯으로 슬롯 가운데에 키캡을 그린다. alpha는 호출부에서 계산한 페이드 값이다.
 pub fn paint_keycap(
     painter: &egui::Painter,
@@ -142,15 +123,7 @@ pub fn appear_fade(
     id_salt: impl std::hash::Hash,
     visible: bool,
 ) -> f32 {
-    ctx.animate_bool_with_time(
-        egui::Id::new("switch_overlay_fade").with(id_salt),
-        visible,
-        if theme.reduced_motion {
-            0.0
-        } else {
-            theme.switch_overlay_fade().to_secs_f32()
-        },
-    )
+    tasty_ui_widgets::num_keycap_fade(ctx, theme, id_salt, visible)
 }
 
 #[cfg(test)]
@@ -177,10 +150,10 @@ mod tests {
     /// macOS 전용: `"alt"` 토큰의 물리 키인 Command(⌘=`mac_cmd`)와 Option(egui `alt`)을
     /// 구분해 세팅한다. `mods()` 는 `mac_cmd` 를 못 세팅하므로 별도 헬퍼.
     #[cfg(target_os = "macos")]
-    fn mods_mac(ctrl: bool, mac_cmd: bool, option: bool, shift: bool) -> egui::Modifiers {
+    fn mods_mac(ctrl: bool, mac_cmd: bool, extra: bool, shift: bool) -> egui::Modifiers {
         egui::Modifiers {
             ctrl,
-            alt: option,
+            alt: extra,
             shift,
             mac_cmd,
             ..Default::default()
@@ -198,11 +171,11 @@ mod tests {
         assert!(!workspace_switch_held(mods(true, true, false), false, &kb));
     }
 
-    /// 비-macOS 의 `option` 은 같은 위치의 Win·Super 다. egui 는 그 키를 몰라 `super_held` 로 받는다.
+    /// 비-macOS 의 `extra` 은 같은 위치의 Win·Super 다. egui 는 그 키를 몰라 `super_held` 로 받는다.
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn workspace_held_matches_option_as_super() {
-        let kb = kb_with("ctrl", "option");
+        let kb = kb_with("ctrl", "extra");
         assert!(workspace_switch_held(mods(false, false, false), true, &kb));
         assert!(!workspace_switch_held(
             mods(false, false, false),
@@ -327,23 +300,14 @@ mod tests {
             category_switch_modifier: individual,
             ..Default::default()
         };
-        for (ctrl, shift, alt, option) in [
+        for (ctrl, shift, alt, extra) in [
             (true, false, false, false),
             (false, false, true, false),
             (true, true, false, false),
             (false, true, false, false),
         ] {
-            assert_eq!(switch_target_for(&kb, ctrl, shift, alt, option), None);
+            assert_eq!(switch_target_for(&kb, ctrl, shift, alt, extra), None);
         }
-    }
-
-    #[test]
-    fn category_digit_range() {
-        let kb = KeybindingSettings::default();
-        assert_eq!(category_digit(&kb, 0), Some("1")); // reserved normal = 1
-        assert_eq!(category_digit(&kb, 8), Some("9"));
-        assert_eq!(category_digit(&kb, 9), Some("0")); // 10번째 = 0
-        assert_eq!(category_digit(&kb, 10), None); // 11번째+ 키캡 없음
     }
 
     #[test]
@@ -386,40 +350,11 @@ mod tests {
         assert_eq!(tab_keycap_for(&kb, None, 3, 0), None);
     }
 
-    #[test]
-    fn workspace_digit_range() {
-        let kb = KeybindingSettings::default();
-        assert_eq!(workspace_digit(&kb, 0), Some("1"));
-        assert_eq!(workspace_digit(&kb, 8), Some("9"));
-        assert_eq!(workspace_digit(&kb, 9), None); // 슬롯 9개 → 10번째부터 없음
-    }
-
-    #[test]
-    fn workspace_digit_reflects_custom_slot_key() {
-        let mut kb = KeybindingSettings::default();
-        kb.set_workspace_slot_key(2, "w");
-        assert_eq!(workspace_digit(&kb, 2), Some("w"));
-        assert_eq!(workspace_digit(&kb, 0), Some("1"));
-    }
-
-    /// 기본 배율뿐 아니라 다른 배율에서도 Theme의 키캡 크기를 사용하는지 확인한다.
-    #[test]
-    fn keycap_side_is_a_theme_token_not_a_local_constant() {
-        let one = Theme::with_colors_and_zoom(tasty_themes::mocha_fallback_colors(), false, 1.0);
-        let two = Theme::with_colors_and_zoom(tasty_themes::mocha_fallback_colors(), false, 2.0);
-        assert_eq!(keycap_size(&one), one.switch_overlay_size().value());
-        assert_eq!(keycap_size(&two), two.switch_overlay_size().value());
-        assert!(
-            keycap_size(&two) > keycap_size(&one),
-            "키캡 치수에 Theme 배율이 적용되어야 한다"
-        );
-    }
-
     /// 렌더 구현을 중복하지 않고 공용 위젯을 호출하는지 검사한다.
     /// 이 파일 자체를 읽으므로 주석·문자열은 mask_non_code로 제외한다.
     #[test]
     fn this_file_does_not_paint_the_keycap_itself() {
-        let code = crate::source_guards::mask_non_code(include_str!("switch_overlay.rs"));
+        let code = tasty_doc_guards::source_text::mask_non_code(include_str!("switch_overlay.rs"));
         for needle in [
             "rect_filled",
             "rect_stroke",

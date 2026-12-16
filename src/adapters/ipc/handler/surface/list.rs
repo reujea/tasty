@@ -63,6 +63,7 @@ fn collect_tab_surface_info(
                 entry["foreground_process"] = json!(fg.name);
                 entry["foreground_pid"] = json!(fg.pid);
             }
+            add_pending_size(engine, node.id, &mut entry);
             out.push(entry);
         } else if let Some(id) = surface.surface_id() {
             // Non-terminal surfaces (Markdown, Explorer, Html, Empty) and restore slots.
@@ -77,6 +78,18 @@ fn collect_tab_surface_info(
             add_restore_fields(surface, &mut entry);
             out.push(entry);
         }
+    }
+}
+
+/// 숨은 동안 기록한 목표 크기. `cols`·`rows`는 실제 grid이고 이 값은 보이게 될 때 적용된다.
+/// 점유 client가 크기를 정하는 surface에는 내지 않는다(docs/design/policies/render-on-draw.md).
+fn add_pending_size(engine: &EngineRef<'_>, id: u32, entry: &mut serde_json::Value) {
+    if engine.live.occupancy.is_hard_occupied(id) {
+        return;
+    }
+    if let Some((cols, rows)) = engine.runtime.terminals.deferred_size(id) {
+        entry["pending_cols"] = json!(cols);
+        entry["pending_rows"] = json!(rows);
     }
 }
 
@@ -116,6 +129,7 @@ fn collect_surface_layout_info(
                     entry["foreground_process"] = json!(fg.name);
                     entry["foreground_pid"] = json!(fg.pid);
                 }
+                add_pending_size(engine, id, &mut entry);
             }
             out.push(entry);
         }
@@ -130,18 +144,20 @@ fn collect_surface_layout_info(
 /// `type:"Pending"`, 목표 `kind`, `pty_ready:false`, `restore_error`.
 /// plugin kind 등록을 기다리는 자리(EmptySurface의 deferred)는 type_name이 `Empty`라
 /// type을 덮어쓰고, 실패가 없으므로 `restore_error`는 null, 대기 이유는 `list tree`와 같은
-/// `pending_reason`으로 싣는다.
+/// `pending_reason`으로 싣는다. 빈 자리가 된 사유는 두 형태 모두에 `list tree`와 같은 키로 싣는다.
 fn add_restore_fields(surface: &dyn crate::model::Surface, entry: &mut serde_json::Value) {
-    if let Some(plugin) = surface
+    if let Some(empty) = surface
         .as_any()
         .downcast_ref::<crate::model::EmptySurface>()
-        .and_then(|empty| empty.deferred_plugin())
     {
-        entry["type"] = json!("Pending");
-        entry["kind"] = json!(plugin.kind);
-        entry["pty_ready"] = json!(false);
-        entry["restore_error"] = serde_json::Value::Null;
-        entry["pending_reason"] = json!("plugin_not_loaded");
+        if let Some(plugin) = empty.deferred_plugin() {
+            entry["type"] = json!("Pending");
+            entry["kind"] = json!(plugin.kind);
+            entry["pty_ready"] = json!(false);
+            entry["restore_error"] = serde_json::Value::Null;
+            entry["pending_reason"] = json!("plugin_not_loaded");
+        }
+        empty.write_reason_fields(entry);
         return;
     }
     let Some(slot) = surface
@@ -154,6 +170,9 @@ fn add_restore_fields(surface: &dyn crate::model::Surface, entry: &mut serde_jso
     entry["pty_ready"] = json!(false);
     entry["restore_error"] = json!(slot.failure);
 }
+
+#[cfg(test)]
+mod empty_reason_tests;
 
 #[cfg(test)]
 mod tests {
@@ -228,7 +247,7 @@ mod tests {
         ]);
         let (_state, mut session) = crate::state::tests::test_state_from_model(model);
         for id in [ALONE, SPLIT, SPLIT_PEER] {
-            session.runtime.surfaces.insert(id, placeholder(id));
+            session.install_surface_object(id, placeholder(id));
         }
         let engine = session.borrow_mut();
         let response = super::handle_surface_list(&engine.as_ref(), serde_json::json!(1));
@@ -310,9 +329,9 @@ mod tests {
             },
         ]);
         let (_state, mut session) = crate::state::tests::test_state_from_model(model);
-        session.runtime.surfaces.insert(ALONE, plugin_wait(ALONE));
-        session.runtime.surfaces.insert(SPLIT, plugin_wait(SPLIT));
-        session.runtime.surfaces.insert(
+        session.install_surface_object(ALONE, plugin_wait(ALONE));
+        session.install_surface_object(SPLIT, plugin_wait(SPLIT));
+        session.install_surface_object(
             SPLIT_PEER,
             Box::new(crate::model::EmptySurface::new(SPLIT_PEER)),
         );
@@ -338,5 +357,44 @@ mod tests {
         let empty = entry(SPLIT_PEER);
         assert_eq!(empty["type"], "Empty", "{empty}");
         assert!(empty.get("kind").is_none(), "{empty}");
+    }
+}
+
+#[cfg(all(test, feature = "gui"))]
+mod pending_size_tests {
+    /// Given 숨은 동안 목표를 기록한 터미널과 기록이 없는 터미널, When `surface.list`를 읽으면, Then 기록한
+    /// 쪽만 `pending_cols`·`pending_rows`를 내고 `cols`·`rows`는 실제 grid다.
+    #[test]
+    fn surface_list_reports_the_recorded_target_apart_from_the_grid() {
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let mut engine = session.borrow_mut();
+        let local = *engine
+            .workspace_at(0)
+            .expect("workspace")
+            .all_surface_ids()
+            .first()
+            .expect("surface");
+        let hidden = crate::state::tests::add_mirror_test_workspace(&mut state, &mut engine);
+        engine
+            .runtime
+            .terminals
+            .apply_layout_size(hidden, 100, 30, false);
+
+        let response = super::handle_surface_list(&engine.as_ref(), serde_json::json!(1));
+        let list = response.result.expect("result");
+        let entry = |sid: u32| {
+            list.as_array()
+                .expect("array")
+                .iter()
+                .find(|e| e["id"] == sid)
+                .cloned()
+                .expect("listed")
+        };
+        let hidden_entry = entry(hidden);
+        assert_eq!(hidden_entry["cols"], 80);
+        assert_eq!(hidden_entry["rows"], 24);
+        assert_eq!(hidden_entry["pending_cols"], 100);
+        assert_eq!(hidden_entry["pending_rows"], 30);
+        assert!(entry(local).get("pending_cols").is_none());
     }
 }

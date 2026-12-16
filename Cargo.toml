@@ -3,7 +3,7 @@ members = ["crates/*"]
 # WASM 실험 SDK는 자체 Cargo.lock으로 관리해 기본 빌드의 의존성 해석에서 제외한다.
 # 보류 이유: docs/dev-guide/plugin-permissions.md
 # vendor 사본은 workspace lint·fmt 대상에 포함하지 않는다.
-exclude = ["crates/tasty-plugin-sdk-wasm", "vendor/tiny_http", "vendor/epaint"]
+exclude = ["crates/tasty-plugin-sdk-wasm", "vendor/tiny_http", "vendor/vtparse"]
 resolver = "2"
 
 # 각 패키지가 [lints] workspace = true로 공통 규칙을 사용한다.
@@ -20,12 +20,13 @@ multiple_unsafe_ops_per_block = "deny"
 # 도메인 오류를 일괄 Box로 감싸는 비용을 피한다. 새 오류 타입은 크기와 Box 사용을 검토한다.
 # 적용 위치를 확인하려면 이 lint를 임시로 warn으로 바꿔 Clippy를 실행한다.
 result_large_err = "allow"
-# Result 등 must_use 값을 무시한 위치를 경고한다. 사유 주석은 Clippy가 검사하지 않는다.
+# must_use 타입의 값이나 must_use 함수·메서드의 호출 결과를 let _ =로 버린 위치를 경고한다.
+# 사유 주석은 Clippy가 검사하지 않는다.
 # 주석 정책은 let_underscore_documented 테스트로 별도 확인한다.
 # 범위: docs/dev-guide/error-handling.md
 let_underscore_must_use = "warn"
-# 직접 색을 만드는 호출은 금지하고 필요한 예외는 위치별 allow와 이유를 적는다.
-# 기준: docs/design/systems/theme.md
+# clippy.toml의 disallowed-methods 목록에 든 함수는 직접 부르지 않고, 필요한 예외는 위치별 allow와 이유를 적는다.
+# 목록은 분야별 구획으로 나뉜다. 기준: docs/dev-guide/clippy-policy.md
 disallowed_methods = "deny"
 # 공개 unsafe 함수는 호출자가 지켜야 할 조건을 # Safety 절에 적는다.
 missing_safety_doc = "deny"
@@ -41,12 +42,12 @@ dead_code = "deny"
 
 [package]
 name = "tasty"
-version = "0.13.4"
+version = "0.16.2"
 edition = "2024"
 authors = ["zilhak <zilhak1@gmail.com>"]
 license = "MIT"
 description = "Cross-platform GPU-accelerated terminal emulator for AI coding agents"
-repository = "https://github.com/zilhak/tasty"
+repository = "https://github.com/tasty-terminal/tasty"
 
 [package.metadata.deb]
 maintainer = "zilhak <zilhak1@gmail.com>"
@@ -74,45 +75,22 @@ assets = [
     ["assets/icons/icon_512.png", "usr/share/icons/hicolor/512x512/apps/tasty.png", "644"],
     # LICENSES 하위 경로를 유지해 THIRD_PARTY_LICENSES.md의 링크가 설치 후에도 열리게 한다.
     # 라이선스 파일 목록은 중복해서 열거하지 않고 디렉터리 전체를 포함한다.
+    # LICENSES는 일반 파일만 담는다. 하위 폴더·링크·점으로 시작하는 항목이 있으면 build-linux.sh의 고지 스테이징이 cargo deb 전에 실패한다.
     ["LICENSE", "usr/share/doc/tasty/", "644"],
     ["THIRD_PARTY_LICENSES.md", "usr/share/doc/tasty/", "644"],
     ["LICENSES/*", "usr/share/doc/tasty/LICENSES/", "644"],
-    # Linux 번들 검색 경로에 설치한다. BUILTINS 및 빌드 스크립트의 준비 목록과 맞춘다.
-    # 기준: crates/tasty-host-plugin/src/builtin.rs
-    ["target/release/tasty-plugin-claude",            "usr/lib/tasty/plugins/com.tasty.claude/",            "755"],
-    ["crates/tasty-plugin-claude/tasty-plugin.toml",  "usr/lib/tasty/plugins/com.tasty.claude/",            "644"],
-    ["crates/tasty-plugin-claude/tasty-plugin.toml.sig", "usr/lib/tasty/plugins/com.tasty.claude/",         "644"],
-    ["crates/tasty-plugin-claude/lang/*",             "usr/lib/tasty/plugins/com.tasty.claude/lang/",       "644"],
-    ["target/release/tasty-plugin-clipboard-viewer",             "usr/lib/tasty/plugins/com.tasty.clipboard-viewer/",             "755"],
-    ["crates/tasty-plugin-clipboard-viewer/tasty-plugin.toml",   "usr/lib/tasty/plugins/com.tasty.clipboard-viewer/",             "644"],
-    ["crates/tasty-plugin-clipboard-viewer/tasty-plugin.toml.sig", "usr/lib/tasty/plugins/com.tasty.clipboard-viewer/",          "644"],
-    ["crates/tasty-plugin-clipboard-viewer/lang/*",              "usr/lib/tasty/plugins/com.tasty.clipboard-viewer/lang/",        "644"],
-    ["target/release/tasty-plugin-codex",             "usr/lib/tasty/plugins/com.tasty.codex/",             "755"],
-    ["crates/tasty-plugin-codex/tasty-plugin.toml",   "usr/lib/tasty/plugins/com.tasty.codex/",             "644"],
-    ["crates/tasty-plugin-codex/tasty-plugin.toml.sig", "usr/lib/tasty/plugins/com.tasty.codex/",           "644"],
-    ["crates/tasty-plugin-codex/lang/*",              "usr/lib/tasty/plugins/com.tasty.codex/lang/",        "644"],
-    ["target/release/tasty-plugin-git-viewer",        "usr/lib/tasty/plugins/com.tasty.git-viewer/",        "755"],
-    ["crates/tasty-plugin-git-viewer/tasty-plugin.toml","usr/lib/tasty/plugins/com.tasty.git-viewer/",      "644"],
-    ["crates/tasty-plugin-git-viewer/tasty-plugin.toml.sig","usr/lib/tasty/plugins/com.tasty.git-viewer/",  "644"],
-    ["crates/tasty-plugin-git-viewer/lang/*",         "usr/lib/tasty/plugins/com.tasty.git-viewer/lang/",   "644"],
-    ["target/release/tasty-plugin-html",              "usr/lib/tasty/plugins/com.tasty.html/",              "755"],
-    ["crates/tasty-plugin-html/tasty-plugin.toml",    "usr/lib/tasty/plugins/com.tasty.html/",              "644"],
-    ["crates/tasty-plugin-html/tasty-plugin.toml.sig","usr/lib/tasty/plugins/com.tasty.html/",              "644"],
-    ["crates/tasty-plugin-html/lang/*",               "usr/lib/tasty/plugins/com.tasty.html/lang/",         "644"],
-    ["target/release/tasty-plugin-image",             "usr/lib/tasty/plugins/com.tasty.image/",             "755"],
-    ["crates/tasty-plugin-image/tasty-plugin.toml",   "usr/lib/tasty/plugins/com.tasty.image/",             "644"],
-    ["crates/tasty-plugin-image/tasty-plugin.toml.sig","usr/lib/tasty/plugins/com.tasty.image/",            "644"],
-    ["crates/tasty-plugin-image/lang/*",              "usr/lib/tasty/plugins/com.tasty.image/lang/",        "644"],
-    ["target/release/tasty-plugin-markdown",          "usr/lib/tasty/plugins/com.tasty.markdown/",          "755"],
-    ["crates/tasty-plugin-markdown/tasty-plugin.toml","usr/lib/tasty/plugins/com.tasty.markdown/",          "644"],
-    ["crates/tasty-plugin-markdown/tasty-plugin.toml.sig","usr/lib/tasty/plugins/com.tasty.markdown/",      "644"],
-    ["crates/tasty-plugin-markdown/lang/*",           "usr/lib/tasty/plugins/com.tasty.markdown/lang/",     "644"],
+    # Linux 번들 검색 경로에 설치한다. 원본은 build-linux.sh가 잠금 파일의 산출물을 받아 서명한 폴더다.
+    # 받은 <id>/ 폴더를 통째로 싣는다(실행 파일·매니페스트·서명·lang·고지 파일). mode를 적지 않으면 파일 권한을
+    # 그대로 쓰므로 build-linux.sh가 실행 파일 755, 나머지 644로 맞춘다. 패키지 안 목록은 build-linux.sh가 그 폴더와 대조한다.
+    { source = "target/bundled-plugins/**/*", dest = "usr/lib/tasty/plugins/" },
 ]
 
 [package.metadata.generate-rpm]
 license = "MIT"
 summary = "Cross-platform GPU-accelerated terminal emulator for AI coding agents"
-auto-req = "builtin"
+# 자동 Requires 방식은 scripts/build-linux.sh가 --auto-req find-requires로 정한다. cargo-generate-rpm은 이 표의
+# auto-req 값 중 "no"·"disabled"만 읽으므로 여기에 두지 않는다. 아래 requires 표는 이름 = "*" 형식만 쓴다
+# (build-linux.sh의 Requires 대조가 그 형식만 읽는다).
 assets = [
     { source = "target/release/tasty", dest = "/usr/bin/tasty", mode = "755" },
     { source = "assets/linux/tasty.desktop", dest = "/usr/share/applications/tasty.desktop", mode = "644" },
@@ -123,37 +101,13 @@ assets = [
     { source = "assets/icons/icon_256.png", dest = "/usr/share/icons/hicolor/256x256/apps/tasty.png", mode = "644" },
     { source = "assets/icons/icon_512.png", dest = "/usr/share/icons/hicolor/512x512/apps/tasty.png", mode = "644" },
     # RPM의 라이선스 설치 경로를 사용한다. 목록 범위는 Debian과 같다.
+    # 본문을 한 폴더에 펼치므로 LICENSES에 하위 폴더를 두지 않는다(scripts/lib/notice-set.sh가 거부한다).
     { source = "LICENSE", dest = "/usr/share/licenses/tasty/LICENSE", mode = "644" },
     { source = "THIRD_PARTY_LICENSES.md", dest = "/usr/share/licenses/tasty/THIRD_PARTY_LICENSES.md", mode = "644" },
     { source = "LICENSES/*", dest = "/usr/share/licenses/tasty/", mode = "644" },
-    { source = "target/release/tasty-plugin-claude",             dest = "/usr/lib/tasty/plugins/com.tasty.claude/tasty-plugin-claude",                       mode = "755" },
-    { source = "crates/tasty-plugin-claude/tasty-plugin.toml",   dest = "/usr/lib/tasty/plugins/com.tasty.claude/tasty-plugin.toml",                         mode = "644" },
-    { source = "crates/tasty-plugin-claude/tasty-plugin.toml.sig", dest = "/usr/lib/tasty/plugins/com.tasty.claude/tasty-plugin.toml.sig",                   mode = "644" },
-    { source = "crates/tasty-plugin-claude/lang/*",              dest = "/usr/lib/tasty/plugins/com.tasty.claude/lang/",                                     mode = "644" },
-    { source = "target/release/tasty-plugin-clipboard-viewer",             dest = "/usr/lib/tasty/plugins/com.tasty.clipboard-viewer/tasty-plugin-clipboard-viewer", mode = "755" },
-    { source = "crates/tasty-plugin-clipboard-viewer/tasty-plugin.toml",   dest = "/usr/lib/tasty/plugins/com.tasty.clipboard-viewer/tasty-plugin.toml",   mode = "644" },
-    { source = "crates/tasty-plugin-clipboard-viewer/tasty-plugin.toml.sig", dest = "/usr/lib/tasty/plugins/com.tasty.clipboard-viewer/tasty-plugin.toml.sig", mode = "644" },
-    { source = "crates/tasty-plugin-clipboard-viewer/lang/*",             dest = "/usr/lib/tasty/plugins/com.tasty.clipboard-viewer/lang/",               mode = "644" },
-    { source = "target/release/tasty-plugin-codex",              dest = "/usr/lib/tasty/plugins/com.tasty.codex/tasty-plugin-codex",                         mode = "755" },
-    { source = "crates/tasty-plugin-codex/tasty-plugin.toml",    dest = "/usr/lib/tasty/plugins/com.tasty.codex/tasty-plugin.toml",                          mode = "644" },
-    { source = "crates/tasty-plugin-codex/tasty-plugin.toml.sig", dest = "/usr/lib/tasty/plugins/com.tasty.codex/tasty-plugin.toml.sig",                     mode = "644" },
-    { source = "crates/tasty-plugin-codex/lang/*",               dest = "/usr/lib/tasty/plugins/com.tasty.codex/lang/",                                      mode = "644" },
-    { source = "target/release/tasty-plugin-git-viewer",         dest = "/usr/lib/tasty/plugins/com.tasty.git-viewer/tasty-plugin-git-viewer",               mode = "755" },
-    { source = "crates/tasty-plugin-git-viewer/tasty-plugin.toml", dest = "/usr/lib/tasty/plugins/com.tasty.git-viewer/tasty-plugin.toml",                   mode = "644" },
-    { source = "crates/tasty-plugin-git-viewer/tasty-plugin.toml.sig", dest = "/usr/lib/tasty/plugins/com.tasty.git-viewer/tasty-plugin.toml.sig",           mode = "644" },
-    { source = "crates/tasty-plugin-git-viewer/lang/*",          dest = "/usr/lib/tasty/plugins/com.tasty.git-viewer/lang/",                                 mode = "644" },
-    { source = "target/release/tasty-plugin-html",               dest = "/usr/lib/tasty/plugins/com.tasty.html/tasty-plugin-html",                           mode = "755" },
-    { source = "crates/tasty-plugin-html/tasty-plugin.toml",     dest = "/usr/lib/tasty/plugins/com.tasty.html/tasty-plugin.toml",                           mode = "644" },
-    { source = "crates/tasty-plugin-html/tasty-plugin.toml.sig", dest = "/usr/lib/tasty/plugins/com.tasty.html/tasty-plugin.toml.sig",                       mode = "644" },
-    { source = "crates/tasty-plugin-html/lang/*",                dest = "/usr/lib/tasty/plugins/com.tasty.html/lang/",                                       mode = "644" },
-    { source = "target/release/tasty-plugin-image",              dest = "/usr/lib/tasty/plugins/com.tasty.image/tasty-plugin-image",                         mode = "755" },
-    { source = "crates/tasty-plugin-image/tasty-plugin.toml",    dest = "/usr/lib/tasty/plugins/com.tasty.image/tasty-plugin.toml",                          mode = "644" },
-    { source = "crates/tasty-plugin-image/tasty-plugin.toml.sig", dest = "/usr/lib/tasty/plugins/com.tasty.image/tasty-plugin.toml.sig",                     mode = "644" },
-    { source = "crates/tasty-plugin-image/lang/*",               dest = "/usr/lib/tasty/plugins/com.tasty.image/lang/",                                      mode = "644" },
-    { source = "target/release/tasty-plugin-markdown",           dest = "/usr/lib/tasty/plugins/com.tasty.markdown/tasty-plugin-markdown",                   mode = "755" },
-    { source = "crates/tasty-plugin-markdown/tasty-plugin.toml", dest = "/usr/lib/tasty/plugins/com.tasty.markdown/tasty-plugin.toml",                       mode = "644" },
-    { source = "crates/tasty-plugin-markdown/tasty-plugin.toml.sig", dest = "/usr/lib/tasty/plugins/com.tasty.markdown/tasty-plugin.toml.sig",               mode = "644" },
-    { source = "crates/tasty-plugin-markdown/lang/*",            dest = "/usr/lib/tasty/plugins/com.tasty.markdown/lang/",                                   mode = "644" },
+    # 번들 플러그인: deb와 같은 원본 폴더를 통째로 싣는다. 권한은 파일 권한을 따른다.
+    # 이 표는 파일만 싣는다. 폴더 항목은 scripts/build-linux.sh가 scripts/lib/rpm_dir_assets.py로 덧붙인다.
+    { source = "target/bundled-plugins/**/*", dest = "/usr/lib/tasty/plugins/" },
 ]
 
 [package.metadata.generate-rpm.requires]
@@ -161,9 +115,13 @@ freetype = "*"
 fontconfig = "*"
 
 # Debian의 libvulkan1과 같은 동적 로딩용 권장 의존성이다.
+# tray-icon은 AppIndicator를 링크하지 않고 실행 중에 열어서 자동 Requires에 나오지 않는다. 패키지 이름이 배포판마다
+# 달라(Fedora libayatana-appindicator-gtk3, openSUSE 등) soname capability로 권장한다. cargo-generate-rpm은 키를
+# 그대로 Recommends 이름으로 쓴다.
 [package.metadata.generate-rpm.recommends]
 vulkan-loader = "*"
 zenity = "*"
+"libayatana-appindicator3.so.1()(64bit)" = "*"
 
 # 모듈과 공개 API는 lib에, 실행 진입점은 bin에 둔다.
 # 외부 공개 범위는 cargo doc -p tasty --no-deps로 확인할 수 있다.
@@ -183,6 +141,7 @@ url = "2"
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls"] }
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
 flate2 = "=1.1.9"
+tasty-cell-renderer = { path = "crates/tasty-cell-renderer" }
 tasty-font = { path = "crates/tasty-font" }
 tasty-hooks = { path = "crates/tasty-hooks" }
 tasty-lua = { path = "crates/tasty-lua" }
@@ -193,6 +152,7 @@ tasty-telemetry = { path = "crates/tasty-telemetry" }
 tasty-agent = { path = "crates/tasty-agent" }
 tasty-task-runtime = { path = "crates/tasty-task-runtime" }
 tasty-dag-layout = { path = "crates/tasty-dag-layout" }
+tasty-bay-layout = { path = "crates/tasty-bay-layout" }
 tasty-design-tokens = { path = "crates/tasty-design-tokens" }
 tasty-plugin-protocol = { path = "crates/tasty-plugin-protocol" }
 tasty-plugin-manifest = { path = "crates/tasty-plugin-manifest" }
@@ -200,6 +160,7 @@ tasty-host-plugin = { path = "crates/tasty-host-plugin" }
 tasty-ipc = { path = "crates/tasty-ipc" }
 tasty-cli = { path = "crates/tasty-cli" }
 tasty-model = { path = "crates/tasty-model" }
+tasty-html-script = { path = "crates/tasty-html-script" }
 # 구조 저널 runtime(시험 전용, 제품 미연결)이 도메인 규칙과 저장 계약을 연결한다.
 tasty-core = { path = "crates/tasty-core" }
 tasty-event-store = { path = "crates/tasty-event-store" }
@@ -221,7 +182,10 @@ tasty-themes = { path = "crates/tasty-themes" }
 tasty-egui-theme = { path = "crates/tasty-egui-theme", optional = true }
 # egui 렌더링 기능은 아래 gui feature에서만 활성화한다.
 tasty-icons = { path = "crates/tasty-icons" }
+tasty-view = { path = "crates/tasty-view", optional = true }
+tasty-tutorial = { path = "crates/tasty-tutorial", optional = true }
 tasty-ui-widgets = { path = "crates/tasty-ui-widgets", optional = true }
+tasty-sidebar = { path = "crates/tasty-sidebar", optional = true }
 tasty-type-appearance = { path = "crates/tasty-type-appearance" }
 tasty-type-geometry = { path = "crates/tasty-type-geometry" }
 tasty-cell-width = { path = "crates/tasty-cell-width" }
@@ -240,13 +204,18 @@ wgpu = { version = "24", optional = true }
 
 egui = { version = "0.31", optional = true }
 egui-wgpu = { version = "0.31", optional = true }
-egui-winit = { version = "0.31", optional = true }
+# smithay-clipboard is left out: its data device would compete with Tasty's standing one for
+# incoming drags on native Wayland, where Tasty carries egui's clipboard itself. arboard stays for X11.
+# winit keeps its default features through the direct winit dependency.
+egui-winit = { version = "0.31", optional = true, default-features = false, features = ["arboard", "bytemuck", "links", "wayland", "x11"] }
 # SVG 아이콘을 읽고 현재 글자색으로 그리는 데 사용한다.
 egui_extras = { version = "0.31", features = ["svg", "image"], optional = true }
 # egui는 결합 문자를 앞 글자에 합치지 않아 표시용 문자열만 NFC로 합성한다.
 icu_normalizer = { version = "2.1", default-features = false, features = ["compiled_data"], optional = true }
 
 termwiz = "0.22"
+# attach mirror가 받는 바이트에서 OSC 52 쓰기의 시작과 끝을 termwiz와 같은 파서 규칙으로 본다.
+vtparse = { version = "0.6.2", optional = true }
 
 pollster = "0.4"
 
@@ -278,7 +247,6 @@ jsonschema = { version = "0.30", default-features = false }
 clap = { version = "4", features = ["derive"] }
 
 cosmic-text = { version = "0.18", optional = true }
-bytemuck = { version = "1", features = ["derive"], optional = true }
 
 regex = "1"
 
@@ -305,19 +273,21 @@ directories = "6"
 
 tempfile = "3"
 
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "fallible_uint"] }
 
 rand = "0.9"
 
-# UTC 시각만 사용하므로 기본 시간대 데이터 의존성은 제외한다.
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# 로컬 시각 표시와 UTC rfc3339 문자열. Windows는 시간대 자료가 OS에 없어 기본 기능의 묶음 자료를 쓴다.
+jiff = "1"
 pulldown-cmark = { version = "0.12", default-features = false, optional = true }
-tray-icon = { version = "0.22", optional = true }
+# 기본 기능 libxdo는 쓰지 않는 muda PredefinedMenuItem(복사·붙여넣기 키 입력)용이라 끈다. Linux 배포본이
+# 빌드 머신의 libxdo soname에 묶인다. 본체와 tasty-platform 두 선언에서 모두 꺼야 feature 통합으로 다시 켜지지 않는다.
+tray-icon = { version = "0.22", default-features = false, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSURLRequest", "NSObject", "NSArray", "NSDate", "NSSet", "NSURLAuthenticationChallenge", "NSURLCredential", "NSURLProtectionSpace", "NSURLSession", "NSProcessInfo"], optional = true }
-objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKWebViewConfiguration", "WKPreferences", "WKWebsiteDataStore", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKFrameInfo", "WKWebpagePreferences", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKUserScript", "WKURLSchemeHandler", "WKURLSchemeTask", "WKWebsiteDataRecord", "block2"], optional = true }
+objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKWebViewConfiguration", "WKPreferences", "WKWebsiteDataStore", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKFrameInfo", "WKWebpagePreferences", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKUserScript", "WKContentWorld", "WKURLSchemeHandler", "WKURLSchemeTask", "WKWebsiteDataRecord", "block2"], optional = true }
 objc2-app-kit = { version = "0.3", features = ["NSView", "NSWindow", "NSResponder", "NSMenu", "NSMenuItem", "NSEvent", "NSGraphics", "NSPasteboard", "NSPasteboardItem", "NSApplication", "NSRunningApplication", "NSImage", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSWorkspace", "libc"], optional = true }
 # WKContentRuleList의 completion handler에 필요한 블록 타입이다.
 block2 = { version = "0.6", optional = true }
@@ -327,6 +297,7 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.61"
+winreg = "0.10.1"
 webview2-com = { version = "0.38", optional = true }
 windows = { version = "0.61", features = [
     "Wdk_Foundation",
@@ -368,6 +339,9 @@ wayland-backend = { version = "0.3.14", features = ["client_system"], optional =
 # 단일 실행: org.freedesktop.Application 서비스와 두 번째 프로세스의 Activate 호출.
 zbus = { version = "6.2", default-features = false, features = ["default-rt", "proxy", "service"], optional = true }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.61", features = ["Win32_UI_Input_Ime"] }
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
@@ -381,6 +355,7 @@ default = ["gui"]
 # headless에서 윈도잉·egui·GPU 의존성을 제외하도록 GUI 기능을 여기서 함께 켠다.
 gui = [
     "dep:winit",
+    "dep:vtparse",
     "tasty-platform/gui",
     "dep:wgpu",
     "dep:egui",
@@ -392,12 +367,15 @@ gui = [
     # 이 feature가 선택 의존성인 tasty-key-match도 활성화한다.
     "tasty-key-match/egui-input",
     "dep:tasty-egui-theme",
+    "dep:tasty-tutorial",
     "dep:tasty-ui-widgets",
+    "dep:tasty-sidebar",
+    "dep:tasty-view",
+    "tasty-view/gpu",
     "tasty-icons/egui",
     "tasty-type-appearance/egui-compat",
-    "tasty-font/gpu",
+    "tasty-cell-renderer/gpu",
     "dep:cosmic-text",
-    "dep:bytemuck",
     "dep:webbrowser",
     "dep:arboard",
     "dep:png",
@@ -440,6 +418,16 @@ tasty-test-support = { path = "crates/tasty-test-support" }
 tasty-host-plugin = { path = "crates/tasty-host-plugin", features = ["test-support"] }
 # writer 없이 바로 실행하는 핸들과 시험이 직접 잠그는 공유 저장소를 활성화한다.
 tasty-memory = { path = "crates/tasty-memory", features = ["test-support"] }
+# 실행한 인스턴스에 머신 통로를 열어 한도와 사용량을 읽는 시험이 쓴다.
+tasty-machines = { path = "crates/tasty-machines" }
+# 설치 전에 버려진 연결의 시도 취소가 등록 소켓을 닫았는지 App 시험이 읽는다.
+tasty-remote = { path = "crates/tasty-remote", features = ["test-support"] }
+# 시험 빌드의 기기 키를 임시 폴더에 둔다(실제 데이터 루트에 키를 만들지 않는다).
+tasty-ipc = { path = "crates/tasty-ipc", features = ["test-support"] }
+# 시험이 러너 스레드가 실제로 끝났는지 회수 없이 조회하는 함수를 활성화한다.
+tasty-task-runtime = { path = "crates/tasty-task-runtime", features = ["test-support"] }
+# 탭 줄 시험이 그리기 출력의 도형 순서를 읽는 도구를 쓴다.
+tasty-ui-widgets = { path = "crates/tasty-ui-widgets", features = ["test-support"] }
 tasty-doc-guards = { path = "crates/tasty-doc-guards" }
 # 지연 시험의 대조 측정용이다. docs/dev-guide/self-verification.md#시간-측정과-실패-진단
 tasty-latency-control = { path = "crates/tasty-latency-control" }
@@ -448,6 +436,10 @@ tempfile = "3"
 # soak 하네스에서 프로세스 트리와 RSS를 조회한다.
 # 호스트의 런타임 샘플링은 tasty-host-plugin이 별도 의존성으로 사용한다.
 sysinfo = "0.35"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# X11 커서 재진입 시험이 winit 창의 XI2 Motion 을 따로 구독해 서버가 낸 motion 을 확인한다.
+x11rb = { version = "0.13", features = ["xinput"] }
 
 # gui_common이 GUI 선택 의존성을 사용하므로 headless 테스트에서 제외한다.
 [[test]]
@@ -458,13 +450,29 @@ required-features = ["gui"]
 # Tasty가 포크 전용 API를 호출하므로 패치만 걷으면 컴파일이 실패한다.
 # 포크가 담은 패치와 상류 반영 후 교체 조건: docs/dev-guide/dep-issues.md
 [patch.crates-io]
-winit = { git = "https://github.com/zilhak/winit-ime-fix.git", rev = "83d620da3b15518fd9b6371138957a6da85964ab" }
+winit = { git = "https://github.com/tasty-terminal/winit-ime-fix.git", rev = "163be902ae6c7fb67e7a9f40e8927b3afa98f6ab" }
+# egui 포크(패스 사이에 닫힌 modal 하한을 그 패스 안에서 내리는 Memory::sync_top_modal_layer, 레이어를 다른 레이어
+# 바로 위로 그 패스 안에서 옮기는 Areas::place_above)는 커밋으로 고정한다.
+# 같은 커밋이 아래 epaint 패치도 담는다. egui와 epaint는 같은 rev여야 포크가 git 출처 하나로 남는다.
+# Tasty가 포크 전용 API를 호출하므로 패치만 걷으면 컴파일이 실패한다.
+# 포크가 담은 패치와 상류 반영 후 교체 조건: docs/dev-guide/dep-issues.md
+egui = { git = "https://github.com/tasty-terminal/egui-fix.git", rev = "10b7a48bd137497e5c8d9c275b276136f6b8228c" }
 # 413 응답 뒤 남은 본문을 읽지 않고 닫도록 패치한 사본이다.
 # 패치 범위와 상류 버전으로 돌아갈 조건: vendor/tiny_http/PATCHES.md
 tiny_http = { path = "vendor/tiny_http" }
-# 글리프가 글꼴 atlas보다 크면 패닉하는 대신 그 글자를 비우도록 패치한 사본이다.
-# 패치 범위와 상류 버전으로 돌아갈 조건: vendor/epaint/PATCHES.md
-epaint = { path = "vendor/epaint" }
+# 글리프가 글꼴 atlas보다 크면 패닉하는 대신 그 글자를 비우는 패치 등을 egui 포크의 같은 커밋에서 받는다.
+# 패치 범위와 상류 버전으로 돌아갈 조건: docs/dev-guide/dep-issues.md
+epaint = { git = "https://github.com/tasty-terminal/egui-fix.git", rev = "10b7a48bd137497e5c8d9c275b276136f6b8228c" }
+# 파서 상태를 읽는 함수를 더한 사본이다. attach 효과 소유자의 시퀀스 끝을 판정한다.
+# 패치 범위와 상류 버전으로 돌아갈 조건: vendor/vtparse/PATCHES.md
+vtparse = { path = "vendor/vtparse" }
+
+# 포크의 egui·epaint가 같은 워크스페이스 경로로 가리키는 emath·ecolor·epaint_default_fonts를 crates.io 판으로 돌린다.
+# epaint는 포크 egui의 경로 의존이 같은 git 출처로 풀린다. 한 벌만 남아 egui-wgpu·egui-winit과 타입이 같아진다.
+[patch."https://github.com/tasty-terminal/egui-fix.git"]
+emath = "0.31.1"
+ecolor = "0.31.1"
+epaint_default_fonts = "0.31.1"
 
 [lints]
 workspace = true
@@ -505,25 +513,7 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.tasty-output]
 opt-level = 3
-[profile.dev.package.tasty-plugin-agent-stream]
-opt-level = 3
-[profile.dev.package.tasty-plugin-claude]
-opt-level = 3
-[profile.dev.package.tasty-plugin-clipboard-viewer]
-opt-level = 3
-[profile.dev.package.tasty-plugin-codex]
-opt-level = 3
-[profile.dev.package.tasty-plugin-git-viewer]
-opt-level = 3
-[profile.dev.package.tasty-plugin-html]
-opt-level = 3
-[profile.dev.package.tasty-plugin-image]
-opt-level = 3
 [profile.dev.package.tasty-plugin-manifest]
-opt-level = 3
-[profile.dev.package.tasty-plugin-markdown]
-opt-level = 3
-[profile.dev.package.tasty-plugin-mesh-demo]
 opt-level = 3
 [profile.dev.package.tasty-plugin-protocol]
 opt-level = 3
@@ -553,6 +543,8 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.tasty-ui-widgets]
 opt-level = 3
+[profile.dev.package.tasty-sidebar]
+opt-level = 3
 [profile.dev.package.tasty-gallery]
 opt-level = 3
 [profile.dev.package.tasty-tui-simulator]
@@ -576,7 +568,9 @@ opt-level = 3
 
 [profile.release]
 lto = "thin"
-strip = true
+# 디버그 정보만 지우고 함수 이름 표는 남겨 crash report backtrace에 함수 이름이 나오게 한다.
+# 패키지 도구의 strip 차단과 Windows tasty.pdb는 docs/dev-guide/crash-diagnostics.md#배포본의-심볼에 있다.
+strip = "debuginfo"
 opt-level = 3
 
 # 배포 패키지는 release 설정에 전체 LTO를 추가한다.

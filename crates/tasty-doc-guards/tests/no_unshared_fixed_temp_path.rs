@@ -12,21 +12,26 @@ use tasty_doc_guards::temp_path::{Census, census, discriminator_chains};
 const SCAN_ROOTS: &[&str] = &["src", "crates", "tests"];
 
 // 2026-09-05 측정: files=1256, sites=55, uniquified=49, reasoned=6. 정상적인 감소를 허용하도록 하한에 여유를 뒀다.
+// 2026-12-04: 손으로 이름 지은 시험 임시 폴더를 TempDir로 옮겨 sites·uniquified가 줄었다(기점 93·80, 줄어든 자리는
+// 모두 tempfile 소유로 바뀐 곳). 옮긴 뒤의 측정(sites 28~34, uniquified 15~21)에 처음과 비슷한 여유를 두고 낮췄다.
 const MIN_FILES: usize = 1100;
-const MIN_SITES: usize = 40;
-const MIN_UNIQUIFIED: usize = 35;
+const MIN_SITES: usize = 20;
+const MIN_UNIQUIFIED: usize = 10;
 const MIN_REASONED: usize = 4;
 
 /// 경로 조립의 수신자로 연결하지 못한 temp_dir 호출 수의 상한이다.
 /// 2026-09-06 측정은 4개였다. 읽기 전용 전달과 파일 밖에서의 경로 생성이 섞일 수 있어
 /// 늘면 위반으로 단정하지 않고 검토한다. 줄어든 것은 실패가 아니다. 수신자 추적 범위는 temp_path::path_building_lines에 있다.
-const UNPAIRED_RATCHET: usize = 4;
+/// 2026-12-04에 5개가 됐다. 늘어난 1개는 보조 채널 고아 소켓 회수가 임시 폴더를 나열하는 자리로, `temp_dir()` 결과가
+/// 이 검사가 추적하는 경로 조립으로 이어지지 않는다(crates/tasty-host-plugin/src/handle_channel/socket_file.rs의 `spawn_orphan_reclaim_once`).
+const UNPAIRED_RATCHET: usize = 5;
 
 /// 프로세스 ID는 있으나 같은 프로세스의 재호출을 구분할 성분·사유가 없는 경로 수다.
 /// 2026-09-08의 2b0176eef에서 38개였다. 프로세스별 한 번만 실행하거나 호출자가 서로 다른
 /// 판별자를 주는 경우도 포함돼 수 자체가 결함 개수는 아니다. 호출부 조건을 검토해야 한다.
 /// 스레드 ID는 같은 스레드의 재호출을 구분하지 못한다. 사유가 있으면 이 수에서 제외한다.
-const RECALL_BLIND_RATCHET: usize = 37;
+/// 2026-12-04: 해당 자리 대부분을 TempDir로 옮겨 6개로 줄어 래칫을 내렸다.
+const RECALL_BLIND_RATCHET: usize = 6;
 
 /// 실제 검사와 작은 합성 입력이 같은 실패 판정을 쓰도록 하한·래칫을 인자로 받는다.
 struct Floors {

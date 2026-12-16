@@ -4,12 +4,16 @@
 //! 소비자의 dev-dependency로만 사용하며 제품 바이너리에는 포함하지 않는다.
 
 #[cfg(unix)]
+mod dir_mode;
+#[cfg(unix)]
 mod executable;
 mod process_state;
 mod rerun_alone;
 
 use std::sync::{Mutex, MutexGuard};
 
+#[cfg(unix)]
+pub use dir_mode::DirModeRestore;
 #[cfg(unix)]
 pub use executable::write_executable;
 pub use process_state::proc_stat_reads_finished;
@@ -108,6 +112,69 @@ impl Default for IsolatedHome {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// 잠금 파일(`official-plugins.lock.toml`)이 가리키는 공식 플러그인 릴리스 산출물의 매니페스트·번역 원문 폴더.
+/// 호스트 계약 시험이 공식 매니페스트를 읽을 때 입력으로 쓴다. 갱신은 `scripts/sync-official-plugin-fixtures.sh`가 한다.
+pub fn official_plugin_dir(id: &str) -> std::path::PathBuf {
+    official_plugin_fixtures_root().join(id)
+}
+
+/// 공식 플러그인 픽스처 폴더들이 있는 루트(`fixtures/official-plugins`).
+pub fn official_plugin_fixtures_root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join("official-plugins")
+}
+
+/// 호스트 시험이 보는 번들 플러그인 매니페스트 폴더. workspace 크레이트 바로 아래의
+/// `tasty-plugin.toml` 폴더와 공식 플러그인 픽스처 폴더의 합집합이다. 같은 id가 workspace와 픽스처
+/// 양쪽에 있으면 픽스처 쪽을 남긴다(공식 플러그인의 계약은 잠금 파일이 가리키는 릴리스 산출물이다).
+/// id 순으로 돌려준다.
+///
+/// # Panics
+///
+/// 폴더를 읽지 못하거나 매니페스트를 해석하지 못하면 panic한다. 같은 원천(workspace 또는 픽스처)
+/// 안에서 id가 겹쳐도 두 경로를 밝히고 panic한다. 계약 검증(`validate`)은 하지 않는다.
+pub fn bundled_plugin_manifest_dirs() -> Vec<std::path::PathBuf> {
+    fn manifest_dirs_under(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut dirs: Vec<_> = std::fs::read_dir(root)
+            .unwrap_or_else(|e| panic!("{} 를 읽지 못했다: {e}", root.display()))
+            .map(|e| {
+                e.unwrap_or_else(|e| panic!("{} 항목을 읽지 못했다: {e}", root.display()))
+                    .path()
+            })
+            .filter(|dir| dir.join("tasty-plugin.toml").is_file())
+            .collect();
+        dirs.sort();
+        dirs
+    }
+    // 고를 때는 검증하지 않는다. 같은 id의 사본이 계약 오류를 가져도 픽스처 선택 전에 멈추지 않게 하고,
+    // 검증은 호출자가 고른 매니페스트에 한다.
+    fn by_id(
+        dirs: Vec<std::path::PathBuf>,
+    ) -> std::collections::BTreeMap<String, std::path::PathBuf> {
+        let mut by_id: std::collections::BTreeMap<String, std::path::PathBuf> =
+            std::collections::BTreeMap::new();
+        for dir in dirs {
+            let id = tasty_plugin_manifest::Manifest::read(&dir)
+                .unwrap_or_else(|e| panic!("{} 매니페스트를 읽지 못했다: {e}", dir.display()))
+                .id;
+            if let Some(prev) = by_id.get(&id) {
+                panic!(
+                    "같은 원천에서 id {id} 가 두 번 나온다: {} 와 {}",
+                    prev.display(),
+                    dir.display()
+                );
+            }
+            by_id.insert(id, dir);
+        }
+        by_id
+    }
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut merged = by_id(manifest_dirs_under(&here.join("..")));
+    merged.extend(by_id(manifest_dirs_under(&official_plugin_fixtures_root())));
+    merged.into_values().collect()
 }
 
 /// 플랫폼에 맞는 시험용 절대경로. tmp/exp는 Unix의 /tmp/exp, Windows의 C:\tmp\exp가 된다.
@@ -230,12 +297,11 @@ pub mod strip_env_keys {
 
     /// 번들 Claude·Codex 매니페스트의 제거 선언. 키는 매니페스트 id 다.
     pub fn bundled_plugin_rules() -> BTreeMap<String, InheritedEnvRules> {
-        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        ["tasty-plugin-claude", "tasty-plugin-codex"]
+        ["com.tasty.claude", "com.tasty.codex"]
             .into_iter()
-            .map(|dir| {
-                let m = tasty_plugin_manifest::Manifest::load(&crates.join(dir))
-                    .unwrap_or_else(|e| panic!("{dir} 매니페스트를 읽지 못했다: {e}"));
+            .map(|id| {
+                let m = tasty_plugin_manifest::Manifest::load(&crate::official_plugin_dir(id))
+                    .unwrap_or_else(|e| panic!("{id} 매니페스트를 읽지 못했다: {e}"));
                 (m.id, m.contributes.strip_inherited_env.to_rules())
             })
             .collect()
@@ -319,24 +385,18 @@ pub mod strip_env_keys {
 /// agent provider 자격 판정이 읽는 namespace 소유 표의 시험용 고정값.
 /// 한 시험 바이너리의 시험들이 공용 표를 공유하므로 모두 같은 표를 발행한다.
 pub mod namespace_owners {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use tasty_utils::plugin_namespaces::{NamespaceOwner, publish};
 
     /// 자격이 있는 provider. 번들 Claude·Codex 와 임의 이름의 커스텀 플러그인.
     pub const READY: &[&str] = &["claude", "codex", "foo"];
     /// 소유 플러그인이 비활성인 provider.
     pub const DISABLED: &str = "off";
-    /// 소유 플러그인에 `agent.turn_report` 허가가 없는 provider.
-    pub const NO_PERMISSION: &str = "noperm";
 
-    fn owner(plugin_id: &str, enabled: bool, permissions: &[&str]) -> NamespaceOwner {
+    fn owner(plugin_id: &str, enabled: bool) -> NamespaceOwner {
         NamespaceOwner {
             plugin_id: plugin_id.to_string(),
             enabled,
-            permissions: permissions
-                .iter()
-                .map(|p| p.to_string())
-                .collect::<BTreeSet<_>>(),
         }
     }
 
@@ -345,21 +405,10 @@ pub mod namespace_owners {
         for provider in READY {
             table.insert(
                 provider.to_string(),
-                owner(
-                    &format!("com.example.{provider}"),
-                    true,
-                    &["agent.turn_report"],
-                ),
+                owner(&format!("com.example.{provider}"), true),
             );
         }
-        table.insert(
-            DISABLED.into(),
-            owner("com.example.off", false, &["agent.turn_report"]),
-        );
-        table.insert(
-            NO_PERMISSION.into(),
-            owner("com.example.noperm", true, &["agent"]),
-        );
+        table.insert(DISABLED.into(), owner("com.example.off", false));
         publish(table);
     }
 }

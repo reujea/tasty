@@ -1,6 +1,8 @@
 //! 서버의 mesh 구독 상태. 실제 plugin context 전송과 frame 중계는 PluginManager를 가진 계층이 맡는다.
 //! GUI·헤드리스가 같은 상태를 갱신하며 각 전송 루프가 변경 표시와 입력을 소비한다.
 
+mod edits;
+pub(crate) use edits::route_edit_outcomes;
 use std::collections::HashMap;
 
 use crate::core::attach::AttachClientId;
@@ -17,6 +19,8 @@ pub(crate) struct MeshMirrorContext {
     pub(crate) pixels_per_point: f32,
     pub(crate) theme: Option<ThemeWire>,
     pub(crate) focused: bool,
+    pub(crate) ime_cursor: bool,
+    edits: edits::ServerEdits,
     /// 바뀐 context나 입력만 보내도록 전송 루프가 소비하는 표시.
     pub(crate) dirty: bool,
     /// 신규 구독이나 재전송 요청에서 전체 texture를 요구한다.
@@ -27,6 +31,7 @@ pub(crate) struct MeshMirrorContext {
     next_frame_id: u64,
     pending_events: Vec<RawInputEventWire>,
     pending_bytes: usize,
+    large_input_pending: bool,
     /// MeshContext에는 modifier가 없어 마지막 MeshInput의 값을 다음 context 전송에 쓴다.
     pub(crate) last_modifiers: ModifiersWire,
 }
@@ -96,6 +101,8 @@ impl MeshMirrorRegistry {
                         pixels_per_point,
                         theme,
                         focused,
+                        ime_cursor: false,
+                        edits: Default::default(),
                         dirty: true,
                         // 새 구독은 이전 texture delta를 못 받았으므로 전체 texture가 필요하다.
                         need_full_textures: true,
@@ -103,6 +110,7 @@ impl MeshMirrorRegistry {
                         next_frame_id: 0,
                         pending_events: Vec::new(),
                         pending_bytes: 0,
+                        large_input_pending: false,
                         last_modifiers: ModifiersWire::default(),
                     },
                 );
@@ -110,6 +118,12 @@ impl MeshMirrorRegistry {
         }
     }
 
+    pub(crate) fn set_features(&mut self, surface_id: u32, enabled: bool, relay: bool) {
+        if let Some(c) = self.contexts.get_mut(&surface_id) {
+            c.ime_cursor = enabled;
+            c.edits.enabled = relay;
+        }
+    }
     pub(crate) fn get(&self, surface_id: u32) -> Option<&MeshMirrorContext> {
         self.contexts.get(&surface_id)
     }
@@ -125,12 +139,30 @@ impl MeshMirrorRegistry {
         }
     }
 
+    /// 플러그인이 입력 없이 다시 그려 달라고 한 surface의 구독을 dirty로 표시한다.
+    /// 창 없는 엔진은 이 표시를 보고 다음 context를 보낸다. 구독이 없으면 false다.
+    pub(crate) fn mark_invalidated(&mut self, surface_id: u32) -> bool {
+        match self.contexts.get_mut(&surface_id) {
+            Some(ctx) => {
+                ctx.dirty = true;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// dirty만 소비한다. 전체 texture 요청과 대기 입력은 별도 함수로 가져간다.
     pub(crate) fn take_dirty(&mut self, surface_id: u32) -> bool {
         self.contexts
             .get_mut(&surface_id)
             .map(|c| std::mem::take(&mut c.dirty))
             .unwrap_or(false)
+    }
+
+    #[cfg(any(feature = "gui", test))]
+    /// A quiet GUI host must wake up to relay a new subscription or recovery request.
+    pub(crate) fn needs_texture_redraw(&self) -> bool {
+        self.contexts.values().any(|ctx| ctx.need_full_textures)
     }
 
     pub(crate) fn take_need_full_textures(&mut self, surface_id: u32) -> bool {
@@ -161,13 +193,23 @@ impl MeshMirrorRegistry {
         match self.contexts.get_mut(&surface_id) {
             Some(ctx) => {
                 let bytes = serde_json::to_vec(&input).map_or(usize::MAX, |value| value.len());
+                // One assembled input can share a pump with the normal queue of pointer and key events.
+                let large = bytes > tasty_ipc::stream::MAX_FRAME_LEN as usize;
                 if ctx.pending_events.len().saturating_add(input.events.len()) > 1024
-                    || ctx.pending_bytes.saturating_add(bytes) > 1024 * 1024
+                    || (large
+                        && (ctx.large_input_pending || bytes > tasty_ipc::mesh_input::MAX_INPUT))
+                    || (!large
+                        && ctx.pending_bytes.saturating_add(bytes)
+                            > tasty_ipc::stream::MAX_FRAME_LEN as usize)
                 {
                     tracing::warn!(surface_id, "remote mesh input capacity exhausted");
                     return false;
                 }
-                ctx.pending_bytes += bytes;
+                if large {
+                    ctx.large_input_pending = true;
+                } else {
+                    ctx.pending_bytes += bytes;
+                }
                 ctx.last_modifiers = input.modifiers;
                 ctx.pending_events.extend(input.events);
                 ctx.dirty = true;
@@ -182,6 +224,7 @@ impl MeshMirrorRegistry {
             .get_mut(&surface_id)
             .map(|c| {
                 c.pending_bytes = 0;
+                c.large_input_pending = false;
                 std::mem::take(&mut c.pending_events)
             })
             .unwrap_or_default()
@@ -220,8 +263,11 @@ mod tests {
             None,
             true,
         );
+        assert!(reg.needs_texture_redraw());
         assert!(reg.take_dirty(1));
+        assert!(reg.needs_texture_redraw());
         assert!(reg.take_need_full_textures(1));
+        assert!(!reg.needs_texture_redraw());
         assert!(!reg.take_dirty(1));
         assert!(!reg.take_need_full_textures(1));
     }
@@ -314,6 +360,36 @@ mod tests {
         assert!(reg.take_dirty(9));
     }
 
+    /// Given 구독 하나의 최초 표시를 소비함, When 그 ID와 구독 없는 ID를 invalidated로 표시하면,
+    /// Then 구독한 ID만 dirty가 되고 전체 texture 요청은 다시 서지 않으며, 없는 ID는 구독을 만들지 않는다.
+    #[test]
+    fn invalidation_marks_only_an_existing_subscription_dirty() {
+        let mut reg = MeshMirrorRegistry::default();
+        reg.upsert(
+            9,
+            1,
+            1,
+            std::sync::Weak::new(),
+            Some(1),
+            10,
+            10,
+            1.0,
+            None,
+            false,
+        );
+        reg.take_dirty(9);
+        reg.take_need_full_textures(9);
+
+        assert!(!reg.mark_invalidated(8));
+        assert!(reg.get(8).is_none());
+        assert!(!reg.take_dirty(9));
+
+        assert!(reg.mark_invalidated(9));
+        assert!(reg.take_dirty(9));
+        assert!(!reg.take_need_full_textures(9));
+        assert!(!reg.take_dirty(9));
+    }
+
     #[test]
     fn should_forward_generation_dedupes() {
         let mut reg = MeshMirrorRegistry::default();
@@ -402,6 +478,43 @@ mod tests {
         assert!(reg.get(9).unwrap().last_modifiers.ctrl);
         assert!(reg.take_pending_events(9).is_empty());
     }
+    #[test]
+    fn an_assembled_paste_keeps_the_adjacent_events_and_releases_its_slot_on_drain() {
+        let mut reg = MeshMirrorRegistry::default();
+        reg.upsert(
+            9,
+            1,
+            1,
+            std::sync::Weak::new(),
+            Some(1),
+            10,
+            10,
+            1.0,
+            None,
+            true,
+        );
+        let input = |event| RawInputWire {
+            events: vec![event],
+            ..Default::default()
+        };
+        let pointer = RawInputEventWire::PointerMoved { x: 1., y: 2. };
+        let paste = RawInputEventWire::EditRequest {
+            edit_id: 1,
+            edit: tasty_plugin_protocol::EditRequestWire::PasteText {
+                text: "v20-".repeat(262150),
+            },
+        };
+        assert!(reg.push_input(9, input(pointer.clone())));
+        assert!(reg.push_input(9, input(paste.clone())));
+        assert!(reg.push_input(9, input(pointer.clone())));
+        assert!(!reg.push_input(9, input(paste.clone())));
+        assert_eq!(
+            reg.take_pending_events(9),
+            [pointer.clone(), paste.clone(), pointer]
+        );
+        assert!(reg.push_input(9, input(paste)));
+    }
+
     #[test]
     fn input_overflow_preserves_the_retained_prefix() {
         let mut reg = MeshMirrorRegistry::default();

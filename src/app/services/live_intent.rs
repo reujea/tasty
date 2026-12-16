@@ -20,6 +20,8 @@ impl AppServices {
             }
             DomainIntent::ChangeSettings { change, done } => {
                 use crate::app::settings_change::SettingsOutcome;
+                #[cfg(test)]
+                crate::app::settings_change::apply_probe::fire();
                 let mut new_settings = engine.runtime.settings.clone();
                 let checked = change.apply(&mut new_settings).and_then(|changed| {
                     new_settings.validate_runtime()?;
@@ -35,6 +37,7 @@ impl AppServices {
                         Ok(Vec::new())
                     }
                     Err(reason) => {
+                        done.note_rejected(&reason);
                         done.finish(SettingsOutcome::Rejected(reason));
                         Ok(Vec::new())
                     }
@@ -48,6 +51,9 @@ impl AppServices {
                 body,
                 source,
                 merge,
+                terminal_event,
+                belonging,
+                sound,
             } => Ok(vec![CoreEvent::NotificationPushRequested {
                 level,
                 ws_id,
@@ -56,6 +62,9 @@ impl AppServices {
                 body,
                 source,
                 merge,
+                terminal_event,
+                belonging,
+                sound,
             }]),
             #[cfg(feature = "gui")]
             DomainIntent::MarkNotificationRead { id } => {
@@ -97,6 +106,12 @@ impl AppServices {
                     kind,
                 }])
             }
+            DomainIntent::SetSurfaceDisplayMode { surface_id, mode } => {
+                // 닫힌 surface에는 기록을 남기지 않는다. 같은 값이면 바뀐 것이 없어 다시 그리지 않는다.
+                let changed = engine.has_surface(surface_id)
+                    && engine.live.display_modes.set(surface_id, mode);
+                Ok(display_mode_events(changed))
+            }
             DomainIntent::SendToSurface {
                 surface_id,
                 payload,
@@ -128,6 +143,7 @@ impl AppServices {
                 dispatch_origin,
                 ignore_size_limit,
                 run,
+                result_place,
             } => {
                 if let Some(sid) = origin_surface_id
                     && let Err(message) = crate::core::origin::require_origin_pane(engine, sid)
@@ -147,9 +163,12 @@ impl AppServices {
                             target,
                             depth,
                             origin_surface_id,
-                            dispatch_origin,
-                            ignore_size_limit,
-                            run,
+                            crate::file::dispatch::FileDispatchPolicy {
+                                dispatch_origin,
+                                ignore_size_limit,
+                                run,
+                                result_place,
+                            },
                         );
                     }
                     None => {
@@ -168,4 +187,19 @@ impl AppServices {
             _ => anyhow::bail!("structural intent requires committed journal admission"),
         }
     }
+}
+
+/// 표시 모드가 실제로 바뀌었을 때 창에 알릴 결과. 헤드리스에는 다시 그릴 창이 없다.
+#[cfg(feature = "gui")]
+fn display_mode_events(changed: bool) -> Vec<CoreEvent> {
+    if changed {
+        vec![CoreEvent::SurfaceDisplayModeChanged]
+    } else {
+        Vec::new()
+    }
+}
+
+#[cfg(not(feature = "gui"))]
+fn display_mode_events(_changed: bool) -> Vec<CoreEvent> {
+    Vec::new()
 }

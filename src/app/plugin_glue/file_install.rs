@@ -12,17 +12,49 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use tasty_host_plugin::{
-    PluginsConfig, file_persistence::ConfigUpdate, known_plugins::KnownPlugins,
+use tasty_host_plugin::install_approval::{
+    self, Operation, Origin,
+    record::{Approved, Review},
 };
+use tasty_host_plugin::known_plugins::KnownPlugins;
 
 struct Installed {
     manifest: Manifest,
     dir: PathBuf,
-    config: PluginsConfig,
+}
+
+#[derive(Debug)]
+struct RestoreFailed(String);
+impl std::fmt::Display for RestoreFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for RestoreFailed {}
+
+fn read_setup_install(home: &std::path::Path, id: &str) -> anyhow::Result<Installed> {
+    use install_approval::record::{Status, check};
+    let _guard = install_approval::file_lock(home, false)?;
+    let dir = home.join("plugins").join(id);
+    anyhow::ensure!(
+        matches!(check(home, &dir, id), Status::Approved(_)),
+        "setup installation requires review: {id}"
+    );
+    let manifest = Manifest::load_for_host(&dir)?;
+    anyhow::ensure!(manifest.id == id, "setup plugin identity changed");
+    crate::plugin_bridge::manifest_validate::validate_bin_extras(&manifest)?;
+    Ok(Installed { manifest, dir })
 }
 
 fn failure(error: anyhow::Error) -> Failure {
+    if error.is::<RestoreFailed>() {
+        return Failure {
+            message: error.to_string(),
+            saved: None,
+            applied: false,
+            details: json!({"rollback_failed": true}),
+        };
+    }
     let reserved = error.downcast_ref::<tasty_host_plugin::official::ReservedIdError>();
     let details = error
         .downcast_ref::<UnverifiedRefused>()
@@ -37,8 +69,8 @@ fn failure(error: anyhow::Error) -> Failure {
     }
 }
 
-/// 등록 확정 직전의 마지막 예약 id 판정. 설치·재승인 관문을 거친 뒤라 닿지 않아야 한다.
-/// 닿으면 명령·번역 등록 전에 멈춘다. 파일·신뢰 DB·plugins.toml은 이미 커밋됐으므로
+/// 등록 확정 직전의 마지막 예약 id 판정. 설치 관문을 거친 뒤라 닿지 않아야 한다.
+/// 닿으면 명령·번역 등록 전에 멈춘다. 파일·신뢰 DB는 이미 커밋됐으므로
 /// 관리자 부재 실패(`post_commit::Stage::Registration`)와 같이 저장됨·부분 완료로 보고한다.
 fn admit_after_files(id: &str) -> Result<(), Failure> {
     tasty_host_plugin::official::admit_plugin_id(id).map_err(|e| Failure {
@@ -55,13 +87,19 @@ fn admit_after_files(id: &str) -> Result<(), Failure> {
     })
 }
 
+struct Recovery {
+    id: String,
+    previous: String,
+    dir: PathBuf,
+}
+
 struct InstallRequest {
+    recovery: Option<Recovery>,
     source: PathBuf,
     root: PathBuf,
     known: PathBuf,
     choice: InstallChoice,
     reviewed: Option<String>,
-    before: PluginsConfig,
     copy: bool,
 }
 #[derive(Default)]
@@ -102,6 +140,8 @@ impl InstallRequest {
             .map_err(|error| cleanup.failed(failure(error)))
     }
     fn prepare(&self, cleanup: &mut Cleanup) -> anyhow::Result<Installed> {
+        use tasty_host_plugin::package_files::PackageFiles;
+        let files = PackageFiles::capture(&self.source)?;
         let digest = lifecycle::manifest_digest(&self.source)?;
         if self
             .reviewed
@@ -112,32 +152,112 @@ impl InstallRequest {
                 "the manifest changed after it was reviewed; verify the folder again. Nothing was installed"
             );
         }
+        // 최소 Tasty 버전은 선언 검사·서명 판정보다 먼저 보고, 폴더·신뢰 DB를 쓰기 전에 거절한다.
+        Manifest::admit_host_tasty(&self.source)
+            .map_err(|e| anyhow::anyhow!("{}", tasty_host_plugin::manifest_error::describe(&e)))?;
         let manifest =
             Manifest::load(&self.source).map_err(|_| anyhow::anyhow!("invalid plugin manifest"))?;
         crate::plugin_bridge::manifest_validate::validate_bin_extras(&manifest)?;
-        let dir = if self.copy {
+        tasty_host_plugin::official::admit_plugin_id(&manifest.id)?;
+        let prior = if let Some(recovery) = &self.recovery {
+            anyhow::ensure!(
+                self.copy
+                    && manifest.id == recovery.id
+                    && recovery.dir.parent() == Some(self.root.as_path()),
+                "invalid recovery destination"
+            );
+            let canonical = recovery.dir.canonicalize()?;
+            let original = self.source.canonicalize()?;
+            anyhow::ensure!(
+                !original.starts_with(&canonical) && !canonical.starts_with(&original),
+                "choose a separate copy of this plugin"
+            );
+            let before = PackageFiles::capture(&recovery.dir)?;
+            anyhow::ensure!(
+                lifecycle::manifest_digest(&recovery.dir)? == recovery.previous
+                    && Manifest::load(&recovery.dir)?.id == manifest.id,
+                "installed plugin changed after review"
+            );
+            Some(before)
+        } else {
+            None
+        };
+        let dir = if let Some(recovery) = &self.recovery {
+            recovery.dir.clone()
+        } else if self.copy {
             self.root.join(&manifest.id)
         } else {
             self.source.clone()
         };
+        if self.copy && prior.is_none() && dir.try_exists()? {
+            anyhow::bail!("plugin destination unavailable: already installed");
+        }
+        let home = self
+            .root
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("plugin home unavailable"))?;
+        if self.copy {
+            anyhow::ensure!(
+                !home
+                    .canonicalize()?
+                    .starts_with(self.source.canonicalize()?),
+                "the plugin source cannot contain the Tasty home directory"
+            );
+        }
+        let staging = if self.copy && !cfg!(debug_assertions) {
+            let stage = tempfile::Builder::new()
+                .prefix("plugin-stage-")
+                .tempdir_in(home)?;
+            lifecycle::copy_dir_recursive(&self.source, stage.path())?;
+            anyhow::ensure!(
+                PackageFiles::capture(stage.path())? == files,
+                "plugin changed during staging"
+            );
+            Some(stage)
+        } else {
+            None
+        };
+        let source = staging
+            .as_ref()
+            .map_or(self.source.as_path(), |stage| stage.path());
+        let approval = if cfg!(debug_assertions) {
+            cleanup.undo = install_trust::authorize_in(
+                self.known.clone(),
+                source,
+                &manifest.id,
+                &self.choice,
+            )?;
+            None
+        } else {
+            Some(self.approve(source, &manifest.id, install_approval::os::authorize)?)
+        };
+        let _commit = if approval.is_some() {
+            Some(install_approval::file_lock(home, true)?)
+        } else {
+            None
+        };
+        if let Some(prior) = prior {
+            let approved =
+                approval.ok_or_else(|| anyhow::anyhow!("reinstall needs system approval"))?;
+            replace_reviewed(home, &dir, &prior, approved)?;
+            return Ok(Installed { manifest, dir });
+        }
         if self.copy {
             std::fs::create_dir_all(&self.root)?;
             std::fs::create_dir(&dir)
                 .map_err(|e| anyhow::anyhow!("plugin destination unavailable: {e}"))?;
             cleanup.owned = Some(dir.clone());
+            lifecycle::copy_dir_recursive(source, &dir)?;
         }
-        cleanup.undo = install_trust::authorize_in(
-            self.known.clone(),
-            &self.source,
-            &manifest.id,
-            &manifest.permissions,
-            &self.choice,
-        )?;
-        if self.copy {
-            lifecycle::copy_dir_recursive(&self.source, &dir)?;
+        if PackageFiles::capture(&dir)? != files {
+            anyhow::bail!("plugin files changed while installing; verify the folder again");
         }
         if lifecycle::manifest_digest(&dir)? != digest {
             anyhow::bail!("plugin manifest changed while installing; verify the folder again");
+        }
+        if let Some(approved) = approval {
+            approved.persist(home, &dir)?;
+            return Ok(Installed { manifest, dir });
         }
         let db = KnownPlugins::load_from(self.known.clone())?;
         if !matches!(
@@ -147,17 +267,86 @@ impl InstallRequest {
         ) {
             anyhow::bail!("plugin did not pass discovery after its trust record was saved");
         }
-        let mut after = self.before.clone();
-        after.set_granted(&manifest.id, manifest.permissions.clone());
-        let config = ConfigUpdate::between(&self.before, &after)?
-            .with_grants_intent(&manifest.id, manifest.permissions.clone())
-            .execute()?;
-        Ok(Installed {
-            manifest,
-            dir,
-            config,
-        })
+        Ok(Installed { manifest, dir })
     }
+    fn approve(
+        &self,
+        source: &std::path::Path,
+        id: &str,
+        authorize: impl FnOnce(install_approval::Request) -> install_approval::ApprovalReply,
+    ) -> anyhow::Result<Approved> {
+        use tasty_host_plugin::package_files::certificate::Certification;
+        let (review, refused) =
+            Review::prepare(Operation::Install, Origin::Host, [source.to_owned()])?;
+        if let Some(item) = refused.first() {
+            anyhow::bail!("{}", item.reason);
+        }
+        let review = review.ok_or_else(|| anyhow::anyhow!("no package to approve"))?;
+        let cert = review
+            .certification(id)
+            .ok_or_else(|| anyhow::anyhow!("plugin identity changed during review"))?;
+        if *cert == Certification::Uncertified && matches!(self.choice, InstallChoice::VerifiedOnly)
+        {
+            return Err(UnverifiedRefused {
+                plugin_id: id.into(),
+                cause: tasty_host_plugin::trust_verdict::UnverifiedCause::Uncertified,
+            }
+            .into());
+        }
+        let reply = authorize(review.request().clone());
+        review
+            .complete(reply)?
+            .pop()
+            .ok_or_else(|| anyhow::anyhow!("no approved package"))
+    }
+}
+
+/// Move the previous folder aside only after approval. Restore it before returning any
+/// ordinary commit failure. A failed rollback must never delete the only remaining copy.
+fn replace_reviewed(
+    home: &std::path::Path,
+    dir: &std::path::Path,
+    prior: &tasty_host_plugin::package_files::PackageFiles,
+    approved: Approved,
+) -> anyhow::Result<()> {
+    use std::fs;
+    use tasty_host_plugin::package_files::PackageFiles;
+    approved.verify_staged()?;
+    anyhow::ensure!(
+        PackageFiles::capture(dir)? == *prior,
+        "installed files changed during approval"
+    );
+    let backup = tempfile::Builder::new()
+        .prefix("plugin-previous-")
+        .tempdir_in(home)?;
+    let previous = backup.path().join("previous");
+    fs::rename(dir, &previous)?;
+    let stage = approved.staged().to_owned();
+    let mut published = false;
+    let result = (|| -> anyhow::Result<()> {
+        fs::rename(&stage, dir)?;
+        published = true;
+        approved.persist(home, dir)
+    })();
+    if let Err(error) = result {
+        let restore = (|| -> std::io::Result<()> {
+            if published {
+                fs::rename(dir, &stage)?;
+            }
+            fs::rename(&previous, dir)
+        })();
+        if let Err(undo) = restore {
+            // 이유: 복원 실패 시 원본의 유일한 사본이다. 사용자에게 보관 경로를 알리고 수동 복구가 끝난 뒤에만 정리한다.
+            let retained = backup.keep();
+            return Err(RestoreFailed(format!(
+                "{error}; restore failed: {undo}; original retained in {}",
+                retained.display()
+            ))
+            .into());
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 impl App {
@@ -169,6 +358,43 @@ impl App {
         copy: bool,
         finish: impl FnOnce(&mut App, Result<Value, Failure>) + 'static,
     ) -> Result<(), Failure> {
+        self.enqueue_install_target(source, choice, reviewed, copy, None, finish)
+    }
+    pub(super) fn enqueue_reinstall(
+        &mut self,
+        source: PathBuf,
+        choice: InstallChoice,
+        reviewed: String,
+        id: String,
+        previous: String,
+        finish: impl FnOnce(&mut App, Result<Value, Failure>) + 'static,
+    ) -> Result<(), Failure> {
+        let mgr = self
+            .plugin_manager
+            .as_ref()
+            .ok_or_else(|| Failure::before("plugin manager unavailable"))?;
+        let old = mgr
+            .rejected
+            .iter()
+            .find(|p| p.id == id && p.manifest_sha256 == previous)
+            .filter(|_| !mgr.packages().iter().any(|p| p.manifest.id == id) && !mgr.is_running(&id))
+            .ok_or_else(|| Failure::before("plugin is no longer waiting for recovery"))?;
+        let recovery = Recovery {
+            id,
+            previous,
+            dir: old.dir.clone(),
+        };
+        self.enqueue_install_target(source, choice, Some(reviewed), true, Some(recovery), finish)
+    }
+    fn enqueue_install_target(
+        &mut self,
+        source: PathBuf,
+        choice: InstallChoice,
+        reviewed: Option<String>,
+        copy: bool,
+        recovery: Option<Recovery>,
+        finish: impl FnOnce(&mut App, Result<Value, Failure>) + 'static,
+    ) -> Result<(), Failure> {
         let root = crate::plugin::plugin_root()
             .ok_or_else(|| Failure::before("plugin directory unavailable"))?;
         let known = KnownPlugins::path()
@@ -177,87 +403,123 @@ impl App {
             InstallChoice::TrustKey { pubkey_b64 } => pubkey_b64.len(),
             _ => 0,
         };
+        let recovery_bytes = recovery.as_ref().map_or(0, |r| {
+            r.id.len() + r.previous.len() + r.dir.as_os_str().len()
+        });
         let input_bytes = source
             .as_os_str()
             .len()
             .saturating_add(root.as_os_str().len())
             .saturating_add(known.as_os_str().len())
             .saturating_add(reviewed.as_ref().map_or(0, String::len))
-            .saturating_add(choice_bytes);
+            .saturating_add(choice_bytes)
+            .saturating_add(recovery_bytes);
         self.plugin_files.enqueue_sized(input_bytes, move |app| {
-            let Some(mgr) = app.plugin_manager.as_ref() else {
+            if app.plugin_manager.is_none() {
                 finish(app, Err(Failure::before("plugin manager not initialized")));
                 return;
-            };
-            let before = mgr.config.clone();
-            let bytes = crate::app::file_writer::command::value_bytes(&before)
+            }
+            let bytes = recovery_bytes
                 + source.as_os_str().len()
                 + reviewed.as_ref().map_or(0, String::len);
-            app.run_plugin_file(
-                (bytes, 0),
+            app.finish_install_on_worker(
+                bytes,
                 move || {
                     InstallRequest {
+                        recovery,
                         source,
                         root,
                         known,
                         choice,
                         reviewed,
-                        before,
                         copy,
                     }
                     .execute()
                 },
-                |result| match result {
-                    Ok(ready) => {
-                        crate::app::file_writer::command::value_bytes(&ready.config)
-                            + format!("{:?}", ready.manifest).len()
-                            + ready.dir.as_os_str().len()
-                    }
-                    Err(e) => e
-                        .message
-                        .len()
-                        .saturating_add(crate::app::file_writer::command::value_bytes(&e.details)),
-                },
-                crate::app::plugin_file_lifecycle::classify_failure,
-                move |app, result| match result.and_then(|result| result) {
-                    Err(error) => finish(app, Err(error)),
-                    Ok(ready) => {
-                        app.after_plugin_retired(ready.manifest.id.clone(), move |app, retired| {
-                            let result = retired
-                                .map_err(Failure::after_file_receipt)
-                                .and_then(|()| app.apply_installed(ready));
-                            finish(app, result);
-                        })
-                    }
-                },
+                finish,
             );
         })?;
         (self.services.reply_wake())();
         Ok(())
     }
 
-    fn apply_installed(&mut self, ready: Installed) -> Result<Value, Failure> {
-        let Installed {
-            manifest,
-            dir,
-            config,
-        } = ready;
-        self.apply_plugin_registration(manifest, dir, config, true)
+    fn finish_install_on_worker(
+        &mut self,
+        bytes: usize,
+        work: impl FnOnce() -> Result<Installed, Failure> + Send + 'static,
+        finish: impl FnOnce(&mut App, Result<Value, Failure>) + 'static,
+    ) {
+        self.run_plugin_file(
+            (bytes, 0),
+            work,
+            |result| match result {
+                Ok(ready) => format!("{:?}", ready.manifest).len() + ready.dir.as_os_str().len(),
+                Err(e) => e
+                    .message
+                    .len()
+                    .saturating_add(crate::app::file_writer::command::value_bytes(&e.details)),
+            },
+            crate::app::plugin_file_lifecycle::classify_failure,
+            move |app, result| match result.and_then(|result| result) {
+                Err(error) => finish(app, Err(error)),
+                Ok(ready) => {
+                    app.after_plugin_retired(ready.manifest.id.clone(), move |app, retired| {
+                        let result = retired
+                            .map_err(Failure::after_file_receipt)
+                            .and_then(|()| app.apply_installed(ready));
+                        finish(app, result);
+                    })
+                }
+            },
+        );
     }
 
-    pub(super) fn apply_plugin_registration(
-        &mut self,
-        manifest: Manifest,
-        dir: PathBuf,
-        config: PluginsConfig,
-        installed: bool,
-    ) -> Result<Value, Failure> {
+    /// The reopened wizard already installed these files. Only a successful settings
+    /// save reaches this path. Do not adopt a stale or unapproved installation.
+    pub(crate) fn register_setup_install(&mut self, id: String) {
+        let Some(home) = tasty_utils::path::tasty_home() else {
+            self.toast_settings_result(
+                "plugin home unavailable".into(),
+                crate::adapters::ui::ToastKind::Error,
+            );
+            return;
+        };
+        let bytes = id.len().saturating_add(home.as_os_str().len());
+        let result = self.plugin_files.enqueue_sized(bytes, move |app| {
+            if app
+                .plugin_manager
+                .as_ref()
+                .is_some_and(|mgr| mgr.is_running(&id))
+            {
+                return;
+            }
+            app.finish_install_on_worker(
+                bytes,
+                move || read_setup_install(&home, &id).map_err(Failure::before),
+                |app, result| {
+                    if let Err(error) = result {
+                        app.toast_settings_result(
+                            error.message,
+                            crate::adapters::ui::ToastKind::Error,
+                        );
+                    }
+                },
+            );
+        });
+        if let Err(error) = result {
+            self.toast_settings_result(error.message, crate::adapters::ui::ToastKind::Error);
+        } else {
+            (self.services.reply_wake())();
+        }
+    }
+
+    fn apply_installed(&mut self, ready: Installed) -> Result<Value, Failure> {
+        let Installed { manifest, dir } = ready;
         admit_after_files(&manifest.id)?;
         let mgr = crate::app::plugin_file_lifecycle::post_commit::manager_after_files(
             &mut self.plugin_manager,
             crate::app::plugin_file_lifecycle::post_commit::Stage::Registration,
         )?;
-        mgr.config = config;
         mgr.replace_committed_package(
             &manifest.id,
             Some(PluginPackage {
@@ -267,15 +529,12 @@ impl App {
         );
         mgr.command_registry.register_plugin(&manifest);
         crate::i18n::register_namespace(&manifest.id, &dir.join(&manifest.lang_dir));
-        let mut events = Vec::new();
-        if installed {
-            events.push(CoreEvent::PluginRegistryChanged {
-                plugin_id: manifest.id.clone(),
-                change: PluginRegistryChange::Installed {
-                    version: manifest.version.clone(),
-                },
-            });
-        }
+        let mut events = vec![CoreEvent::PluginRegistryChanged {
+            plugin_id: manifest.id.clone(),
+            change: PluginRegistryChange::Installed {
+                version: manifest.version.clone(),
+            },
+        }];
         if !self.plugin_files.stopping() && !mgr.config.is_disabled(&manifest.id) {
             mgr.enable_committed(&manifest.id).map_err(|e| Failure {
                 message: e.to_string(),
@@ -310,7 +569,6 @@ id="com.example.worker-install"
 name="owned test"
 version="1.0.0"
 api_version="1"
-permissions=["fs.read"]
 [entry]
 type="process"
 command="unused"
@@ -323,35 +581,183 @@ command="unused"
             known: home.join("known-plugins.toml"),
             choice,
             reviewed: None,
-            before: PluginsConfig::load_from(home.join("plugins.toml")),
             copy: true,
+            recovery: None,
         }
     }
+    #[cfg(target_os = "linux")]
     #[test]
-    fn install_worker_confirms_both_files_and_preserves_latest_foreign_edits() {
+    fn setup_activation_waits_for_save_and_preserves_disabled_state() {
+        use crate::app::{
+            plugin_settings_conform::test_support::{self as fixture, ID, gui},
+            settings_change::SettingsDone,
+        };
+        if crate::test_support::rerun_alone(
+            module_path!(),
+            "setup_activation_waits_for_save_and_preserves_disabled_state",
+        ) {
+            return;
+        }
+        let event_loop = crate::x11_test_loop::x11_event_loop::<crate::AppEvent>();
+        for enabled in [false, true] {
+            let _home = crate::test_support::IsolatedHome::new();
+            let home = fixture::current_home();
+            let dir = fixture::install_in_home(&home, 10, enabled);
+            let mut app = gui::app(&event_loop, &home);
+            app.plugin_manager = Some(gui::manager(&app));
+            assert!(read_setup_install(&home, ID).is_err());
+            let review = Review::prepare(Operation::Install, Origin::Host, [dir.clone()])
+                .unwrap()
+                .0
+                .unwrap();
+            let reply = review
+                .request()
+                .clone()
+                .finish(install_approval::AuthResult::Approved);
+            install_approval::record::persist_bundle(&home, review.complete(reply).unwrap())
+                .unwrap();
+            let extra = dir.join("unreviewed");
+            std::fs::write(&extra, "changed").unwrap();
+            assert!(read_setup_install(&home, ID).is_err());
+            std::fs::remove_file(extra).unwrap();
+            let save = |app: &mut App, saved| {
+                app.settle_settings(
+                    &crate::intent::IntentOrigin::System,
+                    SettingsDone::for_setup(vec![ID.into()]),
+                    crate::settings::Settings::default(),
+                    saved,
+                )
+            };
+            save(&mut app, Err("storage unavailable".into()));
+            assert_eq!(app.plugin_files_pending(), 0);
+            assert!(fixture::started_pids(&dir).is_empty());
+            save(&mut app, Ok(()));
+            gui::tick_until(&mut app, "setup registration", |app| {
+                app.plugin_files_pending() == 0
+                    && app
+                        .plugin_manager
+                        .as_ref()
+                        .unwrap()
+                        .packages()
+                        .iter()
+                        .any(|p| p.manifest.id == ID)
+            });
+            assert_eq!(
+                app.plugin_manager.as_ref().unwrap().config.is_disabled(ID),
+                !enabled
+            );
+            if enabled {
+                assert_eq!(fixture::wait_started_pids(&dir, 1).len(), 1);
+            } else {
+                assert!(fixture::started_pids(&dir).is_empty());
+            }
+            gui::shut_down(&mut app);
+        }
+    }
+
+    #[test]
+    fn recovery_keeps_the_original_on_stale_input_and_record_write_failure() {
+        use std::fs;
+        use tasty_host_plugin::package_files::PackageFiles;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let req = request(home, InstallChoice::AllowUnverified);
+        let id = "com.example.worker-install";
+        let dest = req.root.join(id);
+        lifecycle::copy_dir_recursive(&req.source, &dest).unwrap();
+        fs::write(dest.join("unused"), "original").unwrap();
+        fs::write(req.source.join("unused"), "restored").unwrap();
+        let prior = PackageFiles::capture(&dest).unwrap();
+        let approve = || {
+            req.approve(&req.source, id, |r| {
+                r.finish(install_approval::AuthResult::Approved)
+            })
+            .unwrap()
+        };
+        let reviewed = approve();
+        fs::write(dest.join("unused"), "modified").unwrap();
+        assert!(replace_reviewed(home, &dest, &prior, reviewed).is_err());
+        assert_eq!(fs::read(dest.join("unused")).unwrap(), b"modified");
+        fs::write(dest.join("unused"), "original").unwrap();
+        fs::write(home.join("plugin-approvals"), "blocked").unwrap();
+        assert!(replace_reviewed(home, &dest, &prior, approve()).is_err());
+        assert_eq!(PackageFiles::capture(&dest).unwrap(), prior);
+        fs::remove_file(home.join("plugin-approvals")).unwrap();
+        replace_reviewed(home, &dest, &prior, approve()).unwrap();
+        assert_eq!(fs::read(dest.join("unused")).unwrap(), b"restored");
+        assert!(matches!(
+            install_approval::record::check(home, &dest, id),
+            install_approval::record::Status::Approved(_)
+        ));
+    }
+
+    #[test]
+    fn release_install_requires_a_review_before_the_os_and_rechecks_after_it() {
+        use install_approval::AuthResult;
+        let home = tempfile::tempdir().unwrap();
+        let mut req = request(home.path(), InstallChoice::VerifiedOnly);
+        let id = "com.example.worker-install";
+        assert!(
+            req.approve(&req.source, id, |_| panic!("missing explicit review"))
+                .is_err()
+        );
+        req.choice = InstallChoice::AllowUnverified;
+        assert!(
+            req.approve(&req.source, id, |r| r.finish(AuthResult::Cancelled))
+                .is_err()
+        );
+        assert!(
+            req.approve(&req.source, id, |r| {
+                std::fs::write(req.source.join("extra"), "after review").unwrap();
+                r.finish(AuthResult::Approved)
+            })
+            .is_err()
+        );
+        assert!(!req.root.exists());
+        assert!(!req.known.exists());
+        let approved = req
+            .approve(&req.source, id, |r| r.finish(AuthResult::Approved))
+            .unwrap();
+        approved.persist(home.path(), &req.source).unwrap();
+        assert!(matches!(
+            install_approval::record::check(home.path(), &req.source, id),
+            install_approval::record::Status::Approved(_)
+        ));
+    }
+
+    #[test]
+    fn install_worker_records_trust_and_leaves_plugins_toml_untouched() {
         let home = tempfile::tempdir().unwrap();
         let request = request(home.path(), InstallChoice::AllowUnverified);
-        std::fs::write(
-            home.path().join("plugins.toml"),
-            "# external\n[foreign]\nvalue='keep'\n",
-        )
-        .unwrap();
+        let original = "# external\n[foreign]\nvalue='keep'\n";
+        std::fs::write(home.path().join("plugins.toml"), original).unwrap();
         let installed = std::thread::spawn(move || request.execute())
             .join()
             .unwrap()
             .unwrap();
         assert!(installed.dir.is_dir());
-        assert!(
-            installed
-                .config
-                .granted_permissions(&installed.manifest.id)
-                .contains("fs.read")
-        );
         let known = KnownPlugins::load_from(home.path().join("known-plugins.toml")).unwrap();
         assert!(known.unverified_choice(&installed.manifest.id).is_some());
         let text = std::fs::read_to_string(home.path().join("plugins.toml")).unwrap();
-        assert!(text.contains("# external"));
-        assert!(text.contains("value='keep'"));
+        assert_eq!(text, original);
+    }
+    #[test]
+    fn a_broken_proof_is_refused_even_if_the_user_accepts_unsigned_plugins() {
+        for sidecar in ["tasty-artifact.json", "tasty-plugin.toml.sig"] {
+            let home = tempfile::tempdir().unwrap();
+            let req = request(home.path(), InstallChoice::AllowUnverified);
+            std::fs::write(req.source.join(sidecar), b"invalid").unwrap();
+            let error = req.execute().err().expect("reject broken proof");
+            assert!(error.message.contains("signature mismatch"), "{error:?}");
+            assert!(error.details.get("unverified").is_none());
+            assert!(
+                !home
+                    .path()
+                    .join("plugins/com.example.worker-install")
+                    .exists()
+            );
+            assert!(!home.path().join("known-plugins.toml").exists());
+        }
     }
     #[test]
     fn refused_unverified_install_leaves_no_owned_directory_or_trust_approval() {
@@ -393,6 +799,40 @@ command="unused"
         assert!(!home.path().join("known-plugins.toml").exists());
         assert!(!home.path().join("plugins.toml").exists());
     }
+    /// 서명 없는 폴더(VerifiedOnly)여도 버전 사유가 서명·선언 검사보다 먼저 나오고 아무것도 쓰지 않는다.
+    #[test]
+    fn a_plugin_requiring_a_newer_tasty_is_refused_with_both_versions_before_anything_is_written() {
+        tasty_plugin_manifest::set_host_tasty_version(
+            "1.0.0",
+            tasty_plugin_manifest::VersionShortfall::Refuse,
+        )
+        .expect("every test in this binary sets the same host version");
+        let home = tempfile::tempdir().unwrap();
+        let request = request(home.path(), InstallChoice::VerifiedOnly);
+        let manifest = request.source.join("tasty-plugin.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        // 이 판이 모르는 entry type도 함께 넣는다. 버전 사유가 먼저여야 한다.
+        let text = text.replace(
+            "api_version=\"1\"",
+            "api_version=\"1\"\nmin_tasty_version=\"1.0.1\"",
+        );
+        std::fs::write(&manifest, text.replace("type=\"process\"", "type=\"wasm\"")).unwrap();
+        let error = request.execute().err().unwrap();
+        assert!(
+            error.message.contains("1.0.1") && error.message.contains("1.0.0"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.details.get("unverified").is_none(),
+            "{:?}",
+            error.details
+        );
+        assert_eq!(error.saved, Some(false));
+        assert!(!error.applied);
+        assert!(!home.path().join("plugins").exists());
+        assert!(!home.path().join("known-plugins.toml").exists());
+    }
     #[test]
     fn the_registration_guard_reports_committed_files_and_the_reserved_id() {
         let error = admit_after_files("com.tasty.fake").expect_err("reserved id is refused");
@@ -407,13 +847,16 @@ command="unused"
         assert!(admit_after_files("com.tasty.markdown").is_ok());
         assert!(admit_after_files("com.example.x").is_ok());
     }
+    /// 신뢰 기록을 남긴 뒤 복사가 실패하면 기록과 만든 사본을 되돌리고 원본은 그대로 둔다.
+    /// 원본의 깨진 링크가 복사를 실패시킨다.
+    #[cfg(unix)]
     #[test]
-    fn failed_config_restores_owned_trust_and_copy_without_touching_the_source() {
+    fn failed_copy_restores_owned_trust_and_copy_without_touching_the_source() {
         let home = tempfile::tempdir().unwrap();
         let request = request(home.path(), InstallChoice::AllowUnverified);
-        std::fs::write(home.path().join("plugins.toml"), "PRIVATE = [[[\n").unwrap();
+        std::os::unix::fs::symlink(home.path().join("missing"), request.source.join("dangling"))
+            .unwrap();
         let error = request.execute().err().unwrap();
-        assert!(!error.message.contains("PRIVATE"));
         assert_eq!(error.saved, Some(false));
         assert!(!error.applied);
         assert!(
@@ -423,6 +866,12 @@ command="unused"
                 .exists()
         );
         assert!(home.path().join("source/tasty-plugin.toml").exists());
+        assert!(
+            std::fs::symlink_metadata(home.path().join("source/dangling"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert!(
             KnownPlugins::load_from(home.path().join("known-plugins.toml"))
                 .unwrap()

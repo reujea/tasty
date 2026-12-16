@@ -13,6 +13,19 @@ impl App {
             tracing::warn!("agent window: clearing the initial focus hint failed: {e}");
         }
 
+        // 포커스 사건의 창 상태 몫은 도착 때 적용한다. 입력 순서 몫(수식키·키 추적 초기화)은 창 입력으로 가서 보류
+        // 뒤에 줄을 선다(`held_order`).
+        if let WindowEvent::Focused(focused) = *event
+            && let Some(main) = self.view.views.get_mut(&id).and_then(|v| v.as_main_mut())
+        {
+            #[cfg(any(windows, target_os = "macos"))]
+            if !focused {
+                for page in main.webviews.values() {
+                    page.release_page_keys();
+                }
+            }
+            main.note_window_focus(focused);
+        }
         if let WindowEvent::Focused(true) = event {
             self.handle_window_focused(id);
         }
@@ -28,7 +41,10 @@ impl App {
                 "Tasty"
             })
             .with_inner_size(winit::dpi::LogicalSize::new(1280, 720))
-            .with_min_inner_size(winit::dpi::LogicalSize::new(640, 480));
+            .with_min_inner_size(winit::dpi::LogicalSize::new(
+                crate::adapters::ui::bay::MIN_WINDOW_SIZE.0,
+                crate::adapters::ui::bay::MIN_WINDOW_SIZE.1,
+            ));
         if let Some(icon) = crate::app_icon::winit_window_icon() {
             attrs = attrs.with_window_icon(Some(icon));
         }

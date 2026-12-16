@@ -146,6 +146,21 @@ pub(crate) struct Shared {
     wake: Box<dyn Fn() + Send + Sync>,
     #[cfg(test)]
     write_failure_after: Mutex<Option<(u64, i32)>>,
+    /// 시험의 휴지통 대역이 이 이유로 거절한다.
+    #[cfg(test)]
+    trash_refusal: Mutex<Option<String>>,
+    /// 시험의 휴지통 대역이 항목을 처리한 뒤 작업을 취소한다.
+    #[cfg(test)]
+    cancel_after_trash: AtomicBool,
+    /// 시험의 휴지통 대역이 이 항목들을 지우지 않고 성공을 돌려준다.
+    #[cfg(test)]
+    trash_keeps: Mutex<Vec<PathBuf>>,
+    /// 시험의 휴지통 대역이 이 항목들을 옆으로 치운 뒤 같은 자리에 새 파일을 만든다.
+    #[cfg(test)]
+    trash_refills: Mutex<Vec<PathBuf>>,
+    /// 시험의 휴지통 대역이 받은 경로.
+    #[cfg(test)]
+    trash_sent: Mutex<Vec<PathBuf>>,
 }
 
 impl Shared {
@@ -178,7 +193,38 @@ impl Shared {
             wake,
             #[cfg(test)]
             write_failure_after: Mutex::new(None),
+            #[cfg(test)]
+            trash_refusal: Mutex::new(None),
+            #[cfg(test)]
+            cancel_after_trash: AtomicBool::new(false),
+            #[cfg(test)]
+            trash_keeps: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            trash_refills: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            trash_sent: Mutex::new(Vec::new()),
         }
+    }
+    /// 이 작업의 휴지통 호출을 `reason` 으로 거절한다.
+    #[cfg(test)]
+    pub(crate) fn refuse_trash(&self, reason: &str) {
+        *lock(&self.trash_refusal) = Some(reason.to_owned());
+    }
+    /// 이 작업의 휴지통 호출이 `path` 를 지우지 않고 성공을 돌려준다.
+    #[cfg(test)]
+    pub(crate) fn keep_on_trash(&self, path: &Path) {
+        lock(&self.trash_keeps).push(path.to_path_buf());
+    }
+    /// 이 작업의 휴지통 호출이 `path` 를 옆으로 치우고 그 자리에 새 파일(링크였으면 같은 곳을 가리키는 새
+    /// 링크)을 둔 채 성공을 돌려준다.
+    #[cfg(test)]
+    pub(crate) fn refill_on_trash(&self, path: &Path) {
+        lock(&self.trash_refills).push(path.to_path_buf());
+    }
+    /// 이 작업의 휴지통 대역이 받은 경로.
+    #[cfg(test)]
+    pub(crate) fn sent_to_trash(&self) -> Vec<PathBuf> {
+        lock(&self.trash_sent).clone()
     }
     /// 아직 끝나지 않은 항목을 멈춘다. 답을 기다리던 작업도 깨운다.
     pub(crate) fn cancel(&self) {
@@ -356,6 +402,8 @@ pub(crate) enum Reason {
     RemoveCancelled,
     /// 사본 경로가 링크·마운트·하드링크로 원본과 같은 파일을 가리켜 원본을 지우지 않았다.
     SameAsCopy,
+    /// 휴지통 호출은 성공을 돌려줬는데 항목이 그 자리에 그대로 있다(`os_trash::left_behind`).
+    StillThere,
 }
 
 impl Reason {
@@ -1000,7 +1048,12 @@ pub(crate) fn run_trash(shared: &Shared, paths: &[PathBuf]) -> Report {
             break;
         }
         shared.set_current(path);
-        match trash::delete(path) {
+        let before = os_trash::identity(path);
+        match os_trash::send(shared, path, &before) {
+            Ok(()) if os_trash::left_behind(before) => report.failed.push(Failure {
+                path: path.clone(),
+                reason: Reason::StillThere,
+            }),
             Ok(()) => report.done += 1,
             Err(e) => {
                 if trash_refused(&e, path) {
@@ -1044,7 +1097,13 @@ pub(crate) fn run_undo(shared: &Shared, steps: &[UndoStep]) -> Report {
                 shared.set_current(path);
                 let result = match super::named::blocked(step) {
                     Some(reason) => Err(reason),
-                    None => trash::delete(path).map_err(|e| Reason::Os(e.to_string())),
+                    None => {
+                        let before = os_trash::identity(path);
+                        match os_trash::send(shared, path, &before) {
+                            Ok(()) if os_trash::left_behind(before) => Err(Reason::StillThere),
+                            sent => sent.map_err(|e| Reason::Os(e.to_string())),
+                        }
+                    }
                 };
                 (path, result)
             }
@@ -1120,6 +1179,8 @@ fn move_back_staged(staging: &Path, to: &Path, from: &Path) -> Result<(), Reason
 
 #[path = "copy_meta.rs"]
 mod copy_meta;
+#[path = "os_trash.rs"]
+mod os_trash;
 use copy_meta::{FolderModes, keep_file_meta};
 #[path = "leftover.rs"]
 pub(crate) mod leftover;
@@ -1131,3 +1192,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "storage_failure_tests.rs"]
 mod storage_failure_tests;
+
+#[cfg(test)]
+#[path = "os_trash_tests.rs"]
+mod os_trash_tests;

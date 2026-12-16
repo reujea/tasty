@@ -272,7 +272,7 @@ fn a_held_writer_lock_is_reported_as_home_in_use() {
     drop(start(home.path()));
     let database = super::identity::journal_database_path(home.path());
     let lock = preempt_after_release(&database);
-    // 핸들 없이 여는 경로(헤드리스·테스트)도 같은 종류로 알린다.
+    // 핸들 없이 여는 경로(선점을 판정하지 못한 부팅·테스트)도 같은 종류로 알린다.
     let worker = JournalWorker::spawn(home.path().to_owned(), Arc::new(|| {})).unwrap();
     let Completion::StartupFailed(error) = receive(&worker) else {
         panic!("a held writer lock must refuse startup")
@@ -434,7 +434,6 @@ fn prepare_workspace(
                             category: 1,
                             subtitle: String::new(),
                             description: String::new(),
-                            attach_mapping: None,
                         },
                         surface: SurfaceSpec {
                             id: id(IdKind::Surface),
@@ -831,10 +830,6 @@ fn committed_installation_preserves_initial_observations_and_defers_command_comp
     let Completion::Publish { batch, before, .. } = receive(&worker) else {
         panic!("completion publication")
     };
-    engine
-        .runtime
-        .surfaces
-        .insert(sid, prepared.into_leaf(&installed).unwrap().surface);
     projection::apply(
         engine.core,
         &before[&binding.stream],
@@ -845,6 +840,7 @@ fn committed_installation_preserves_initial_observations_and_defers_command_comp
         &mut retired,
     )
     .unwrap();
+    engine.install_surface_object(sid, prepared.into_leaf(&installed).unwrap().surface);
     worker.acknowledge(batch.batch_id, Ok(())).unwrap();
     finished(&worker, 5).unwrap();
     submit(&worker, 6, Work::Admit(header("install")));
@@ -1052,10 +1048,7 @@ fn complete_conversion_and_reap(
     let Completion::Publish { batch, before, .. } = receive(worker) else {
         panic!("completion")
     };
-    engine
-        .runtime
-        .surfaces
-        .insert(sid, candidate.into_leaf(&installed).unwrap().surface);
+    engine.install_surface_object(sid, candidate.into_leaf(&installed).unwrap().surface);
     projection::apply(
         engine.core,
         &before[&binding.stream],

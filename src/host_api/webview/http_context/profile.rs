@@ -1,8 +1,9 @@
 #![cfg(target_os = "linux")]
 //! Linux private native-store ownership. Call filesystem entry points on an existing bounded
 //! worker. Neither lease Drop performs filesystem work; exposed roots survive until a later
-//! dead-owner sweep can establish quiescence. This is not a native session teardown ACK.
+//! dead-owner sweep finds no consumer. This is not a native session teardown ACK.
 mod fs;
+mod lease;
 mod process;
 mod reclaim;
 mod record;
@@ -119,12 +120,9 @@ impl PreparedProfile {
     pub(crate) fn into_native(self) -> NativeProfileLease {
         NativeProfileLease { _paths: self.0 }
     }
-    /// Worker only. No native manager may have consumed this unpublished ownership.
-    pub(crate) fn discard_unpublished(self) -> Result<(), ProfileError> {
-        self.remove_unpublished()
-    }
-    /// [`Self::discard_unpublished`] without consuming. `Busy` returns before any removal.
-    fn remove_unpublished(&self) -> Result<(), ProfileError> {
+    /// Worker only. Holding this unconsumed proves that no native manager has this ownership.
+    /// `Busy` returns before any removal, so the caller may try again.
+    pub(super) fn remove_unpublished(&self) -> Result<(), ProfileError> {
         let parent = self.0.root.parent().ok_or(ProfileError::Invalid)?;
         let name = self.0.root.file_name().ok_or(ProfileError::Invalid)?;
         let namespace = fs::Namespace::open(parent)?;
@@ -153,12 +151,16 @@ impl NativeProfileLease {
         &self._paths.root
     }
 }
-/// Worker only; permission-denied or incomplete process observations retain the root.
+/// Worker only. A dead owner's root is removed if nothing shows it in use: no process walked has it
+/// open, and the kernel leases every regular file in it. A denied process or an exhausted walk bound
+/// does not retain it, since the leases answer for those too. See the limits in html-http-bridge.md.
 pub(crate) fn reclaim_dead(
     parent: &Path,
     max_entries: usize,
 ) -> Result<CleanupReport, ProfileError> {
     reclaim::run(parent, max_entries)
 }
+#[cfg(test)]
+mod lease_tests;
 #[cfg(test)]
 mod tests;

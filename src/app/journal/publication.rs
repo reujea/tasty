@@ -1,5 +1,6 @@
 //! Bounded worker completion pump and atomic installation before publication acknowledgement.
 use super::*;
+use crate::runtime::layout_stream::LayoutStream;
 
 impl JournalApplication {
     pub(super) fn poll_initial(
@@ -13,6 +14,11 @@ impl JournalApplication {
         for _ in 0..MAX_COMPLETIONS {
             if self.started {
                 self.drive_pending_work(sessions, plugins.as_deref_mut())?;
+            }
+            // Installation starts only from a received Publish completion.
+            #[cfg(test)]
+            if self.holds_private_candidate(sessions) {
+                return Ok(());
             }
             let completion = match self.worker.try_recv() {
                 Ok(value) => value,
@@ -29,12 +35,14 @@ impl JournalApplication {
                     damage,
                     ..
                 } => {
-                    self.damaged_slots
-                        .extend(damage.damaged.keys().filter_map(|stream| {
-                            stream
-                                .strip_prefix("structure:slot-")
-                                .and_then(|slot| slot.parse::<u32>().ok())
-                        }));
+                    for layout in damage.damaged.keys().filter_map(|s| LayoutStream::parse(s)) {
+                        match layout {
+                            LayoutStream::Slot(slot) => {
+                                self.damaged_slots.insert(slot);
+                            }
+                            LayoutStream::Display(id) => self.known_displays.mark_damaged(id),
+                        }
+                    }
                     self.report_load_damage(&damage);
                     self.accept_bootstrap(cut, bootstrap, runtime_epoch, sessions)?;
                 }
@@ -73,6 +81,21 @@ impl JournalApplication {
         Ok(())
     }
 
+    #[cfg(test)]
+    fn holds_private_candidate(&self, sessions: &[&mut EngineSession]) -> bool {
+        let Some(generation) = self.hold_while_private else {
+            return false;
+        };
+        sessions.iter().any(|session| {
+            session.pending_materializations.values().any(|candidate| {
+                candidate
+                    .connection
+                    .as_ref()
+                    .is_some_and(|(_, pty)| pty.generation() == generation)
+            })
+        })
+    }
+
     fn drive_pending_work(
         &mut self,
         sessions: &mut [&mut EngineSession],
@@ -95,7 +118,13 @@ impl JournalApplication {
         self.restorations
             .submit_preservations(&self.worker, &mut self.next_ticket)?;
         #[cfg(feature = "gui")]
-        self.submit_retirements()?;
+        {
+            let open = sessions
+                .iter()
+                .filter_map(|session| session.persistence.display)
+                .collect();
+            self.submit_retirements(&open)?;
+        }
         #[cfg(feature = "gui")]
         self.submit_view_writes()?;
         for ((engine, _), creation) in &mut self.creations {
@@ -161,13 +190,26 @@ impl JournalApplication {
         sessions: &mut [&mut EngineSession],
     ) -> Result<(), String> {
         self.runtime_epoch = Some(runtime_epoch);
-        self.known_slots
-            .extend(bootstrap.streams.iter().filter_map(|(stream, model)| {
-                stream
-                    .strip_prefix("structure:slot-")
-                    .and_then(|slot| slot.parse::<u32>().ok())
-                    .map(|slot| (slot, model.engine_retired))
-            }));
+        for (stream, model) in &bootstrap.streams {
+            match LayoutStream::parse(stream) {
+                Some(LayoutStream::Slot(slot)) => {
+                    self.known_slots.insert(slot, model.engine_retired);
+                }
+                Some(LayoutStream::Display(id)) => {
+                    self.known_displays.note_stream(
+                        id,
+                        model.engine_retired,
+                        model.engine_incarnation,
+                    );
+                    if !model.engine_retired {
+                        // 보관 디스플레이는 engine 없이 여기서 받은 확정 구조로 요약을 한 번 읽는다.
+                        self.known_displays
+                            .accept_boot_summary(id, display_ledger::DisplaySummary::of(model));
+                    }
+                }
+                None => {}
+            }
+        }
         let occupied: Vec<_> = sessions
             .iter()
             .map(|session| (session.id, session.persistence.slot))
@@ -213,21 +255,25 @@ impl JournalApplication {
                 *slot = fresh;
                 session.persistence.slot = Some(fresh);
             }
-            let model = match opening.selection {
-                EngineSelection::Slot { slot, resume: true } => bootstrap
+            let resumed = matches!(
+                opening.selection,
+                EngineSelection::Slot { resume: true, .. }
+                    | EngineSelection::Display { resume: true, .. }
+            );
+            let model = match opening.selection.layout_stream() {
+                Some(layout) if resumed => bootstrap
                     .streams
-                    .remove(&format!("structure:slot-{slot}"))
+                    .remove(&layout.stream_name())
                     .unwrap_or_default(),
                 _ => tasty_core::JournalModel::default(),
             };
             projection::bootstrap::initialize(&mut session.core_state, &model)?;
             crate::runtime::surface_restorer::initialize_instances(session, &model);
-            opening.projected = matches!(
-                opening.selection,
-                EngineSelection::Slot { resume: true, .. }
-            );
+            opening.projected = resumed;
         }
         drop(bootstrap);
+        #[cfg(feature = "gui")]
+        self.retire_kept_displays_without_restore(sessions);
         #[cfg(feature = "gui")]
         self.forget_child_relations_of_unknown_slots(&occupied, sessions);
         self.worker
@@ -238,37 +284,70 @@ impl JournalApplication {
         Ok(())
     }
 
-    /// 복원이 정한 슬롯으로 자식 관계 레지스트리를 다시 묶고, 다시 열 수 없는 슬롯의 관계를 지운다.
-    /// 슬롯 표시가 없는 이전 형식의 항목은 첫 복원 engine 의 슬롯에 속한다.
+    /// 레이아웃 복원을 끈 실행은 이전 실행이 남긴 보관 디스플레이 레이아웃을 부팅 때 은퇴한다. 정상
+    /// 종료라면 종료가 이미 은퇴했고, 여기서는 비정상 종료로 빠진 것을 거둔다. 레이아웃을 쓰는 engine을 여는
+    /// 부팅만 판단한다(headless 부팅은 GUI의 보관 레이아웃을 건드리지 않는다).
+    #[cfg(feature = "gui")]
+    fn retire_kept_displays_without_restore(&mut self, sessions: &[&mut EngineSession]) {
+        let mut layout_sessions = sessions.iter().filter(|session| {
+            self.opening
+                .get(&session.id)
+                .is_some_and(|opening| opening.selection.layout_stream().is_some())
+        });
+        let Some(first) = layout_sessions.next() else {
+            return;
+        };
+        if first.runtime.settings.general.restore_layout {
+            return;
+        }
+        let open = sessions
+            .iter()
+            .filter_map(|session| session.persistence.display)
+            .collect();
+        self.retire_kept_displays_except(&open);
+    }
+
+    /// 복원이 정한 레이아웃으로 자식 관계 레지스트리를 다시 묶고, 다시 열 수 없는 레이아웃의 관계를
+    /// 지운다. 남기는 것은 은퇴하지 않은 슬롯과 장부의 디스플레이 레이아웃(손상 포함)이다. 소속 표시가
+    /// 없는 이전 형식의 항목은 첫 복원 engine 의 레이아웃에 속한다.
     #[cfg(feature = "gui")]
     fn forget_child_relations_of_unknown_slots(
         &self,
         occupied: &[(crate::runtime::engine_session::EngineId, Option<u32>)],
         sessions: &mut [&mut EngineSession],
     ) {
-        let mut keep: std::collections::HashSet<u32> = self
-            .known_slots
-            .iter()
-            .filter(|(_, retired)| !**retired)
-            .map(|(slot, _)| *slot)
-            .collect();
-        keep.extend(occupied.iter().filter_map(|(_, slot)| *slot));
-        keep.extend(sessions.iter().filter_map(|s| s.persistence.slot));
+        let mut keep = crate::runtime::child_terminal::KeepOwners {
+            slots: self
+                .known_slots
+                .iter()
+                .filter(|(_, retired)| !**retired)
+                .map(|(slot, _)| *slot)
+                .collect(),
+            displays: self.known_displays.live().collect(),
+        };
+        keep.slots
+            .extend(occupied.iter().filter_map(|(_, slot)| *slot));
+        keep.slots
+            .extend(sessions.iter().filter_map(|s| s.persistence.slot));
+        keep.displays
+            .extend(sessions.iter().filter_map(|s| s.persistence.display));
         let mut first = true;
         for session in sessions.iter_mut() {
             let resumed = self.opening.get(&session.id).is_some_and(|opening| {
                 matches!(
                     opening.selection,
                     EngineSelection::Slot { resume: true, .. }
+                        | EngineSelection::Display { resume: true, .. }
                 )
             });
             if !resumed {
                 continue;
             }
+            let owner = session.persistence.layout_stream();
             let registry = &mut session.runtime.child_terminals;
-            registry.bind_slot(session.persistence.slot);
+            registry.bind_owner(owner);
             if std::mem::take(&mut first) {
-                registry.forget_slots_except(&keep);
+                registry.forget_owners_except(&keep);
             }
         }
     }
@@ -281,18 +360,40 @@ impl JournalApplication {
         sessions: &mut [&mut EngineSession],
         mut plugins: Option<&mut crate::plugin::PluginManager>,
     ) -> Result<(), String> {
+        #[cfg(feature = "gui")]
+        let first_record = self.popup_publications.len();
         for session in sessions.iter_mut() {
-            self.publish_session(
+            #[cfg(feature = "gui")]
+            let previous_layout = session.core_state.tree_snapshot();
+            let result = self.publish_session(
                 session,
                 &batch,
                 &before,
                 engine_binding.as_ref(),
                 plugins.as_deref_mut(),
-            )?;
+            );
+            // Projection and later installation checks can fail after changing this session.
+            #[cfg(feature = "gui")]
+            {
+                let index = session.core_state.tree_snapshot();
+                if !Arc::ptr_eq(&previous_layout, &index) {
+                    self.popup_publications.push(PopupPublication {
+                        engine: session.id,
+                        batch_id: batch.batch_id,
+                        index,
+                        acknowledged: false,
+                    });
+                }
+            }
+            result?;
         }
         self.worker
             .acknowledge(batch.batch_id, Ok(()))
             .map_err(|error| format!("bootstrap publication ACK: {error:?}"))?;
+        #[cfg(feature = "gui")]
+        for record in &mut self.popup_publications[first_record..] {
+            record.acknowledged = true;
+        }
         for ((id, _), creation) in &self.creations {
             if let Some(session) = sessions.iter().find(|session| session.id == *id) {
                 creation.acknowledge_publication(session);
@@ -353,7 +454,8 @@ impl JournalApplication {
         Ok(())
     }
 
-    fn install_published_leaf(
+    /// 저널 시험이 정상 publication에서 닿지 않는 실패 분기를 직접 부르도록 `super`까지 연다.
+    pub(super) fn install_published_leaf(
         &mut self,
         session: &mut EngineSession,
         predecessor: &tasty_core::JournalModel,
@@ -375,11 +477,12 @@ impl JournalApplication {
             .surface
             .as_any()
             .is::<crate::runtime::surface_restorer::JournalPlaceholder>();
-        drop(session.runtime.surfaces.insert(id, leaf.surface));
+        // The committed descriptor above proves the leaf exists, so the object always finds it.
+        drop(session.put_surface_object(id, leaf.surface));
         if deferred {
             let mut after = predecessor.clone();
             tasty_core::evolve(&mut after, domain).map_err(|error| error.to_string())?;
-            if let Some(placeholder) = session.runtime.surfaces.get_mut(&id).and_then(|surface| {
+            if let Some(placeholder) = session.surface_object_mut(id).and_then(|surface| {
                 surface
                     .as_any_mut()
                     .downcast_mut::<crate::runtime::surface_restorer::JournalPlaceholder>()
@@ -427,23 +530,21 @@ impl JournalApplication {
             }
         }
         self.capture_batch_obligations(session, domain, stream)?;
-        projection::apply(
-            &mut session.core_state,
-            predecessor,
-            domain,
-            &mut Vec::new(),
-        )?;
+        let mut retired = Vec::new();
+        projection::apply(&mut session.core_state, predecessor, domain, &mut retired)?;
+        // Capture usually takes a closed leaf's object out of the same batch. An object a close path
+        // left in a retired leaf goes to the engine's orphan store, so engine teardown and shutdown
+        // notification still reach it as they did when it stayed in the old object map.
+        for mut value in retired {
+            session.runtime.orphan_objects.extend(value.take_objects());
+        }
         for leaf in prepared {
             self.install_published_leaf(session, predecessor, domain, leaf)?;
         }
         for (key, installation) in installations {
             let retiring = session
-                .runtime
-                .surfaces
-                .get(&installation.surface_id())
-                .map(|surface| {
-                    crate::runtime::effect_runner::RetiringKind::capture(surface.as_ref())
-                });
+                .surface_object(installation.surface_id())
+                .map(crate::runtime::effect_runner::RetiringKind::capture);
             self.creations
                 .get_mut(&key)
                 .expect("materialization request")
@@ -466,31 +567,41 @@ impl JournalApplication {
                 tasty_core::DomainEvent::StructureReplaced { replacement, .. } => {
                     self.replacements.push((session.id, *replacement))
                 }
-                tasty_core::DomainEvent::WorkspaceAttachMappingSet { id, .. } => {
+                // 새로 저장된 행은 토큰을 받고, 이름 등을 바꾼 행은 진행 중인 연결을 그대로 둔다.
+                tasty_core::DomainEvent::RemoteRowSet { id, .. } => {
                     session
                         .remote
-                        .attach_mapping_tokens
-                        .insert(*id, Arc::new(()));
+                        .row_tokens
+                        .entry(*id)
+                        .or_insert_with(|| Arc::new(()));
                 }
-                tasty_core::DomainEvent::WorkspaceClosed { id } => {
-                    session.remote.attach_mapping_tokens.remove(id);
+                tasty_core::DomainEvent::RemoteRowRemoved { id } => {
+                    session.remote.row_tokens.remove(id);
                 }
                 _ => {}
             }
         }
-        if let Some(slot) = stream
-            .strip_prefix("structure:slot-")
-            .and_then(|slot| slot.parse::<u32>().ok())
-        {
+        if let Some(layout) = LayoutStream::parse(stream) {
             let mut retired = predecessor.engine_retired;
+            let mut incarnation = predecessor.engine_incarnation;
             for event in events {
                 match event.event {
                     tasty_core::DomainEvent::EngineRetired { .. } => retired = true,
-                    tasty_core::DomainEvent::EngineIncarnationStarted { .. } => retired = false,
+                    tasty_core::DomainEvent::EngineIncarnationStarted { current, .. } => {
+                        retired = false;
+                        incarnation = current;
+                    }
                     _ => {}
                 }
             }
-            self.known_slots.insert(slot, retired);
+            match layout {
+                LayoutStream::Slot(slot) => {
+                    self.known_slots.insert(slot, retired);
+                }
+                LayoutStream::Display(id) => {
+                    self.known_displays.note_stream(id, retired, incarnation)
+                }
+            }
         }
         if events.iter().any(|recorded| {
             !matches!(
@@ -521,10 +632,11 @@ impl JournalApplication {
     ) -> Result<(), String> {
         let opening = self.opening.get_mut(&session.id);
         let stream = match opening.as_ref().map(|opening| &opening.selection) {
-            Some(EngineSelection::Slot { slot, .. }) => Some(format!("structure:slot-{slot}")),
-            Some(EngineSelection::ImportedSlot { source }) => {
-                Some(format!("structure:slot-{}", source.destination_slot))
-            }
+            Some(
+                selection @ (EngineSelection::Slot { .. }
+                | EngineSelection::ImportedSlot { .. }
+                | EngineSelection::Display { .. }),
+            ) => selection.layout_stream().map(LayoutStream::stream_name),
             Some(EngineSelection::FreshHeadless) => engine_binding
                 .as_ref()
                 .map(|binding| binding.stream.clone()),
@@ -536,11 +648,14 @@ impl JournalApplication {
         let Some(stream) = stream else {
             return Ok(());
         };
-        if let Some(slot) = stream
-            .strip_prefix("structure:slot-")
-            .and_then(|slot| slot.parse::<u32>().ok())
-        {
-            self.known_slots.entry(slot).or_insert(false);
+        match LayoutStream::parse(&stream) {
+            Some(LayoutStream::Slot(slot)) => {
+                self.known_slots.entry(slot).or_insert(false);
+            }
+            Some(LayoutStream::Display(id)) if self.known_displays.entry(id).is_none() => {
+                self.known_displays.note_stream(id, false, 0);
+            }
+            Some(LayoutStream::Display(_)) | None => {}
         }
         let Some(events) = batch.streams.get(&stream) else {
             return Ok(());
@@ -664,11 +779,11 @@ impl JournalApplication {
                 bound.imported_view,
             ),
         );
-        for workspace in session.core_state.local_workspaces() {
-            if workspace.attach_mapping.is_some() {
+        for workspace in session.core_state.mirror_workspaces() {
+            if workspace.is_saved_remote_row() {
                 session
                     .remote
-                    .attach_mapping_tokens
+                    .row_tokens
                     .entry(workspace.id)
                     .or_insert_with(|| Arc::new(()));
             }
@@ -748,3 +863,7 @@ impl JournalApplication {
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "gui"))]
+#[path = "popup_publication_tests.rs"]
+mod popup_publication_tests;

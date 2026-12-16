@@ -5,8 +5,8 @@ use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
 use tasty_ui_widgets::{
     HtmlAddressAction, HtmlAddressKind as Kind, HtmlAddressLabels, HtmlAddressState,
-    HtmlAddressView, HtmlScriptBannerState, HtmlScriptBannerView, html_address_bar,
-    html_address_content_inset, html_script_banner,
+    HtmlAddressView, HtmlScriptBannerState, HtmlScriptBannerView, WebviewPageState,
+    html_address_bar, html_script_banner, webview_page_tile,
 };
 
 pub(crate) mod remote;
@@ -139,14 +139,7 @@ pub fn draw_placement(ui: &mut egui::Ui, theme: &Theme) {
     remote::draw_states(ui, theme);
     spec::stage(ui, theme, StageVariant::Wrap, |ui| {
         for (index, label, width, height, kind, banners) in [
-            (
-                8,
-                "8 · band → script banner → page",
-                STACK_W,
-                STACK_H,
-                Kind::Local,
-                1,
-            ),
+            (8, "8 · script over page", STACK_W, STACK_H, Kind::Local, 1),
             (9, "mirror · read-only + Reload", W, H, Kind::Mirror, 0),
             (10, "narrow · Forward hidden", NARROW, STACK_H, Kind::Web, 1),
             (
@@ -159,7 +152,7 @@ pub fn draw_placement(ui: &mut egui::Ui, theme: &Theme) {
             ),
             (
                 12,
-                "band → size → script → page",
+                "size over page · script queued",
                 STACK_W,
                 STACK_H,
                 Kind::Mirror,
@@ -296,9 +289,10 @@ fn tile(
         theme.text_primary().to_egui(),
     );
     let out = html_address_bar(&mut child, theme, ui.id().with(id), width, state, view);
-    let mut heights = Vec::new();
-    let mut top = LogicalPx(out.rect.bottom()) + theme.banner_margin();
-    for i in 0..banners {
+    let page_rect = rect.with_min_y(out.rect.bottom());
+    page_placeholder(&mut child, theme, page_rect, page, view.address);
+    if banners > 0 {
+        let top = LogicalPx(out.rect.bottom()) + theme.banner_margin();
         let area = egui::Rect::from_min_max(
             egui::pos2(
                 (LogicalPx(rect.left()) + theme.banner_margin()).value(),
@@ -309,8 +303,12 @@ fn tile(
                 rect.bottom(),
             ),
         );
-        let mut b = child.new_child(egui::UiBuilder::new().id_salt((id, i)).max_rect(area));
-        let banner = if banners == 2 && i == 0 {
+        let mut b = child.new_child(
+            egui::UiBuilder::new()
+                .id_salt((id, "notice"))
+                .max_rect(area),
+        );
+        if banners == 2 {
             remote::size_card(
                 &mut b,
                 theme,
@@ -335,15 +333,7 @@ fn tile(
             )
             .rect
         };
-        heights.push(LogicalPx(banner.height()));
-        top = LogicalPx(banner.bottom()) + theme.banner_inset_gap();
     }
-    let inset = html_address_content_inset(theme, LogicalPx(out.rect.height()), &heights);
-    let page_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.left(), (LogicalPx(tab.bottom()) + inset).value()),
-        rect.max,
-    );
-    page_placeholder(&mut child, theme, page_rect, page, view.address);
     child.painter().rect_stroke(
         rect,
         theme.corner_radius.value(),
@@ -364,6 +354,38 @@ pub(super) fn band_surface(
     kind: Kind,
     address: &str,
     editing: bool,
+) {
+    band_surface_with(ui, theme, id, width, height, kind, address, editing, "page");
+}
+
+/// 띠 아래 페이지 자리에 `page` 상태를 그리는 [`band_surface`]. `page`는 [`page_placeholder`]의 값이다.
+// 이유: 시안 prop 구성을 유지해 비교하기 쉽게 한다.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn band_page(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    id: &str,
+    width: LogicalPx,
+    height: LogicalPx,
+    kind: Kind,
+    address: &str,
+    page: &str,
+) {
+    band_surface_with(ui, theme, id, width, height, kind, address, false, page);
+}
+
+// 이유: 시안 prop 구성을 유지해 비교하기 쉽게 한다.
+#[allow(clippy::too_many_arguments)]
+fn band_surface_with(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    id: &str,
+    width: LogicalPx,
+    height: LogicalPx,
+    kind: Kind,
+    address: &str,
+    editing: bool,
+    page_state: &str,
 ) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(width.value(), height.value()),
@@ -406,10 +428,59 @@ pub(super) fn band_surface(
         &view,
     );
     let page = egui::Rect::from_min_max(egui::pos2(rect.left(), out.rect.bottom()), rect.max);
-    page_placeholder(ui, theme, page, "page", address);
+    // 띠 표본마다 id가 다른 `child`에서 그려야 한 줄에 놓인 두 안내의 스크롤 영역 id가 겹치지 않는다.
+    page_placeholder(&mut child, theme, page, page_state, address);
 }
 
-fn page_placeholder(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect, page: &str, address: &str) {
+/// 페이지 영역의 상태 표본(디자인 `HtmlPageState`). `page`는 `page`·`empty`·`loading`·`failed`와
+/// 표시 경로 안내 kind 이름(`native-wayland` 등, [`tasty_ui_widgets::DisplayNotice::design_kind`])이다.
+/// `empty`·`loading`·안내는 본체와 같은 [`tasty_ui_widgets::webview_page_tile`]로 그린다.
+/// html surface는 띠 kind라 바탕이 `bg-panel`이다(본체 `WebviewTile::Plain`). 본체 html
+/// surface처럼 주소창 안내를 넘기므로 loading도 안내 줄 몫을 넣은 위치에 놓인다.
+pub(crate) fn page_placeholder(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    rect: egui::Rect,
+    page: &str,
+    address: &str,
+) {
+    let hint = t_fmt(
+        "html_address.empty_hint",
+        if cfg!(target_os = "macos") {
+            "⌘L"
+        } else {
+            "Alt+L"
+        },
+    );
+    let tile = match page {
+        "loading" => Some(WebviewPageState::Loading {
+            title: t("webview.loading"),
+        }),
+        "empty" => Some(WebviewPageState::Empty {
+            title: t("webview.no_page"),
+        }),
+        "failed" => Some(WebviewPageState::Failed {
+            title: t("webview.error"),
+            caption: Some(address),
+        }),
+        other => tasty_ui_widgets::DisplayNotice::ALL
+            .into_iter()
+            .find(|kind| kind.design_kind() == other)
+            .map(|kind| super::html_display_backend::notice_state(kind, "en", false)),
+    };
+    if let Some(state) = tile {
+        let mut body = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        body.set_clip_rect(ui.clip_rect().intersect(rect));
+        webview_page_tile(
+            &mut body,
+            theme,
+            theme.bg_panel().to_egui(),
+            rect,
+            state,
+            Some(&hint),
+        );
+        return;
+    }
     let mut body = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect)
@@ -417,84 +488,10 @@ fn page_placeholder(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect, page: &s
     );
     body.set_clip_rect(ui.clip_rect().intersect(rect));
     body.spacing_mut().item_spacing.y = theme.spacing_sm.value();
-    let sub = match page {
-        "empty" => Some(t_fmt(
-            "html_address.empty_hint",
-            if cfg!(target_os = "macos") {
-                "⌘L"
-            } else {
-                "Alt+L"
-            },
-        )),
-        "failed" => Some(address.into()),
-        _ => None,
-    };
-    let glyph = theme.icon_glyph_size_md;
-    let block = if page == "page" {
-        theme.font_size_body
-    } else {
-        glyph
-            + theme.spacing_sm
-            + theme.font_size_body
-            + if sub.is_some() {
-                theme.spacing_sm + theme.font_size_caption
-            } else {
-                LogicalPx(0.0)
-            }
-    };
-    body.add_space(
-        ((LogicalPx(rect.height()) - block) / 2.0)
-            .max(LogicalPx(0.0))
-            .value(),
-    );
-    match page {
-        "empty" => {
-            body.add(tasty_icons::HTML.image(glyph.value(), theme.text_disabled().to_egui()));
-        }
-        "loading" => {
-            tasty_ui_widgets::Spinner::new()
-                .size(glyph.value())
-                .show(&mut body, theme);
-        }
-        "failed" => {
-            body.add(
-                tasty_icons::ALERT_CIRCLE
-                    .image(glyph.value(), theme.accent_danger_raised().to_egui()),
-            );
-        }
-        _ => {}
-    }
-    let title = match page {
-        "empty" => t("webview.no_page"),
-        "loading" => t("webview.loading"),
-        "failed" => t("webview.error"),
-        _ => "Native page area",
-    };
+    body.add_space(((rect.height() - theme.font_size_body.value()) / 2.0).max(0.));
     body.label(
-        egui::RichText::new(title)
+        egui::RichText::new("Native page area")
             .size(theme.font_size_body.value())
-            .color(
-                if page == "failed" {
-                    theme.accent_danger()
-                } else {
-                    theme.text_muted()
-                }
-                .to_egui(),
-            ),
+            .color(theme.text_muted().to_egui()),
     );
-    if let Some(sub) = sub {
-        let font = if page == "failed" {
-            egui::FontId::monospace(theme.font_size_caption.value())
-        } else {
-            egui::FontId::proportional(theme.font_size_caption.value())
-        };
-        body.add(
-            egui::Label::new(
-                egui::RichText::new(sub)
-                    .font(font)
-                    .color(theme.text_muted().to_egui()),
-            )
-            .truncate(),
-        );
-    }
 }

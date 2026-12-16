@@ -30,7 +30,7 @@ pub(super) fn handle_ui_state(
     #[cfg(not(feature = "gui"))]
     let notification_panel_open = false;
     // 실제 단축키 처리와 같은 판정을 사용한다. 전체화면 무대는 오버레이보다 먼저 입력을 소비한다.
-    let keyboard_shortcuts_gated = state.fullscreen_stage_active() || state.keyboard_overlay_open();
+    let keyboard_shortcuts_gated = state.window_keys_to_overlay();
 
     // 차단 사유를 구별하도록 각 조건의 true/false도 반환한다.
     // 실제 입력 판정이 읽은 값을 그대로 보고해야 잘못된 상태도 진단할 수 있다.
@@ -41,9 +41,16 @@ pub(super) fn handle_ui_state(
     #[cfg(not(feature = "gui"))]
     let host_popup_focused = false;
     #[cfg(feature = "gui")]
-    let restore_notice_focused = state.restore_notices.has_keyboard_focus();
+    let restore_notice_focused =
+        crate::adapters::ui::restore_notice::has_keyboard_focus(&state.popups);
     #[cfg(not(feature = "gui"))]
     let restore_notice_focused = false;
+
+    // 창의 포커스 노드. 키 주인과 Esc 대상이 이 값에서 나온다.
+    #[cfg(feature = "gui")]
+    let focus_node = state.focus_node(engine).describe();
+    #[cfg(not(feature = "gui"))]
+    let focus_node = serde_json::Value::Null;
 
     #[cfg(feature = "gui")]
     let tutorial = json!({
@@ -66,23 +73,50 @@ pub(super) fn handle_ui_state(
             "result_received": entry.receipt.has_result(), "elapsed_ms": entry.receipt.admitted.elapsed().as_millis(),
         })).collect::<Vec<_>>(),
         "waits": state.attach_waits.iter().map(|(workspace, times)| json!({"workspace": workspace, "count": times.len(), "oldest_ms": times.iter().map(|wait| wait.admitted).min().map(|time| time.elapsed().as_millis())})).collect::<Vec<_>>(),
+        "copy_waits": state.attach_copy_waits.iter().map(|(workspace, times)| json!({"workspace": workspace, "count": times.len()})).collect::<Vec<_>>(),
     });
     #[cfg(not(feature = "gui"))]
     let attach_pending = serde_json::Value::Null;
+    // 뷰가 캐시된 탐색기 surface마다, 그 뷰가 마지막으로 맞춘 내부 탭의 목록 상태. 시험이 권한 거부·읽기
+    // 오류 상태가 뷰에 반영된 뒤에 조작하게 한다. 같은 ID로 다른 kind로 바뀐 surface의 남은 뷰는 넣지 않는다.
+    #[cfg(feature = "gui")]
+    let explorer_load_states: serde_json::Map<String, serde_json::Value> = state
+        .explorer_views
+        .cached_surfaces()
+        .filter(|sid| {
+            engine
+                .find_surface_by_id(*sid)
+                .is_some_and(|surface| surface.kind == "explorer")
+        })
+        .filter_map(|sid| {
+            use crate::adapters::ui::surface::explorer::view::LoadState as L;
+            let name = match state.explorer_views.get(sid)?.state {
+                L::Ok => "ok",
+                L::Loading => "loading",
+                L::NoPermission => "no_permission",
+                L::Error(_) => "error",
+            };
+            Some((sid.to_string(), json!(name)))
+        })
+        .collect();
+    #[cfg(not(feature = "gui"))]
+    let explorer_load_states = serde_json::Value::Null;
     JsonRpcResponse::success(
         id,
         json!({
             "attach_pending": attach_pending,
+            "explorer_load_states": explorer_load_states,
             "tutorial": tutorial,
             // 열기 요청과 실제 모달 표시는 다르다. 표시 여부는 modal_open으로 확인한다.
             "settings_open_requested": state.has_settings_open_request(),
             "keyboard_shortcuts_gated": keyboard_shortcuts_gated,
+            "focus_node": focus_node,
             "gate_fullscreen_stage_active": state.fullscreen_stage_active(),
             "gate_settings_open_requested": state.has_settings_open_request(),
-            "gate_input_dialog_open": state.has_input_dialog_open(),
+            "gate_input_dialog_owns_keys": state.input_dialog_owns_keys(),
             "gate_host_popup_focused": host_popup_focused,
             "gate_restore_notice_focused": restore_notice_focused,
-            "gate_plugin_popup_open": state.has_plugin_popup(),
+            "gate_plugin_popup_owns_keys": state.plugin_popup_owns_keys(),
             // 모달은 GUI App의 ViewRegistry가 소유한다. 여기서는 모달이 없는 값을 내고,
             // GUI App이 응답을 보내기 전에 활성 모달로 덮어쓴다(App::project_active_modal).
             "modal_open": false,
@@ -147,7 +181,7 @@ pub(super) fn handle_debug_settings_apply(
     core.request_settings_change(
         id,
         crate::app::settings_change::SettingsChange::Replace(Box::new(new_settings)),
-        |intent| state.dispatch_intent(intent),
+        |intent| state.dispatch_intent(intent.from_agent_ipc()),
         |id, _changed, _settings| JsonRpcResponse::success(id, json!({ "applied": true })),
     )
 }
@@ -351,6 +385,66 @@ mod tests {
             state.active_workspace_index(&engine)
         );
         assert!(result["keyboard_shortcuts_gated"].is_boolean(), "{result}");
+    }
+
+    /// Given 뷰가 캐시된 탐색기 surface, When ui.state 를 읽는다, Then 그 ID 의 목록 상태가 있다.
+    /// 같은 ID 를 터미널로 변환한 뒤에는 남은 뷰가 있어도 그 ID 가 빠진다.
+    #[cfg(feature = "gui")]
+    #[test]
+    fn explorer_load_states_drops_a_surface_converted_away_from_explorer() {
+        use tasty_core::DomainEvent as E;
+        let id = 700_201;
+        for converted in [false, true] {
+            let mut events = vec![
+                E::CategoryCreated {
+                    id: 0,
+                    name: "normal".into(),
+                    index: 0,
+                },
+                E::WorkspaceCreated {
+                    id,
+                    name: "Explorer".into(),
+                    category: 0,
+                    index: 0,
+                    pane: id,
+                },
+                E::TabCreated {
+                    id,
+                    pane: id,
+                    index: 0,
+                    name: "Explorer".into(),
+                    surface: tasty_core::SurfaceSpec {
+                        id,
+                        kind: "explorer".into(),
+                        data: None,
+                    },
+                },
+            ];
+            if converted {
+                events.push(E::SurfaceConverted {
+                    id,
+                    kind: "terminal".into(),
+                    data: None,
+                });
+            }
+            let (mut state, mut engine_session) =
+                crate::state::tests::test_state_from_model(crate::state::tests::test_model(events));
+            let panel = crate::model::ExplorerPanel::from_tabs(
+                id,
+                vec![crate::model::ExplorerTab::new(std::env::temp_dir())],
+                0,
+            );
+            state.explorer_views.get_or_init(&panel, None);
+            let engine = engine_session.borrow_mut();
+            let result = handle_ui_state(&state, &engine, serde_json::json!(1))
+                .result
+                .expect("성공 응답이어야 한다");
+            assert_eq!(
+                result["explorer_load_states"].get(id.to_string()).is_some(),
+                !converted,
+                "converted={converted}: {result}"
+            );
+        }
     }
 
     #[test]

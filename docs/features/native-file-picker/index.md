@@ -3,7 +3,7 @@
 - **Status**: Implemented
 - **주체**: 로컬 사용자 (Tools 메뉴 트리거 · 탭 스트립 메뉴 "새 HTML..." 트리거 · 설정·플러그인·프리셋의 로컬 파일/폴더 선택 · 이미지 다른 이름으로 저장) + plugin(`file_picker.trigger` IPC — plugin 호출자 전용, CLI·agent 는 `-32016`)
 - **설계**: [원격 attach (Remote attach)](../remote-attach/index.md) (attach 커스텀 이벤트 채널 + 하이브리드 신뢰 모델), [내부 팝업 시스템](../../design/systems/popup.md) (plugin 트리거 — 즉시 ack + 이벤트 push). 관련: [파일 핸들러 (File handler)](../file-handler/index.md)(옛 `fs.pick_file` 제거 — 이 피커가 그 자리를 대신한다)
-- **코드**: `src/adapters/ui/popup/file_picker.rs`(popup wrapper/view/action), `src/core/fs_list.rs`(공유 디렉토리 나열), `src/app/local_reads.rs`(`directory` 로컬 읽기 요청 · `poll_file_picker_reads` 결과 반영), `src/adapters/ui/file_open_tool.rs`(Tools 메뉴·단축키 호출자 — 열기와 결과 적용), `src/adapters/ui/new_tab_picker.rs`(탭 스트립 메뉴 "새 HTML..." 호출자 — 열기와 결과 적용, 진입은 `src/view/main/redraw.rs`의 `apply_pane_menu_selection`), `src/adapters/ipc/handler/file_picker.rs`(`file_picker.trigger` — plugin 호출자, `"file_picker.result"` push), `src/app/dispatch/file_picker.rs`(결과를 꺼내 호출자에게 넘기는 drain), `src/remote/server/content_queries.rs`(서버측 `handle_list_dir_request`), `src/app/attach_client/wire.rs`(client 원격 파싱 + `MirrorEvent::ListDirResult`), `crates/tasty-ipc/src/stream_hub.rs`(`ListDirRequestMsg` 분류), `crates/tasty-plugin-markdown/src/popup.rs`(파일 열기 팝업 Browse caller), `crates/tasty-plugin-markdown/src/browse.rs`(주소창 폴더 버튼 caller), `crates/tasty-plugin-image/src/picker.rs`(이미지 저장 경로 caller), `src/adapters/ipc/handler/picker_proofs.rs`(확정 선택의 사용자 출처 증명), `src/view/file_chooser.rs`(Settings·Plugins·Preset의 로컬 전용 재사용)
+- **코드**: `src/adapters/ui/popup/file_picker.rs`(팝업 입력·결과 적용), `crates/tasty-ui-widgets/src/file_picker.rs`(표시 데이터와 그리기), `src/core/fs_list.rs`(공유 디렉토리 나열), `src/app/local_reads.rs`(로컬 읽기 실행), `src/adapters/ui/file_open_tool.rs`(Tools 메뉴·단축키 호출자 — 열기와 결과 적용), `src/adapters/ui/new_tab_picker.rs`(탭 스트립 메뉴 "새 HTML..." 호출자 — 열기와 결과 적용, 진입은 `src/view/main/redraw.rs`의 `apply_pane_menu_selection`), `src/adapters/ipc/handler/file_picker.rs`(`file_picker.trigger` — plugin 호출자, `"file_picker.result"` push), `src/app/dispatch/file_picker.rs`(결과를 꺼내 호출자에게 넘기는 drain), `src/remote/server/content_queries.rs`(서버측 `handle_list_dir_request`), `src/app/attach_client/wire.rs`(client 원격 파싱 + `MirrorEvent::ListDirResult`), `crates/tasty-ipc/src/stream_hub.rs`(`ListDirRequestMsg` 분류), `tasty-official-plugins/crates/tasty-plugin-markdown/src/popup.rs`(파일 열기 팝업 Browse caller), `tasty-official-plugins/crates/tasty-plugin-markdown/src/browse.rs`(주소창 폴더 버튼 caller), `tasty-official-plugins/crates/tasty-plugin-image/src/picker.rs`(이미지 저장 경로 caller), `src/adapters/ipc/handler/picker_proofs.rs`(확정 선택의 사용자 출처 증명), `src/view/file_chooser.rs`(Settings·Plugins·Preset의 로컬 전용 재사용)
 - **화면**: 없음 (popup 은 갤러리 specimen `crates/tasty-gallery/src/catalog/components/file_picker.rs` 로 시각 확인)
 
 ## 목적
@@ -42,19 +42,20 @@ surface 가 없으면 그 workspace 에서 이 창이 선택한 surface(없으�
   없으면 활성 workspace 다.
 - **탭 스트립 빈 곳 메뉴의 새 HTML...**(`src/adapters/ui/new_tab_picker.rs::open`): 메뉴를 연 pane 의
   선택 탭 cwd 에서 로컬로 출발하고, 필터는 `html`·`htm`·`svg` 다. 메뉴를 연 pane 이 mirror workspace 에
-  속하면 피커를 열지 않고 `explorer.state.remote_open_unsupported` 토스트만 띄운다. html 은 mirror 에서
-  내용이 보이지 않아(원격 파일 열기가 같은 kind 의 핸들러를 거절하는 [원격 attach (Remote attach)](../remote-attach/index.md)와
+  속하고 그 연결이 HTML entry viewer 를 협상하지 않았거나 client 에 등록된 그 kind 가 `opens_url`·`mirror_viewer` 중
+  하나라도 선언하지 않았으면 피커를 열지 않고 `explorer.state.remote_open_unsupported` 토스트만 띄운다. 그 상태의 html 은 mirror 에서
+  내용이 보이지 않아(원격 파일 열기가 같은 조건에서 html 핸들러를 거절하는 [원격 attach (Remote attach)](../remote-attach/index.md)와
   같은 이유) 원격에 탭을 만들어도 사용자가 볼 수 없기 때문이다.
 - **plugin `file_picker.trigger`**: 아래 "시작 위치" 절의 `origin_surface_id`, 없거나 찾지 못하면 활성
   workspace 다.
 
 ### 로컬 브라우징
 
-popup wrapper 는 `crate::app::local_reads::directory` 로 디렉토리 읽기를 요청하고
+메인 팝업과 보조 창의 선택기는 `DirectoryRead`로 현재 폴더 읽기를 요청하고
 `FpLoadState::Loading` 으로 전이한다. App 의 로컬 읽기 worker(동시 실행 최대 4개,
 [요청 문맥과 headless](../../dev-guide/model-view-split.md#요청-문맥과-headless))가
 `crate::core::fs_list::read_dir_entries` 로 읽는다(host 프로세스 안 — 별도 IPC 왕복 없음).
-UI 스레드는 읽기를 기다리지 않는다. `poll_file_picker_reads` 가 결과를 받아 `sort_entries` 로 이름순 정렬하고
+UI 스레드는 읽기를 기다리지 않는다. 파일 선택기 모듈의 `instances::poll_local_reads`가 열린 팝업마다 그 팝업의 결과를 받아 이름순으로 정렬하고
 `Loaded`/`Empty` 로, 실패하면 `ErrorPerm`(권한 거부는 번역 문구, 그 밖은 OS 오류 문구)으로 전이한다.
 popup 이 닫히거나 다른 디렉토리로 옮기면 이전 요청의 receipt 를 버려 늦은 결과가 새 표시를 바꾸지 않는다.
 
@@ -75,16 +76,20 @@ popup 이 닫히거나 다른 디렉토리로 옮기면 이전 요청의 receipt
    `list_dir_result` 로 회신.
 4. client 의 attach reader thread 가 `list_dir_result` 를 파싱해 `MirrorEvent::ListDirResult` 로
    변환하고, `apply_attach_client_output` 이 그 popup 상태(`request_id` 일치 확인 — stale reply
-   무시)에 직접 반영한다.
+   무시)에 직접 반영한다. 실패 응답은 서버가 보낸 `reason` 을 그대로 싣는다. `reason` 이
+   `"permission denied"` 면 `ErrorPerm`, 그 밖의 사유는 `ErrorConn` 이다
+   (`src/app/attach_client/output/list_dir.rs`).
 
 ### 타임아웃(soft timeout + mirror 소멸 관측)
 
 - `Loading` 상태에서 8초(`LIST_DIR_SOFT_TIMEOUT`) 안에 응답이 없으면 wrapper 가 매 프레임
-  `sent_at.elapsed()` 를 확인해 `ErrorConn` 으로 전이한다.
+  `sent_at.elapsed()` 를 확인해 `ErrorConn` 으로 전이한다. 서버가 답하지 않는 경우와, 저장된 원격 행처럼
+  전송이 끝나도 mirror workspace 가 남아 있는 경우(재연결을 기다리는 동안 형상을 남긴다,
+  `src/app/attach_client/connection.rs::enter_reconnecting`)를 이 기한이 잡는다.
 - 별도로, mirror workspace 자체가 사라지면(원격 disconnect 로 `cleanup_mirror_workspace` 가
   실행돼) `engine.find_workspace_index_for_id` 조회가 실패하는 것을 관측해 즉시 `ErrorConn` 으로
-  전이한다 — attach 세션의 raw `disconnected` 플래그는 App 소유라 popup wrapper 에서 직접 읽을
-  수 없어, 그 대신 이 "mirror workspace 소멸"이라는 상위 결과로 판별한다.
+  전이한다. 전송 끝(`TransportEnd`)은 App 소유라 popup wrapper 가 읽지 않고, 이 "mirror workspace
+  소멸"이라는 상위 결과로 판별한다.
 
 ### wire 포맷 (epoch ↔ SystemTime)
 
@@ -111,7 +116,7 @@ forward/tap 도 동반 — file picker 뿐 아니라 mirror 연결 자체가 끊
 
 | 호출자 | 결과 처리 | 위치 |
 |---|---|---|
-| Tools 메뉴·단축키 | 로컬 경로마다 `DomainIntent::DispatchFile { depth: Deep, origin_surface_id: None, dispatch_origin: User }` 를 `from_user_menu("file_picker_confirm")` 로 보내 파일 핸들러로 연다. 원격 경로는 위치 확정 때 정한 mirror surface 를 `origin_surface_id` 로 실은 같은 `DispatchFile` 로 원격 파일을 연다(원격 탐색기 더블클릭과 같은 경로). 원격에 열 수 있는 핸들러가 없으면 기존 안내가 뜬다. 클립보드는 바꾸지 않는다. | `src/adapters/ui/file_open_tool.rs::apply_outcome` |
+| Tools 메뉴·단축키 | 로컬 경로마다 `DomainIntent::DispatchFile { depth: Deep, origin_surface_id: None, dispatch_origin: User, result_place: Pane(<피커를 연 pane>) }` 를 `from_user_menu("file_picker_confirm")` 로 보내 파일 핸들러로 연다. 결과 탭은 피커를 열 때의 pane 에 열린다. 피커가 열린 동안 포커스가 옮겨져도 그 pane 이고, 그 pane 이 닫혔으면 열지 않는다. 그 pane 이 mirror workspace 의 pane 이면 탭 대신 새 로컬 workspace 에 연다([파일 핸들러의 열 수 없는 자리](../file-handler/index.md#열-수-없는-자리)). 원격 경로는 위치 확정 때 정한 mirror surface 를 `origin_surface_id` 로 실은 같은 `DispatchFile` 로 원격 파일을 연다(원격 탐색기 더블클릭과 같은 경로). 원격에 열 수 있는 핸들러가 없으면 기존 안내가 뜬다. 클립보드는 바꾸지 않는다. | `src/adapters/ui/file_open_tool.rs::apply_outcome` |
 | 탭 스트립 "새 HTML..." | 경로마다 `DomainIntent::CreateTab { pane_id, kind: "html", surface_params: {"url": 경로}, activate: true }` 를 사용자 컨텍스트 메뉴 출처로 보낸다. pane 은 ID 로 고정하므로 피커가 열린 동안 활성 pane·탭·workspace 가 바뀌어도 메뉴를 연 pane 에 만든다. 그 pane 이 닫혔으면 아무것도 만들지 않는다. | `src/adapters/ui/new_tab_picker.rs::apply_outcome` |
 | plugin `file_picker.trigger` | 요청한 plugin 에 `"file_picker.result"` 만 보낸다. 호스트는 경로로 아무것도 열지 않는다. | `src/adapters/ipc/handler/file_picker.rs::deliver_result` |
 | 설정 창 파일 선택 | 연 화면(`consumer`)이 경로를 받아 입력칸 채우기·내보내기·가져오기에 쓴다. | `src/view/settings/ui.rs::apply_file_chooser_outcomes` |
@@ -138,9 +143,44 @@ forward/tap 도 동반 — file picker 뿐 아니라 mirror 연결 자체가 끊
   것이 없기 때문이다 — 확정 버튼이 읽는 값은 이름 칸 하나이고, 고른 폴더는 그 값을 못 바꾼다.
   그 사실을 **읽는 자리에서** 말한다.
 
+### 목록 키와 행 포커스
+
+정본은 tasty-page spec `row-focus-and-list-keys`다. 열기·저장·폴더 세 모드가 같은 키 표(`file_picker/list_keys.rs`
+`KEYMAP`)를 읽고, 창 키 경로의 수신 판정(`list_keymap_receives`)도 같은 표다. 피커가 키 포커스를 가지면 위젯 포커스와
+상관없이 아래 순서로 키가 간다.
+
+1. 열린 path bar `…` 메뉴가 모든 키를 갖는다. 목록은 키를 쓰지 않고, 포커스한 메뉴 행이 Enter·Space 로 눌린다. 위젯 포커스가
+   메뉴 행이 아니면(`…` 버튼, 메뉴가 열린 채 Shift+Tab 으로 간 루트 링크 같은 메뉴 밖 위젯) 그 위젯의 Enter·Space 를 빼서
+   실행하지 않는다. 수식키(Ctrl·Alt·Shift·Cmd)가 붙은 Enter·Space 도 같다.
+2. 닫힌 `…` 메뉴 버튼이 Tab 포커스면 Enter 는 메뉴를 열고 확정하지 않는다.
+3. Enter 는 켜진 확정 버튼을 누른다(다른 버튼에 Tab 포커스가 있어도). 확정 버튼이 꺼져 있으면 Tab 포커스 버튼이 받고,
+   없으면 아무것도 하지 않는다. Enter 는 선택·행 포커스를 옮기지 않는다.
+4. Tab 포커스 버튼(경로 링크 포함)이 Space 를 갖는다. 목록 스크롤바에 Tab 포커스가 있으면 Space 는 목록 행 포커스에 작동한다.
+5. 저장 모드 이름 칸이 텍스트 포커스면 입력·Space·Backspace·Home·End·←·→ 는 칸이 쓰고 ↑ ↓·PageUp·PageDown·Alt+↑ 는
+   목록으로 간다.
+6. 나머지 목록 키는 목록이 쓴다.
+
+- **행 포커스**(`FpRowFocus`)는 목록에서 키보드의 자리다. 행 키는 ↑ ↓ · Home · End · PageUp · PageDown · Space · → 다.
+  행 포커스가 없으면 ↓ · PageDown · Home 은 첫 행, ↑ · PageUp · End 는 끝 행을 잡는다. 모든 키가 inert 행(폴더 모드의
+  파일)을 건너뛰고 끝에서 멈춘다. 열기·폴더 모드의 이동은 같은 행을 고르고, 저장 모드는 행 포커스만 옮긴다.
+- **PageDown** 은 view 를 둔 채 끝까지 보이는 마지막 행을 잡고, 그 행에서는 한 페이지(들어가는 행 − 1) 내려 새 마지막
+  행을 잡는다. PageUp 은 대칭이다. 다른 이동은 행 전체가 보이도록 가장 적게 스크롤한다. 휠·스크롤바는 view 만 옮기고,
+  행 포커스가 view 밖이면 다음 행 키가 먼저 최소 거리로 보이게 한 뒤 동작한다.
+- **Space** 는 행 포커스 행을 클릭처럼 고른다. **→** 는 행 포커스 폴더로 들어가고 파일에서는 링만 보인다.
+  **Alt+↑ · Backspace** 는 읽는 중·오류 중에도 상위 폴더로 가고, 세션 소실로 Up 이 꺼지면(`up_enabled`) 아무것도 하지 않는다.
+  **Esc** 는 피커를 닫는다.
+- **탐색 뒤**: 폴더 진입 · 상위 · crumb · Refresh 는 선택과 행 포커스를 지운다(`navigate`). 행 키는 목록이 있을 때만
+  움직이므로 읽기가 끝난 뒤에도 다음 행 키 전까지 선택 · 행 포커스 · 링이 없다.
+- **링**은 행 키 뒤 행 포커스가 있으면 보이고, 목록 클릭은 링을 숨긴다. 폴더 모드의 빈 곳 클릭은 선택과 행 포커스를 함께
+  지우고, 열기·저장 모드의 빈 곳 클릭은 둘을 두고 링만 숨긴다. Tab · 이름 입력 · 휠 · 스크롤바는 링을 그대로 둔다. 피커를
+  열 때와 피커가 키 포커스를 잃은 동안에는 링이 없다. 모양은 행을 다 그린 뒤 행 안쪽 `fp-row-focus-ring-width` 선과
+  `radius-sm` 모서리이고, 색은 바탕 칸마다 `fp-row-focus-ring` · `-selected` · `-selected-hover` 다(`rows.rs`).
+- Tab 순서는 이 표에 들지 않는다. 지금은 egui 기본 순서다.
+
 ### 목록의 긴 파일명
 
 이름 열은 크기·수정일 열을 제외한 남은 폭을 사용하고, 긴 이름은 끝을 `…`로 말줄임한다.
+크기·수정일 열 폭은 `fp-size-col-width`(68)·`fp-modified-col-width`(108) 토큰이며 UI 배율을 따른다.
 말줄임은 표시만 바꾼다 — 선택·더블클릭·확정은 전체 파일명을 사용한다. 열 배치는
 [갤러리 매핑](../../design/systems/design-gallery-mapping.md)의 `FpRow`를 따른다.
 `src/adapters/ui/popup/file_picker/layout_tests.rs`의 `filenames_stay_inside_the_name_column_at_default_width`와
@@ -153,17 +193,19 @@ forward/tap 도 동반 — file picker 뿐 아니라 mirror 연결 자체가 끊
 ### 창 구성 — 헤더는 하나다
 
 본체 file picker popup 은 셸 타이틀바 없이(`headless`) 뷰가 그린 헤더 한 줄로 시작한다. 헤더는
-파일 글리프 · 제목 · 원격이면 host 배지 · 닫기 ✕ 다. 이 헤더 줄이 이동 손잡이다 — 뷰가 그린 헤더
+파일 글리프 · 제목 · 원격이면 host 배지 · 닫기 ✕ 다. host 배지는 연결의 호스트 글자(attach 프로필 이름, mono)이고, 프로필 이름이 없는 attach(빈 호스트)는 `attach.mirror_pill_label` 낱말을 font-label 로 쓴다. 채움·테두리는 `accent-info` 틴트, 글리프(13)와 글자 잉크는 `accent-info-raised`, 글리프와 글자 사이는 5 다. 원격 여부는 열 때부터 알므로(mirror workspace) 열 때 보낸 목록 요청의 응답 전 로딩에서도 배지를 그리고, 본문은 원격 로딩 문구(`filepicker.loading_body_remote`)다. 권한 거부가 아닌 원격 오류 응답·시간 초과·세션 끊김에서도 배지는 그대로 두고, 본문은 연결 오류 제목(`filepicker.error_conn.title`)과 사유, Reconnect 다. 사유는 세션 끊김이면 `filepicker.error_conn.session_lost`, 시간 초과면 `filepicker.error_conn.timeout`, 원격의 오류 응답이면 원격이 보낸 사유다. 사유가 권한 거부(`permission denied`)인 오류 응답은 `ErrorPerm` 이 되어 권한 오류 제목(`filepicker.error_perm.title`)과 그 사유, Retry 를 그린다(배지는 그대로). 로딩 문구는 이 경우들에 쓰지 않는다. 호스트 글자는 열려 있는 동안 그리는 프레임마다 그 mirror 의 위치 값에서 읽는다(빈 호스트로 연 뒤 이름이 게시되거나 이름이 바뀌어도 따라간다). 위치 값이 빠지면 마지막으로 본 값을 쓴다. 처음부터 없으면(동기화 전) 호스트를 정하지 않은 채 낱말 Remote 를 그리고, 위치 값이나 피커가 기다리던 요청의 성공한 목록 응답이 채운다(오류 응답은 로딩 상태만 바꾸고 호스트는 바꾸지 않는다 — 권한 거부 뒤 Retry 가 성공해도 채운다). 이 헤더 줄이 이동 손잡이다 — 뷰가 그린 헤더
 사각형을 매니저에 보고하고(`DragHandle::Region`), 빈 곳을 끌면 popup 이 움직인다. 헤더 안의 ✕ 는
 드래그보다 먼저 입력을 받는다. 닫는 길은 헤더 ✕ · Cancel · Esc 이고 셋 다 `Cancelled` 를 남긴다.
 
 헤더 아래 path bar 줄은 `bg-sidebar` 로 창 좌우 끝까지 칠해져 헤더·목록(`bg-panel`)과 구분된다.
+crumb 사이 chevron 은 `fp-crumb-glyph-size`(13), footer 의 폴더 안내·덮어쓰기 경고 줄 글리프는
+`fp-footer-line-glyph-size`(13) 토큰이며 둘 다 UI 배율을 따른다.
 
 목록이 보일 때는 path bar 아래에 열 이름 줄(목록 머리)이 있다. 이름·크기·수정일 열 이름을 mono
 micro 대문자로 쓰고, 열 위치는 행과 같은 계산을 써서 값 바로 위에 선다. 문구는 파일 선택기 전용
 `filepicker.column.*` 키다. kit 의 열 이름(Name·Size·Modified)을 따르며, 탐색기 열 이름과
 따로 둔다. 선택한 행은 `surface-active` 로 채우고 왼쪽 한 변에만
-`selection-edge-width` 폭의 `accent-primary` 막대를 둔다. 헤더 제목은 모달 제목 크기(`font-size-max`, 14)다.
+`selection-edge-width` 폭의 `accent-primary-on-active` 막대를 둔다. 헤더 제목은 모달 제목 크기(`font-size-max`, 14)다.
 `layout_tests.rs`의 `the_list_head_names_the_columns_above_the_rows`,
 `the_list_head_has_one_separator_along_its_bottom`, `the_selected_row_has_one_edge_selection_bar`,
 `the_header_title_uses_the_modal_title_size`가 실제로 칠한 모양으로 이를 검사한다. 목록은 머리를 뺀
@@ -182,13 +224,15 @@ micro 대문자로 쓰고, 열 위치는 행과 같은 계산을 써서 값 바�
 
 - **path bar**: 상위 폴더·새로고침 버튼이 오른쪽 끝을 먼저 차지하고(경로·버튼 사이는 `fp-section-gap`), breadcrumb 은 남은 폭 안에서만
   그려지고 그 밖은 잘린다. 가로 스크롤은 없다.
+  원격 피커의 출처 mirror 워크스페이스가 사라지면(세션 소실) 상위 폴더 버튼은 비활성 IconButton 으로 그리고, 상위 폴더 키도
+  아무것도 하지 않는다. 버튼·키·적용 단계가 `file_picker::up_enabled` 하나를 읽는다.
 - **가운데 생략**: 전체 breadcrumb 이 그 폭에 안 들어가면 `crumb_alloc::plan`(`crates/tasty-ui-widgets/src/crumb_alloc.rs`)
   순서로 줄인다 — 조상 한 칸씩 `…` 로 → 부모 축소 → 현재 폴더 축소 → `root › … › current` → `… › current`. 들어가면 접지 않는다. 성분 하나는 180px 에서 말줄임한다.
 - **`…` 메뉴**: `…` 를 누르면 숨긴 조상들이 메뉴로 나열되고, 고르면 그 폴더로 이동한다. 행은 다른 메뉴처럼
   간격 없이 붙인다(행 높이 `menu-item-height` 28). hover 하면
   **누르면 무엇이 되는지**를 말한다 — `Show 3 hidden folders`(`filepicker.hidden_folders`),
   하나면 en 단수 변형(`filepicker.hidden_folders_one`). 상태 서술("N folders hidden")이 아닌 이유는
-  그 툴팁이 클릭 대상 위에 뜨기 때문이다. 단수형은 영어만 갈린다 — ko·ja 는 굴절이 없다.
+  그 툴팁이 클릭 대상 위에 뜨기 때문이다. 단수형은 영어만 갈린다 — ko·ja·zh-Hans 는 굴절이 없다.
 - **생략은 렌더 규칙이다**: view 가 받는 `FilePickerProps.crumbs` 는 항상 root 부터 현재 폴더까지
   전체이고, 접는 판단은 그리는 순간에만 한다 — `…` 메뉴가 숨긴 조상을 열 수 있는 이유다.
 - **footer 행**: 이름 행은 라벨(고정폭, 줄지 않음) + 이름 칸(남은 폭), 버튼 행은 오른쪽 끝에서 확정 ·
@@ -209,8 +253,9 @@ micro 대문자로 쓰고, 열 위치는 행과 같은 계산을 써서 값 바�
 
 ### 플러그인의 피커 요청 — 즉시 접수하고 결과는 이벤트로 전달
 
-CallerContext::Plugin 검사는 이미 열린 popup(-32000)이나 잘못된 인자(-32602)보다 먼저다.
-외부 CLI·Agent는 -32016으로 거절한다. FsRead 요구는 그대로다.
+CallerContext::Plugin 검사는 잘못된 인자·범위 거절(-32602)이나 같은 범위에 이미 있는 피커(-32000)보다 먼저다.
+범위를 정하지 못한 요청은 busy 검사 전에 `-32602`로 거절한다.
+외부 CLI·Agent는 -32016으로 거절한다. Plugin 호출자는 권한 토큰 없이 부른다.
 이 메서드는 window router의 외부 arm을 사용하므로 method table의 plugin_only 표식을 붙이지 않는다.
 그 표식은 별도 host-call interception 경로를 뜻한다. 에이전트는 파일 경로를 직접 지정한다.
 
@@ -218,8 +263,8 @@ markdown의 Browse와 주소창 폴더 버튼, 이미지 다른 이름으로 저
 사용자 응답까지 `host.call`을 잡아 두면 plugin의 렌더·입력 루프가 멈추고 60초
 `HostCallTimeout`이 생길 수 있으므로 요청을 즉시 접수하고 결과는 나중에 이벤트로 보낸다.
 
-1. plugin 이 `file_picker.trigger { filters?: string[], user_navigation_url?: string }` 를 호출한다(`FsRead` 권한,
-   `gui` feature 전용). CLI·agent 호출자는 popup 을 열지 않고 `-32016` 을 받는다 — 결과를 받을
+1. plugin 이 `file_picker.trigger { filters?: string[], user_navigation_url?: string }` 를 호출한다(`gui`
+   feature 전용). CLI·agent 호출자는 popup 을 열지 않고 `-32016` 을 받는다 — 결과를 받을
    곳이 없고 popup 이 사용자 입력 포커스를 가져가기 때문이다([파일 핸들러 (File handler)](../file-handler/index.md)). host 는 popup 확정을 **기다리지 않고** `{ request_id }` 만 즉시
    회신한다(`src/adapters/ipc/handler/file_picker.rs::handle_trigger_with_proofs`, `handler.rs` 의 `file_picker.trigger` 분기가 부른다).
 2. host 는 `(plugin_id, request_id)` 를 `FilePickerData.requester`(`FilePickerRequester`)
@@ -254,11 +299,11 @@ markdown의 Browse와 주소창 폴더 버튼, 이미지 다른 이름으로 저
 메인 popup과 Settings chooser는 `file_picker::save`의 이름·덮어쓰기 판정을 공유한다.
 `Loaded`/`Empty`에서 한 경로 성분인 이름만 확정하며 나열된 폴더 이름은 거절한다. 파일 행 클릭과
 더블클릭은 이름만 채우므로 덮어쓰기 경고를 건너뛰지 않는다. 확정 결과는 경로 하나의 배열이며
-호스트는 파일을 만들거나 쓰지 않는다. `FsRead` 권한은 그대로다. 실제 PNG 저장과 확장자 보충은
-이미지 플러그인의 [저장]이 담당한다. 피커가 이미 열렸으면 `-32000`으로 거절하고 이미지 쪽은
+호스트는 파일을 만들거나 쓰지 않는다. 실제 PNG 저장과 확장자 보충은
+이미지 플러그인의 [저장]이 담당한다. 그 surface 범위에 피커가 이미 있으면 `-32000`으로 거절하고 이미지 쪽은
 경고 로그를 남기며 입력칸을 보존한다. 취소·저장 카드 닫힘·surface 재생성·새 요청 뒤의 이전 결과는
 버리고 일치하는 request ID와 카드 세대의 결과만 한 번 받는다. 이미지 카드는 host popup이 아니므로
-`owner_popup_instance`를 보내지 않으며 피커는 창 범위로 열린다.
+`owner_popup_instance`를 보내지 않으며 피커는 요청에 실은 surface 범위로 열린다.
 
 **`filters`**: 확장자 목록(점 없이, 예: `["md", "markdown"]`) — `draw_file_picker` 가 렌더
 직전 `matches_filters` 로 파일 엔트리만 걸러낸다(디렉토리는 필터와 무관하게 항상 표시 —
@@ -273,7 +318,8 @@ mono caption 이며, 칩은 내용 폭이다. `fp-filter-max-width` 를 넘으�
 
 **시작 위치 — `start_dir?: string` · `origin_surface_id?: u32`**: 피커는 그것을 띄운 surface 의
 폴더에서 출발한다(`popup::file_picker::locate`). 두 필드 모두
-옵셔널이라 기존 호출자는 그대로 동작한다.
+옵셔널이다. 다만 `owner_popup_instance`가 없으면 `origin_surface_id`가 피커의 범위를 정하므로
+그 경우에는 있어야 한다(아래 "범위").
 
 - **로컬/원격 판정은 출발 surface 의 workspace 로 한다** — `origin_surface_id` 가 있고 찾아지면
   그 surface 가 속한 workspace 가 mirror 인지 보고, 없으면 활성 workspace 로 폴백한다. plugin
@@ -291,17 +337,27 @@ mono caption 이며, 칩은 내용 폭이다. `fp-filter-max-width` 를 넘으�
   쓰면 설정을 끈 사용자에게서 시작 위치가 사라진다.
 - `path_input` 등 plugin 팝업에 사용자가 이미 적어 둔 경로를 시작점으로 삼는 것은 다루지 않는다.
 
-**부모 범위와 숨김**: `owner_popup_instance`가 요청자 plugin의 부모 popup을 가리키면 host가
-선언 종류와 target으로 유효 scope를 해석해 첫 paint 전에 적용한다([내부 팝업 시스템](../../design/systems/popup.md)).
+**범위**: 피커는 요소의 내용 안에서 일어나는 팝업이라 작용 대상 그 자체의 범위로 열린다([내부 팝업 시스템](../../design/systems/popup.md)의 작용 대상 범위 규칙).
+host는 trigger 때 아래 순서로 범위를 정한다.
+
+1. `owner_popup_instance`가 요청자 plugin의 열린 popup을 가리키면 그 popup의 선언 종류와 결속
+   target으로 정한 범위다. 부모가 좁은 surface 에서 접히거나 창 위로 펼쳐져도 그 배치는 쓰지 않는다.
+2. owner가 없고 `origin_surface_id`가 있는 surface를 가리키면 그 surface 범위다.
+3. 그 밖에는 열지 않고 `-32602`로 거절한다. owner가 다른 plugin의 popup이거나 닫혔을 때,
+   부모가 대상 없는 surface 선언일 때, `origin_surface_id`가 없는 surface를 가리킬 때도 같다.
+   창 범위로 바꾸지 않는다.
+
+Tools 메뉴로 연 피커는 창 범위이고, 새 탭 메뉴로 연 피커는 새 탭을 만들 pane 범위다.
 Surface 부모가 보이지 않으면 자식도 paint/hit/Esc/키 게이트에서 빠진다. 숨김은 close가 아니며
-부모·자식 draft, 선택, 요청 ID를 보존한다. 돌아오면 같은 작업을 계속한다. Window 부모와
-owner 없는 단독 피커는 창 범위다. surface가 작으면 기존 clamp가 피커 크기를 제한한다.
+부모·자식 draft, 선택, 요청 ID를 보존한다. 돌아오면 같은 작업을 계속한다. surface가 작으면
+기존 clamp가 피커 크기를 제한한다.
 부모 close는 기존 cancel/settled 규약을 따른다. 확정 이벤트를 받은 markdown은 경로 입력만
 채우며, 부모 Open에서 최초 context의 대상을 실행한다. 호스트는 확정한 경로로 파일을 따로 열지 않는다.
 
-**동시 요청**: 메인 창의 파일 피커는 한 번에 요청 하나만 받는다. Tools 메뉴·단축키·새 HTML·plugin
-모두 `file_picker::open`의 공통 진입 검사를 거친다. 기존 피커가 열려 있거나 닫힌 결과를 아직
-`take_outcome`으로 꺼내지 않았다면 새 요청을 거절한다. 기존 요청의 ID·caller 정보·requester·부모 범위·
+**동시 요청**: 메인 창의 파일 피커는 범위마다 요청 하나를 받는다(`PerScopeTarget`). 피커 데이터(요청 ID,
+요청자, 위치, 선택, 결과)는 그 범위의 popup 인스턴스에 있다. 범위가 다른 요청은 서로 막지 않고 각자 피커를
+연다. Tools 메뉴·단축키·새 HTML·plugin 모두 `file_picker::open`의 공통 진입 검사를 거친다. 같은 범위에
+피커가 열려 있거나, 열기 요청이 대기 중이거나, 닫힌 결과를 아직 호출자에게 넘기지 않았다면 새 요청을 거절한다. 기존 요청의 ID·caller 정보·requester·부모 범위·
 선택·확정 또는 취소 결과는 그대로 둔다. 본체 caller는 열기가 성공한 뒤에만 자기 요청 정보를 저장한다.
 
 사용자의 메뉴·단축키 재진입에는 기존 선택을 마치거나 취소하라는 안내 토스트를 보여 준다. plugin의
@@ -315,15 +371,15 @@ owner 없는 단독 피커는 창 범위다. surface가 작으면 기존 clamp�
 
 ### 설정 창에서의 로컬 전용 재사용
 
-설정 창은 메인 윈도우와 별개의 winit 창이라, 메인 창 popup 스택(`MainViewState.dialogs.file_picker`)
-에 상태를 둔 이 피커를 그대로 열 수 없다. 대신 **순수 view(`draw_file_picker_view`)만 재사용**한다 —
+설정 창은 메인 윈도우와 별개의 winit 창이라, 메인 창 popup 매니저의 인스턴스에 상태를 둔 이 피커를
+그대로 열 수 없다. 대신 **순수 view(`draw_file_picker_view`)만 재사용**한다 —
 view 는 `FilePickerProps` 만 받고 `FilePickerAction` 만 돌려주므로 상태를 어디에 두든 그릴 수 있다.
 
 - **상태**: 설정 창의 `SettingsUiState.file_chooser`(`LocalFileChooser`) 가 갖는다. 메인 창의
   `FilePickerData` 와 별개이며 메인 창 상태 모듈(`src/state/dialogs.rs`)을 거치지 않는다. 한 번에 하나만 열리며, 열린 요청이나 미소비 결과가 있으면
   새 요청을 거절해 기존 결과를 보존한다.
-- **popup**: 설정 창 자체 `PopupManager` 에 `local_file_chooser` PopupDef로 등록된다(단축키 충돌 확인
-  popup 과 같은 매니저). Open/Save는 메인 피커와 같은640×480, Folder는480×360이다.
+- **popup**: 설정 창 자체 `PopupManager` 에 메인 피커와 같은 `file_picker` PopupDef를 등록하고 그 인스턴스로
+  연다(단축키 충돌 확인 popup 과 같은 매니저). 선언은 같고 콘텐츠만 설정 창이 그린다. Open/Save는 메인 피커와 같은640×480, Folder는480×360이다.
 - **로컬 전용**: 원격(mirror) 조회 경로(`pending_list_dir_forward` → attach client)는 메인 창 App
   루프가 소유하므로 설정 창에는 없다. 설정은 이 인스턴스 자신의 구성이라 로컬 파일시스템만 본다.
   목록은 위 "로컬 브라우징" 과 같은 `local_reads::directory` worker 요청으로 채운다. `reload` 가
@@ -342,7 +398,7 @@ view 는 `FilePickerProps` 만 받고 `FilePickerAction` 만 돌려주므로 상
   - 이름을 고쳐 고른 행과 달라지는 순간 선택이 풀린다(`FilePickerAction::EditName`). 같은 값이면
     선택이 유지된다. 그래서 "고른 파일" 과 "입력한 이름" 이 서로 다른 경로를 가리키는 상태가 없다.
   - **덮어쓰기**: 입력한 이름(앞뒤 공백 제외)이 지금 나열된 폴더에 **보이는 파일**로 있으면 버튼 위에
-    경고 줄(`filepicker.save.overwrite_warning`, 이름만 mono · `accent-warning`)이 뜨고 버튼 라벨이
+    경고 줄(`filepicker.save.overwrite_warning`, 이름만 mono · `accent-warning-raised`)이 뜨고 버튼 라벨이
     **Overwrite** 로 바뀐다. 확인 대화상자는 없다. 판정은 나열된 목록 조회뿐이다 — 필터에 걸려 안 보이는
     파일이나 나열되지 않은 경로는 stat 하지 않는다.
   - **확정 조건**: 현재 디렉토리가 읽혔고, 이름이 한 경로 성분이며(`/`·`\`·`.`·`..`·빈 이름 거부),
@@ -360,7 +416,7 @@ view 는 `FilePickerProps` 만 받고 `FilePickerAction` 만 돌려주므로 상
   가져간다. 단일 선택이라 확정 배열은 경로 하나다. 헤더 ✕ · Cancel · Esc 로
   닫히면 취소로 남는다.
 - **Esc**: 설정 창 popup 중 열려 있는 것의 z 순서가 가장 높은 하나만 받는다
-  (`settings_escape_owner`). 파일 선택이 충돌 확인 popup 위에 떠 있으면 충돌 popup 의 키 처리
+  (`PopupManager::draw_view_local` 이 그리기 함수에 Esc 주인인지 알린다). 파일 선택이 충돌 확인 popup 위에 떠 있으면 충돌 popup 의 키 처리
   (Enter/Y/Esc/N)는 돌지 않는다. Esc 는 설정 창 자체를 닫지 않는다.
 - **호출처**: 설정 › 기타 › 스크립트의 Add card **Browse…**(`Open`, `lua` 필터) · Keybindings ›
   Import / Export 의 **Export…**(`Save`, `toml` 필터) · **Import…**(`Open`, `toml` 필터).
@@ -408,7 +464,7 @@ view 는 `FilePickerProps` 만 받고 `FilePickerAction` 만 돌려주므로 상
   엔트리가 표시된다(`inherit_cwd` 가 꺼져 있어도 같다).
 - Given mirror workspace 가 활성이고 원격 cwd 를 모름 When Tools 메뉴에서 파일 피커를 열면 Then
   `Loading` 상태를 거쳐 attach 채널로 받은 원격 홈 디렉토리 엔트리가 표시되고 헤더에 host 배지가
-  뜬다.
+  뜬다. 배지 글자는 [원격 위치 표시](../remote-attach/index.md#원격-위치-표시)와 같은 attach 프로필 이름이다.
 - Given mirror surface 에 서버가 원격 cwd 를 push 함 When 그 surface 에서 파일 피커를 열면 Then 원격
   홈이 아니라 그 원격 cwd 의 엔트리를 요청한다.
 - Given `file_picker.trigger` 에 존재하지 않는 로컬 `start_dir` 를 실음 Then 에러 화면이 아니라 홈에서
@@ -435,8 +491,8 @@ view 는 `FilePickerProps` 만 받고 `FilePickerAction` 만 돌려주므로 상
 - Given Tools 메뉴 원격 피커가 열린 동안 보관한 surface 가 닫힘 When 확정 Then 같은 mirror workspace 의
   다른 surface 로 열고, workspace 까지 사라졌으면 아무것도 열지 않는다.
 - Given 탭 스트립 "새 HTML..." 피커가 열린 동안 메뉴를 연 pane 이 닫힘 When 확정 Then 탭이 생기지 않는다.
-- Given 기존 피커가 열려 있거나 확정·취소 결과가 아직 전달되지 않음 When 어느 호출자가 다시 열기를
-  요청해도 Then 기존 요청과 부모 관계·결과를 보존하고 새 요청을 거절한다. 사용자 조작은 안내 토스트,
+- Given 같은 범위에 기존 피커가 열려 있거나 확정·취소 결과가 아직 전달되지 않음 When 어느 호출자가 그 범위에
+  다시 열기를 요청해도 Then 기존 요청과 부모 관계·결과를 보존하고 새 요청을 거절한다. 사용자 조작은 안내 토스트,
   plugin은 `-32000` 응답만 받으며 새 popup이나 후속 동작은 생기지 않는다.
 - Given 기존 요청의 결과를 꺼낸 뒤 같은 호출자가 피커를 다시 열었음 When 이전 요청 식별자의 결과가 도착
   Then 그 결과는 적용되지 않고, 현재 결과는 한 번만 적용된다.
@@ -458,8 +514,19 @@ view 는 `FilePickerProps` 만 받고 `FilePickerAction` 만 돌려주므로 상
   즉시 `{ request_id }` 로 회신하고 popup 이 열린다(확정을 기다리지 않음).
 - Given CLI(`Local`) 또는 agent 토큰 호출자 When `file_picker.trigger` 를 호출 Then `-32016` 으로
   거부되고 popup 이 열리지 않으며 사용자 입력 포커스·단축키 게이트가 그대로다.
-- Given `file_picker` popup 이 이미 열려 있음 When 두 번째 `file_picker.trigger` 가 옴
+- Given `file_picker` popup 이 이미 열려 있음 When 같은 범위로 두 번째 `file_picker.trigger` 가 옴
   Then 거부(`-32000` 에러) — 첫 요청의 `requester` 는 대체되지 않고 그대로 유지된다.
+- Given 한 surface 범위에 plugin 피커가 열려 있음 When 다른 surface 에서 `file_picker.trigger` 가 옴
+  Then busy 가 아니고 그 surface 범위에 두 번째 피커가 열린다. 각 피커의 결과는 자기 `request_id` 의 요청자에게
+  한 번씩 가고, 원격 목록 응답은 그 조회를 보낸 피커에만 반영된다.
+- Given passive 로 열린(또는 passive 로 열릴 Intent 가 대기 중인) 피커 When 같은 plugin·같은 `origin_surface_id` 의 유효한 `user_navigation_url` 로
+  `file_picker.trigger` 가 옴 Then 증명을 소비하고 피커가 포커스를 받아 맨 앞에 오며 응답은 첫 요청의 `request_id` 다. 피커는 둘이 되지 않고
+  결과는 첫 요청자에게 한 번만 간다.
+- Given passive 피커 When 같은 범위로 온 증명 없는 요청, 다른 plugin 의 요청, 요청자 기록과 출발 surface 가 다른 요청 Then `-32000` 이고 passive 를 유지하며 증명을 소비하지 않는다.
+  이미 포커스된 피커, 범위 밖에 숨은 피커, 닫혀 결과 전달을 기다리는 피커도 같다.
+- Given Markdown 문서의 Folder 에 키보드 포커스 When Enter 또는 Space(Windows·Linux) Then 피커가 사용자 요청으로 열려 페이지 위에 보이고 Esc 로 닫힌다.
+  Enter 연타·누르고 있기도 피커가 포커스를 받는다.
+- Given Markdown 문서의 Folder When 마우스로 빠르게 두 번 클릭 Then 피커가 보이고 쓸 수 있다. Windows 80ms 측정에서는 둘째 클릭이 상자 밖 Folder 자리에 떨어져 일반 바깥 클릭 규칙대로 포커스가 풀렸다. 이 상태에서는 Esc 로 닫히지 않고, 상자를 누르면 포커스를 받아 Esc 로 닫힌다. Linux 80ms 측정에서는 포커스를 유지했다.
 - Given plugin 이 `mode: "folder"` 로 트리거함 When 하위 폴더를 고르지 않고 확정함 Then `paths` 는 지금 보고 있는
   폴더 하나다. 하위 폴더를 고르고 확정하면 들어가지 않고 그 폴더를 돌려주며, 파일 행으로는 확정되지 않는다.
 - Given `filters: ["md"]` 로 트리거됨 Then 렌더된 엔트리 목록에서 `.md` 가 아닌 파일은
@@ -519,15 +586,11 @@ view 는 `FilePickerProps` 만 받고 `FilePickerAction` 만 돌려주므로 상
 
 ## 구현
 
-- Popup: `src/adapters/ui/popup/file_picker.rs`(`FilePickerProps`/`FilePickerMode`/`FilePickerAction`/
-  `draw_file_picker_view`/`draw_file_picker`/`on_close_file_picker` — X 버튼 등
-  draw_fn 을 거치지 않는 닫힘도 `PopupDef.on_close` 훅으로 `Cancelled` 명시),
-  같은 디렉토리의 `file_picker/path_bar.rs`(breadcrumb · 가운데 생략 · `…` 메뉴) ·
-  `file_picker/footer.rs`(이름 행 · 덮어쓰기 경고 · 버튼 행) · `file_picker/layout_tests.rs`,
-  `src/adapters/ui/popup/defs.rs`(`PopupDef` 등록), `src/adapters/ui/popup.rs`(모듈 선언).
+- 표시 입력과 그리기는 `crates/tasty-ui-widgets/src/file_picker.rs`에서 관리한다. 같은 디렉터리 아래 `file_picker/path_bar.rs`는 경로와 숨은 조상 메뉴를, `file_picker/footer.rs`는 이름 입력과 버튼을 그린다.
+- 본체의 `src/adapters/ui/popup/file_picker.rs`가 키를 배분하고 표시 결과를 팝업 동작으로 적용한다. X 버튼으로 닫을 때도 `PopupDef.on_close`에서 취소 결과를 전달한다. 창과 함께 그렸을 때의 배치는 `src/adapters/ui/popup/file_picker/layout_tests.rs`가 검증한다.
 - 공유 나열: `src/core/fs_list.rs`(`DirEntryInfo`/`read_dir_entries`/`sort_entries`/`human_size`/
   `format_modified`) — `src/adapters/ui/surface/explorer/view.rs`(Explorer surface)와 공유.
-- 로컬 읽기: `src/app/local_reads.rs`(`directory` 요청 생성 · worker 실행 · `poll_file_picker_reads` 결과 반영).
+- 로컬 읽기: `src/ports/directory.rs`(폴더별 요청·응답), `src/app/local_reads.rs`(워커 배정과 실행), `src/adapters/ui/popup/file_picker/instances.rs`(팝업별 결과 반영).
   설정 창은 `src/view/file_chooser.rs`(`reload`/`accept_read`)가 같은 요청을 쓴다.
 - 피커 열기: `src/adapters/ui/popup/file_picker.rs`(`open`, `FilePickerOpenedBy`), 위치 결정은
   `file_picker/location.rs`(`locate`). `ensure_available`이 열린 요청과 미전달 결과를 보호하며 `open`도 같은 검사를 수행한다.
@@ -543,9 +606,9 @@ view 는 `FilePickerProps` 만 받고 `FilePickerAction` 만 돌려주므로 상
   `FilePickerData.requester`/`filters`), `src/core/mod.rs`(`next_file_picker_request_id` — `FpLoadState::Loading`
   의 내부 `request_id` 와 별개 네임스페이스), `src/intent.rs`(`Intent`/`UiIntent::
   from_agent_plugin`).
-- plugin caller: `crates/tasty-plugin-markdown/src/popup.rs`(`trigger_file_picker`,
-  `FILE_PICKER_RESULT_EVENT`), `crates/tasty-plugin-markdown/src/browse.rs`(주소창 폴더 버튼 —
-  `trigger_params`·`request_id_of`·`navigate_params`), `crates/tasty-plugin-markdown/src/main.rs`(`pending_file_picker`
+- plugin caller: `tasty-official-plugins/crates/tasty-plugin-markdown/src/popup.rs`(`trigger_file_picker`,
+  `FILE_PICKER_RESULT_EVENT`), `tasty-official-plugins/crates/tasty-plugin-markdown/src/browse.rs`(주소창 폴더 버튼 —
+  `trigger_params`·`request_id_of`·`navigate_params`), `tasty-official-plugins/crates/tasty-plugin-markdown/src/main.rs`(`pending_file_picker`
   의 팝업·surface 출처 구분, `take_picker_result`, `on_event` 의 `"file_picker.result"` 수신).
 - 사용자 출처 증명: `src/adapters/ipc/handler/picker_proofs.rs`(`record`·`take`), 기록은
   `deliver_result`, 소비는 `src/adapters/ipc/handler/markdown.rs`(`picked_by_user`).
@@ -560,9 +623,9 @@ view 는 `FilePickerProps` 만 받고 `FilePickerAction` 만 돌려주므로 상
 - Popup 상태: `src/state/dialogs.rs`(`FilePickerData`, `FpLoadState`, `FilePickerResult` — 경로 배열 또는 취소).
 - 설정 창 재사용: `src/view/file_chooser.rs`(`LocalFileChooser`/`FileChooserMode`/
   `FileChooserOutcome`, 저장 모드 이름 칸·덮어쓰기 판정), `src/view/settings/ui.rs`(`PopupManager` 등록 ·
-  `open_file_chooser` · `settings_escape_owner` · `apply_file_chooser_outcomes`),
+  `open_file_chooser` · `apply_file_chooser_outcomes`), `src/adapters/ui/popup/view_local.rs`(`draw_view_local`),
   `src/view/settings/ui/tabs/misc.rs`(`ScriptsUiState::BROWSE_CONSUMER`/`apply_browsed_file`).
-- i18n: `lang/{en,ko,ja}.toml` `[filepicker]`/`[filepicker.error_perm]`/`[filepicker.error_conn]`/`[filepicker.save]`/`[picker.folder]`.
+- i18n: `lang/{en,ko,ja,zh-Hans}.toml` `[filepicker]`/`[filepicker.error_perm]`/`[filepicker.error_conn]`/`[filepicker.save]`/`[picker.folder]`.
 - 갤러리 specimen: `crates/tasty-gallery/src/catalog/components/file_picker.rs`(`draw` · `draw_states` · `draw_save_mode` · `draw_folder_mode`) + `file_picker/{path_bar,footer,folder}.rs`.
 - 테스트: `crates/tasty-ipc/src/stream_hub.rs`(`pump_inbound_classifies_list_dir_request`),
   `src/core/fs_list.rs`(`human_size_units`/`sort_dirs_first`/`read_dir_entries_lists_files_and_dirs`),
@@ -593,14 +656,14 @@ view 는 `FilePickerProps` 만 받고 `FilePickerAction` 만 돌려주므로 상
 ### 독립 View의 폴더 선택
 
 `src/view/file_chooser.rs`의 LocalFileChooser는 Settings, Plugins, Preset이 공유하는 로컬 상태이며
-`file_chooser/window.rs`는 기존 file_picker PopupDef의 표시 계약을 재사용한 local_file_chooser 정의를 각 View의 PopupManager에 등록한다.
+`file_chooser/window.rs`는 메인 창의 file_picker PopupDef를 각 View의 PopupManager에 등록하고 그 인스턴스로 연다. 콘텐츠는 View가 `draw_view_local`로 그린다.
 메인 엔진의 file_picker 상태와 섞이지 않는다. 원격 전송 Browse는 설정 draft의 dir, Plugins의
 Find folder는 add_path_input을 채운 뒤 기존 매니페스트 검증, Preset의 dir/file_path는 각각 Folder/Open
 모드로 해당 필드 draft만 바꾼다. 실제 설정 저장·설치·프리셋 저장은 각 화면의 기존 확정 동작이다.
 
 Folder는 선택된 폴더가 있으면 그 경로, 없으면 현재 폴더를 한 원소 배열로 반환한다. 파일은 모두
 나열하되 비활성 잉크로 표시하며 클릭·키 이동에서 제외한다. Enter는 확정, 더블클릭/오른쪽 화살표는
-진입, 폴더 재클릭/빈 곳 클릭은 선택 해제다. 로딩·오류에는 확정할 수 없고 빈 폴더는 확정할 수 있다.
+진입, 폴더 재클릭/빈 곳 클릭은 선택 해제다. 목록 키와 행 포커스는 [목록 키와 행 포커스](#목록-키와-행-포커스)와 같다. 로딩·오류에는 확정할 수 없고 빈 폴더는 확정할 수 있다.
 필터 칩은 숨기며 footer는 readonly 경로·안내·버튼의 3행이다. 로컬 Folder popup은480×360이고
 Open/Save는 기존640×480을 유지한다. 최소폭320과 3언어 안내 줄바꿈은 갤러리와 공용 footer로 검사한다.
 

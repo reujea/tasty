@@ -1,4 +1,4 @@
-//! 플러그인을 설치·제거하고 권한과 레지스트리를 갱신한다.
+//! 플러그인을 설치·제거하고 레지스트리를 갱신한다.
 //! 결과 이벤트의 후속 처리는 App이 담당한다.
 
 use crate::app::App;
@@ -12,23 +12,7 @@ use crate::plugin::PluginManager;
 use crate::plugin::PluginPackage;
 use crate::plugin::manifest::SurfaceKindRendering;
 
-pub(super) fn copy_dir_recursive(
-    src: &std::path::Path,
-    dst: &std::path::Path,
-) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        let dest_path = dst.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir_recursive(&entry.path(), &dest_path)?;
-        } else {
-            std::fs::copy(entry.path(), &dest_path)?;
-        }
-    }
-    Ok(())
-}
+pub(super) use tasty_host_plugin::package_files::copy_dir_recursive;
 
 fn register_plugin_surface_kinds(
     registry: &crate::runtime::surface_registry::SurfaceKindRegistry,
@@ -38,9 +22,6 @@ fn register_plugin_surface_kinds(
 ) -> Vec<CoreEvent> {
     let mut events = Vec::new();
     for decl in &pkg.manifest.surface_kinds {
-        if let Some(default) = &decl.default_colors {
-            tasty_themes::add_plugin_surface_default(&decl.kind, default.clone());
-        }
         let rendering = match decl.rendering {
             SurfaceKindRendering::Remote => {
                 crate::plugin_bridge::remote_kind::register_remote_kind(
@@ -136,19 +117,18 @@ fn not_registered_reason(mgr: &PluginManager, plugin_id: &str) -> String {
                 "it is signed by a key that is not in the trust store".to_string()
             }
             // 거부 기록의 원인은 판정의 설명 문장 그대로다.
-            RejectionReason::SignatureInvalid => match &r.cause {
-                Some(cause) => cause.clone(),
-                None => "the signature could not be verified".to_string(),
-            },
-            RejectionReason::PermissionsChanged => {
-                "its permissions changed since its key was trusted".to_string()
+            RejectionReason::SignatureInvalid | RejectionReason::ApprovalRequired(_) => {
+                match &r.cause {
+                    Some(cause) => cause.clone(),
+                    None => "the signature could not be verified".to_string(),
+                }
             }
         },
         None => "plugin discovery did not load it (see the log for details)".to_string(),
     }
 }
 
-/// 패키지 목록에 들어간 플러그인의 명령·번역·권한을 등록하고 비활성 설정이 없으면 실행한다.
+/// 패키지 목록에 들어간 플러그인의 명령·번역을 등록하고 비활성 설정이 없으면 실행한다.
 #[cfg(test)]
 fn register_installed(
     mgr: &mut PluginManager,
@@ -158,12 +138,7 @@ fn register_installed(
     mgr.command_registry.register_plugin(manifest);
     let lang_dir = dir.join(&manifest.lang_dir);
     crate::i18n::register_namespace(&manifest.id, &lang_dir);
-    mgr.config
-        .set_granted(&manifest.id, manifest.permissions.clone());
-    if let Err(e) = mgr.config.save() {
-        tracing::warn!("plugins.toml save failed: {e}");
-    }
-    // 확장자는 packages와 권한 설정에 의존하므로 마지막 설정 변경 뒤 다시 계산한다.
+    // 확장자는 packages에 의존하므로 등록 뒤 다시 계산한다.
     // 아래 enable은 생략될 수 있어 그 호출의 재계산에만 의존할 수 없다.
     mgr.recompute_extensions();
     mgr.debug_assert_extensions_fresh();
@@ -227,8 +202,7 @@ pub(crate) fn install_into(
             dest.display()
         );
     }
-    let undo =
-        super::install_trust::authorize(src_path, &manifest.id, &manifest.permissions, choice)?;
+    let undo = super::install_trust::authorize(src_path, &manifest.id, choice)?;
     if let Err(e) = copy_into_plugins(src_path, &dest_root, &dest) {
         remove_partial_install(&dest);
         super::install_trust::undo(undo, &manifest.id);
@@ -259,72 +233,84 @@ impl App {
     /// hello가 끝난 플러그인의 hook·surface kind를 등록하고 Loaded 이벤트를 전달한다.
     /// surface_registry가 없으면 surface 등록은 건너뛰며 이 hello 결과를 재시도용으로 보관하지 않는다.
     pub(crate) fn finalize_plugin_hello(&mut self, hello_pairs: Vec<(String, String)>) {
-        if hello_pairs.is_empty() {
-            return;
-        }
-        // 창이 없어도 같은 process registry에 등록한다.
-        let core_registry = self.services.registries.surface_registry.clone();
-        // hook 검증은 화면 렌더링과 독립적이어서 surface_registry가 없어도 등록한다.
-        let hook_event_registry = self.services.registries.plugin_hook_events.clone();
-        let Some(mgr) = self.plugin_manager.as_mut() else {
-            return;
-        };
-        let mut events: Vec<CoreEvent> = Vec::new();
-
-        for (plugin_id, _) in &hello_pairs {
-            if let Some(pkg) = mgr.packages().iter().find(|p| &p.manifest.id == plugin_id) {
-                let keys: Vec<String> = pkg
-                    .manifest
-                    .contributes
-                    .hook_events
-                    .iter()
-                    .map(|h| h.key.clone())
-                    .collect();
-                if !keys.is_empty() {
-                    hook_event_registry.register(plugin_id, keys);
-                }
-            }
-        }
-
-        let host_registry = mgr.surface_registry.is_some().then_some(core_registry);
-        if let Some(registry) = host_registry {
-            let tx = mgr.host_cmd_tx.clone();
-            for (plugin_id, version) in &hello_pairs {
-                if let Some(pkg) = mgr
-                    .packages()
-                    .iter()
-                    .find(|p| &p.manifest.id == plugin_id)
-                    .cloned()
-                {
-                    events.extend(register_plugin_surface_kinds(
-                        &registry, plugin_id, &pkg, &tx,
-                    ));
-                    events.extend(collect_window_declared_events(plugin_id, &pkg));
-                }
-                mgr.registered_plugins.insert(plugin_id.clone());
-                events.push(CoreEvent::PluginLoaded {
-                    plugin_id: plugin_id.clone(),
-                    version: version.clone(),
-                });
-            }
-        } else {
-            tracing::debug!(
-                "plugin manager has no surface_registry; skipping surface registration of {} plugin(s)",
-                hello_pairs.len()
-            );
-            // surface 등록을 생략해도 hello 완료에 대한 Loaded 이벤트는 전달한다.
-            for (plugin_id, version) in &hello_pairs {
-                events.push(CoreEvent::PluginLoaded {
-                    plugin_id: plugin_id.clone(),
-                    version: version.clone(),
-                });
-            }
-        }
-
+        let events = register_plugin_hellos(
+            &self.services.registries,
+            self.plugin_manager.as_mut(),
+            hello_pairs,
+        );
         self.cascade_plugin_events(events);
     }
 }
 
+/// Register engine-visible types and hooks immediately. The GUI can deliver the
+/// returned notifications when it next owns the window.
+pub(in crate::app) fn register_plugin_hellos(
+    registries: &crate::runtime::registries::RuntimeRegistries,
+    manager: Option<&mut crate::plugin::PluginManager>,
+    hello_pairs: Vec<(String, String)>,
+) -> Vec<CoreEvent> {
+    if hello_pairs.is_empty() {
+        return Vec::new();
+    }
+    let Some(mgr) = manager else {
+        return Vec::new();
+    };
+    let core_registry = registries.surface_registry.clone();
+    let hook_event_registry = registries.plugin_hook_events.clone();
+    let mut events: Vec<CoreEvent> = Vec::new();
+
+    for (plugin_id, _) in &hello_pairs {
+        if let Some(pkg) = mgr.packages().iter().find(|p| &p.manifest.id == plugin_id) {
+            let keys: Vec<String> = pkg
+                .manifest
+                .contributes
+                .hook_events
+                .iter()
+                .map(|h| h.key.clone())
+                .collect();
+            if !keys.is_empty() {
+                hook_event_registry.register(plugin_id, keys);
+            }
+        }
+    }
+
+    let host_registry = mgr.surface_registry.is_some().then_some(core_registry);
+    if let Some(registry) = host_registry {
+        let tx = mgr.host_cmd_tx.clone();
+        for (plugin_id, version) in &hello_pairs {
+            if let Some(pkg) = mgr
+                .packages()
+                .iter()
+                .find(|p| &p.manifest.id == plugin_id)
+                .cloned()
+            {
+                events.extend(register_plugin_surface_kinds(
+                    &registry, plugin_id, &pkg, &tx,
+                ));
+                events.extend(collect_window_declared_events(plugin_id, &pkg));
+            }
+            mgr.registered_plugins.insert(plugin_id.clone());
+            events.push(CoreEvent::PluginLoaded {
+                plugin_id: plugin_id.clone(),
+                version: version.clone(),
+            });
+        }
+    } else {
+        tracing::debug!(
+            "plugin manager has no surface_registry; skipping surface registration of {} plugin(s)",
+            hello_pairs.len()
+        );
+        // surface 등록을 생략해도 hello 완료에 대한 Loaded 이벤트는 전달한다.
+        for (plugin_id, version) in &hello_pairs {
+            events.push(CoreEvent::PluginLoaded {
+                plugin_id: plugin_id.clone(),
+                version: version.clone(),
+            });
+        }
+    }
+
+    events
+}
 #[cfg(test)]
 mod surface_kind_event_tests {
     use super::*;

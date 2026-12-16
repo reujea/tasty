@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 /// 기본값과의 관계는 admission 시험이 확인하며 사용자별 설정까지 보장하지 않는다.
 pub const MAX_REQUEST_LINE_BYTES: usize = 8 * 1024 * 1024;
 
+// JSON-RPC 미지원 메서드 코드는 tasty-attach-protocol이 정의하고 이 경로로 다시 내보낸다.
+pub use tasty_attach_protocol::METHOD_NOT_FOUND;
+
 // 전송·대기·멱등 키 처리의 오류 코드. 실행 여부는 코드마다 다르므로 각 계약을 따른다.
 
 /// 요청 한 줄이 서버의 줄 상한(`MAX_REQUEST_LINE_BYTES`)을 넘었다. 넘긴 줄의 나머지가
@@ -146,7 +149,11 @@ impl JsonRpcResponse {
     }
 
     pub fn method_not_found(id: serde_json::Value, method: &str) -> Self {
-        Self::error(id, -32601, format!("Method not found: {}", method))
+        Self::error(
+            id,
+            METHOD_NOT_FOUND,
+            format!("Method not found: {}", method),
+        )
     }
 
     /// 외부(CLI / 네트워크 IPC) 호출자가 dispatch 끝까지 못 닿은 이름에 대한 답.
@@ -171,7 +178,23 @@ impl JsonRpcResponse {
     /// [`is_registered_name`]: crate::method_meta::is_registered_name
     /// [`method_meta`]: crate::method_meta::method_meta
     pub fn unrouted_for_external_caller(id: serde_json::Value, method: &str) -> Self {
-        match crate::method_meta::method_meta(method) {
+        Self::unrouted_in(
+            id,
+            method,
+            crate::method_meta::method_meta(method),
+            crate::method_meta::is_registered_name(method),
+        )
+    }
+
+    /// 메서드 표를 읽은 결과로 [`Self::unrouted_for_external_caller`]의 답을 고른다. 표에 그 이름이 없는
+    /// 서버(그 메서드보다 오래된 서버)의 답을 시험에서 만들 수 있게 표 조회와 나눈다.
+    pub(crate) fn unrouted_in(
+        id: serde_json::Value,
+        method: &str,
+        meta: Option<crate::method_meta::MethodMeta>,
+        registered: bool,
+    ) -> Self {
+        match meta {
             Some(m) if m.plugin_only => Self::error(
                 id,
                 -32016,
@@ -180,7 +203,7 @@ impl JsonRpcResponse {
                      dispatches it, so CLI and network IPC callers have no entry point"
                 ),
             ),
-            _ if crate::method_meta::is_registered_name(method) => Self::error(
+            _ if registered => Self::error(
                 id,
                 -32017,
                 format!(

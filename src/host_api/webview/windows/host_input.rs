@@ -11,6 +11,9 @@
 //! WebView2가 그 키로 이벤트를 올리지 않는다. 훅이 통과시킨 키는 같은 판정을 다시 받지만, 판정은 소비하지 않을
 //! 때 아무 상태도 바꾸지 않으므로 같은 결과(통과)가 된다. 훅을 지나지 않은 키(`wait_with_pump` 같은 중첩 메시지
 //! 루프, 다른 스레드가 보낸 메시지)는 이 이벤트가 Ctrl·Alt 조합과 글자가 아닌 키를 대신 판정한다.
+//!
+//! host 큐로 가져간 key-down은 원래 메시지를 붙잡았다가 Tasty 단축키가 동작하지 않았으면 다시 보낸다
+//! (`super::key_replay`). 결과 전에 온 자동 반복과 key-up도 함께 붙잡는다.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -25,19 +28,28 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::*;
 
+use super::key_replay::{
+    KeyId, KeyReplay, MsgCopy, WinKey, dispatching_posted, message_arrived, release_key,
+    take_posted,
+};
 use super::keyboard::{
-    current_winit_mods, key_down_message, layout_character_key, vk_to_winit_key,
+    current_winit_mods, key_down_message, key_up_vk, layout_character_key, vk_to_winit_key,
     win32_scancode_to_physical,
 };
-use crate::host_api::webview::click_gesture::ClickGesture;
-use crate::host_api::webview::keys::{WebViewKeySink, route_key_down};
+use crate::host_api::webview::click_gesture::{
+    ClickGesture, note_webview_button, proves_activation,
+};
+use crate::host_api::webview::key_hold::RepeatRoute;
+use crate::host_api::webview::keys::{KeyDownRoute, WebViewKeySink, route_key_down};
 
 struct Route {
+    page_keys: RefCell<Vec<(KeyId, u64, MsgCopy)>>,
     root: HWND,
     surface_id: u32,
     sink: Rc<dyn WebViewKeySink>,
-    target: ICoreWebView2,
+    document: Rc<std::cell::Cell<u64>>,
     click: Rc<ClickGesture>,
+    replay: Rc<KeyReplay>,
 }
 
 thread_local! {
@@ -51,13 +63,55 @@ pub(super) struct RouteGuard {
     click: Rc<ClickGesture>,
 }
 
+fn release_for(root: HWND) {
+    let keys = route_of(root, |route| {
+        (
+            route.document.get(),
+            route.replay.clone(),
+            route.page_keys.take(),
+        )
+    });
+    if let Some((document, replay, keys)) = keys {
+        for (key, generation, copy) in keys {
+            if generation == document {
+                replay.end_page_press(key, copy);
+            }
+        }
+    }
+}
+
+fn release_inactive_pages() {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
+    let inactive = ROUTES.with(|routes| {
+        routes
+            .borrow()
+            .iter()
+            .filter_map(|r| {
+                if r.page_keys.borrow().is_empty() {
+                    return None;
+                }
+                // SAFETY: querying the GUI thread's registered root never changes foreground ownership.
+                let active = unsafe { GetAncestor(r.root, GA_ROOT) == GetForegroundWindow() };
+                (!active).then_some(r.root)
+            })
+            .collect::<Vec<_>>()
+    });
+    for root in inactive {
+        release_for(root);
+    }
+}
+
 impl RouteGuard {
-    /// 이 WebView가 받은 OS 왼쪽 클릭. 같은 문서 이동의 사용자 제스처 근거다.
+    pub(super) fn release_page_keys(&self) {
+        release_for(self.root);
+    }
+
+    /// 이 WebView가 받은 OS 입력. 같은 문서 이동의 사용자 제스처 근거다.
     pub(super) fn click(&self) -> Rc<ClickGesture> {
         self.click.clone()
     }
 
-    /// 호스트가 로드·이동을 시작했다. 남은 클릭이 그 탐색을 증명하지 않게 한다.
+    /// 호스트가 로드·이동을 시작했다. 남은 입력이 그 탐색을 증명하지 않게 한다.
     pub(super) fn cancel_click(&self) {
         self.click.cancel();
     }
@@ -75,18 +129,21 @@ pub(super) fn register(
     root: HWND,
     surface_id: u32,
     sink: Rc<dyn WebViewKeySink>,
-    target: ICoreWebView2,
+    document: Rc<std::cell::Cell<u64>>,
+    replay: Rc<KeyReplay>,
 ) -> RouteGuard {
     let click = Rc::new(ClickGesture::default());
     ROUTES.with(|routes| {
         let mut routes = routes.borrow_mut();
         routes.retain(|r| r.root != root);
         routes.push(Route {
+            page_keys: Default::default(),
             root,
             surface_id,
             sink,
-            target,
+            document,
             click: click.clone(),
+            replay,
         });
     });
     RouteGuard { root, click }
@@ -109,7 +166,8 @@ fn route_of<T>(hwnd: HWND, pick: impl FnOnce(&Route) -> T) -> Option<T> {
     })
 }
 
-/// WebView로 가는 왼쪽 버튼 누름·뗌을 클릭으로 기록한다. 메시지는 소비하지 않는다.
+/// WebView로 가는 왼쪽 버튼 누름·뗌을 클릭으로 기록하고, 누름이면 그 surface의 native 포커스 알림을 낸다
+/// (`note_webview_button`). 메시지는 소비하지 않는다.
 /// 페이지 스크립트가 만든 이벤트는 창 메시지가 아니므로 여기에 오지 않는다.
 fn note_click(msg: &MSG) {
     let press = match msg.message {
@@ -117,33 +175,68 @@ fn note_click(msg: &MSG) {
         WM_LBUTTONUP => false,
         _ => return,
     };
-    if let Some(click) = route_of(msg.hwnd, |r| r.click.clone()) {
-        if press {
-            click.press(Instant::now());
-        } else {
-            click.release(Instant::now());
-        }
+    if let Some((click, sink, surface_id)) = route_of(msg.hwnd, |r| {
+        (r.click.clone(), r.sink.clone(), r.surface_id)
+    }) {
+        note_webview_button(&click, &*sink, surface_id, press, Instant::now());
     }
 }
 
+/// WebView로 가는 key-up을 그 키의 누름 증명에 알린다. 메시지는 소비하지 않는다.
+fn note_key_up(msg: &MSG) {
+    if let Some(vk) = key_up_vk(msg.message, msg.wParam.0)
+        && let Some(click) = route_of(msg.hwnd, |r| r.click.clone())
+    {
+        click.key_release(vk, Instant::now());
+    }
+}
+
+/// 결과를 기다리는 누름의 key-up이면 붙잡는다. 붙잡았으면 true이고 winit은 그 메시지를 보내지 않는다.
+fn hold_key_up(msg: &MSG) -> bool {
+    let Some(key_id) = release_key(msg.message, msg.wParam.0, msg.lParam.0) else {
+        return false;
+    };
+    route_of(msg.hwnd, |r| {
+        r.page_keys.borrow_mut().retain(|(k, _, _)| *k != key_id);
+        r.replay.clone()
+    })
+    .is_some_and(|replay| replay.release(key_id, WinKey::Msg(MsgCopy::of(msg))))
+}
+
 /// winit 메시지 훅. 등록한 WebView로 가는 key-down을 소비했으면 true를 돌려주고, winit은 그 메시지를
-/// Translate·Dispatch하지 않는다(그래서 WM_CHAR도 생기지 않는다). key-up·IME 처리 키(VK_PROCESSKEY)·
-/// 변환표 밖 키는 그대로 보낸다.
+/// Translate·Dispatch하지 않는다(그래서 WM_CHAR도 생기지 않는다). IME 처리 키(VK_PROCESSKEY)·
+/// 변환표 밖 키는 그대로 보낸다. key-up은 결과를 기다리는 누름의 것만 붙잡는다. 다시 보낸 메시지는 판정하지 않는다.
 pub(crate) fn filter_message(msg: *const c_void) -> bool {
     if msg.is_null() {
         return false;
     }
     // SAFETY: winit은 훅에 PeekMessage가 채운 유효한 MSG 포인터를 넘긴다.
     let msg = unsafe { &*msg.cast::<MSG>() };
+    message_arrived();
+    release_inactive_pages();
     note_click(msg);
+    note_key_up(msg);
+    if take_posted(msg) {
+        dispatching_posted(msg);
+        return false;
+    }
+    if hold_key_up(msg) {
+        return true;
+    }
     let Some(km) = key_down_message(msg.message, msg.wParam.0, msg.lParam.0) else {
         return false;
     };
     // 판정 중 콜백이 등록부를 바꿔도 되도록 빌린 상태를 풀고 부른다.
     let route = route_of(msg.hwnd, |r| {
-        (r.surface_id, r.sink.clone(), r.target.clone())
+        (
+            r.surface_id,
+            r.sink.clone(),
+            r.document.clone(),
+            r.click.clone(),
+            r.replay.clone(),
+        )
     });
-    let Some((surface_id, sink, target)) = route else {
+    let Some((surface_id, sink, document, click, replay)) = route else {
         return false;
     };
     let Some(key) = vk_to_winit_key(km.vk) else {
@@ -159,15 +252,52 @@ pub(crate) fn filter_message(msg: *const c_void) -> bool {
         key
     };
     let physical = win32_scancode_to_physical(km.scan, km.extended);
-    route_key_down(
-        &*sink,
-        surface_id,
-        key,
-        physical,
-        mods,
-        km.repeat,
-        |action| super::run_editing_command(&target, action, surface_id),
-    )
+    let key_id = KeyId::new(km.vk, km.scan, km.extended);
+    let copy = WinKey::Msg(MsgCopy::of(msg));
+    let consumed = if km.repeat {
+        match replay.repeat(key_id, copy) {
+            RepeatRoute::Held | RepeatRoute::Drop => true,
+            RepeatRoute::Pass(_) => false,
+            RepeatRoute::Unknown(_) => {
+                route_key_down(&*sink, surface_id, key, physical, mods, true, |_, _| {
+                    KeyDownRoute::Consumed
+                })
+                .consumed()
+            }
+        }
+    } else {
+        let route = route_key_down(
+            &*sink,
+            surface_id,
+            key,
+            physical,
+            mods,
+            false,
+            |action, key| {
+                KeyDownRoute::Forwarded(sink.defer_edit(surface_id, action, key, mods, document))
+            },
+        );
+        match route {
+            KeyDownRoute::Forwarded(id) => replay.forwarded(id, key_id, copy),
+            KeyDownRoute::Pass => replay.decide(key_id, true),
+            KeyDownRoute::Consumed => replay.decide(key_id, false),
+        }
+        route.consumed()
+    };
+    if !km.repeat {
+        route_of(msg.hwnd, |r| {
+            let mut keys = r.page_keys.borrow_mut();
+            keys.retain(|(k, _, _)| *k != key_id);
+            if !consumed {
+                keys.push((key_id, r.document.get(), MsgCopy::of(msg)));
+            }
+        });
+    }
+    // 이 함수가 돌아간 뒤에 메시지가 Dispatch되므로 페이지가 키를 보기 전에 기록된다.
+    if proves_activation(km.vk, mods, consumed) {
+        click.key_press(km.vk, Instant::now());
+    }
+    consumed
 }
 
 /// controller를 만들고 host 입력 경로를 썼는지 함께 돌려준다. 옵션을 쓸 수 없거나 그 생성이 실패하면
@@ -182,6 +312,13 @@ pub(super) unsafe fn create_controller(
     in_private: bool,
     surface_id: u32,
 ) -> std::result::Result<(ICoreWebView2Controller, bool), String> {
+    #[cfg(debug_assertions)]
+    if super::debug_host_input::host_input_disabled() {
+        tracing::warn!("WebView surface {surface_id}: host input processing is off for debugging");
+        // SAFETY: 호출자 계약을 그대로 넘긴다.
+        return unsafe { create_once(env, hwnd, in_private, false) }
+            .map(|controller| (controller, false));
+    }
     // SAFETY: 호출자 계약을 그대로 넘긴다.
     match unsafe { create_once(env, hwnd, in_private, true) } {
         Ok(controller) => return Ok((controller, true)),
@@ -236,6 +373,7 @@ unsafe fn create_once(
         unsafe { env.CreateCoreWebView2Controller(hwnd, &callback) }
     };
     started.map_err(|e| format!("CreateController failed: {e}"))?;
+    super::key_replay::entering_nested_message_loop();
     let (hr, controller) =
         webview2_com::wait_with_pump(rx).map_err(|e| format!("Controller wait failed: {e}"))?;
     match (hr, controller) {

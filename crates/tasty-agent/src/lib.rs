@@ -1,10 +1,11 @@
-//! 작업 DAG와 barrier·semaphore·lease·reducer·rate limit을 제공한다.
+//! workflow와 barrier·semaphore·lease·reducer·rate limit, 장비 예산 장부를 제공한다.
 //!
 //! 상태와 영속 처리는 tasty-memory를 사용하며 GUI·IPC 실행은 호스트가 담당한다.
 //! custom reducer에는 셸 실행 함수를 주입할 수 있고, run_custom_shell을 기본값으로 제공한다.
 #![allow(clippy::result_large_err)]
 
 pub mod barrier;
+pub mod budget;
 pub mod child_env;
 pub mod lease;
 pub mod platform;
@@ -26,9 +27,10 @@ pub use reducer::{
 pub use runner::{DispatchHandle, DispatchOutcome, PollOutcome, RunnerLoop, TaskExecutor};
 pub use semaphore::{AcquireOutcome, ReleaseOutcome, Semaphore, SemaphoreHolder, SemaphoreStore};
 pub use task::{
-    DagStateCounts, DagSummary, InlineFallbackSpec, OnFailure, PollSpec, PollSpecRef,
-    ReducerStrategy, RouteDecision, SkipReason, Task, TaskCommand, TaskGraph, TaskId, TaskResult,
-    TaskState, TaskStore, group_tasks_into_dags,
+    InlineFallbackSpec, OnFailure, PollSpec, PollSpecRef, ReducerStrategy, RouteDecision,
+    SkipReason, Task, TaskCommand, TaskGraph, TaskId, TaskResult, TaskState, TaskStore,
+    WorkflowStateCounts, WorkflowSummary, group_tasks_into_workflows,
+    group_tasks_into_workflows_named, workflows_created_by,
 };
 
 /// 본 크레이트의 공용 에러.
@@ -68,6 +70,15 @@ pub enum AgentError {
     /// `--force` 도 이 제약은 뚫지 못한다.
     #[error("cannot delete task {0} while it is Running — cancel it first")]
     TaskRunning(TaskId),
+    /// workflow 실행에 속한 task 나 실행 자체에 대한 요청을 거절했다. 사유는 `reason` 이다.
+    #[error("workflow run {run_id} refused the request ({reason}): {detail}")]
+    WorkflowRefused {
+        run_id: String,
+        job_id: Option<String>,
+        task_id: Option<TaskId>,
+        reason: WorkflowRefusal,
+        detail: String,
+    },
     /// v2 task 계약 위반. 실패 단계와 타입 오류(task·경로·기대·실제)를 싣는다.
     #[error("task contract: {0}")]
     TypeContract(Box<task::contract::TaskFailure>),
@@ -134,6 +145,40 @@ pub enum CompletionRejection {
     AlreadyTerminal,
 }
 
+/// [`AgentError::WorkflowRefused`] 의 사유.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowRefusal {
+    /// task 의 job 이 아직 열리지 않았다.
+    JobNotOpen,
+    /// task 의 job 이 종결되어 결과를 굳혔다.
+    JobResultFrozen,
+    /// 실행에 속한 task 는 하나씩 지우지 않는다. 실행 단위 삭제로만 지운다.
+    WorkflowOwned,
+    /// 실행이 아직 종결되지 않았다.
+    WorkflowNotFinished,
+    /// 그런 실행이 없다.
+    RunNotFound,
+}
+
+impl WorkflowRefusal {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::JobNotOpen => "job_not_open",
+            Self::JobResultFrozen => "job_result_frozen",
+            Self::WorkflowOwned => "workflow_owned",
+            Self::WorkflowNotFinished => "workflow_not_finished",
+            Self::RunNotFound => "run_not_found",
+        }
+    }
+}
+
+impl std::fmt::Display for WorkflowRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// [`AgentError::ReportRejected`] 의 사유.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -162,6 +207,10 @@ pub enum SubmissionRejection {
     NotTheSession,
     /// 제출 토큰이 그 회차가 지시에 실은 토큰이 아니다.
     WrongToken,
+    /// 회차가 입력 대기를 열어 둔 동안의 제출이다. 답을 받은 뒤의 턴에서 제출한다.
+    InputWaitOpen,
+    /// 이미 결과를 제출한 회차가 입력 대기를 선언했다.
+    AlreadySubmitted,
 }
 
 /// 호출자 값으로 memory 키를 만들고 입력 오류를 InvalidArgument로 반환한다.

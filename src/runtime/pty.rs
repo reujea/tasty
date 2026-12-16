@@ -9,16 +9,14 @@ use tasty_terminal::TerminalEvent;
 
 impl crate::runtime::engine_access::EngineRef<'_> {
     pub fn is_surface_deferred(&self, surface: u32) -> bool {
-        self.runtime.surfaces.get(&surface).is_some_and(|surface| {
+        self.surface_object(surface).is_some_and(|surface| {
             surface
                 .as_any()
                 .is::<crate::runtime::surface_restorer::JournalPlaceholder>()
         })
     }
     pub(crate) fn find_mesh_surface_info(&self, surface: u32) -> Option<(String, String)> {
-        self.runtime
-            .surfaces
-            .get(&surface)?
+        self.surface_object(surface)?
             .attach_mesh_info()
             .map(|(kind, plugin)| (kind.into(), plugin.into()))
     }
@@ -107,7 +105,8 @@ impl EngineMut<'_> {
         }
     }
 
-    pub fn process_all(&mut self) -> bool {
+    /// 모든 터미널을 처리하고 읽은 출력이 있던 surface ID를 돌려준다.
+    pub fn process_all(&mut self) -> Vec<u32> {
         self.sync_output_event_gates();
         self.runtime.terminals.process_all()
     }
@@ -131,9 +130,10 @@ impl EngineMut<'_> {
             if !pty.check_alive() {
                 continue; // 죽음 — process_all 의 ProcessExited cascade 가 정리.
             }
-            if let Err(error) = pty.apply_os_resize(cols, rows) {
+            if let Err(error) = self.runtime.terminals.nudge_os_size(sid, cols, rows) {
                 tracing::warn!("wake_nudge PTY resize failed: {error}");
             }
+            let pty = self.runtime.terminals.pty_mut(sid).expect("checked above");
             let shell_pid = pty.process_id();
             if let Some(info) = pty.foreground_process_info()
                 && Some(info.pid) != shell_pid

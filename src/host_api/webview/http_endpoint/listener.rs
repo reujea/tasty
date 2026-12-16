@@ -47,9 +47,58 @@ pub(crate) enum EndpointError {
     Destination,
     Tls,
     Io,
+    /// Binding a loopback listener (the endpoint or a native trust probe) failed; keeps the OS
+    /// cause, e.g. `AddrInUse` when another socket took the port a retained Reload inherits.
+    Bind {
+        kind: std::io::ErrorKind,
+        os_error: Option<i32>,
+    },
+    /// A bound loopback listener could not report its local address; keeps the OS cause.
+    LocalAddr {
+        kind: std::io::ErrorKind,
+        os_error: Option<i32>,
+    },
     Body,
     Identity,
     Worker,
+}
+/// Which loopback listener an open failure belongs to, named in its warning.
+#[derive(Clone, Copy, Debug)]
+enum ListenerRole {
+    Endpoint,
+    TrustProbe,
+}
+fn bind_error(role: ListenerRole, port: u16, error: &std::io::Error) -> EndpointError {
+    tracing::warn!(
+        listener = ?role,
+        port,
+        kind = ?error.kind(),
+        os_error = ?error.raw_os_error(),
+        %error,
+        "HTTP endpoint bind failed"
+    );
+    EndpointError::Bind {
+        kind: error.kind(),
+        os_error: error.raw_os_error(),
+    }
+}
+fn local_port(
+    role: ListenerRole,
+    address: std::io::Result<std::net::SocketAddr>,
+) -> Result<u16, EndpointError> {
+    address.map(|address| address.port()).map_err(|error| {
+        tracing::warn!(
+            listener = ?role,
+            kind = ?error.kind(),
+            os_error = ?error.raw_os_error(),
+            %error,
+            "HTTP endpoint listener address unavailable"
+        );
+        EndpointError::LocalAddr {
+            kind: error.kind(),
+            os_error: error.raw_os_error(),
+        }
+    })
 }
 pub(crate) trait ResponseOwner: Send {
     fn body(&self) -> &Arc<VerifiedBody>;
@@ -188,6 +237,9 @@ impl Endpoint {
         budget: EndpointBudget,
         trust: Option<trust::TrustConfig>,
     ) -> Result<Self, EndpointError> {
+        // Taken by the thread that first polls this future, before anything can return early.
+        #[cfg(test)]
+        let fault = tests::fault::take();
         let identity = config.identity;
         if [
             identity.epoch,
@@ -227,8 +279,20 @@ impl Endpoint {
         let realm = ProxyRealm::from_random_bytes(entropy);
         let listener = TcpListener::bind(("127.0.0.1", config.port))
             .await
-            .map_err(|_| EndpointError::Io)?;
-        let port = listener.local_addr().map_err(|_| EndpointError::Io)?.port();
+            .map_err(|error| bind_error(ListenerRole::Endpoint, config.port, &error))?;
+        #[cfg(all(test, windows))]
+        tasty_utils::socket_inherit::seam::created(SEAM_LISTENER, &listener, None);
+        // 이 뒤에 std `Command` 로 뜨는 자식이 끝점 listener 를 쥐지 않게 한다. 끄지 못해도 끝점은 그대로 열고
+        // 경고만 남긴다.
+        if let Err(error) = tasty_utils::socket_inherit::disable_inherit(&listener) {
+            tracing::warn!(%error, "native mirror listener could not be kept out of child processes");
+        }
+        #[cfg(all(test, windows))]
+        tasty_utils::socket_inherit::seam::cleared(SEAM_LISTENER, &listener, None);
+        let address = listener.local_addr();
+        #[cfg(test)]
+        let address = fault.endpoint_addr(address);
+        let port = local_port(ListenerRole::Endpoint, address)?;
         let proxy_uri = match config.transport {
             Transport::Socks => token.proxy_uri(port),
             Transport::HttpProxy => format!("http://127.0.0.1:{port}"),
@@ -240,7 +304,14 @@ impl Endpoint {
             Certificates::new(current.clone(), budget.certificates(), runtime.clone());
         let trust = trust
             .map(|config| {
-                trust::Gate::new(runtime.clone(), current.clone(), budget.clone(), config)
+                trust::Gate::new(
+                    runtime.clone(),
+                    current.clone(),
+                    budget.clone(),
+                    config,
+                    #[cfg(test)]
+                    fault,
+                )
             })
             .transpose()?;
         let state = Arc::new(State {
@@ -359,6 +430,23 @@ async fn listen(
     result
 }
 fn spawn_connection(state: &Arc<State>, tasks: &mut JoinSet<()>, socket: TcpStream) {
+    #[cfg(all(test, windows))]
+    tasty_utils::socket_inherit::seam::created(
+        SEAM_ACCEPT,
+        &socket,
+        socket.local_addr().ok().map(|addr| addr.port()),
+    );
+    // 이 뒤에 뜨는 자식이 연결을 쥐지 않게 한다. 끄지 못하면 그 연결만 닫는다.
+    if let Err(error) = tasty_utils::socket_inherit::disable_inherit(&socket) {
+        tracing::warn!(%error, "native mirror connection could not be kept out of child processes");
+        return;
+    }
+    #[cfg(all(test, windows))]
+    tasty_utils::socket_inherit::seam::cleared(
+        SEAM_ACCEPT,
+        &socket,
+        socket.local_addr().ok().map(|addr| addr.port()),
+    );
     let Ok(permit) = state.budget.socket() else {
         drop(socket);
         return;
@@ -518,3 +606,8 @@ fn sni_matches(authority: &Authority, sni: Option<&str>) -> bool {
 }
 #[cfg(test)]
 mod tests;
+/// 시험 이음새(`tasty_utils::socket_inherit::seam`)의 자리 이름.
+#[cfg(all(test, windows))]
+const SEAM_LISTENER: &str = "webview-endpoint.listener";
+#[cfg(all(test, windows))]
+const SEAM_ACCEPT: &str = "webview-endpoint.accept";

@@ -1,5 +1,8 @@
 //! Server close and local disconnect of a mirror workspace. Only the server's reply closes it.
 
+// X11 이벤트 루프로 App 을 만드는 시험이라 Linux 에서만 컴파일한다(`auto_attach::test_rig`와 같다).
+#[cfg(all(test, target_os = "linux"))]
+mod last_surface_tests;
 #[cfg(test)]
 mod tests;
 
@@ -50,7 +53,9 @@ pub(super) fn refusal_of(session: &AttachClientSession) -> Option<CloseRefusal> 
     }
     match session.state.workspace_close {
         WorkspaceClose::Idle => None,
-        WorkspaceClose::Pending(_) | WorkspaceClose::Closed => Some(CloseRefusal::Pending),
+        WorkspaceClose::Pending(_) | WorkspaceClose::Unanswered(_) | WorkspaceClose::Closed => {
+            Some(CloseRefusal::Pending)
+        }
     }
 }
 
@@ -59,7 +64,9 @@ pub(super) fn refusal_of(session: &AttachClientSession) -> Option<CloseRefusal> 
 pub(crate) fn send_refusal(session: &AttachClientSession) -> Option<CloseRefusal> {
     match session.state.workspace_close {
         WorkspaceClose::Idle => None,
-        WorkspaceClose::Pending(_) | WorkspaceClose::Closed => Some(CloseRefusal::Pending),
+        WorkspaceClose::Pending(_) | WorkspaceClose::Unanswered(_) | WorkspaceClose::Closed => {
+            Some(CloseRefusal::Pending)
+        }
     }
 }
 
@@ -68,9 +75,17 @@ pub(crate) fn note_sent(session: &mut AttachClientSession, op_id: u64) {
     session.state.workspace_close = WorkspaceClose::Pending(op_id);
 }
 
-/// 회신을 받지 못한 채 연결이 끝난 닫기. 서버가 닫았는지 알 수 없다.
-pub(super) fn close_result_unknown(session: &AttachClientSession) -> bool {
-    matches!(session.state.workspace_close, WorkspaceClose::Pending(_))
+/// 회신을 받지 못한 채 연결이 끝난 닫기의 결과 불명을 지금 알릴지. 아직 알리지 않은 요청이면 알린
+/// 것으로 기록하고(`Unanswered`) 참을 돌려준다. 같은 요청은 다시 참이 되지 않는다. 처리 단계와 사용자
+/// 끊기가 같은 기록을 본다.
+pub(super) fn take_unknown_close_notice(session: &mut AttachClientSession) -> bool {
+    match session.state.workspace_close {
+        WorkspaceClose::Pending(op_id) => {
+            session.state.workspace_close = WorkspaceClose::Unanswered(op_id);
+            true
+        }
+        WorkspaceClose::Idle | WorkspaceClose::Unanswered(_) | WorkspaceClose::Closed => false,
+    }
 }
 
 /// 이 mirror의 재연결을 위해 진행 중인 endpoint·connection 시도를 취소한다. 다른 mirror의 시도는 유지한다.
@@ -79,17 +94,67 @@ pub(super) fn cancel_mirror_attempts(
     remote: &mut tasty_remote::outbound::Remote,
     local_workspace: u32,
 ) -> usize {
-    let reason = "the mirror workspace was disconnected by the user";
+    cancel_mirror_attempts_for(
+        attempts,
+        remote,
+        local_workspace,
+        "the mirror workspace was disconnected by the user",
+    )
+}
+
+/// mirror 연결 끊기의 결과.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MirrorDisconnect {
+    /// 이번 호출이 연결이나 진행 중인 시도를 끊었다. 저장된 원격 행이면 호출 전 상태 이름이 있다.
+    Disconnected {
+        previous_state: Option<&'static str>,
+    },
+    /// 저장된 원격 행이 이미 끊겨 있었다(연결·시도 없음). 끊음 표지만 남겼다.
+    AlreadyDisconnected { previous_state: &'static str },
+    /// 저장된 원격 행도, attach 세션이 있는 mirror도 아니다.
+    NotMirror,
+}
+
+/// 시도가 이 mirror의 재연결이거나 이 저장된 원격 행의 연결인지.
+fn attempt_targets(target: &super::pending::PendingMirrorInstall, local_workspace: u32) -> bool {
+    target.reconnect.as_ref().map(|(id, _)| *id) == Some(local_workspace)
+        || target.row == Some(local_workspace)
+}
+
+/// 이 행을 위해 진행 중인 endpoint·connection 시도 수. 취소하지 않고 센다.
+fn row_attempt_count(attempts: &MirrorAttempts, row: u32) -> usize {
+    let mine = |target: &super::pending::PendingMirrorInstall| attempt_targets(target, row);
+    attempts
+        .endpoint_snapshot()
+        .iter()
+        .filter(|(_, target)| mine(target))
+        .count()
+        + attempts
+            .connection_snapshot()
+            .iter()
+            .filter(|(_, target)| mine(target))
+            .count()
+}
+
+/// `reason`은 취소한 시도의 run에 남는다. 저장된 원격 행이면 첫 연결 시도도 취소한다.
+pub(super) fn cancel_mirror_attempts_for(
+    attempts: &mut MirrorAttempts,
+    remote: &mut tasty_remote::outbound::Remote,
+    local_workspace: u32,
+    reason: &str,
+) -> usize {
+    let mine =
+        |target: &super::pending::PendingMirrorInstall| attempt_targets(target, local_workspace);
     let mut cancelled = 0;
     for (token, target) in attempts.endpoint_snapshot() {
-        if target.reconnect.as_ref().map(|(id, _)| *id) == Some(local_workspace) {
+        if mine(&target) {
             target.cancel_run(reason);
             attempts.cancel_endpoint(&token, remote);
             cancelled += 1;
         }
     }
     for (ticket, target) in attempts.connection_snapshot() {
-        if target.reconnect.as_ref().map(|(id, _)| *id) == Some(local_workspace) {
+        if mine(&target) {
             target.cancel_run(reason);
             attempts.cancel_connection(ticket, remote);
             cancelled += 1;
@@ -98,7 +163,156 @@ pub(super) fn cancel_mirror_attempts(
     cancelled
 }
 
+/// 저장된 원격 행 닫기 확인이 어느 형태로 열리는지.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SavedRowClose {
+    pub(crate) row: u32,
+    /// 마지막 탭·pane·surface 닫기로 workspace가 비는 경우다. 확인에 그 한 줄을 더한다.
+    pub(crate) last: bool,
+}
+
+/// 사용자 구조 요청이 저장된 원격 행의 workspace를 원격에서 닫게 되는지 판정한다.
+/// workspace 닫기와, 지우는 surface가 그 workspace의 전부인 탭·pane·surface 닫기가 해당한다.
+pub(crate) fn saved_row_close(
+    core: &crate::core::CoreState,
+    intent: &crate::app::command::DomainIntent,
+) -> Option<SavedRowClose> {
+    use crate::app::command::DomainIntent as D;
+    let index = crate::core::state::mirror_workspace_index_for_structural(core, intent)?;
+    let workspace = core.workspace_at(index)?;
+    if !workspace.is_saved_remote_row() {
+        return None;
+    }
+    let removed: Vec<u32> = match intent {
+        D::CloseWorkspace { .. } => {
+            return Some(SavedRowClose {
+                row: workspace.id,
+                last: false,
+            });
+        }
+        D::CloseSurface { surface_id, .. } => vec![*surface_id],
+        D::CloseTab { tab_id } => {
+            let pane = core.find_pane_by_id(core.find_pane_for_tab(*tab_id)?)?;
+            pane.tabs
+                .iter()
+                .find(|tab| tab.id == *tab_id)?
+                .all_surface_ids()
+        }
+        D::ClosePane { pane_id } => core.find_pane_by_id(*pane_id)?.all_surface_ids(),
+        _ => return None,
+    };
+    empties_saved_row(workspace, &removed)
+}
+
+/// 화면이 mirror로 바로 보내는 구조 요청(`Intent::ForwardMirror`)이 저장된 원격 행을 비우는지 판정한다.
+/// 그 행의 마지막 surface 닫기만 해당한다. 탭·pane 닫기는 그 부모의 마지막이면 서버가 적용하지 않으므로
+/// (workspace까지 넓히는 것은 surface 닫기뿐이다) 묻지 않는다.
+pub(crate) fn forwarded_saved_row_close(
+    core: &crate::core::CoreState,
+    op: &StructuralOp,
+) -> Option<SavedRowClose> {
+    let StructuralOp::CloseSurface { surface_id } = op else {
+        return None;
+    };
+    let (index, _) = core.find_workspace_index_for_surface(*surface_id)?;
+    let workspace = core.workspace_at(index)?;
+    if !workspace.is_saved_remote_row() {
+        return None;
+    }
+    empties_saved_row(workspace, &[*surface_id])
+}
+
+/// 지우는 surface가 저장된 원격 행 workspace의 전부이면 마지막 닫기 확인이다.
+fn empties_saved_row(
+    workspace: &crate::model::Workspace,
+    removed: &[u32],
+) -> Option<SavedRowClose> {
+    let all = workspace.all_surface_ids();
+    (!all.is_empty() && all.iter().all(|surface| removed.contains(surface))).then_some(
+        SavedRowClose {
+            row: workspace.id,
+            last: true,
+        },
+    )
+}
+
+/// 사용자 요청만 묻는다. 확인에서 다시 온 요청과 에이전트 요청은 바로 보낸다.
+fn asks_before_close(origin: &crate::intent::IntentOrigin) -> bool {
+    origin.is_user() && !crate::adapters::ui::popup::confirm_close_remote::is_confirmed(origin)
+}
+
 impl App {
+    /// 저장된 원격 행의 연결·로컬 닫기 요청이면 처리하고 true다.
+    pub(crate) fn take_saved_row_intent(&mut self, body: &crate::intent::Intent) -> bool {
+        let crate::intent::Intent::SavedRow {
+            workspace_id,
+            action,
+        } = body
+        else {
+            return false;
+        };
+        self.apply_saved_row_action(*workspace_id, *action);
+        true
+    }
+
+    /// 사용자가 저장된 원격 행을 원격에서 닫게 되는 요청이면 확인 대화를 열고 true다. 확인에서 다시 온
+    /// 요청과 에이전트 요청은 바로 보낸다.
+    pub(crate) fn hold_saved_row_close(
+        &mut self,
+        id: crate::runtime::engine_session::EngineId,
+        origin: &crate::intent::IntentOrigin,
+        intent: &crate::app::command::DomainIntent,
+    ) -> bool {
+        if !asks_before_close(origin) {
+            return false;
+        }
+        let Some(close) = self
+            .engines
+            .get(id)
+            .and_then(|session| saved_row_close(session.core, intent))
+        else {
+            return false;
+        };
+        if let Some(context) = self.engines_mut().resolve(id) {
+            crate::adapters::ui::popup::confirm_close_remote::open(
+                context.state,
+                close,
+                intent.clone(),
+            );
+        }
+        true
+    }
+
+    /// `hold_saved_row_close`와 같되 화면이 mirror로 바로 보내는 구조 요청(`Intent::ForwardMirror`)을
+    /// 판정한다. 확인하면 같은 요청을 같은 포커스 후보와 함께 다시 보낸다.
+    pub(crate) fn hold_forwarded_saved_row_close(
+        &mut self,
+        id: crate::runtime::engine_session::EngineId,
+        origin: &crate::intent::IntentOrigin,
+        op: &StructuralOp,
+        close_focus_candidates: &[u32],
+    ) -> bool {
+        if !asks_before_close(origin) {
+            return false;
+        }
+        let Some(close) = self
+            .engines
+            .get(id)
+            .and_then(|session| forwarded_saved_row_close(session.core, op))
+        else {
+            return false;
+        };
+        if let Some(context) = self.engines_mut().resolve(id) {
+            crate::adapters::ui::popup::confirm_close_remote::open_forward(
+                context.state,
+                close,
+                op.clone(),
+                close_focus_candidates.to_vec(),
+            );
+        }
+        true
+    }
+
     /// 서버 workspace 닫기를 보내기 전에 연결 상태를 확인한다. 다른 op에는 None이다.
     pub(crate) fn workspace_close_refusal(&self, op: &StructuralOp) -> Option<CloseRefusal> {
         let StructuralOp::CloseWorkspace { anchor_surface_id } = op else {
@@ -139,9 +353,13 @@ impl App {
         }
     }
 
-    /// 사용자가 mirror 연결을 끊는다. 서버 workspace와 프로세스는 유지하고 로컬 mirror·세션·재연결 시도만 정리한다.
-    /// 매핑은 지우지 않으며, 사용자가 anchor로 다시 전환해야 다시 연결한다.
-    pub(crate) fn disconnect_mirror_workspace(&mut self, workspace_id: u32) -> bool {
+    /// 사용자가 mirror 연결을 끊는다. 서버 workspace와 프로세스는 유지한다.
+    /// 저장된 원격 행은 형상을 남긴 끊긴 행이 되고 명시적으로 연결할 때까지 자동으로 붙지 않는다.
+    /// 시도 중인 행도 시도를 취소하고 같은 상태가 된다. 에이전트 mirror는 로컬 mirror와 세션을 정리한다.
+    pub(crate) fn disconnect_mirror_workspace(&mut self, workspace_id: u32) -> MirrorDisconnect {
+        if self.saved_row_binding(workspace_id).is_some() {
+            return self.disconnect_saved_row(workspace_id);
+        }
         let Some(index) = self
             .remote
             .sessions
@@ -149,14 +367,14 @@ impl App {
             .position(|session| session.state.local_workspace == workspace_id)
         else {
             tracing::info!("mirror disconnect: workspace {workspace_id} has no attach session");
-            return false;
+            return MirrorDisconnect::NotMirror;
         };
         let cancelled = cancel_mirror_attempts(
             &mut self.state.mirror_attempts,
             &mut self.remote,
             workspace_id,
         );
-        if close_result_unknown(&self.remote.sessions[index]) {
+        if take_unknown_close_notice(&mut self.remote.sessions[index]) {
             self.toast_mirror_window(
                 workspace_id,
                 "attach.toast.workspace_close_unknown",
@@ -170,21 +388,122 @@ impl App {
             session.state.phase
         );
         self.end_mirror_locally(session);
-        true
+        MirrorDisconnect::Disconnected {
+            previous_state: None,
+        }
+    }
+
+    /// 저장된 원격 행의 연결을 사용자가 끊는다. 연결·시도가 없는 행은 끊음 표지만 남긴다.
+    /// 상태는 시도를 취소하기 전에 읽는다. 취소가 `remote.active`를 지워 `connecting`이
+    /// `not_connected`로 바뀌기 때문이다.
+    fn disconnect_saved_row(&mut self, row: u32) -> MirrorDisconnect {
+        let previous_state = self.row_state_name(row);
+        let idle = matches!(previous_state, "disconnected" | "failed" | "not_connected");
+        if idle && row_attempt_count(&self.state.mirror_attempts, row) == 0 {
+            // 이미 끊긴 행은 토큰 교체·닫기 결과 안내·Detach·재연결 표지를 다시 만들지 않는다. 멈춤에 남은
+            // 연결 의사는 사용자의 마지막 뜻이 끊기라 버린다.
+            self.remote.user_disconnected.insert(row);
+            // 사용자가 직접 끊었으니 팝업은 원격 끊음이 아니라 사용자 끊음을 말한다.
+            self.remote.force_detached.remove(&row);
+            self.drop_connect_after_stop(row);
+            tracing::info!(
+                "mirror disconnect: saved remote row {row} was already {previous_state}"
+            );
+            return MirrorDisconnect::AlreadyDisconnected { previous_state };
+        }
+        let cancelled =
+            self.abandon_row_attempts(row, "the mirror workspace was disconnected by the user");
+        self.remote.user_disconnected.insert(row);
+        self.remote.force_detached.remove(&row);
+        if let Some(index) = self
+            .remote
+            .sessions
+            .iter()
+            .position(|session| session.state.local_workspace == row)
+        {
+            if take_unknown_close_notice(&mut self.remote.sessions[index]) {
+                self.toast_mirror_window(
+                    row,
+                    "attach.toast.workspace_close_unknown",
+                    crate::adapters::ui::ToastKind::Warning,
+                );
+            }
+            // 사용자가 놓은 전송의 닫기 결과는 방금 알렸거나 처리 단계가 이미 알렸고, 그 전송에 정한 멈춤도
+            // 여기서 끝난다. 다음 회차가 같은 안내를 다시 내거나 끊긴 행에 멈춤을 다시 적용하지 않는다.
+            let state = &mut self.remote.sessions[index].state;
+            state.workspace_close = Default::default();
+            state.stop_after_events = None;
+            if let Some(end) = state.observed_end.as_mut() {
+                end.resync_discarded = false;
+            }
+            if let Err(error) = self.remote.sessions[index]
+                .send_frame(crate::ipc::stream::StreamTag::Detach, Vec::new())
+            {
+                tracing::debug!(%error, "detach notice could not reach the writer");
+            }
+            self.enter_disconnected(row);
+        }
+        tracing::info!(
+            "mirror disconnect: saved remote row {row} (cancelled attempts {cancelled})"
+        );
+        MirrorDisconnect::Disconnected {
+            previous_state: Some(previous_state),
+        }
+    }
+
+    /// 저장된 원격 행의 메뉴·팝업 동작을 적용한다. 행이 이미 없으면 아무것도 하지 않는다.
+    pub(crate) fn apply_saved_row_action(
+        &mut self,
+        row: u32,
+        action: crate::intent::SavedRowAction,
+    ) {
+        if self.saved_row_binding(row).is_none() {
+            tracing::info!("saved remote row {row}: gone before {action:?}");
+            return;
+        }
+        match action {
+            crate::intent::SavedRowAction::Connect => self.connect_saved_row(row, true),
+            crate::intent::SavedRowAction::CloseLocally => self.close_saved_row_locally(row),
+        }
+    }
+
+    /// 저장된 원격 행을 이 Tasty에서 없앤다. 붙어 있으면 Detach만 보내고 원격 workspace는 남긴다.
+    /// 끊긴 상태여도 되고, 진행 중인 시도와 이 행을 기다리던 요청의 연결도 함께 끝난다.
+    fn close_saved_row_locally(&mut self, row: u32) {
+        let cancelled =
+            cancel_mirror_attempts(&mut self.state.mirror_attempts, &mut self.remote, row);
+        for session in self.engines.all_sessions_mut() {
+            if session.core_state.has_workspace(row) {
+                session
+                    .remote
+                    .row_tokens
+                    .insert(row, std::sync::Arc::new(()));
+            }
+        }
+        if let Some(index) = self
+            .remote
+            .sessions
+            .iter()
+            .position(|session| session.state.local_workspace == row)
+        {
+            let session = self.remote.sessions.remove(index);
+            self.end_mirror_locally(session);
+        } else {
+            self.remove_unattached_row(row);
+        }
+        tracing::info!("saved remote row {row} closed locally (cancelled attempts {cancelled})");
     }
 
     /// 서버 닫기 성공이나 사용자 연결 끊기로 끝난 mirror를 정리한다. 원격발 끊김과 달리 재연결하지 않는다.
-    /// anchor는 재진입 대기로 두고, 정리로 바뀐 선택을 전환으로 읽지 않도록 직전 활성 workspace를 맞춘다.
+    /// 정리로 바뀐 선택을 전환으로 읽지 않도록 직전 활성 workspace를 맞춘다.
     pub(super) fn end_mirror_locally(&mut self, session: AttachClientSession) {
+        self.fail_copies_of_ending_session(&session);
         cancel_mirror_attempts(
             &mut self.state.mirror_attempts,
             &mut self.remote,
             session.state.local_workspace,
         );
         self.cleanup_mirror_workspace(&session, false);
-        if let Some(anchor) = session.state.anchor_ws_id {
-            self.remote.pending_reactivation.insert(anchor);
-        }
         self.remote.last_active_ws = self
             .focused_pair()
             .and_then(|(main, engine)| {
@@ -238,28 +557,7 @@ impl App {
             "attach mirror: local ws {workspace} (remote ws {}) closed on the server",
             session.state.remote_workspace
         );
-        self.remember_closed_mapping(&session);
         self.end_mirror_locally(session);
-    }
-
-    /// 서버에서 닫은 workspace를 가리키는 anchor 매핑을 기록해 같은 매핑으로 자동 attach하지 않게 한다.
-    /// 매핑은 사용자 설정이라 지우지 않는다. 사용자가 매핑을 바꾸거나 지우면 기록도 사라진다.
-    fn remember_closed_mapping(&mut self, session: &AttachClientSession) {
-        let Some(anchor) = session.state.anchor_ws_id else {
-            return;
-        };
-        let mapping = self.engines().sessions().find_map(|(_, engine)| {
-            engine
-                .workspaces()
-                .into_iter()
-                .find(|workspace| workspace.id == anchor)
-                .and_then(|workspace| workspace.attach_mapping.clone())
-        });
-        if let Some(mapping) = mapping
-            && mapping.remote_workspace == Some(session.state.remote_workspace)
-        {
-            self.remote.closed_mappings.insert(anchor, mapping);
-        }
     }
 
     /// mirror가 있는 창에 안내한다. 창이 없는 parked mirror는 로그만 남긴다.
@@ -269,6 +567,8 @@ impl App {
         key: &'static str,
         kind: crate::adapters::ui::ToastKind,
     ) {
+        #[cfg(all(test, target_os = "linux"))]
+        notice_log::record(local_workspace, key);
         for (_, main, engine) in self.engines_mut().window_pairs() {
             if engine
                 .workspaces()
@@ -285,5 +585,30 @@ impl App {
             }
         }
         tracing::info!("mirror {local_workspace}: no window for notice {key}");
+    }
+}
+
+/// 시험 전용: 이 스레드에서 `toast_mirror_window`가 받은 안내. App 시험 장치는 창 View가 없어 토스트를
+/// 직접 볼 수 없으므로 안내 경로의 호출을 센다. 그 시험처럼 Linux 에서만 컴파일한다.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod notice_log {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static NOTICES: RefCell<Vec<(u32, &'static str)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn record(local_workspace: u32, key: &'static str) {
+        NOTICES.with(|log| log.borrow_mut().push((local_workspace, key)));
+    }
+
+    /// `local_workspace`에 낸 `key` 안내의 수.
+    pub(crate) fn count(local_workspace: u32, key: &str) -> usize {
+        NOTICES.with(|log| {
+            log.borrow()
+                .iter()
+                .filter(|(workspace, k)| *workspace == local_workspace && *k == key)
+                .count()
+        })
     }
 }

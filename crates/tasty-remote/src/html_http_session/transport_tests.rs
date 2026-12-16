@@ -162,10 +162,19 @@ fn actual_tcp_writer_drops_retired_http_begin_and_keeps_live_legacy_frames() {
         let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (mut peer, _) = listener.accept().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        // 읽기 기한이 길어 이쪽 끝은 시험 동안 Ping 을 보내지 않는다. 상대는 날 소켓으로 프레임만 읽는다.
+        let (_reader, socket, _control) =
+            crate::transport::tests::framed(socket, Duration::from_secs(600));
         let worker = crate::transport::spawn_attach_write_thread(
             socket,
             rx,
-            Arc::new(AtomicBool::new(false)),
+            crate::transport::AttachWriterEnd {
+                transport_end: Arc::new(crate::transport_end::TransportEnd::new()),
+                detach_sent: Arc::new(AtomicBool::new(false)),
+                reader_finished: Arc::new(AtomicBool::new(true)),
+                reader_wait_cap: std::time::Duration::from_secs(60),
+                seams: crate::transport::WriterSeams::default(),
+            },
             Arc::new(|| {}),
             " owned HTTP retirement fixture",
         );

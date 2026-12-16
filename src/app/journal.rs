@@ -4,6 +4,7 @@ mod boot_recovery;
 mod capture;
 pub(crate) mod commands;
 mod creation;
+pub(crate) mod display_ledger;
 #[cfg(feature = "gui")]
 pub(crate) mod forward;
 mod id_reservations;
@@ -18,11 +19,15 @@ mod save_failures;
 mod unowned;
 #[cfg(feature = "gui")]
 mod view_writes;
+#[cfg(feature = "gui")]
+pub(crate) mod window_inputs;
 
 use crate::runtime::engine_session::{EngineId, EngineSession};
 use crate::runtime::journal_product::{
     Completion, EngineSelection, JournalWorker, Request, ResultValue, Work,
 };
+#[cfg(feature = "gui")]
+pub(crate) use capture::CaptureCause;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use capture::PresetCaptureCompletion;
 #[cfg(feature = "gui")]
@@ -44,6 +49,15 @@ struct Opening {
     select_available_slot: bool,
 }
 
+/// Layout visible after a session applied a batch, including a partially applied batch.
+#[cfg(feature = "gui")]
+pub(crate) struct PopupPublication {
+    pub(crate) engine: EngineId,
+    pub(crate) batch_id: u64,
+    pub(crate) index: Arc<tasty_core::TreeIndex>,
+    pub(crate) acknowledged: bool,
+}
+
 pub(crate) struct JournalApplication {
     worker: JournalWorker,
     /// Starts claimed terminal candidates so a slow child start does not block the App.
@@ -58,7 +72,11 @@ pub(crate) struct JournalApplication {
     execution_id_requests: HashMap<u64, EngineId>,
     replacements: Vec<(EngineId, tasty_core::Replacement)>,
     changed_engines: std::collections::HashSet<EngineId>,
+    #[cfg(feature = "gui")]
+    popup_publications: Vec<PopupPublication>,
     completion_views: HashMap<EngineId, crate::runtime::journal_product::CompletionView>,
+    #[cfg(feature = "gui")]
+    completion_windows: HashMap<EngineId, super::engine_registry::WindowAttachment>,
     /// 엔진의 workspace 를 보여 주는 창마다의 터미널 영역. split 의 탐색기 하한 판정에만 쓰며 journal 에
     /// 저장하지 않는다.
     split_geometries: HashMap<EngineId, Vec<commands::split_floor::ShownWorkspace>>,
@@ -81,6 +99,8 @@ pub(crate) struct JournalApplication {
     #[cfg(feature = "gui")]
     retirements: retirement::Retirements,
     known_slots: std::collections::BTreeMap<u32, bool>,
+    /// 디스플레이 윈도우 레이아웃 장부. `known_slots`는 슬롯 stream만, 이 장부는 디스플레이 stream만 든다.
+    known_displays: display_ledger::DisplayLedger,
     /// 기록을 읽지 못한 슬롯. 원본 위에 이어 쓰지 않도록 이번 실행에서는 고르지 않는다.
     damaged_slots: std::collections::BTreeSet<u32>,
     started: bool,
@@ -91,6 +111,11 @@ pub(crate) struct JournalApplication {
     next_ticket: u64,
     command_submissions: unowned::CommandSubmissions,
     halted: Option<String>,
+    /// 시험 전용 게이트. 이 PTY를 쥔 후보가 아직 private이면 펌프가 그 turn에 완료를 더 받지
+    /// 않는다. 시험이 설치 시작 전에 멈춘 상태를 경합 없이 관측하거나, 그 사이에 저장소를 바꾼 뒤
+    /// 게이트를 풀어 설치를 진행시킨다.
+    #[cfg(test)]
+    hold_while_private: Option<tasty_terminal::ResourceGeneration>,
     /// 실행 중 halt를 알림으로 넘겼는지. 같은 halt를 다시 알리지 않는다.
     halt_reported: bool,
     /// 이 저널의 저장소 파일. halt 안내가 원본 위치로 보인다.
@@ -141,67 +166,21 @@ impl JournalApplication {
         self.worker.metrics_handle()
     }
 
-    /// 엔진의 workspace 를 보여 주는 창들의 터미널 영역을 기록한다. 기록이 없는 workspace 의 split 에는
-    /// 하한이 없다.
-    #[cfg(feature = "gui")]
-    pub(crate) fn update_split_geometry(
-        &mut self,
-        id: EngineId,
-        views: Vec<commands::split_floor::ShownWorkspace>,
-    ) {
-        self.split_geometries.insert(id, views);
-    }
-
-    /// 창이 닫힌 엔진의 기록을 지운다.
-    #[cfg(feature = "gui")]
-    pub(crate) fn retain_split_geometries(&mut self, shown: impl Fn(EngineId) -> bool) {
-        self.split_geometries.retain(|id, _| shown(*id));
-    }
-
     pub(crate) fn update_completion_view(
         &mut self,
         id: EngineId,
-        core: &crate::core::CoreState,
-        presentation: &dyn crate::model::StructurePresentation,
+        view: crate::runtime::journal_product::CompletionView,
     ) {
-        let mut focused_panes = std::collections::BTreeMap::new();
-        let mut selected_tabs = std::collections::BTreeMap::new();
-        let mut selected_surfaces = std::collections::BTreeMap::new();
-        for workspace in &core.workspaces() {
-            if let Some(pane) = presentation.pane_id(workspace) {
-                focused_panes.insert(workspace.id, pane);
-            }
-            for pane in workspace.pane_layout().all_pane_ids() {
-                if let Some(pane) = workspace.pane_layout().find_pane(pane) {
-                    if let Some(tab) = pane.tabs.get(presentation.tab_index(pane)) {
-                        selected_tabs.insert(pane.id, tab.id);
-                    }
-                    for tab in &pane.tabs {
-                        if let Some(surface) = presentation.surface_id(tab) {
-                            selected_surfaces.insert(tab.id, surface);
-                        }
-                    }
-                }
-            }
-        }
-        self.completion_views.insert(
-            id,
-            crate::runtime::journal_product::CompletionView {
-                focused_panes,
-                mirror_count: core.mirror_workspaces().len(),
-                selected_tabs,
-                selected_surfaces,
-            },
-        );
+        self.completion_views.insert(id, view);
     }
 
-    #[cfg(any(test, not(feature = "gui")))]
+    #[cfg(test)]
     pub(crate) fn new(wake: Arc<dyn Fn() + Send + Sync>) -> anyhow::Result<Self> {
         Self::new_with_writer_lock(wake, None)
     }
 
-    /// `writer_lock`은 부팅 첫머리에서 이 홈의 저널에 대해 선점한 잠금이다(GUI 부팅). 없으면
-    /// worker가 저장소를 연 뒤 잠근다(헤드리스·테스트).
+    /// `writer_lock`은 부팅 첫머리에서 이 홈의 저널에 대해 선점한 잠금이다(GUI·헤드리스 부팅). 없으면
+    /// worker가 저장소를 연 뒤 잠근다(선점을 판정하지 못한 부팅·테스트).
     pub(crate) fn new_with_writer_lock(
         wake: Arc<dyn Fn() + Send + Sync>,
         writer_lock: Option<tasty_event_store::WriterLock>,
@@ -231,8 +210,12 @@ impl JournalApplication {
             save_failures: Default::default(),
             execution_id_requests: Default::default(),
             changed_engines: Default::default(),
+            #[cfg(feature = "gui")]
+            popup_publications: Vec::new(),
             replacements: Vec::new(),
             completion_views: Default::default(),
+            #[cfg(feature = "gui")]
+            completion_windows: Default::default(),
             split_geometries: Default::default(),
             wake,
             opening: HashMap::new(),
@@ -250,6 +233,7 @@ impl JournalApplication {
             #[cfg(feature = "gui")]
             retirements: Default::default(),
             known_slots: Default::default(),
+            known_displays: Default::default(),
             damaged_slots: Default::default(),
             started: false,
             #[cfg(feature = "gui")]
@@ -258,6 +242,8 @@ impl JournalApplication {
             next_ticket: 1,
             command_submissions: Default::default(),
             halted: None,
+            #[cfg(test)]
+            hold_while_private: None,
             halt_reported: false,
             database,
             notices: Vec::new(),
@@ -339,6 +325,11 @@ impl JournalApplication {
         {
             return Err("import destination must be claimed by the opening engine".into());
         }
+        if let EngineSelection::Display { id, .. } = &selection
+            && session.persistence.display != Some(*id)
+        {
+            return Err("display layout must be claimed by the opening engine".into());
+        }
         let surface_floor = crate::runtime::journal_product::SurfaceFloor::of(session);
         self.restorations.register(session.id);
         self.opening.insert(
@@ -360,6 +351,9 @@ impl JournalApplication {
         sessions: &mut [&mut EngineSession],
         plugins: Option<&mut crate::plugin::PluginManager>,
     ) -> Result<(), String> {
+        // Headless entry points in a GUI build also poll this journal and never drain View records.
+        #[cfg(feature = "gui")]
+        self.popup_publications.clear();
         if let Some(reason) = &self.halted {
             return Err(reason.clone());
         }
@@ -394,6 +388,12 @@ impl JournalApplication {
         result
     }
 
+    /// Return this poll's snapshots in publication and session order, even on halt.
+    #[cfg(feature = "gui")]
+    pub(crate) fn take_popup_publications(&mut self) -> Vec<PopupPublication> {
+        std::mem::take(&mut self.popup_publications)
+    }
+
     /// 쌓인 복원·저장 알림을 꺼낸다.
     pub(crate) fn take_notices(&mut self) -> Vec<notices::RecoveryNotice> {
         if let Some(reason) = self.halted.as_deref()
@@ -410,14 +410,6 @@ impl JournalApplication {
             ));
         }
         std::mem::take(&mut self.notices)
-    }
-
-    /// 아직 받을 곳이 없어 전달하지 못한 알림을 다시 넣는다.
-    #[cfg(not(feature = "gui"))]
-    pub(crate) fn defer_notices(&mut self, notices: Vec<notices::RecoveryNotice>) {
-        let mut later = notices;
-        later.append(&mut self.notices);
-        self.notices = later;
     }
 
     /// 복원하지 못한 surface를 경고 알림으로 옮긴다. 그 surface는 빈 상태로 다시 시작한다.
@@ -438,9 +430,10 @@ impl JournalApplication {
     /// 적재하지 못한 범위를 경고로 남긴다. 손상된 stream마다, 건너뛴 snapshot은 한 번.
     fn report_load_damage(&mut self, damage: &crate::runtime::journal::LoadReport) {
         for (stream, cause) in &damage.damaged {
-            let name = stream
-                .strip_prefix("structure:slot-")
-                .unwrap_or(stream.as_str());
+            let slot = crate::runtime::layout_stream::LayoutStream::parse(stream)
+                .and_then(crate::runtime::layout_stream::LayoutStream::slot)
+                .map(|slot| slot.to_string());
+            let name = slot.as_deref().unwrap_or(stream.as_str());
             self.notices.push(notices::RecoveryNotice::warning(
                 None,
                 crate::i18n::t("recovery.damaged_stream_title").to_owned(),
@@ -464,17 +457,23 @@ impl JournalApplication {
         use crate::runtime::journal_product::BindingIssue;
         let notice = match issue {
             BindingIssue::ViewUnreadable {
-                slot,
+                layout,
                 preserved,
                 cause,
-            } => notices::RecoveryNotice::warning(
-                Some(engine),
-                crate::i18n::t("recovery.view_unreadable_title").to_owned(),
-                crate::i18n::t_args(
-                    "recovery.view_unreadable_body",
-                    &[&slot.to_string(), preserved, cause],
-                ),
-            ),
+            } => {
+                // 슬롯은 번호로, 디스플레이는 손상 알림과 같이 stream 이름으로 보인다.
+                let name = layout
+                    .slot()
+                    .map_or_else(|| layout.stream_name(), |slot| slot.to_string());
+                notices::RecoveryNotice::warning(
+                    Some(engine),
+                    crate::i18n::t("recovery.view_unreadable_title").to_owned(),
+                    crate::i18n::t_args(
+                        "recovery.view_unreadable_body",
+                        &[&name, preserved, cause],
+                    ),
+                )
+            }
             BindingIssue::LegacyUnparsable { path, cause } => notices::RecoveryNotice::warning(
                 Some(engine),
                 crate::i18n::t("recovery.legacy_unparsable_title").to_owned(),
@@ -512,7 +511,7 @@ impl JournalApplication {
         self.notices.push(notice);
     }
 
-    #[cfg(any(feature = "gui", test))]
+    #[cfg(any(feature = "gui", all(test, unix)))]
     pub(crate) fn damaged_layout_slots(&self) -> impl Iterator<Item = u32> + '_ {
         self.damaged_slots.iter().copied()
     }
@@ -918,6 +917,9 @@ mod payload_failure_tests;
 mod stall_budget;
 #[cfg(test)]
 mod test_shell;
+// 기동 맞춤 시험은 X11 EventLoop 도우미로 GUI App 을 세운다.
+#[cfg(all(test, target_os = "linux", feature = "gui"))]
+mod settings_conform_pending_tests;
 #[cfg(all(test, unix))]
 mod tests;
 #[cfg(all(test, unix))]

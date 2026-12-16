@@ -18,6 +18,26 @@ type Entry = (MockGlyph, &'static str, &'static str);
 const ACTIONS: &[Entry] = &[
     (PLUS, "plus", "create / add"),
     (CLOSE, "close", "dismiss overlay (header X)"),
+    (
+        WINDOW_MINIMIZE,
+        "window_minimize",
+        "window minimize glyph (title bar)",
+    ),
+    (
+        WINDOW_MAXIMIZE,
+        "window_maximize",
+        "window maximize glyph (title bar)",
+    ),
+    (
+        CAPTION_MAXIMIZE,
+        "caption_maximize",
+        "Windows caption maximize glyph (title bar)",
+    ),
+    (
+        CAPTION_RESTORE,
+        "caption_restore",
+        "Windows caption restore glyph (title bar)",
+    ),
     (REFRESH, "refresh", "re-scan / reload"),
     (EDIT, "edit", "edit a row / value"),
     (TRASH, "trash", "delete / remove"),
@@ -37,10 +57,19 @@ const NAV: &[Entry] = &[
     (CHEVRON_LEFT, "chevronLeft", "back"),
     (CHEVRON_UP, "chevronUp", "go to parent dir"),
     (CHEVRONS_LEFT, "chevronsLeft", "collapse sidebar"),
-    (CHEVRONS_RIGHT, "chevronsRight", "expand sidebar rail"),
+    (
+        CHEVRONS_RIGHT,
+        "chevronsRight",
+        "open sidebar drawer · collapse a right sidebar",
+    ),
     (ARROW_RIGHT, "arrowRight", "go / submit (markdown address)"),
     (MOVE, "move", "move / reposition (4-way)"),
     (FIT, "fit", "fullscreen stage (popup title bar)"),
+    (
+        SHRINK,
+        "shrink",
+        "collapse an expanded popup back to its show button (popup title bar)",
+    ),
 ];
 
 const VIEW: &[Entry] = &[
@@ -57,7 +86,7 @@ const SURFACES: &[Entry] = &[
     (
         AGENT,
         "agent",
-        "agent turn — DAG agent task (Claude / Codex)",
+        "agent turn — workflow agent task (Claude / Codex)",
     ),
     (MARKDOWN, "markdown", "markdown surface / tab"),
     (IMAGE, "image", "image surface / fallback"),

@@ -18,7 +18,8 @@ pub fn webview_edge_inset(
 
 /// native WebView가 leaf 안에서 비워 두는 변별 여백(물리 px). 왼쪽·오른쪽·아래 순서다.
 /// pane 콘텐츠 영역 외곽에 닿는 변에는 분할선 입력 영역만큼 비워 둔다. 내부 leaf 사이에는
-/// divider gap만 있고, 위쪽은 탭 바와 닿아 여백이 없다. 입력 영역을 빼는 방법이 없는 OS의 동작이다.
+/// divider gap만 있고, 위쪽은 탭 바와 닿아 여백이 없다. input shape으로 입력 영역을 빼는 Linux
+/// 밖의 동작이다. macOS는 `hitTest:` 제외로도 빼지만 이 여백을 함께 둔다.
 #[cfg(not(target_os = "linux"))]
 pub fn webview_edge_inset(
     leaf: PhysicalRect,
@@ -198,6 +199,40 @@ mod tests {
         assert_eq!(values(&holes), values(&[rect(1092.0, 0.0, 8.0, 634.0)]));
     }
 
+    /// 오른쪽 사이드바의 단일 pane: WebView가 창 왼쪽 끝(x 0)에서 시작하므로 서쪽 창 밴드가 구멍이고, 사이드바에
+    /// 닿는 동쪽 끝은 창 가장자리가 아니라 구멍이 아니다.
+    #[test]
+    fn a_single_pane_webview_beside_a_right_sidebar_yields_the_west_band() {
+        let zones = host_input_zones(
+            &[],
+            PhysicalPx(1280.0),
+            PhysicalPx(720.0),
+            PhysicalPx(8.0),
+            1.0,
+        );
+        let holes = webview_input_holes(rect(0.0, 61.0, 1068.0, 634.0), &zones);
+        assert_eq!(values(&holes), values(&[rect(0.0, 0.0, 9.0, 634.0)]));
+    }
+
+    /// 오른쪽 사이드바의 세로 분할: 왼쪽 WebView는 분할선 띠와 서쪽 창 밴드가 함께 구멍이다(분할선 띠가 먼저 나온다).
+    #[test]
+    fn a_split_webview_beside_a_right_sidebar_yields_the_west_band_and_the_divider() {
+        let divider = rect(533.0, 30.0, 1.0, 665.0);
+        let zones = host_input_zones(
+            &[divider],
+            PhysicalPx(1280.0),
+            PhysicalPx(720.0),
+            PhysicalPx(8.0),
+            1.0,
+        );
+        // 띠는 |x - 533| < 4 라 530..=536 이고 WebView(0..533) 안쪽은 530..=532 이다.
+        let holes = webview_input_holes(rect(0.0, 61.0, 533.0, 634.0), &zones);
+        assert_eq!(
+            values(&holes),
+            values(&[rect(530.0, 0.0, 3.0, 634.0), rect(0.0, 0.0, 9.0, 634.0)])
+        );
+    }
+
     /// 세로 분할: 분할선 hit 띠가 오른쪽 pane 의 왼쪽 끝을 덮고, 창 밴드는 오른쪽에만 닿는다.
     #[test]
     fn a_split_webview_yields_the_divider_band_and_the_window_edge() {
@@ -316,23 +351,13 @@ mod tests {
                 id * 100,
             )))
         };
-        let stacked = PaneNode::Split {
-            direction: SplitDirection::Horizontal,
-            ratio: 0.5,
-            first: leaf(1),
-            second: Box::new(PaneNode::Split {
-                direction: SplitDirection::Horizontal,
-                ratio: 0.5,
-                first: leaf(2),
-                second: leaf(3),
-            }),
-        };
-        let side_by_side = PaneNode::Split {
-            direction: SplitDirection::Vertical,
-            ratio: 0.37,
-            first: leaf(4),
-            second: leaf(5),
-        };
+        let stacked = PaneNode::split(
+            SplitDirection::Horizontal,
+            0.5,
+            *leaf(1),
+            PaneNode::split(SplitDirection::Horizontal, 0.5, *leaf(2), *leaf(3)),
+        );
+        let side_by_side = PaneNode::split(SplitDirection::Vertical, 0.37, *leaf(4), *leaf(5));
         for scale in [1.0_f32, 2.0] {
             let rect = rect(180.0 * scale, 30.0 * scale, 550.0 * scale, 437.0 * scale);
             let threshold = crate::state::mouse::divider_hit_threshold_physical(scale);

@@ -1,12 +1,20 @@
 //! 플랫폼별 native WebView와 공통 키 전달 계약.
 //! 백엔드는 같은 이름의 메서드를 제공하고 cfg로 선택한다. 차이는 docs/design/systems/webview.md를 따른다.
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
+pub(crate) mod bed_focus;
 #[cfg(any(target_os = "macos", windows, test))]
 mod click_gesture;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod copy_feedback;
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) mod edit_probe;
 pub(crate) mod entry_response;
 #[cfg(any(target_os = "macos", test))]
 mod file_read_scope;
 mod file_stamp;
+#[cfg(any(windows, test))]
+mod host_document;
 #[cfg(target_os = "linux")]
 pub(crate) mod http_context;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -16,6 +24,9 @@ pub(crate) mod http_native;
 #[cfg(any(windows, target_os = "macos"))]
 #[path = "webview/http_native/proxy_front.rs"]
 pub(crate) mod http_native;
+pub mod key_give;
+#[cfg(any(windows, target_os = "macos", test))]
+mod key_hold;
 pub mod keys;
 mod load_generation;
 pub mod overlay;
@@ -23,10 +34,18 @@ pub(crate) mod overlay_host;
 #[cfg(any(target_os = "macos", test))]
 mod page_mask;
 #[cfg(any(windows, test))]
+mod parent_press;
+pub mod press_book;
+pub(crate) mod press_forecast;
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
+mod process_end;
+#[cfg(any(windows, test))]
 mod same_document;
 #[cfg(any(windows, test))]
 mod scan_resume;
 pub mod script_gate;
+#[cfg(any(target_os = "linux", test))]
+pub mod stray_keys;
 #[cfg(any(windows, test))]
 mod window_region;
 
@@ -41,11 +60,16 @@ mod windows;
 
 #[cfg(target_os = "linux")]
 pub use linux::PlatformWebView;
+#[cfg(target_os = "linux")]
+pub use linux::sync_gdk_with_server;
 #[cfg(target_os = "macos")]
 pub use macos::PlatformWebView;
 
 #[cfg(windows)]
 pub use self::windows::PlatformWebView;
+/// 중첩 메시지 루프(모달 메뉴·끌기 등)에 들어가기 직전에 부른다. 그 루프의 키는 winit 훅을 거치지 않는다.
+#[cfg(windows)]
+pub(crate) use self::windows::entering_nested_message_loop;
 /// winit 메시지 훅이 WebView로 가는 키를 페이지보다 먼저 판정한다(Windows host 입력 경로).
 #[cfg(windows)]
 pub(crate) use self::windows::filter_host_input;
@@ -78,9 +102,14 @@ impl WebViewCreateError {
 
 pub use crate::model::NavState;
 
+pub use key_give::{GiveOutcome, GiveRefusal, WindowSample};
 pub use keys::{
-    HostShortcutPolicy, ShortcutSources, WebViewEditAction, WebViewKeyBridge, WebViewKeyEvent,
+    HostShortcutPolicy, NativeInput, PressKind, ShortcutSources, WebViewEditAction,
+    WebViewKeyBridge, WebViewKeyEvent,
 };
+pub use press_forecast::PressForecast;
+#[cfg(any(target_os = "linux", test))]
+pub use stray_keys::{KeyMap, StrayDecision, StrayRoute};
 
 /// backend가 기록한 탐색 시도. user_gesture는 Linux·Windows 엔진의 보고값이고, macOS는 WebView가 받은 OS 클릭으로 정한다.
 /// 제스처 안에서 페이지 스크립트가 바꾼 목적지도 포함될 수 있어 목적지에 대한 별도 사용자 동의는 아니다.
@@ -165,6 +194,18 @@ impl WebViewBounds {
     }
 }
 
+impl PhysicalWebViewBounds {
+    /// 플랫폼 창에 넘길 정수 물리 px `(x, y, 너비, 높이)`. 반올림한다. 논리 좌표 왕복은 정수 경계를
+    /// 바로 아래 값(61 → 60.999…)으로 돌려주므로 버리면 포커스 띠 행 같은 정수 경계를 1px 덮는다.
+    /// X11 경로와 같은 반올림이고, 공통 구멍 계산(`webview_sync`)도 같은 정수 사각형을 쓴다.
+    // 이유: Linux·macOS 빌드는 이 함수를 시험에서만 부른다.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn pixels(self) -> (i32, i32, i32, i32) {
+        let px = |v: f64| v.round() as i32;
+        (px(self.x), px(self.y), px(self.width), px(self.height))
+    }
+}
+
 /// Check the actual window/backend before advertising the remote HTTP native renderer.
 #[cfg(target_os = "linux")]
 pub(crate) fn http_viewer_available(window: &winit::window::Window) -> bool {
@@ -239,6 +280,23 @@ mod bounds_tests {
         }
     }
 
+    /// 배율 1.75에서 물리 y 61(leaf top 57 + 띠 4)은 논리 왕복 뒤 60.999…가 된다. 창 좌표는 61이어야 한다.
+    #[test]
+    fn the_window_pixels_round_the_round_trip() {
+        let physical = PhysicalWebViewBounds {
+            x: 57.0,
+            y: 61.0,
+            width: 300.0,
+            height: 200.0,
+        };
+        let back = WebViewBounds::from_physical(physical, 1.75).to_physical(1.75);
+        assert!(
+            back.y < 61.0,
+            "the round trip lands just below the boundary"
+        );
+        assert_eq!(back.pixels(), (57, 61, 300, 200));
+    }
+
     #[test]
     fn from_physical_divides_by_the_scale_factor() {
         let logical = WebViewBounds::from_physical(
@@ -309,9 +367,11 @@ impl HtmlWebViewSettings {
         };
         let plugin_id = source.plugin_id.as_str();
         let defaults = &source.defaults;
-        let number = |key: &str, default: f64| match settings.plugin_setting(plugin_id, key) {
-            Some(PluginSettingValue::Number(n)) => *n,
-            _ => default,
+        let number = |key: &str, default: f64| {
+            settings
+                .plugin_setting(plugin_id, key)
+                .and_then(PluginSettingValue::as_number)
+                .unwrap_or(default)
         };
         let flag = |key: &str, default: bool| match settings.plugin_setting(plugin_id, key) {
             Some(PluginSettingValue::Bool(b)) => *b,
@@ -336,10 +396,34 @@ impl HtmlWebViewSettings {
 
     /// backend에 설정을 요청한다. 비동기 필터 준비·플랫폼의 미지원 항목 때문에 즉시 적용을 보장하지 않는다.
     pub fn apply(&self, wv: &PlatformWebView) {
-        wv.set_zoom(self.zoom_percent / 100.0);
-        wv.set_javascript_enabled(self.javascript_enabled);
-        wv.set_color_scheme(self.color_scheme);
-        wv.set_remote_content_allowed(self.allow_remote_content);
+        self.apply_changes(wv, None);
+    }
+
+    /// 새 페이지의 초기 설정과 콘텐츠 정책은 숨은 동안에도 반영한다.
+    pub(crate) fn for_visibility(self, previous: Option<Self>, visible: bool) -> Self {
+        match previous {
+            Some(old) if !visible => Self {
+                zoom_percent: old.zoom_percent,
+                color_scheme: old.color_scheme,
+                ..self
+            },
+            _ => self,
+        }
+    }
+
+    pub(crate) fn apply_changes(self, wv: &PlatformWebView, previous: Option<Self>) {
+        if previous.is_none_or(|old| old.zoom_percent != self.zoom_percent) {
+            wv.set_zoom(self.zoom_percent / 100.0);
+        }
+        if previous.is_none_or(|old| old.javascript_enabled != self.javascript_enabled) {
+            wv.set_javascript_enabled(self.javascript_enabled);
+        }
+        if previous.is_none_or(|old| old.color_scheme != self.color_scheme) {
+            wv.set_color_scheme(self.color_scheme);
+        }
+        if previous.is_none_or(|old| old.allow_remote_content != self.allow_remote_content) {
+            wv.set_remote_content_allowed(self.allow_remote_content);
+        }
     }
 }
 
@@ -396,7 +480,7 @@ mod settings_resolve_tests {
     #[test]
     fn bundled_html_and_markdown_keep_their_defaults() {
         let html = bundled_source(include_str!(
-            "../../crates/tasty-plugin-html/tasty-plugin.toml"
+            "../../crates/tasty-test-support/fixtures/official-plugins/com.tasty.html/tasty-plugin.toml"
         ));
         assert_eq!(html.plugin_id, "com.tasty.html");
         assert_eq!(
@@ -409,7 +493,7 @@ mod settings_resolve_tests {
             }
         );
         let markdown = bundled_source(include_str!(
-            "../../crates/tasty-plugin-markdown/tasty-plugin.toml"
+            "../../crates/tasty-test-support/fixtures/official-plugins/com.tasty.markdown/tasty-plugin.toml"
         ));
         assert_eq!(markdown.plugin_id, "com.tasty.markdown");
         assert_eq!(
@@ -513,5 +597,44 @@ mod settings_resolve_tests {
                 color_scheme: ColorScheme::Dark,
             }
         );
+        // 파일에 TOML 정수로 적은 zoom(`zoom = 130`)은 정수 변형으로 읽혀도 같은 수로 쓰인다.
+        settings.set_plugin_setting("com.example.view", "zoom", PluginSettingValue::Integer(130));
+        assert_eq!(
+            HtmlWebViewSettings::resolve(Some(&source), &settings).zoom_percent,
+            130.0
+        );
     }
+}
+
+#[test]
+fn hidden_pages_apply_policy_immediately_and_coalesce_visual_changes() {
+    let old = HtmlWebViewSettings::default();
+    let mut applied = old;
+    for zoom in [125., 150., 175.] {
+        let desired = HtmlWebViewSettings {
+            zoom_percent: zoom,
+            color_scheme: ColorScheme::Dark,
+            javascript_enabled: !old.javascript_enabled,
+            allow_remote_content: !old.allow_remote_content,
+        };
+        assert_eq!(desired.for_visibility(None, false), desired);
+        applied = desired.for_visibility(Some(applied), false);
+        assert_eq!(
+            applied,
+            HtmlWebViewSettings {
+                zoom_percent: old.zoom_percent,
+                color_scheme: old.color_scheme,
+                ..desired
+            }
+        );
+        assert_eq!(desired.for_visibility(Some(applied), true), desired);
+    }
+    let latest = HtmlWebViewSettings {
+        zoom_percent: 175.,
+        color_scheme: ColorScheme::Dark,
+        ..applied
+    };
+    let shown = latest.for_visibility(Some(applied), true);
+    assert_eq!(shown, latest);
+    assert_eq!(latest.for_visibility(Some(shown), true), shown);
 }

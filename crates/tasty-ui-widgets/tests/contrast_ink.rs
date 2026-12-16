@@ -144,3 +144,42 @@ fn hovered_row_label_reads_the_raised_secondary_on_every_parent() {
         assert_eq!(th.button_ghost_fg_hover(), th.text_secondary_raised());
     }
 }
+
+#[test]
+fn keyboard_active_danger_keeps_its_label_legible_under_the_pointer() {
+    use tasty_ui_widgets::{MenuItemVariant, menu_item_with_hover};
+    for th in themes() {
+        let ctx = egui::Context::default();
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                menu_item_with_hover(
+                    ui,
+                    &th,
+                    None,
+                    "Delete",
+                    None,
+                    MenuItemVariant::Danger,
+                    true,
+                    true,
+                    true,
+                );
+            });
+        });
+        let ink = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Delete" => Some(t.fallback_color),
+                _ => None,
+            })
+            .unwrap();
+        let ground = th.surface_active().to_egui();
+        assert!(
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape,egui::Shape::Rect(r) if r.fill==ground))
+        );
+        assert_eq!(ink, th.menu_item_part_fg_active().to_egui());
+        assert!(contrast(ink, ground) >= 4.5);
+    }
+}

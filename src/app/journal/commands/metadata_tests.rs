@@ -303,37 +303,171 @@ fn direct_rename_commits_before_notification_and_clear_uses_current_selected_tit
     );
 }
 
+fn saved_row(id: u32, name: &str) -> crate::model::Workspace {
+    let mut workspace = mirror(id, name);
+    workspace.remote_row = Some(crate::model::RemoteBinding {
+        profile: "mac".into(),
+        remote_workspace: 4,
+    });
+    workspace
+}
+
+fn saved_row_changes(
+    resolved: &crate::app::journal::commands::workspace::Resolved,
+) -> Vec<(u32, tasty_core::RemoteRow)> {
+    resolved
+        .changes
+        .iter()
+        .filter_map(|change| match change {
+            tasty_core::StructuralCommand::SetRemoteRow { id, row } => Some((*id, row.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn clearing_a_mapping_from_the_refusal_banner_removes_it_from_the_workspace() {
-    use crate::intent::{IntentOrigin, rename::DirectRename};
+fn saved_remote_rows_store_renames_and_display_moves_but_agent_mirrors_do_not() {
     let (mut session, mut journal) = boot();
-    let workspace = session.core_state.local_workspaces()[0].id;
-    let origin = IntentOrigin::User {
-        source: crate::core::origin::UserSource::Menu("refusal-banner-test"),
+    session
+        .core_state
+        .push_mirror_workspace(saved_row(900, "remote"));
+    session
+        .core_state
+        .push_mirror_workspace(mirror(901, "agent"));
+    let rename = |id| {
+        request(
+            "workspace.update",
+            serde_json::json!({"id": id, "name": "renamed", "description": "d"}),
+            None,
+            1,
+        )
     };
-    let mapping = crate::model::WorkspaceAttachMapping::profile("prod-web", Some(1));
-    journal.admit_intent_request(
-        session.id,
-        "intent.workspace-mapping",
-        serde_json::json!({"id": workspace, "mapping": mapping}),
-        &origin,
-        None,
-    );
-    finish_intents(&mut journal, &mut session);
+    let resolved =
+        crate::app::journal::commands::workspace::resolve(&rename(900), &session, "stream")
+            .ok()
+            .unwrap();
+    let rows = saved_row_changes(&resolved);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, 900);
+    assert_eq!(rows[0].1.name, "renamed");
+    assert_eq!(rows[0].1.description, "d");
+    let local = session.core_state.local_workspaces()[0].id;
     assert_eq!(
-        session.core_state.local_workspaces()[0].attach_mapping,
-        Some(mapping)
+        (rows[0].1.after, rows[0].1.rank),
+        (Some(local), 0),
+        "after the single local workspace"
     );
-    journal.admit_direct_rename(
-        session.id,
-        &DirectRename::ClearWorkspaceMapping {
-            workspace_id: workspace,
-        },
-        &origin,
+    let agent = crate::app::journal::commands::workspace::resolve(&rename(901), &session, "stream")
+        .ok()
+        .unwrap();
+    assert!(
+        agent.changes.is_empty(),
+        "an agent mirror stays display-only"
     );
+    let moved = crate::app::journal::commands::workspace::resolve(
+        &request(
+            "workspace.move",
+            serde_json::json!({"id": 900, "to_index": 0}),
+            None,
+            2,
+        ),
+        &session,
+        "stream",
+    )
+    .ok()
+    .unwrap();
+    let rows = saved_row_changes(&moved);
+    assert_eq!(rows.len(), 1, "only the saved row is stored");
+    assert_eq!((rows[0].1.after, rows[0].1.rank), (None, 0), "at the front");
+    let current = crate::app::journal::commands::workspace::resolve(
+        &request(
+            "intent.remote-row",
+            serde_json::json!({"id": 900, "remove": false}),
+            None,
+            3,
+        ),
+        &session,
+        "stream",
+    )
+    .ok()
+    .unwrap();
+    assert_eq!(saved_row_changes(&current)[0].1.name, "remote");
+    journal.admit_remote_row(session.id, 900, false);
+    journal.admit_remote_row(session.id, 900, true);
     finish_intents(&mut journal, &mut session);
-    assert_eq!(
-        session.core_state.local_workspaces()[0].attach_mapping,
-        None
+    assert!(
+        journal
+            .commands
+            .completed_intents
+            .iter()
+            .all(|intent| intent.response.error.is_none()),
+        "storing and removing a saved row commit"
+    );
+}
+
+/// 같은 슬롯 1 을 새 journal 로 다시 열어 복원이 끝날 때까지 돌린다.
+#[cfg(feature = "gui")]
+fn reopen_slot(session: &mut EngineSession) -> JournalApplication {
+    session.core_state = crate::core::CoreState::new_base();
+    session.journal_binding = None;
+    let mut journal = JournalApplication::new(Arc::new(|| {})).unwrap();
+    journal
+        .begin_engine(
+            session,
+            EngineSelection::Slot {
+                slot: 1,
+                resume: true,
+            },
+        )
+        .unwrap();
+    let mut stall = StallBudget::new(&journal);
+    while !(session.journal_binding.is_some() && journal.is_ready(session.id)) {
+        journal.poll_bootstrap(&mut [&mut *session], None).unwrap();
+        journal.poll_restore_bootstrap(session).unwrap();
+        stall.nap("reopen slot 1");
+    }
+    journal
+}
+
+#[cfg(feature = "gui")]
+fn has_row(session: &EngineSession, id: u32) -> bool {
+    session
+        .core_state
+        .mirror_workspaces()
+        .iter()
+        .any(|workspace| workspace.id == id && workspace.is_saved_remote_row())
+}
+
+/// Given restore_layout 이 꺼진 창의 저장된 원격 행, When 그 창을 닫아 슬롯이 은퇴하면(window_lifecycle 의
+/// retire_main_window 가 부르는 retire_engine), Then 저장 행은 슬롯과 함께 사라져 다시 열어도 없다.
+/// 대조로 은퇴하지 않은 슬롯을 다시 열면 행이 돌아온다.
+#[cfg(feature = "gui")] // 창 슬롯 은퇴(retirement)는 gui 조합에만 있다.
+#[test]
+fn closing_a_window_without_layout_restore_drops_its_saved_rows_with_the_slot() {
+    let (mut session, mut journal) = boot();
+    session.runtime.settings.general.restore_layout = false;
+    session
+        .core_state
+        .push_mirror_workspace(saved_row(900, "remote"));
+    journal.admit_remote_row(session.id, 900, false);
+    finish_intents(&mut journal, &mut session);
+    drop(journal);
+
+    let mut journal = reopen_slot(&mut session);
+    assert!(has_row(&session, 900), "a kept slot restores the saved row");
+
+    journal.retire_engine(session.id, session.journal_binding.clone().unwrap(), true);
+    let mut stall = StallBudget::new(&journal);
+    while journal.has_pending_retirements() {
+        journal.poll_bootstrap(&mut [&mut session], None).unwrap();
+        stall.nap("retire slot 1");
+    }
+    assert!(journal.layout_slot_retired(1));
+    drop(journal);
+
+    let _journal = reopen_slot(&mut session);
+    assert!(
+        !has_row(&session, 900),
+        "the retired slot took the saved row"
     );
 }

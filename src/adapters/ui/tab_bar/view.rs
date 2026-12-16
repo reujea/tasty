@@ -1,7 +1,6 @@
 //! Pane strip assembly, scrolling geometry and drag overlay.
 
 use super::{PaneTabBarView, PaneTabBarsOutput, PaneTabBarsProps, TabBarAction};
-use crate::adapters::ui::icons;
 use egui::emath::GuiRounding as _;
 use tasty_type_geometry::length::LogicalPx;
 use tasty_ui_widgets::{TabScrollArrowInk, TabScrollArrowSide};
@@ -21,8 +20,6 @@ pub fn draw_pane_tab_bars_view(
     // 탭바는 host UI zoom을 적용하지 않는 tab_bar_* 토큰을 사용한다.
     let bar_h = th.tab_bar_height.value();
     let plus_w: f32 = 28.0;
-    let icon_btn_w: f32 = 28.0;
-    let icon_glyph: f32 = 14.0;
     // 스크롤 화살표 칸은 스트립 높이와 같은 정사각이다. `tab_scroll_arrow_width()`와 같은
     // control-height-tab 토큰이지만, 스트립 높이처럼 zoom을 적용하지 않는 값을 써야 정사각이 유지된다.
     let arrow_w = bar_h;
@@ -32,7 +29,7 @@ pub fn draw_pane_tab_bars_view(
     let dimensions = StripDimensions {
         tab_width: LogicalPx(tab_w),
         plus_width: LogicalPx(plus_w),
-        icon_button_width: LogicalPx(icon_btn_w),
+        action_slot: th.tab_strip_action_slot(),
         arrow_width: LogicalPx(arrow_w),
         separator_width: LogicalPx(separator_w),
     };
@@ -93,15 +90,16 @@ pub fn draw_pane_tab_bars_view(
         });
 
         let area_response = egui::Area::new(if let Some(id) = info.draft_pane {
-            egui::Id::new(("pending_pane_tabs", id))
+            super::pending_pane_tab_bar_layer(id).id
         } else {
             super::pane_tab_bar_layer(info.pane_id).id
         })
         .fixed_pos(egui::pos2(logical_x, logical_y))
         .order(egui::Order::Foreground)
+        .sense(super::POINTER_CLICK)
         .show(ctx, |ui| {
             let bg = if info.is_focused {
-                th.surface_raised()
+                th.tab_bg_raised()
             } else {
                 th.bg_sidebar()
             };
@@ -123,7 +121,7 @@ pub fn draw_pane_tab_bars_view(
                             let can_left = scroll > 0.0 || cue;
                             let (r, resp) = ui.allocate_exact_size(
                                 egui::vec2(arrow_w, bar_h),
-                                egui::Sense::click(),
+                                super::POINTER_CLICK,
                             );
                             tasty_ui_widgets::paint_tab_scroll_arrow(
                                 ui,
@@ -147,25 +145,9 @@ pub fn draw_pane_tab_bars_view(
                         );
                         let (_, viewport_resp) = ui.allocate_exact_size(
                             egui::vec2(viewport_w, bar_h),
-                            egui::Sense::click(),
+                            super::POINTER_CLICK,
                         );
-                        if viewport_resp.secondary_clicked() && info.draft_pane.is_none() {
-                            output.actions.push(TabBarAction::OpenPaneContextMenu {
-                                pane_id: info.pane_id,
-                                pos: viewport_resp.interact_pointer_pos().unwrap_or_default(),
-                            });
-                            ui.painter().rect_stroke(
-                                clip_rect,
-                                0.0,
-                                egui::Stroke::new(th.focus_ring_width.value(), th.accent_success()),
-                                egui::StrokeKind::Inside,
-                            );
-                        } else if viewport_resp.clicked() {
-                            // 빈 영역 클릭은 탭 전환 없이 pane 포커스만 바꾼다.
-                            output.actions.push(TabBarAction::FocusPane {
-                                pane_id: info.pane_id,
-                            });
-                        }
+                        empty_area_press(ui, th, info, &viewport_resp, clip_rect, &mut output);
 
                         let painter = ui.painter().with_clip_rect(clip_rect);
                         let mut x = clip_start_x - scroll;
@@ -222,7 +204,7 @@ pub fn draw_pane_tab_bars_view(
                                 let resp = ui.interact(
                                     plus_clip,
                                     egui::Id::new(format!("tab_plus_{}", info.pane_id)),
-                                    egui::Sense::click(),
+                                    super::POINTER_CLICK,
                                 );
                                 if resp.hovered() {
                                     painter.rect_filled(
@@ -268,7 +250,7 @@ pub fn draw_pane_tab_bars_view(
                             let can_right = scroll < max_scroll || cue;
                             let (r, resp) = ui.allocate_exact_size(
                                 egui::vec2(arrow_w, bar_h),
-                                egui::Sense::click(),
+                                super::POINTER_CLICK,
                             );
                             tasty_ui_widgets::paint_tab_scroll_arrow(
                                 ui,
@@ -285,44 +267,13 @@ pub fn draw_pane_tab_bars_view(
                             }
                         }
 
-                        for (icon, is_split) in [(icons::SPLIT, true), (icons::SEARCH, false)] {
-                            if info.draft_pane.is_some() {
-                                ui.allocate_space(egui::vec2(icon_btn_w, bar_h));
-                                continue;
-                            }
-                            let (r, resp) = ui.allocate_exact_size(
-                                egui::vec2(icon_btn_w, bar_h),
-                                egui::Sense::click(),
-                            );
-                            let color = if resp.hovered() {
-                                th.text_primary()
-                            } else {
-                                th.text_secondary()
-                            };
-                            if resp.hovered() {
-                                ui.painter().rect_filled(
-                                    r,
-                                    0.0,
-                                    th.overlay_hover().to_egui_premultiplied(),
-                                );
-                            }
-                            let icon_rect = egui::Rect::from_center_size(
-                                r.center(),
-                                egui::vec2(icon_glyph, icon_glyph),
-                            );
-                            icon.image(icon_glyph, color.into()).paint_at(ui, icon_rect);
-                            if resp.clicked() {
-                                output.actions.push(if is_split {
-                                    TabBarAction::RequestSplit {
-                                        pane_id: info.pane_id,
-                                    }
-                                } else {
-                                    TabBarAction::OpenSearch {
-                                        pane_id: info.pane_id,
-                                    }
-                                });
-                            }
-                        }
+                        // 오른쪽 끝 슬롯은 버튼 없이 비워 둔다. 폭은 `strip_geometry`가 뺀 값과 같고, 누름은
+                        // 탭 줄의 다른 빈 곳과 같다.
+                        let (slots, slots_resp) = ui.allocate_exact_size(
+                            egui::vec2(dimensions.action_slot.value(), bar_h),
+                            super::POINTER_CLICK,
+                        );
+                        empty_area_press(ui, th, info, &slots_resp, slots, &mut output);
                     });
                 });
         });
@@ -401,6 +352,34 @@ pub fn draw_pane_tab_bars_view(
     output
 }
 
+/// 탭 줄의 빈 곳(탭 없는 viewport, 오른쪽 끝 슬롯) 누름. 좌클릭은 탭 전환 없이 pane 포커스만 바꾸고, 우클릭은 그
+/// pane 의 메뉴를 열며 누른 빈 곳 `ring` 에 링을 그린다. 생성 대기 pane 은 메뉴를 열지 않는다.
+fn empty_area_press(
+    ui: &egui::Ui,
+    th: &tasty_type_appearance::theme::Theme,
+    info: &PaneTabBarView,
+    resp: &egui::Response,
+    ring: egui::Rect,
+    output: &mut PaneTabBarsOutput,
+) {
+    if resp.secondary_clicked() && info.draft_pane.is_none() {
+        output.actions.push(TabBarAction::OpenPaneContextMenu {
+            pane_id: info.pane_id,
+            pos: resp.interact_pointer_pos().unwrap_or_default(),
+        });
+        ui.painter().rect_stroke(
+            ring,
+            0.0,
+            egui::Stroke::new(th.focus_ring_width.value(), th.accent_success()),
+            egui::StrokeKind::Inside,
+        );
+    } else if resp.clicked() {
+        output.actions.push(TabBarAction::FocusPane {
+            pane_id: info.pane_id,
+        });
+    }
+}
+
 /// 이동 대기 대상이 가려진 쪽은 move, 스크롤할 수 있는 쪽은 enabled, 끝에 닿은 쪽은 disabled 잉크다.
 fn arrow_ink(can_scroll: bool, move_cue: bool) -> TabScrollArrowInk {
     if move_cue {
@@ -436,7 +415,7 @@ pub(super) fn hidden_move_side(
 struct StripDimensions {
     tab_width: LogicalPx,
     plus_width: LogicalPx,
-    icon_button_width: LogicalPx,
+    action_slot: LogicalPx,
     arrow_width: LogicalPx,
     separator_width: LogicalPx,
 }
@@ -465,7 +444,7 @@ fn strip_geometry(
         + (n.max(1) - 1) as f32 * dimensions.separator_width.value()
         + dimensions.separator_width.value()
         + dimensions.plus_width.value();
-    let avail_w = (width - dimensions.icon_button_width.value() * 2.0).max(0.0);
+    let avail_w = (width - dimensions.action_slot.value()).max(0.0);
     let needs_scroll = content_w > avail_w;
     let viewport_w = if needs_scroll {
         (avail_w - dimensions.arrow_width.value() * 2.0).max(0.0)

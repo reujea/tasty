@@ -8,7 +8,7 @@ Tasty는 한 인스턴스를 여러 주체가 동시에 사용하도록 설계�
 
 ## AI Agent (에이전트)
 
-에이전트는 IPC·CLI로 대상을 ID로 지정해 자기 작업을 수행한다. 여러 에이전트가 동시에 동작하더라도 사용자의 포커스·닫은 항목 히스토리·선택을 바꾸지 않는다. `surface.send`·`surface.read`처럼 점유 없이 요청할 수 있으며 필요하면 soft 또는 hard 점유를 사용한다. `terminal` 명령이 만든 child-terminal의 soft 점유가 한 예다([Attach 메커니즘](../dev-guide/attach-behavior.md)).
+요청 주체는 입력 경로로 판정한다. 사람이 실행한 CLI와 사용자 조작을 확인할 수 없는 플러그인 요청도 에이전트 요청이다. 에이전트는 IPC·CLI로 대상을 ID로 지정해 자기 작업을 수행한다. 여러 에이전트가 동시에 동작하더라도 사용자의 포커스·닫은 항목 히스토리·선택을 바꾸지 않는다. `surface.send`·`surface.read`처럼 점유 없이 요청할 수 있으며 필요하면 soft 또는 hard 점유를 사용한다. `terminal` 명령이 만든 child-terminal의 soft 점유가 한 예다([Attach 메커니즘](../dev-guide/attach-behavior.md)).
 
 ## 원격 접속 사용자 (Remote user)
 
@@ -32,8 +32,13 @@ tasty 는 자체 원격 프로토콜이 없고 SSH 에 위임한다 — attach �
 
 ### 공통 규칙
 
-- **해제 권한**: 어느 계층이든 점유는 **점유 주체 본인(self-release) 또는 로컬 사용자의 GUI 강제 끊기(force-detach)** 로 끊는다. 연결이 끊기면 그 연결의 점유도 풀린다. 끊으면 대상은 다시 **일반 surface/workspace 로 복귀** 한다. release 에는 다른 주체의 점유를 끊는 IPC·CLI 가 없고, debug 빌드만 사용자 조작 재현용 `debug.attach.*` 를 둔다([Attach 메커니즘](../dev-guide/attach-behavior.md#force-detach)).
-- **배타(1:1)**: 계층과 무관하게 **한 대상(surface/workspace)은 한 번에 한 주체만 점유** 한다. 점유는 *주체 → 대상* 1:N, *대상 → 점유자* 1:1. 동시 점유는 불가하고, 다른 주체가 잡으려면 기존 점유가 먼저 풀려야 한다.
+- **해제 권한**: 어느 계층이든 점유는 **점유 주체 본인(self-release) 또는 강제 끊기(force-detach)** 로 끊는다. 강제 끊기는 로컬 사용자의 GUI 조작과, 같은 엔진 경로를 쓰는 IPC·CLI(`attach.force_detach*`, `tasty remote detach`)가 한다. 연결이 끊기면 그 연결의 점유도 풀린다. 끊으면 그 계층의 점유가 없어진다. 다른 계층의 점유(soft)가 함께 걸려 있었다면 그 점유는 남는다(아래 "한 대상의 점유자" 불릿). IPC·CLI 강제 끊기는 attach hard 점유만 푼다. 대상 surface 가 workspace 점유의 멤버면 GUI 테두리 버튼과 같이 그 workspace 점유 전체를 푼다([Attach 메커니즘](../dev-guide/attach-behavior.md#force-detach)).
+- **한 대상의 점유자(현재 코드 동작)**: soft와 hard는 `OccupancyRegistry`(`src/core/attach.rs`)의 서로 다른 표에 기록된다.
+  - 같은 계층 안에서는 한 대상의 점유자가 하나다. soft는 다른 parent의 soft가 있으면 `acquire_soft`가 거절하고, surface hard는 살아 있는 다른 holder가 있으면 `acquire`가 거절한다. workspace hard는 `acquire_workspace`가 같은 방식으로 거절한다.
+  - 계층 사이의 검사는 진입점마다 다르다. soft를 거는 `terminal.adopt`는 대상이 hard 점유면 거절한다(`src/adapters/ipc/handler/terminal.rs`의 `handle_adopt`). 원격 attach는 soft를 보지 않고 hard를 건다(`src/adapters/ipc/handler/attach.rs`). 그래서 soft가 걸린 surface에 hard가 올라가 둘이 함께 있을 수 있다.
+  - 둘이 함께 있으면 대표 점유 조회 `occupancy_of`는 hard를 돌려주고, 입력 제한은 hard만 본다(`is_hard_occupied`).
+  - 둘이 함께 있을 때의 정리와 해제는 soft를 남긴다. 사용자 포커스 정리 `reconcile_soft_occupancy_on_focus`는 대표 점유가 hard면 아무것도 하지 않는다. 로컬 사용자 강제 해제 `release_occupancy`는 hard를 풀면 거기서 끝난다(`src/core/state/soft_occupancy.rs`). 연결 종료 해제 `release_all_for_client`는 그 client의 hard lock만 지운다.
+  - 점유 상태는 soft/hard 외 상태를 담는 별도 상태 모델로 다시 설계할 예정이다.
 - **다중성**: 원격 사용자는 여럿이 동시에 접속할 수 있고, 한 주체가 여러 대상을 동시에 점유할 수 있다.
 
 ## 정리
@@ -45,7 +50,7 @@ tasty 는 자체 원격 프로토콜이 없고 SSH 에 위임한다 — attach �
 | 분류 성격 | 사용자 행동 | 에이전트 행동 | **에이전트와 같은 권한** |
 | 점유 | 불필요 | **선택** (soft/hard) | CLI·IPC 는 에이전트와 같음(선택). attach 스트림 조작은 **필수** (강한 점유 안에서만) |
 | 포커스 | 주인 | 안 건드림 | 로컬 포커스 비주인 |
-| 타 점유 강제해제(force-detach) | **있음** (GUI 강제 끊기) | 없음 — release 에 공개 IPC·CLI 없음 (자기 점유 self-release 만) | 없음 — 에이전트와 같음 (자기 점유 self-release 만) |
+| 타 점유 강제해제(force-detach) | **있음** (GUI 강제 끊기) | **있음** — attach hard 점유를 IPC·CLI 로 (`tasty remote detach`) | 에이전트와 같음 (SSH 셸·터널의 CLI·IPC) |
 | 동시 수 | 보통 1 | 0..N | 0..N |
 
 API를 설계할 때는 로컬 직접 입력과 에이전트·원격 요청을 구분한다. [사용자와 에이전트 행동의 분리](../principles/control-and-data.md#사용자에이전트원격-사용자)를 따른다.

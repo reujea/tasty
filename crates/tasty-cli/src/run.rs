@@ -23,24 +23,38 @@ const IPC_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) struct ConnectFailure {
     port: u16,
     source: std::io::Error,
+    /// 포트 파일 옆 인스턴스 파일이 그 포트의 인스턴스가 끝났다고 말한다.
+    exited: bool,
 }
 
 impl ConnectFailure {
     /// 사용자 표시용 — 현재 로케일.
     fn localized(&self) -> String {
-        tasty_i18n::t_fmt2(
-            "cli.request.connect_failed",
-            &self.port.to_string(),
-            &self.source.to_string(),
-        )
+        let key = if self.exited {
+            "cli.request.connect_failed_instance_exited"
+        } else {
+            "cli.request.connect_failed"
+        };
+        tasty_i18n::t_fmt2(key, &self.port.to_string(), &self.source.to_string())
     }
 
     /// 영어 카탈로그와 정확히 같은 진단문을 반환한다.
     pub(crate) fn diagnostic(&self) -> crate::hook_failure::DiagnosticEnglish {
+        let hint = if self.exited {
+            "The tasty instance that wrote the port file has exited, so the port file is stale."
+        } else {
+            "Is tasty running?"
+        };
         crate::hook_failure::DiagnosticEnglish::new_unchecked(format!(
-            "Could not connect to tasty instance on port {}: {}. Is tasty running?",
+            "Could not connect to tasty instance on port {}: {}. {hint}",
             self.port, self.source
         ))
+    }
+
+    /// 연결 시도는 그대로 두고, 실패한 뒤에만 포트 파일이 끝난 인스턴스의 것인지 확인한다.
+    fn judged(mut self, port_file: Option<&str>) -> Self {
+        self.exited = crate::port_file::exited_owner(port_file, self.port).is_some();
+        self
     }
 }
 
@@ -60,7 +74,16 @@ fn connect_ipc(port: u16) -> std::result::Result<TcpStream, ConnectFailure> {
 fn connect_ipc_within(port: u16, left: Duration) -> std::result::Result<TcpStream, ConnectFailure> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let bound = left.min(IPC_CONNECT_TIMEOUT).max(Duration::from_millis(1));
-    TcpStream::connect_timeout(&addr, bound).map_err(|source| ConnectFailure { port, source })
+    TcpStream::connect_timeout(&addr, bound).map_err(|source| ConnectFailure {
+        port,
+        source,
+        exited: false,
+    })
+}
+
+/// 포트 파일에서 읽은 포트에 연결한다. 실패 안내는 그 포트 파일의 인스턴스가 끝났는지 구분한다.
+fn connect_ipc_from(port: u16, port_file: Option<&str>) -> Result<TcpStream, ConnectFailure> {
+    connect_ipc(port).map_err(|e| e.judged(port_file))
 }
 
 /// 도움말·버전 출력은 오류가 아니라 clap이 렌더링하는 정상 출력이다.
@@ -94,8 +117,7 @@ pub fn try_run_plugin_cli(args: &[String]) -> Option<Result<()>> {
         Ok(m) => m,
         Err(err) => {
             if is_plugin_cmd || is_help_output(err.kind()) {
-                crate::help::format_parse_error(err);
-                unreachable!();
+                crate::help::format_parse_error(err, args);
             }
             return None;
         }
@@ -117,6 +139,10 @@ pub fn try_run_plugin_cli(args: &[String]) -> Option<Result<()>> {
             Ok(r) => r,
             Err(e) => return Some(Err(e)),
         };
+    let child_table = match dynamic::wants_child_table(&entries, &request) {
+        Ok(wanted) => wanted,
+        Err(e) => return Some(Err(e)),
+    };
     if polling.is_some() || auto_wait.is_some() {
         envelope.refuse_if_set();
     }
@@ -128,7 +154,7 @@ pub fn try_run_plugin_cli(args: &[String]) -> Option<Result<()>> {
             (None, Some(aw)) => {
                 run_dynamic_client_with_auto_wait(request, aw, port_file.as_deref())
             }
-            (None, None) => run_dynamic_client(request, port_file.as_deref()),
+            (None, None) => run_dynamic_client(request, port_file.as_deref(), child_table),
         },
     ))
 }
@@ -169,6 +195,7 @@ fn placement_is_remote(
 fn run_dynamic_client(
     mut request: tasty_ipc::protocol::JsonRpcRequest,
     port_file: Option<&str>,
+    child_table: bool,
 ) -> Result<()> {
     // CLI 가 문구를 만드는 갈래는 모두 **로그에는 영어, stderr 에는 번역문**을 낸다.
     // `record` 가 `DiagnosticEnglish` 만 받으므로 그 분리는 타입이 지킨다.
@@ -184,7 +211,7 @@ fn run_dynamic_client(
             return Err(anyhow::anyhow!("{}", crate::port_file::localize(&e)));
         }
     };
-    let stream = match connect_ipc(port) {
+    let stream = match connect_ipc_from(port, port_file) {
         Ok(s) => s,
         Err(e) => {
             hook_failure::record(&request.method, &request.params, None, &e.diagnostic());
@@ -236,6 +263,9 @@ fn run_dynamic_client(
                     )),
                 );
             }
+            if child_table && crate::format::child_table::write_table(&value)? {
+                return Ok(());
+            }
             outln!(
                 "{}",
                 serde_json::to_string_pretty(&value).unwrap_or_default()
@@ -256,6 +286,19 @@ fn run_dynamic_client(
             crate::rpc_error::exit_with(&e);
         }
     }
+}
+
+/// `remote.disconnect` 가 이미 끊긴 저장된 원격 행에 답했을 때 stderr 에 쓰는 안내.
+/// stdout 의 JSON 은 그대로 두어 응답을 읽는 스크립트에 영향이 없다.
+fn already_disconnected_notice(method: &str, value: &serde_json::Value) -> Option<String> {
+    if method != "remote.disconnect" || value.get("already_disconnected") != Some(&true.into()) {
+        return None;
+    }
+    let workspace = value.get("workspace_id")?.to_string();
+    Some(tasty_i18n::t_fmt(
+        "cli.remote_disconnect.already_disconnected",
+        &workspace,
+    ))
 }
 
 /// auto-wait/polling 응답 하나를 한 줄 JSON으로 만든다. 마지막 줄을 읽는 호출자의 형식을 유지한다.
@@ -311,7 +354,7 @@ fn run_dynamic_client_with_auto_wait(
     let port = crate::port_file::read_port(port_file)?;
 
     let first_value = {
-        let stream = connect_ipc(port)?;
+        let stream = connect_ipc_from(port, port_file)?;
         let mut conn = IpcConnection::new(stream)?;
         match conn.send(&request) {
             Ok(value) => value,
@@ -413,7 +456,7 @@ fn run_dynamic_client_polling(
     #[allow(unused_assignments)]
     let mut last_response: Option<serde_json::Value> = None;
     loop {
-        let stream = connect_ipc(port)?;
+        let stream = connect_ipc_from(port, port_file)?;
         let mut conn = IpcConnection::new(stream)?;
         match conn.send(&request) {
             Ok(value) => {
@@ -446,10 +489,129 @@ fn run_dynamic_client_polling(
     }
 }
 
+/// The caller holds the plugin file writer lock after local OS approval.
+#[cfg(windows)]
+pub fn release_plugin_files(ids: &[String]) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let port = crate::port_file::read_port(None)?;
+    let mut conn = IpcConnection::new(connect_ipc_from(port, None)?)?;
+    let request = crate::request::rpc_request(
+        "plugin.rescan",
+        serde_json::json!({"ids":ids,"retire_for_write":true}),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let Some(reply) = conn.send_reading_within(&request, remaining)? else {
+            break;
+        };
+        let waiting = reply["restarting"]
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("missing file retirement status"))?;
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    anyhow::bail!("plugin files are still in use")
+}
+
+/// Report only replacements scheduled by the host. A file write alone is not a restart.
+pub fn rescan_headless_plugins(
+    ids: &[String],
+    restart_running: bool,
+) -> Result<std::collections::BTreeMap<String, bool>> {
+    let port = crate::port_file::read_port(None)?;
+    let mut conn = IpcConnection::new(connect_ipc_from(port, None)?)?;
+    let reply = conn.send(&crate::request::rpc_request(
+        "plugin.rescan",
+        serde_json::json!({"ids": ids,"restart_running":restart_running}),
+    ))?;
+    let mut waiting: std::collections::BTreeMap<String, u64> = serde_json::from_value(
+        reply
+            .get("restarting")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({})),
+    )?;
+    let mut results = std::collections::BTreeMap::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let request = crate::request::rpc_request("plugin.list", serde_json::json!({}));
+    while !waiting.is_empty() {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let Some(list) = conn.send_reading_within(&request, remaining)? else {
+            break;
+        };
+        waiting.retain(|id, previous| {
+            let plugin = list["plugins"]
+                .as_array()
+                .and_then(|items| items.iter().find(|item| item["id"] == id.as_str()));
+            if let Some(ok) = replacement_connected(plugin, *previous) {
+                results.insert(id.clone(), ok);
+                return false;
+            }
+            true
+        });
+        if !waiting.is_empty() {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            std::thread::sleep(Duration::from_millis(50).min(left));
+        }
+    }
+    results.extend(waiting.into_keys().map(|id| (id, false)));
+    Ok(results)
+}
+
+// During retirement the previous generation may still be listed as cancelled.
+fn replacement_connected(plugin: Option<&serde_json::Value>, previous: u64) -> Option<bool> {
+    let Some(plugin) = plugin else {
+        return Some(false);
+    };
+    let start = &plugin["start"];
+    if start["generation"].as_u64()? <= previous {
+        return None;
+    }
+    match start["state"].as_str()? {
+        "connected" => Some(plugin["running"] == true),
+        "failed" | "cancelled" => Some(false),
+        _ => None,
+    }
+}
+
+#[test]
+fn restart_report_requires_a_new_connected_generation() {
+    let status = |generation: u64, state: &str| serde_json::json!({"running":true,"start":{"generation":generation,"state":state}});
+    assert_eq!(
+        replacement_connected(Some(&status(1, "connected")), 1),
+        None
+    );
+    assert_eq!(
+        replacement_connected(Some(&status(1, "cancelled")), 1),
+        None
+    );
+    assert_eq!(replacement_connected(Some(&status(2, "starting")), 1), None);
+    assert_eq!(
+        replacement_connected(Some(&status(2, "failed")), 1),
+        Some(false)
+    );
+    assert_eq!(
+        replacement_connected(Some(&status(2, "connected")), 1),
+        Some(true)
+    );
+    assert_eq!(replacement_connected(None, 1), Some(false));
+}
+
 /// Run the CLI client: connect to a running tasty instance and execute the command.
 ///
 /// stdout 이 파이프 조기 종료(EPIPE)로 닫히면 조용히 `Ok(())` — 종료 코드 0(docs/dev-guide/cli-structure.md#stdout-출력-outrs).
-/// 출력 경로 전체가 [`crate::out`] 을 거치므로 `StdoutClosed` 가 여기까지 `?` 로 올라온다.
+/// raw attach bridge 를 뺀 출력 경로가 [`crate::out`] 을 거치므로 `StdoutClosed` 가 여기까지 `?` 로 올라온다.
+/// raw bridge 는 stdout 에 직접 쓰고 BrokenPipe 를 세션 완료로 끝내 성공으로 돌아온다.
 pub fn run_client(command: Commands, port_file: Option<&str>) -> Result<()> {
     run_client_with(command, port_file, Envelope::default())
 }
@@ -491,7 +653,7 @@ fn run_client_inner(command: Commands, port_file: Option<&str>, envelope: Envelo
         }
         (Err(e), _) => return Err(anyhow::anyhow!("{}", crate::port_file::localize(&e))),
     };
-    let stream = match (connect_ipc(port), offline) {
+    let stream = match (connect_ipc_from(port, port_file), offline) {
         (Ok(stream), _) => stream,
         // 포트 파일이 남아 있어도 연결이 거절되면 그 포트에 인스턴스가 없다.
         (Err(e), Some(change)) if e.source.kind() == std::io::ErrorKind::ConnectionRefused => {
@@ -520,6 +682,20 @@ fn run_client_inner(command: Commands, port_file: Option<&str>, envelope: Envelo
             );
             merge_cli_warnings(&mut value, cli_warnings);
             format_output(&command, &value)?;
+            if matches!(
+                &command,
+                Commands::Plugin {
+                    command: crate::commands::PluginCommands::UpgradeBuiltins { .. }
+                }
+            ) && value["items"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["action"]["kind"] == "failed"))
+            {
+                anyhow::bail!("{}", tasty_i18n::t("cli.plugin.review_partial"));
+            }
+            if let Some(notice) = already_disconnected_notice(&request.method, &value) {
+                crate::out::errln!("{notice}");
+            }
             if let Some(failure) = failure {
                 crate::out::errln!("{failure}");
                 std::process::exit(1);
@@ -788,6 +964,7 @@ mod language_split_tests {
                 std::io::ErrorKind::ConnectionRefused,
                 "Connection refused",
             ),
+            exited: false,
         }
     }
 
@@ -796,6 +973,53 @@ mod language_split_tests {
         tasty_i18n::init("en");
         let f = failure(59999);
         assert_eq!(f.localized(), f.diagnostic().as_str());
+        let exited = ConnectFailure {
+            exited: true,
+            ..failure(59999)
+        };
+        assert_eq!(exited.localized(), exited.diagnostic().as_str());
+        assert!(!exited.localized().contains("Is tasty running?"));
+    }
+
+    /// 연결 실패 뒤 포트 파일 옆 인스턴스 기록이 끝난 프로세스를 가리키면 그 사실을 안내한다.
+    /// 인스턴스 파일이 없으면 기존 안내를 쓴다.
+    #[test]
+    fn a_failed_connection_names_a_stale_port_file() {
+        use tasty_ipc::instance_file::{self, InstanceRecord};
+        let home = tempfile::tempdir().unwrap();
+        let port_file = home.path().join("tasty.port");
+        std::fs::write(&port_file, "59999").unwrap();
+        let port_file = port_file.to_str().unwrap();
+        assert!(!failure(59999).judged(Some(port_file)).exited);
+        let pid = std::process::id();
+        let stale = InstanceRecord {
+            pid,
+            start_time: instance_file::process_start_time(pid)
+                .unwrap()
+                .wrapping_add(1),
+            port: Some(59999),
+        };
+        instance_file::write(home.path(), &stale).unwrap();
+        assert!(failure(59999).judged(Some(port_file)).exited);
+    }
+
+    /// Given `remote.disconnect` 가 이미 끊긴 행이라고 답했을 때, Then stderr 안내가 workspace id 를 싣는다.
+    /// 실제로 끊은 응답과 다른 메서드의 같은 필드에는 안내가 없다.
+    #[test]
+    fn only_an_already_disconnected_reply_gets_the_notice() {
+        tasty_i18n::init("en");
+        let already = serde_json::json!({
+            "disconnected": false, "already_disconnected": true, "workspace_id": 6170,
+        });
+        assert_eq!(
+            already_disconnected_notice("remote.disconnect", &already).as_deref(),
+            Some("Workspace 6170 was already disconnected. Nothing changed.")
+        );
+        let now = serde_json::json!({
+            "disconnected": true, "already_disconnected": false, "workspace_id": 6170,
+        });
+        assert!(already_disconnected_notice("remote.disconnect", &now).is_none());
+        assert!(already_disconnected_notice("remote.connect", &already).is_none());
     }
 
     /// OnceLock으로 로케일을 재설정할 수 없어 진단문이 i18n 없이 고정되는지 확인한다.

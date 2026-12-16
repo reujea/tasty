@@ -33,8 +33,17 @@ pub(crate) enum GeometryEffect {
         rows: usize,
     },
     Resize {
-        targets: Vec<(SurfaceBinding, usize, usize)>,
+        targets: Vec<(SurfaceBinding, LayoutTarget)>,
     },
+}
+
+/// 레이아웃 스윕이 surface 하나에 낸 목표 grid. `drawn`은 이 창이 지금 그 surface를 그리는지다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LayoutTarget {
+    pub(crate) surface_id: u32,
+    pub(crate) cols: usize,
+    pub(crate) rows: usize,
+    pub(crate) drawn: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -100,7 +109,7 @@ impl FrameEffect {
         origin: &IntentOrigin,
     ) {
         match self {
-            Self::Geometry(effect) => effect.apply(engine),
+            Self::Geometry(effect) => effect.apply(engine, origin),
             Self::Inputs(effect) => effect.apply(engine, plugins),
             Self::Draw(effect) => effect.apply(engine, plugins, origin),
         }
@@ -108,7 +117,7 @@ impl FrameEffect {
 }
 
 impl GeometryEffect {
-    fn apply(&self, engine: &mut EngineMut<'_>) {
+    fn apply(&self, engine: &mut EngineMut<'_>, origin: &IntentOrigin) {
         match self {
             Self::DefaultGrid { cols, rows } => {
                 engine.runtime.default_cols = *cols;
@@ -117,10 +126,10 @@ impl GeometryEffect {
             Self::Resize { targets } => {
                 let targets = targets
                     .iter()
-                    .filter(|(target, _, _)| target.current(&engine.as_ref()))
-                    .map(|(target, cols, rows)| (target.surface_id(), *cols, *rows))
+                    .filter(|(binding, _)| binding.current(&engine.as_ref()))
+                    .map(|(_, target)| *target)
                     .collect();
-                crate::app::services::AppServices::resize_terminals(engine, targets);
+                crate::app::services::AppServices::resize_terminals(engine, targets, origin.into());
             }
         }
     }
@@ -133,11 +142,15 @@ impl InputEffect {
                 target,
                 window_focused,
             } => {
-                if target.current(&engine.as_ref()) {
+                // 내용을 숨기는 점유(hard lock, 점유 workspace의 멤버) 중에는 강조 해제와 soft 정리를 미룬다. 칠하기와
+                // 링이 hard로 보는 판정과 같다. 점유가 풀린 첫 프레임의 관측이 처리한다.
+                let sid = target.surface_id();
+                if target.current(&engine.as_ref()) && !engine.live.occupancy.is_content_hidden(sid)
+                {
                     if *window_focused {
-                        engine.clear_attention_local(target.surface_id());
+                        engine.clear_attention_local(sid);
                     }
-                    engine.reconcile_soft_occupancy_on_focus(target.surface_id());
+                    engine.reconcile_soft_occupancy_on_focus(sid);
                 }
             }
             Self::LocalMesh { .. } => self.apply_local_mesh(engine, plugins),
@@ -181,9 +194,7 @@ impl InputEffect {
         };
         if let Some((kind, file, name)) = bootstrap {
             let Some(binding) = engine
-                .runtime
-                .surfaces
-                .get(&target.surface_id())
+                .surface_object(target.surface_id())
                 .and_then(|surface| {
                     surface
                         .as_any()
@@ -199,6 +210,7 @@ impl InputEffect {
                 kind,
                 file.as_deref(),
                 name,
+                params.raw_input.focused,
                 &binding,
             );
         }

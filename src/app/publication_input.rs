@@ -39,38 +39,40 @@ pub(crate) struct PublicationInputs {
     rejected_windows: std::collections::HashSet<winit::window::WindowId>,
     #[cfg(feature = "gui")]
     reset_all_gestures: bool,
+    #[cfg(feature = "gui")]
+    missed_terminal_wake: bool,
+    /// 보류했던 창 사건을 다시 넘기는 중이다. 버튼이 이미 떨어졌을 수 있어 그 사건으로 OS 창 이동·리사이즈를
+    /// 시작하지 않게 한다(Linux 설정창).
+    #[cfg(all(feature = "gui", target_os = "linux"))]
+    pub replaying: bool,
 }
 
 impl PublicationInputs {
-    pub fn push(&mut self, mut event: DeferredEvent) -> Result<(), DeferredEvent> {
-        if matches!(event, DeferredEvent::App(AppEvent::TerminalOutput(_))) {
-            event = DeferredEvent::App(AppEvent::TerminalOutput(None));
-        }
-        // Wake hints carry no payload. Their source queue/Terminal retains all data in arrival order.
-        let app_event = match &event {
-            DeferredEvent::App(event) => Some(event),
-            #[cfg(feature = "gui")]
-            _ => None,
+    pub fn push(&mut self, event: DeferredEvent) -> Result<(), DeferredEvent> {
+        #[cfg(not(feature = "gui"))]
+        let event = match event {
+            DeferredEvent::App(AppEvent::TerminalOutput(_)) => {
+                DeferredEvent::App(AppEvent::TerminalOutput(None))
+            }
+            event => event,
         };
-        if let Some(event) = app_event {
-            let duplicate = self.events.iter().any(|(old, _)| match old {
-                DeferredEvent::App(old) => wake_class(old)
-                    .zip(wake_class(event))
-                    .is_some_and(|(a, b)| a == b),
-                #[cfg(feature = "gui")]
-                _ => false,
-            });
-            if duplicate {
-                return Ok(());
-            }
+        // Only wake hints can merge. Never reorder input around a repaint.
+        let wake = event.wake_key();
+        if let Some(key) = wake
+            && let Some((queued, _)) = self
+                .events
+                .iter_mut()
+                .find(|(old, _)| old.wake_key() == Some(key))
+        {
+            queued.merge_wake(&event);
+            return Ok(());
         }
-        #[cfg(feature="gui")]
-        if let DeferredEvent::Window {window,event:winit::event::WindowEvent::RedrawRequested,..}=&event
-            && self.events.iter().any(|(old,_)|matches!(old,DeferredEvent::Window {window:old,event:winit::event::WindowEvent::RedrawRequested,..} if old==window)) {
-                return Ok(());
-            }
         let weight = weight(&event);
         if self.events.len() >= MAX_EVENTS || self.bytes.saturating_add(weight) > MAX_BYTES {
+            // Internal wake hints are logged on overflow, but no user input was lost.
+            if wake.is_some() {
+                return Err(event);
+            }
             self.rejected = self.rejected.saturating_add(1);
             #[cfg(feature = "gui")]
             if let DeferredEvent::Window { window, .. } = &event {
@@ -93,9 +95,56 @@ impl PublicationInputs {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WakeKey {
+    Global(u8),
+    #[cfg(feature = "gui")]
+    Repaint(winit::window::WindowId),
+    #[cfg(feature = "gui")]
+    TimedRepaint(winit::window::WindowId),
+    #[cfg(feature = "gui")]
+    Redraw(winit::window::WindowId),
+}
+
+impl DeferredEvent {
+    fn merge_wake(&mut self, _other: &Self) {
+        #[cfg(feature = "gui")]
+        if let (
+            Self::App(AppEvent::EguiRepaintAfter { at: deadline, .. }),
+            Self::App(AppEvent::EguiRepaintAfter { at, .. }),
+        ) = (self, _other)
+        {
+            *deadline = (*deadline).min(*at);
+        }
+    }
+
+    fn wake_key(&self) -> Option<WakeKey> {
+        match self {
+            #[cfg(feature = "gui")]
+            Self::App(AppEvent::EguiRepaint { window_id }) => Some(WakeKey::Repaint(*window_id)),
+            #[cfg(feature = "gui")]
+            Self::App(AppEvent::EguiRepaintAfter { window_id, .. }) => {
+                Some(WakeKey::TimedRepaint(*window_id))
+            }
+            #[cfg(feature = "gui")]
+            Self::Window {
+                window,
+                event: winit::event::WindowEvent::RedrawRequested,
+                ..
+            } => Some(WakeKey::Redraw(*window)),
+            Self::App(event) => wake_class(event).map(WakeKey::Global),
+            #[cfg(feature = "gui")]
+            Self::Window { .. } => None,
+        }
+    }
+}
+
 fn wake_class(event: &AppEvent) -> Option<u8> {
     match event {
+        #[cfg(not(feature = "gui"))]
         AppEvent::TerminalOutput(_) => Some(0),
+        #[cfg(feature = "gui")]
+        AppEvent::SessionOutputReady => Some(0),
         AppEvent::IpcReady => Some(1),
         AppEvent::StreamReady => Some(2),
         AppEvent::JournalReady => Some(3),
@@ -299,8 +348,23 @@ impl crate::app::App {
             .collect();
     }
 
+    pub(crate) fn should_defer_app_event(&self, event: &AppEvent) -> bool {
+        self.journal.pauses_observation()
+            && !self.journal.is_halted()
+            && !matches!(
+                event,
+                AppEvent::JournalReady
+                    | AppEvent::Shutdown
+                    | AppEvent::QuitRequested
+                    | AppEvent::CloseWindow(_)
+            )
+    }
+
     pub(crate) fn defer_publication_event(&mut self, event: DeferredEvent) {
         if let Err(event) = self.publication_inputs.push(event) {
+            if matches!(&event, DeferredEvent::App(AppEvent::SessionOutputReady)) {
+                self.publication_inputs.missed_terminal_wake = true;
+            }
             if let DeferredEvent::App(AppEvent::CreateWindow(_, Some(completion))) = event {
                 completion.reply_err(
                     crate::ipc::protocol::ERR_COMMAND_QUEUE_FULL,
@@ -321,6 +385,9 @@ impl crate::app::App {
             && self.state.shutdown.is_none()
         {
             let Some(event) = self.publication_inputs.pop() else {
+                if std::mem::take(&mut self.publication_inputs.missed_terminal_wake) {
+                    self.deliver_terminal_wakes();
+                }
                 break;
             };
             match event {
@@ -333,7 +400,15 @@ impl crate::app::App {
                     if target.as_ref().is_none_or(|target| {
                         self.publication_input_is_current(window, &event, target)
                     }) {
+                        #[cfg(target_os = "linux")]
+                        {
+                            self.publication_inputs.replaying = true;
+                        }
                         self.window_event(event_loop, window, event);
+                        #[cfg(target_os = "linux")]
+                        {
+                            self.publication_inputs.replaying = false;
+                        }
                     } else {
                         self.cancel_publication_gesture(window);
                         tracing::debug!(
@@ -386,18 +461,21 @@ impl crate::app::App {
         }
         main.left_mouse_down = false;
         main.left_select_bypass = false;
-        main.report_buttons_down.clear();
+        main.state.pointer_grabs.stop_reports();
         main.link_click_consumed = false;
         main.right_link_press = None;
         main.last_mouse_report_cell = None;
         main.hovered_link = None;
         main.state.popups.cancel_pointer_interactions();
         main.state.pending_resize_cursor = None;
-        if let Some(selection) = &mut main.text_selection {
+        if let Some(selection) = &mut main.presentation.selection.mouse {
             selection.dragging = false;
         }
-        main.ime_preedit = None;
-        main.ime_cursor_advance = 0;
+        if main.presentation.ime_preedit.is_some() {
+            crate::view::main::ime::discard_native_preedit(main);
+        }
+        main.presentation.ime_preedit = None;
+        main.presentation.ime_cursor_advance = 0;
         main.base.state.dirty = true;
     }
 }
@@ -407,16 +485,19 @@ fn host_keyboard_focus(
     view: &crate::view::main::MainView,
 ) -> Option<(Option<crate::model::popup_kind::PopupId>, Option<egui::Id>)> {
     (view.state.popups.has_focused()
-        || view.state.has_input_dialog_open()
-        || view.state.plugin_popup_open
+        || view.state.input_dialog_owns_keys()
+        || view.state.plugin_popup_owns_keys()
         || view.state.tutorial.keyboard_focus)
         .then(|| {
             (
                 view.state
                     .popups
                     .focused_dismissal_target()
-                    .map(|(id, _)| id),
+                    .map(|(id, _, _)| id),
                 view.base.gpu.egui_ctx.memory(|memory| memory.focused()),
             )
         })
 }
+
+#[cfg(all(test, feature = "gui"))]
+mod tests;

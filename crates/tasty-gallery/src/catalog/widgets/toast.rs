@@ -39,7 +39,8 @@ fn draw_toast_card(ui: &mut egui::Ui, theme: &Theme, props: &ToastCardProps, alp
 }
 
 pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
-    // 시안 Toast Spec의 카드 여섯 장. 같은 문구로 hint 유무를 나란히 비교한다.
+    // 시안 Toast Spec의 카드 여덟 장. 같은 문구로 hint 유무를 나란히 비교한다. 텍스트 복사·잘라내기 성공
+    // (`toast.copied`·`toast.cut`)은 경로 복사 다음에 둔다.
     let cards = [
         ToastCardProps {
             kind: ToastKind::Success,
@@ -49,6 +50,16 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
         ToastCardProps {
             kind: ToastKind::Success,
             message: "Path copied",
+            hint: None,
+        },
+        ToastCardProps {
+            kind: ToastKind::Success,
+            message: "Copied",
+            hint: None,
+        },
+        ToastCardProps {
+            kind: ToastKind::Success,
+            message: "Text cut",
             hint: None,
         },
         ToastCardProps {
@@ -78,7 +89,16 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
         for card in &cards {
             draw_toast_card(ui, theme, card, 1.0);
         }
+        // 값이 든 Warning 카드. 값은 본문과 같은 글꼴이고 끊을 곳이 없으면 카드 안에서 줄을 바꾼다.
+        let font_rejected = crate::i18n::t_fmt("toast.font_rejected", "~/fonts/notes.txt");
+        toast_card::draw_single_card(ui, theme, ToastKind::Warning, &font_rejected, &[], 1.0);
     });
+
+    note(
+        ui,
+        theme,
+        "A long unbroken value such as a path wraps inside the card. The font rejected toast is on Overlays › Windows, under Settings.",
+    );
 
     meta(
         ui,
@@ -216,7 +236,7 @@ pub fn draw_stack(ui: &mut egui::Ui, theme: &Theme) {
             ),
             (
                 "link menu Copy hint (b2)",
-                "own action copy_link ('Copy link'), unbound by default → no hint until the user binds it; never borrow the copy binding",
+                "no hint; never borrow the copy binding",
             ),
             (
                 "over a native WebView (b2)",
@@ -238,5 +258,84 @@ pub fn draw_stack(ui: &mut egui::Ui, theme: &Theme) {
         theme,
         "Don't let the stack grow unbounded, and don't fold the tail into a \"+N more\" row \
          either. Hold the cap by dropping the oldest card.",
+    );
+}
+
+/// 시안 `toast-display-backend`: 네이티브 Wayland에서 복사·붙여넣기가 다른 앱에 닿지 못할 때의 warning
+/// 카드. 터미널 전체(데스크톱이 클립보드를 주지 않음), vi `"*` register, Explorer 파일의 세 경우다.
+/// 본체와 같은 키를 네 언어로 그린다. 카드는 hint·아이콘·버튼 없이 기존 카드 그대로다.
+pub fn draw_display_backend(ui: &mut egui::Ui, theme: &Theme) {
+    const KEYS: [&str; 8] = [
+        "toast.clipboard_wayland_unsupported",
+        "toast.clipboard_wayland_x_failed",
+        "toast.clipboard_primary_wayland_unsupported",
+        "toast.clipboard_primary_wayland_x_failed",
+        "toast.clipboard_files_wayland_copy",
+        "toast.clipboard_files_wayland_paste",
+        "toast.clipboard_files_wayland_x_failed_copy",
+        "toast.clipboard_files_wayland_x_failed_paste",
+    ];
+    stage(ui, theme, StageVariant::Column, |ui| {
+        ui.spacing_mut().item_spacing.y = theme.spacing_sm.value();
+        for key in [KEYS[0], KEYS[2], KEYS[4], KEYS[5]] {
+            toast_card::draw_single_card(
+                ui,
+                theme,
+                ToastKind::Warning,
+                crate::i18n::t_lang("en", key),
+                &[],
+                1.0,
+            );
+        }
+    });
+    stage(ui, theme, StageVariant::Wrap, |ui| {
+        for key in KEYS {
+            let name = format!("toast-db-{}", key["toast.".len()..].replace('_', "-"));
+            crate::catalog::spec::cluster(ui, theme, &name, |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = theme.spacing_sm.value();
+                    for lang in ["en", "ko", "ja", "zh-Hans"] {
+                        toast_card::draw_single_card(
+                            ui,
+                            theme,
+                            ToastKind::Warning,
+                            crate::i18n::t_lang(lang, key),
+                            &[],
+                            1.0,
+                        );
+                    }
+                });
+            });
+        }
+    });
+    meta(
+        ui,
+        theme,
+        &[
+            ("variant", "warning (rail accent-warning)"),
+            (
+                "variant change",
+                "the clipboard toasts on native Wayland are warning; the X11 failure toasts toast.clipboard_files_internal_copy / _paste stay info",
+            ),
+            (
+                "card",
+                "the Toast card as it is · no icon, no hint, no button, no link",
+            ),
+            (
+                "body",
+                "what is off · cause · fix · one string per key, at most 200 characters in every language",
+            ),
+            ("life", "the global toast setting, like every other toast"),
+        ],
+        &[
+            TokenChip::new("accent-warning", "rail", theme.accent_warning().to_egui()),
+            TokenChip::new("surface-raised", "card", theme.surface_raised().to_egui()),
+            TokenChip::without_color("toast-max-width", "card width cap (320)"),
+        ],
+    );
+    note(
+        ui,
+        theme,
+        "These notices are long for a toast, but their life is the global toast setting like every other toast; none of them has a life of its own. Menus raise none: where the native menu cannot open, Tasty opens its fallback menu.",
     );
 }

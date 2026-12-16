@@ -194,9 +194,13 @@ impl HostExecutor {
                 cmd.args(args)
                     .env_clear()
                     .envs(child_env::inherited())
-                    .envs(report::report_env(task, ReportSource::Run));
+                    .envs(report::report_env(task, ReportSource::Run))
+                    .envs(report::input_env(task));
                 if let Some(c) = cwd {
-                    cmd.current_dir(c);
+                    cmd.current_dir(
+                        tasty_utils::path_resolve::resolve_native_path(c)
+                            .map_err(|e| format!("Run cwd: {e}"))?,
+                    );
                 }
                 cmd.stdout(std::process::Stdio::piped());
                 cmd.stderr(std::process::Stdio::piped());
@@ -319,6 +323,11 @@ impl HostExecutor {
                 poll,
             } => {
                 let params = typed_inputs::custom_params(task, params);
+                if ipc_method == tasty_agent::task::workflow::placed::RUN_METHOD {
+                    return self
+                        .place_on_network(task, params)
+                        .map_err(DispatchFailure::Permanent);
+                }
                 let started_ms = now_ms();
                 // IPC를 먼저 실행한 뒤 완료 전략을 해석한다. 전략 해석 실패가 이미 실행한 요청을 되돌리지는 않는다.
                 // 시작한 뒤 응답 대기 상한을 넘긴 요청은 다시 보내지 않고 늦은 응답을 기다린다.
@@ -352,6 +361,16 @@ impl HostExecutor {
                 )?)
             }
             TaskCommand::Agent { .. } => Ok(self.dispatch_agent(task)?),
+            // 아무것도 띄우지 않고 쓰지도 않는다. 대기는 Running 전이 쓰기가 연다. 여기의 wait id·
+            // 기한은 그 쓰기가 만들 값의 예상이고, 판정은 러너가 레코드로 한다.
+            TaskCommand::HumanInput { timeout_ms, .. } => {
+                let now = now_ms();
+                let number = task.attempt.as_ref().map_or(1, |a| a.number + 1);
+                Ok(DispatchHandle::AwaitAnswer {
+                    wait_id: tasty_agent::task::input_wait::wait_id(number, 1),
+                    deadline_ms: timeout_ms.map(|t| now.saturating_add(t)),
+                })
+            }
             TaskCommand::WaitBarrier { .. } => Ok(DispatchHandle::BarrierPoll {
                 workspace_id: task.workspace_id,
                 name: task

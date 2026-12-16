@@ -54,6 +54,9 @@ impl App {
         source: DispatchSource,
         mut dispatched: DispatchedIntent,
     ) -> anyhow::Result<()> {
+        if let Intent::ReconnectGraphBase(request) = &dispatched.body {
+            return self.reconnect_graph_base(source.engine(), request);
+        }
         if let Intent::RemoteBrowser(request) = &dispatched.body {
             return self
                 .remote_browser_request(source.engine(), request.clone())
@@ -65,6 +68,9 @@ impl App {
         }
         if let Intent::DisconnectMirror { workspace_id } = &dispatched.body {
             self.disconnect_mirror_workspace(*workspace_id);
+            return Ok(());
+        }
+        if self.take_saved_row_intent(&dispatched.body) {
             return Ok(());
         }
         if let Intent::CapturePreset {
@@ -84,7 +90,7 @@ impl App {
                 .map_err(anyhow::Error::msg);
         }
         let tutorial_preparation = match &dispatched.body {
-            Intent::PrepareTutorial { ticket } => Some(ticket.clone()),
+            Intent::PrepareTutorial { ticket, .. } => Some(ticket.clone()),
             _ => None,
         };
         if let Some(ticket) = tutorial_preparation.as_ref()
@@ -99,15 +105,19 @@ impl App {
             Intent::NewTabWithFollowup { followup, .. } => Some(followup.clone()),
             _ => None,
         };
-        if let Some(context) = self.engines_mut().resolve(source.engine())
-            && let Some(intent) = crate::app::creation_intent::resolve(
+        if let Some(context) = self.engines_mut().resolve(source.engine()) {
+            match crate::app::creation_intent::resolve(
                 context.state,
                 &context.engine.as_ref(),
                 &dispatched.body,
                 &dispatched.origin,
-            )?
-        {
-            dispatched.body = Intent::Domain(intent);
+            )? {
+                crate::app::creation_intent::Resolved::Domain(intent) => {
+                    dispatched.body = Intent::Domain(*intent);
+                }
+                crate::app::creation_intent::Resolved::Dropped => return Ok(()),
+                crate::app::creation_intent::Resolved::Unchanged => {}
+            }
         }
         if let Intent::CommitDivider(commit) = &dispatched.body {
             let id = source.engine();
@@ -135,6 +145,14 @@ impl App {
         } = &dispatched.body
         {
             let id = source.engine();
+            if self.hold_forwarded_saved_row_close(
+                id,
+                &dispatched.origin,
+                op,
+                close_focus_candidates,
+            ) {
+                return Ok(());
+            }
             let continuation = self.view_continuation(id, after_create.clone(), None);
             self.admit_forwarded_request(
                 id,
@@ -171,13 +189,10 @@ impl App {
         let id = source.engine();
         let continuation =
             self.view_continuation(id, after_create.clone(), tutorial_preparation.clone());
-        if let Some(session) = self.engines.get(id)
-            && session
-                .mirror_workspace_index_for_structural(&intent)
-                .is_some()
-            && let Some(op) =
-                crate::app::services::impl_mirror::build_mirror_forward_op(session.core, &intent)
-        {
+        if self.hold_saved_row_close(id, &origin, &intent) {
+            return Ok(());
+        }
+        if let Some(op) = self.mirror_forward_op(id, &intent) {
             if let Some(refusal) = self.workspace_close_refusal(&op) {
                 self.report_workspace_close_refusal(id, &origin, refusal);
                 return Ok(());
@@ -246,7 +261,7 @@ impl App {
                 close_empty_engine: false,
                 preset_apply: false,
                 after_create,
-                tutorial: None,
+                created_structure: None,
                 tutorial_preparation,
                 tutorial_surface: None,
             },
@@ -285,18 +300,27 @@ impl App {
                 surface_id,
                 title,
                 body,
-                source,
+                source: producer,
                 merge,
+                terminal_event,
+                belonging,
+                sound,
             } => {
-                self.cascade_notification_pushed(crate::app::command::NotificationPush {
-                    level,
-                    ws_id,
-                    surface_id,
-                    title,
-                    body,
-                    source,
-                    merge,
-                });
+                self.cascade_notification_pushed(
+                    source.engine(),
+                    crate::app::command::NotificationPush {
+                        level,
+                        ws_id,
+                        surface_id,
+                        title,
+                        body,
+                        source: producer,
+                        merge,
+                        terminal_event,
+                        belonging,
+                        sound,
+                    },
+                );
             }
             CoreEvent::NotificationReadRequested { id } => {
                 self.cascade_notification_read(id);
@@ -367,6 +391,8 @@ impl App {
             } => {
                 self.cascade_terminal_process_exited(source, surface_id, generation);
             }
+            // 표시 모드는 이 engine 의 상태라 그 창이 소유 창이다. 포커스 창이 아니어도 다시 그리기를 요청한다.
+            CoreEvent::SurfaceDisplayModeChanged => self.mark_source_window_dirty(source),
             CoreEvent::TabNameUpdated { .. } => {
                 // OSC 제목은 저장 대상이 아니므로 레이아웃 저장 대신 화면 갱신만 요청한다.
                 self.mark_source_window_dirty(source);
@@ -500,14 +526,6 @@ impl App {
                 ("installed", serde_json::json!({ "version": version }))
             }
             PluginRegistryChange::Removed => ("removed", serde_json::Value::Null),
-            PluginRegistryChange::PermissionGranted { permission } => (
-                "permission_granted",
-                serde_json::json!({ "permission": permission }),
-            ),
-            PluginRegistryChange::PermissionRevoked { permission } => (
-                "permission_revoked",
-                serde_json::json!({ "permission": permission }),
-            ),
         };
         self.enqueue_plugin_host_event(crate::state::PendingHostEvent::PluginRegistryChanged {
             plugin_id,
@@ -608,6 +626,17 @@ impl App {
             .is_some_and(|engine| engine.runtime.settings.general.workspace_categories_enabled)
             && !new_settings.general.workspace_categories_enabled;
         if turning_off {
+            let user_plugin_keys = self
+                .engines()
+                .windowed_and_parked()
+                .next()
+                .map(|engine| {
+                    crate::app::plugin_settings_conform::edited_plugin_keys(
+                        &engine.runtime.settings.plugin_settings,
+                        &new_settings.plugin_settings,
+                    )
+                })
+                .unwrap_or_default();
             let ids: Vec<_> = self
                 .engines()
                 .windows()
@@ -630,8 +659,14 @@ impl App {
                     command: tasty_core::StructuralCommand::ResetCategories,
                 });
             }
-            self.journal
-                .admit_settings_reset(generation, changes, new_settings, origin, done);
+            self.journal.admit_settings_reset(
+                generation,
+                changes,
+                new_settings,
+                user_plugin_keys,
+                origin,
+                done,
+            );
             return;
         }
         self.apply_settings_after_structure(new_settings, origin, done);
@@ -645,9 +680,12 @@ impl App {
         origin: &IntentOrigin,
         done: Option<crate::app::settings_change::SettingsDone>,
     ) {
+        tasty_settings::keybindings::apply_mac_alt_key(&new_settings.general);
         crate::app::task_report::apply(&self.services, &new_settings);
+        crate::app::budget_settings::apply(&self.services, &new_settings);
         crate::app::anomaly_settings::apply(&self.services, &new_settings);
         crate::app::attach_heartbeat::apply(&self.services, &new_settings);
+        crate::view::install_redraw_caps(&new_settings.performance);
         let prev_settings = self
             .engines()
             .windowed_and_parked()
@@ -658,7 +696,15 @@ impl App {
         let content_restore_turned_off = prev_settings
             .is_some_and(|s| s.general.restore_surface_content)
             && !new_settings.general.restore_surface_content;
+        let mapping_changed = cfg!(target_os = "macos")
+            && prev_settings
+                .is_some_and(|s| s.general.mac_alt_key != new_settings.general.mac_alt_key);
         let prev_keybindings = prev_settings.map(|s| s.keybindings.clone());
+        if let Some(prev) = prev_settings.map(|s| s.plugin_settings.clone()) {
+            self.services
+                .settings_saves_mut()
+                .seed_plugin_baseline(&prev);
+        }
 
         for session in self.engines.all_sessions_mut() {
             session.runtime.settings = new_settings.clone();
@@ -682,12 +728,14 @@ impl App {
                 appearance_changed,
                 prev_language,
                 prev_keybindings,
+                mapping_changed,
             )
         });
 
         // 바뀐 단축키가 macOS 메뉴 표시에도 반영되도록 재구성한다.
         #[cfg(target_os = "macos")]
         crate::macos_delegate::rebuild_main_menu(&new_settings.keybindings);
+        self.report_rejected_fonts(origin, prev_appearance.as_ref(), &new_settings.appearance);
         // 접수 거절이나 writer 없는 구성의 결과는 바로 나와 있다.
         self.settle_settings_saves();
     }
@@ -700,6 +748,7 @@ impl App {
         appearance_changed: bool,
         prev_language: Option<String>,
         prev_keybindings: Option<crate::settings::KeybindingSettings>,
+        mapping_changed: bool,
     ) {
         if appearance_changed {
             for view in self.view.views.values_mut() {
@@ -735,6 +784,7 @@ impl App {
             crate::app::settings_change::announce_shortcut_change(
                 mgr,
                 prev_keybindings.as_ref(),
+                mapping_changed,
                 &new_settings.keybindings,
             );
         }
@@ -743,6 +793,7 @@ impl App {
     /// 서로 다른 호스트 사건은 `merge: Separate`로 넣어 앞 알림과 합치지 않는다.
     pub(crate) fn cascade_notification_pushed(
         &mut self,
+        destination: crate::runtime::engine_session::EngineId,
         push: crate::app::command::NotificationPush,
     ) {
         let crate::app::command::NotificationPush {
@@ -753,29 +804,49 @@ impl App {
             body,
             source,
             merge,
+            terminal_event,
+            belonging,
+            sound,
         } = push;
-        let Some((_, mut engine)) = engines_mut!(self)
-            .sessions()
-            .find(|(_, engine)| engine.has_workspace(ws_id))
-        else {
-            tracing::warn!(
-                ws_id,
-                "cascade NotificationPushRequested: workspace not found"
-            );
+        // mirror가 같은 바이트로 만든 터미널 유래 알림은 서버가 원본을 만들고 소리를 넘겨준다.
+        let server_sounds = terminal_event && self.mirror_receives_notification_sounds(ws_id);
+        let target = match belonging {
+            crate::app::command::NotificationBelonging::Workspace => engines_mut!(self)
+                .sessions()
+                .find(|(_, engine)| engine.has_workspace(ws_id))
+                .map(|(_, engine)| engine),
+            crate::app::command::NotificationBelonging::Placed => engines_mut!(self)
+                .resolve(destination)
+                .map(|ctx| ctx.engine),
+        };
+        let Some(mut engine) = target else {
+            tracing::warn!(ws_id, ?destination, "notification destination missing");
             return;
         };
+        let origin = belonging.origin(ws_id, surface_id, &source);
+        let attention = origin.surface();
         let created_id = merge.add(
             &mut engine.live.notifications,
-            ws_id,
-            surface_id,
+            origin,
             title.clone(),
             body.clone(),
             level,
         );
         if let Some(nid) = created_id {
-            engine.raise_attention(surface_id, AttentionKind::Completion);
+            if let Some(sid) = attention {
+                engine.raise_attention(sid, AttentionKind::Completion);
+            }
+            // attach client 몫의 소리는 client가 낸다. 저장·attention·훅은 서버에 그대로 남는다.
+            // 소리 없는 알림(벨 알림)은 어느 쪽에서도 소리를 내지 않는다.
+            let client_plays = sound
+                && engine.hand_notification_sound_to_attach_client(ws_id, surface_id, belonging);
             // OS 벨과의 중복을 피하려는 TerminalBellRing 표지는 사운드에서 제외한다.
-            if engine.runtime.settings.notification.sound && source != "TerminalBellRing" {
+            if sound
+                && !client_plays
+                && !server_sounds
+                && engine.runtime.settings.notification.sound
+                && source != "TerminalBellRing"
+            {
                 self.services.sound_player().play();
             }
             engine.enqueue_host_event(crate::state::PendingHostEvent::NotificationCreated {

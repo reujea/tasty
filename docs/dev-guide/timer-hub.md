@@ -124,6 +124,15 @@ macOS 최소화나 트레이 상주처럼 창이 없을 때도 parked engine의 
 waker는 등록된 타이머가 없으면 무기한 기다린다. 새 데드라인이 생기면 `Condvar`로
 대기를 갱신하므로 고정 주기로 계속 깨우는 스레드는 필요 없다.
 
+이 전제를 지키려고 메인 스레드의 매 iteration 경로(`about_to_wait`, `redraw_main_window`와 그 안의
+폴링 함수)에서는 `EventLoopProxy`를 clone하거나 새로 만들지 않는다. 일을 시작하는 조건(대기 중 요청을
+꺼냈을 때 등)이 성립한 뒤에만 clone한다. winit의 macOS 구현은 clone마다 런루프 source를 추가하고
+`CFRunLoopWakeUp`을 부르며, Wayland 구현은 clone한 sender를 drop할 때마다 이벤트 루프를 ping한다.
+매 iteration에 clone하면 idle에도 다음 iteration이 바로 시작돼 메인 스레드가 한 코어를 계속 쓴다.
+X11과 Windows 구현은 clone·drop으로 깨우지 않으므로 Linux X11 시험 루프에서는 깨움 수로 이 결함을
+검출할 수 없다. 포트 스캔 폴링은 worker용 clone 수를 세는 시험과 요청보다 앞선 clone을 찾는 소스 검사로
+확인한다.
+
 **headless 는 waker 스레드조차 없다.** 메인 루프가 `rx.recv_timeout(deadline - now)` 로
 직접 데드라인을 지키므로 wake 신호가 필요 없다(`AppEvent::TimerTick` 은 gui 전용).
 
@@ -178,7 +187,7 @@ let Some(event) = pending else { continue };
 `run_due_timers` 는 앱 허브를 비운 뒤 plugin 허브의 데드라인이 지났으면 그쪽도 pump 한다
 (`pump_plugins_if_due`). 대기가 두 허브의 `min` 이라 plugin 데드라인에 깨어난 바퀴가 그것을 안
 거두면 데드라인이 과거에 남고 다음 대기가 0 이 된다 — 루프가 다음 `Tick::Busy` 까지 헛돈다(실측:
-`PluginTick::Ping` 15 s 마다 약 1 s 동안 160 만 회). `src/source_guards/headless_loop_reaps_both_hubs.rs`
+`PluginTick::Ping` 15 s 마다 약 1 s 동안 160 만 회). `crates/tasty-doc-guards/src/source_guards/headless_loop_reaps_both_hubs.rs`
 가 타이머 처리 경로에서 해당 함수가 호출되는지 검사한다.
 
 `Wait` 가 필요한 이유는 `Option<AppEvent>` 하나로는 "타이머만 돌린다"(계속)와
@@ -223,11 +232,44 @@ headless(`recv_timeout` 앞) 양쪽이 같은 합성을 한다.
 | `PluginTick::Ping` | 15s | Strict | ping 송신 + **비응답 재시작 판정** |
 | `PluginTick::Rss` | 30s | Lax(slack 15s) | 관측용 — 스스로 wakeup 을 만들지 않고 ping 때 함께 실행 |
 | `PluginTick::AutoReload` | 2s | Strict | **flag on 일 때만 등록** — 꺼진 기능은 데드라인에 기여하지 않는다 |
+| `PluginTick::Respawn` | 일회성(`once_at`) | Strict | 자동 재시작의 기동이 실패해 재시도를 기다리는 plugin 이 있을 때만, 가장 이른 재시도 시각에 등록 |
 
-`HEALTHCHECK_TIMEOUT`(60s)은 인터벌이 아니라 "마지막 pong 이후 경과" **데드라인 비교**라
-아무 tick 에서나 판정할 수 있다. 별도 tick 을 만들지 않고 `Ping` tick에서 함께 수행한다 —
+`HEALTHCHECK_TIMEOUT`(60s)은 인터벌이 아니라 "답하지 않은 가장 오래된 ping 을 보낸 뒤의
+경과" **데드라인 비교**다. 별도 tick 을 만들지 않고 `Ping` tick에서 송신 직후 함께 판정한다 —
 ping 을 보내는 tick 이 곧 응답을 기대하는 tick 이라 판정 시점으로 자연스럽고, 검사 전용
-wakeup 이 늘지 않는다. 그 결과 **비응답 검출 상한은 `60s + 15s = 75s`** 다.
+wakeup 이 늘지 않는다.
+
+- 프로세스마다 미응답 ping 송신 시각을 둔다. ping 을 보낼 때 앞선 송신 뒤로 수신이 있었거나
+  기다리는 ping 이 없으면 이번 송신 시각으로 새로 잡고, 아직 답하지 않았으면 가장 오래된 시각을
+  유지한다. 송신이 실패해도(큐 포화 등) 시각은 잡는다. 송신 큐가 막힌 것도 행 상태다.
+- 수신 스레드는 ping 응답이 아닌 응답을 받아도 마지막 수신 시각을 갱신한다. 어떤 응답이든
+  살아 있다는 증거로 본다.
+- 송신 시각과 판정 시각은 모두 이번 Ping 발화의 **격자 시각**(발화 뒤 다음 예정 시각에서 한
+  주기를 뺀 값, `now` 를 넘지 않음)이다. `pump` 가 받은 `now` 는 루프가 깨어난 시각이라 격자보다
+  몇 ms 늦고 그 흔들림이 tick 마다 달라, 그대로 쓰면 송신 쪽이 더 늦게 깨어났을 때 60초 비교가
+  한 tick 밀린다. 격자 시각끼리 비교하고 판정을 `>=` 로 두면 첫 미응답 ping 뒤 네 번째
+  tick(60초)에서 결정적으로 재시작한다. 응답이 멈춘 뒤 첫
+  ping 까지 최대 15초라 **비응답 검출 상한은 `15s + 60s = 75s`** 다.
+- **메인 루프가 멈춘 시간은 무응답으로 세지 않는다.** 호스트가 ping 을 보내지 않은 동안은
+  플러그인이 답할 기회가 없었기 때문이다. 정지 직전 ping 에 답했다면 복구 뒤 첫 Ping tick 의
+  송신이 시각을 복구 tick 의 격자 시각으로 새로 잡아 그 tick 에서는 재시작하지 않는다. 수신
+  스레드는 정지 중에도 돌므로 정지 중에 온 응답도 "답했다" 로 센다. 마지막 수신 뒤의 실제
+  경과로 판정하면 60초 넘는 정지가 풀린 첫 tick 에 정상 플러그인까지 재시작하게 된다.
+- 정지 전에 보낸 ping 에 정지가 끝날 때까지 답하지 않았어도 정지 시간을 경과에 넣지 않는다.
+  플러그인이 호스트 응답을 기다리느라 ping 에 답하지 못했을 수 있기 때문이다. `pump` 는 직전
+  호출 시각을 기억하고, 간격이 `MAIN_LOOP_STALL_GAP`(30초, Ping 두 주기) 이상이면 메인 루프가
+  멈췄던 것으로 본다. Ping 은 Strict 라 정상 루프의 간격은 한 주기 안이다. 그 `pump` 는 답하지
+  않은 ping 의 송신 시각을 이번 `now` 로 다시 잡고, 같은 `pump` 의 Ping tick 에서는 재시작
+  판정(ping 무응답, namespace 연속 만료)을 하지 않는다. 그 뒤에도 답하지 않으면 다시 잡은
+  시각부터 60초 뒤 재시작한다. 정지를 알리는 `plugin pump resumed after a main loop stall`
+  경고가 간격(ms)과 함께 남는다. namespace 만료 기록은 지우지 않으므로 연속 만료는 다음 정상
+  판정에서 센다.
+- 정지 직전 ping 에 답한 플러그인이 실제로 행 상태이면 **복구 ping 의 격자 시각부터 60초** 뒤
+  재시작한다. 복구가 격자 사이에 일어나면 격자 시각이 실제 송신보다 최대 한 주기 이르므로
+  실제 송신 뒤의 유예는 45~60초다. 정상 플러그인은 ms 단위로 답해 이 차이로 재시작되지 않고,
+  격자 시각으로 송신·판정을 맞춰야 75초 검출 상한이 결정적으로 지켜진다.
+- 새 프로세스는 첫 ping 전까지 판정하지 않는다. 그 공백은 최대 한 Ping 주기(15초)이고, 연결
+  단계의 실패는 핸드셰이크 기한(`HANDSHAKE_TIMEOUT`)이 따로 처리한다.
 
 프로세스가 실제로 죽는 경우는 이 경로가 아니다 — plugin 이벤트 채널이 Disconnected 가
 되는 즉시 잡히므로(`collect_plugin_events`) 크래시 검출은 상한의 영향을 받지 않는다.
@@ -251,7 +293,7 @@ wakeup 이 늘지 않는다. 그 결과 **비응답 검출 상한은 `60s + 15s 
 
 ## 파라미터화된 키는 수명을 반드시 동기화한다
 
-`Tick::DagGraph(surface_id)` 처럼 **키가 대상마다 하나씩 생기는** 타이머는 등록보다
+`Tick::WorkflowGraph(surface_id)` 처럼 **키가 대상마다 하나씩 생기는** 타이머는 등록보다
 해제가 어렵다. egui `request_repaint_after` 는 뷰가 그려질 때만 예약이 갱신돼 뷰가
 닫히면 자동 소멸했지만, 허브 등록은 저절로 사라지지 않는다 — 닫힌 뷰 하나가 500ms
 마다 영원히 호스트를 깨우는 누수가 된다.
@@ -263,28 +305,28 @@ wakeup 이 늘지 않는다. 그 결과 **비응답 검출 상한은 `60s + 15s 
 그래서 매 프레임 **"지금 실제로 보이는 대상" 집합으로 전체를 맞춘다**(선언적 동기화):
 
 ```rust
-hub.cancel_if(|key| matches!(key, Tick::DagGraph(sid) if !active.contains(sid)));
-for (sid, at) in active { hub.once_at(Tick::DagGraph(*sid), *at, Strict); }
+hub.cancel_if(|key| matches!(key, Tick::WorkflowGraph(sid) if !active.contains(sid)));
+for (sid, at) in active { hub.once_at(Tick::WorkflowGraph(*sid), *at, Strict); }
 ```
 
 **정리를 보장하는 것은 `drop_view` 가 아니라, 매 프레임 `poll()` 이 `visible` 을
 통째로 교체한다는 사실이다.** `drop_view` 는 surface 가 **닫히는** 경로에만 걸린다 —
-DAG 탭을 닫지 않고 배경 탭으로 밀어두는 흔한 조작은 `drop_view` 를 부르지 않는다.
+workflow 탭을 닫지 않고 배경 탭으로 밀어두는 흔한 조작은 `drop_view` 를 부르지 않는다.
 그 경로에서 예약이 걷히는 유일한 이유는 그 프레임의 요청 목록에 그 surface 가 없어
 `visible` 에서 빠지기 때문이다.
 
 따라서 호출부는 **요청 목록이 비어 있어도 반드시 `poll()` 을 호출해야 한다.** 빈
-목록은 "이 창에 보이는 DAG 뷰가 없다" 는 정보이고, 그걸 건너뛰면 `visible` 이 옛
+목록은 "이 창에 보이는 workflow 뷰가 없다" 는 정보이고, 그걸 건너뛰면 `visible` 이 옛
 surface id 를 그대로 들고 있게 된다(실제로 `if !requests.is_empty()` 가드 때문에
 배경 탭 전환 시 코어 하나가 100% 로 스핀하는 회귀가 있었다). `drop_view` 도 여전히
 `visible` 에서 빼지만, 그건 닫힘 경로의 보조 수단이지 정리의 주체가 아니다.
 
-DAG 목록 popup 은 surface 에 매이지 않으므로 `Tick::DagListPopup` 로 키가 따로다
-(같은 `DagGraphView` 를 쓰지만 수명 주체가 다르다). popup 이 닫히면 `None` 을
+workflow 목록 popup 은 surface 에 매이지 않으므로 `Tick::WorkflowListPopup` 로 키가 따로다
+(같은 `WorkflowGraphView` 를 쓰지만 수명 주체가 다르다). popup 이 닫히면 `None` 을
 넘겨 취소한다.
 
 탐색기 외부 변경 확인은 창 전체에서 가장 이른 확인 시각 하나로 `Tick::ExplorerPoll` 을 건다
-(`sync_explorer_poll_timer`). 확인 대상 표시도 DAG 와 같은 원리로, 패널을 그리기 전에
+(`sync_explorer_poll_timer`). 확인 대상 표시도 workflow 와 같은 원리로, 패널을 그리기 전에
 `ExplorerViewStore::begin_poll_frame` 이 모든 칸의 포커스 표시를 내리고 그 프레임에 포커스 창의 포커스
 탭으로 그려진 칸만 다시 올린다. 배경 탭으로 밀린 탐색기와 포커스를 잃은 창의 탐색기는 다음 프레임에
 빠져 깨움이 멈춘다. 주기 확인은 창을 그리지 않는다. 깨어난 App 이 `App::sync_surface_poll_timers` 에서
@@ -312,8 +354,8 @@ DAG 목록 popup 은 surface 에 매이지 않으므로 `Tick::DagListPopup` 로
 | 키 | 파생식 | 최소 지연 |
 |---|---|---|
 | `LayoutFlush` | `dirty_since + 디바운스` | `LAYOUT_FLUSH_DEBOUNCE` |
-| `DagGraph(sid)` | `last_poll + 폴링주기` | `POLL_INTERVAL` |
-| `DagListPopup` | `last_list_poll + 폴링주기` | `POLL_INTERVAL` |
+| `WorkflowGraph(sid)` | `last_poll + 폴링주기` | `POLL_INTERVAL` |
+| `WorkflowListPopup` | `last_list_poll + 폴링주기` | `POLL_INTERVAL` |
 | `ExplorerPoll` | 포커스 창의 포커스 탭 탐색기의 마지막 확인 시각 + 확인 주기 | `EXTERNAL_POLL_INTERVAL` |
 | `Reconnect(anchor)` | `slot.next_attempt` | `RECONNECT_MIN_BACKOFF` |
 
@@ -343,7 +385,7 @@ dirty 자체는 지우지 않는다. 사용자가 세션 중에 `restore_layout`
 쌓인 변경이 그대로 flush 되어야 하기 때문이다.
 
 egui의 `request_repaint_after`는 `Tick::EguiRepaint(창)`으로 예약돼 그 창을 다시 그린다.
-그러나 이 예약은 뷰가 그려질 때만 갱신되므로, 레이아웃 저장과 DAG 갱신처럼 그림과 관계없이
+그러나 이 예약은 뷰가 그려질 때만 갱신되므로, 레이아웃 저장과 workflow 갱신처럼 그림과 관계없이
 주기로 실행해야 하는 작업은 TimerHub의 자체 키에 등록한다.
 
 ## 타이머 취소 ≠ 상태 삭제
@@ -425,9 +467,9 @@ $ tasty list timers
 key           interval  next_due  precision       last_fired
 Busy          1s        +400ms    strict          600ms ago
 AttachView    3s        +2.1s     strict          900ms ago
-DagGraph(41)  500ms     +200ms    strict          300ms ago
+WorkflowGraph(41)  500ms     +200ms    strict          300ms ago
 PluginPing    15s       +7s       strict          8s ago       [plugin hub]
-─ hard deadline: +200ms (DagGraph(41))
+─ hard deadline: +200ms (WorkflowGraph(41))
 ```
 
 마지막 줄은 등록된 타이머 중 가장 이른 hard deadline을 보여 준다.
@@ -440,7 +482,7 @@ Strict는 `next_due`, Lax는 `next_due + slack`으로 계산하며 미래 시각
 | 관측 | 의미 |
 |---|---|
 | `next_due`가 음수 | 실행 가능한 시각이 지났다. Lax는 slack 안일 수 있으므로 hard deadline도 함께 본다. 매 프레임 지난 hard deadline을 재등록하면 스핀할 수 있다(위 "파생 데드라인은 반드시 최소 지연을 보정한다") |
-| 닫은 뷰의 `DagGraph(<sid>)` 가 남아 있음 | 파라미터화된 키 누수(위 "파라미터화된 키는 수명을 반드시 동기화한다") |
+| 닫은 뷰의 `WorkflowGraph(<sid>)` 가 남아 있음 | 파라미터화된 키 누수(위 "파라미터화된 키는 수명을 반드시 동기화한다") |
 | 요약 라인이 `lax` 항목을 지목 | 그 항목의 `next_due + slack`이 전체 hard deadline 중 가장 이르다는 뜻이다. 이 사실만으로 실행 지연이나 설정 오류를 판단하지 않는다 |
 | 껐는데도 남아 있는 항목 | flag off 경로가 `cancel` 을 빠뜨렸다(`set_auto_reload_enabled` 가 반례) |
 

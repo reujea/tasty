@@ -16,7 +16,7 @@ pub(super) struct Labels<'a> {
 }
 
 pub(super) fn trim_label(s: &str) -> String {
-    s.trim_end_matches(':').trim().to_string()
+    crate::i18n::command_label(s)
 }
 
 impl Labels<'_> {

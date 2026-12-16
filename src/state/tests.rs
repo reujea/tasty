@@ -26,6 +26,60 @@ pub(crate) fn test_state_with_memory(
     state_fixture(memory, false, None)
 }
 
+/// attach 대기 초안을 골라 포커스 surface 가 없는 장면을 만든다. 돌려준 값을 쥐고 있는 동안 초안이 남는다.
+#[cfg(feature = "gui")]
+pub(crate) fn select_pending_draft(
+    state: &mut RequestContext,
+    read: &crate::runtime::engine_read::EngineRead<'_>,
+) -> impl Sized + use<> {
+    select_pending_draft_of_kind(state, read, "terminal")
+}
+
+/// 지금 포커스 surface 옆에 `kind` 새 탭 초안을 만들고 선택한다.
+#[cfg(feature = "gui")]
+pub(crate) fn select_pending_draft_of_kind(
+    state: &mut RequestContext,
+    read: &crate::runtime::engine_read::EngineRead<'_>,
+    kind: &str,
+) -> impl Sized + use<> {
+    let kind = kind.to_string();
+    select_pending_draft_for(state, read, move |anchor| {
+        crate::ipc::stream::StructuralOp::NewTab {
+            anchor_surface_id: anchor,
+            surface_kind: kind,
+            params: serde_json::json!({}),
+            inherit_cwd: None,
+        }
+    })
+}
+
+/// 지금 포커스 surface 를 기준으로 `op` 생성 초안을 만들고 선택한다.
+#[cfg(feature = "gui")]
+pub(crate) fn select_pending_draft_for<F: FnOnce(u32) -> crate::ipc::stream::StructuralOp>(
+    state: &mut RequestContext,
+    read: &crate::runtime::engine_read::EngineRead<'_>,
+    op: F,
+) -> impl Sized + use<F> {
+    let anchor = state
+        .focused_surface_id(read)
+        .expect("a focused surface to anchor the draft");
+    let (sender, queue) = tasty_remote::connection::channel();
+    let view = std::sync::Arc::new(());
+    state
+        .attach_pending
+        .begin(
+            read,
+            &state.navigation,
+            &op(anchor),
+            sender.epoch(),
+            std::sync::Arc::downgrade(&view),
+            std::time::Instant::now(),
+        )
+        .expect("the draft begins");
+    assert_eq!(state.focused_surface_id(read), None);
+    (sender, queue, view)
+}
+
 /// A display-only mirror fixture; transport/materialization tests install a real Remote session.
 pub(crate) fn test_mirror_state() -> (
     RequestContext,
@@ -139,10 +193,7 @@ fn state_fixture(
     for (&id, surface) in &model.surfaces {
         match surface.kind.as_str() {
             "terminal" => {
-                engine
-                    .runtime
-                    .surfaces
-                    .insert(id, Box::new(crate::model::TerminalSurface { id }));
+                engine.install_surface_object(id, Box::new(crate::model::TerminalSurface { id }));
                 engine.runtime.terminals.insert(
                     id,
                     tasty_terminal::Terminal::new_detached(80, 24),
@@ -150,10 +201,7 @@ fn state_fixture(
                 );
             }
             "empty" => {
-                engine
-                    .runtime
-                    .surfaces
-                    .insert(id, Box::new(crate::model::EmptySurface::new(id)));
+                engine.install_surface_object(id, Box::new(crate::model::EmptySurface::new(id)));
             }
             _ => {} // Kind-specific test values are installed explicitly by their fixture owner.
         }
@@ -248,10 +296,7 @@ pub(crate) fn add_mirror_test_workspace(
         crate::model::Workspace::new_with_terminal_marker(id, "Mirror".into(), id, id, id);
     workspace.mirror = true;
     engine.core.push_mirror_workspace(workspace);
-    engine
-        .runtime
-        .surfaces
-        .insert(id, Box::new(crate::model::TerminalSurface { id }));
+    engine.install_surface_object(id, Box::new(crate::model::TerminalSurface { id }));
     engine
         .runtime
         .terminals
@@ -569,7 +614,7 @@ pub(crate) fn explorer_fixture(
         session.core_state.push_mirror_workspace(workspace);
     }
     let root = crate::test_support::abs_path("remote/proj");
-    session.runtime.surfaces.insert(
+    session.install_surface_object(
         id,
         Box::new(crate::model::ExplorerPanel::new(id, root.clone())),
     );
@@ -632,14 +677,14 @@ fn owner_kind_tab_takes_the_owner_cwd_not_the_focused_one() {
         crate::test_support::abs_path("focused/root"),
         crate::test_support::abs_path("owner/root"),
     );
-    session.runtime.surfaces.insert(
+    session.install_surface_object(
         focused,
         Box::new(crate::model::ExplorerPanel::new(
             focused,
             focused_root.clone(),
         )),
     );
-    session.runtime.surfaces.insert(
+    session.install_surface_object(
         owner,
         Box::new(crate::model::ExplorerPanel::new(owner, owner_root.clone())),
     );
@@ -647,18 +692,28 @@ fn owner_kind_tab_takes_the_owner_cwd_not_the_focused_one() {
     assert_eq!(state.focused_surface_id(&engine.read()), Some(focused));
 
     state
-        .add_kind_tab_by_owner(&engine.read(), owner, "explorer", &serde_json::json!({}))
+        .add_kind_tab_by_owner(&engine.read(), owner, "terminal", &serde_json::json!({}))
         .expect("owner 가 있으면 탭 추가 intent 를 낸다");
     let intents = state.take_pending_intents();
     assert_eq!(intents.len(), 1);
-    match &intents[0].body {
-        crate::intent::Intent::Domain(crate::app::command::DomainIntent::CreateTab {
+    match crate::app::creation_intent::resolve(
+        &state,
+        &engine.as_ref(),
+        &intents[0].body,
+        &intents[0].origin,
+    )
+    .expect("resolve")
+    .domain()
+    {
+        Some(crate::app::command::DomainIntent::CreateTab {
             pane_id,
             cwd,
+            cwd_source,
             ..
         }) => {
-            assert_eq!(*pane_id, focused);
+            assert_eq!(pane_id, focused);
             assert_eq!(cwd.as_deref(), Some(owner_root.as_path()));
+            assert_eq!(cwd_source, Some(owner));
         }
         other => panic!("CreateTab 이 아니다: {other:?}"),
     }
@@ -745,10 +800,8 @@ fn surface_display_path_unknown_surface_is_none() {
 // 포커스가 없는 pane에서 발생한 탭 바 입력으로 해당 pane이 선택되는지 검사한다.
 
 #[cfg(feature = "gui")]
-pub(crate) fn two_pane_fixture() -> (
-    RequestContext,
-    crate::runtime::engine_session::EngineSession,
-) {
+/// `two_pane_fixture`의 구조 사건. 시험이 같은 기록 위에 닫기 사건을 이어 적용할 때 쓴다.
+pub(crate) fn two_pane_events() -> Vec<tasty_core::DomainEvent> {
     use tasty_core::DomainEvent as E;
     let mut events = vec![
         E::CategoryCreated {
@@ -786,10 +839,20 @@ pub(crate) fn two_pane_fixture() -> (
             },
         });
     }
-    let (mut state, session) = test_state_from_model(test_model(events));
-    state
-        .navigation
-        .select_pane(session.core_state.workspace_at(0).unwrap(), 20);
+    events
+}
+
+#[cfg(feature = "gui")]
+pub(crate) fn two_pane_fixture() -> (
+    RequestContext,
+    crate::runtime::engine_session::EngineSession,
+) {
+    let (mut state, session) = test_state_from_model(test_model(two_pane_events()));
+    state.navigation.select_pane(
+        &session.core_state.workspaces(),
+        session.core_state.workspace_at(0).unwrap(),
+        20,
+    );
     (state, session)
 }
 
@@ -832,19 +895,25 @@ fn focus_pane_action_moves_focus_without_switching_tab() {
     let (pane_a, pane_b) = (10, 20);
 
     // 빈 영역 클릭이 활성 탭을 바꾸지 않는지 확인하도록 탭을 두 개 둔다.
-    state
-        .navigation
-        .select_pane(state.active_workspace(&engine.read()), pane_a);
-    state
-        .navigation
-        .goto_tab(engine.find_pane_by_id(pane_a).unwrap(), 1);
+    state.navigation.select_pane(
+        &engine.workspaces(),
+        state.active_workspace(&engine.read()),
+        pane_a,
+    );
+    state.navigation.goto_tab(
+        &engine.workspaces(),
+        engine.find_pane_by_id(pane_a).unwrap(),
+        1,
+    );
     let active_before = state
         .navigation
         .tab_index(engine.find_pane_by_id(pane_a).unwrap());
     assert_eq!(active_before, 1);
-    state
-        .navigation
-        .select_pane(state.active_workspace(&engine.read()), pane_b);
+    state.navigation.select_pane(
+        &engine.workspaces(),
+        state.active_workspace(&engine.read()),
+        pane_b,
+    );
 
     apply_tab_bar_actions(
         &mut state,

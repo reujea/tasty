@@ -11,7 +11,7 @@ use directories::BaseDirs;
 /// Tasty 의 사용자 데이터 디렉토리.
 ///
 /// 우선순위:
-/// 1. 환경변수 `TASTY_HOME` 이 비어있지 않으면 그 경로를 그대로 루트로 사용
+/// 1. 환경변수 `TASTY_HOME` 이 비어있지 않으면 실행 폴더 기준으로 해석해 루트로 사용
 ///    (임시 루트 override — 테스트/샌드박스/다중 인스턴스용).
 /// 2. fallback: debug 빌드 → `~/.tasty-debug/`, release 빌드 → `~/.tasty/`.
 ///    루트 자체를 갈라 debug 인스턴스가 release 데이터(state.db / layout.json /
@@ -27,7 +27,7 @@ pub fn tasty_home() -> Option<PathBuf> {
     if let Ok(custom) = std::env::var("TASTY_HOME") {
         let trimmed = custom.trim();
         if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
+            return crate::path_resolve::resolve_os_path(trimmed).ok();
         }
     }
     // 2) fallback: debug → ~/.tasty-debug, release → ~/.tasty
@@ -37,6 +37,21 @@ pub fn tasty_home() -> Option<PathBuf> {
         ".tasty"
     };
     BaseDirs::new().map(|dirs| dirs.home_dir().join(dirname))
+}
+
+/// 같은 사용자의 알려진 데이터 루트: 지금 루트([`tasty_home`])와 release·debug 기본 루트. 겹치는
+/// 것은 한 번만 든다. 직접 포트 attach가 그 포트의 연결 레코드를 찾을 때 쓴다.
+pub fn known_homes() -> Vec<PathBuf> {
+    let mut homes: Vec<PathBuf> = tasty_home().into_iter().collect();
+    if let Some(dirs) = BaseDirs::new() {
+        for name in [".tasty", ".tasty-debug"] {
+            let home = dirs.home_dir().join(name);
+            if !homes.contains(&home) {
+                homes.push(home);
+            }
+        }
+    }
+    homes
 }
 
 /// 테스트용 홈 경로 스택. 현재 스레드에서는 환경변수보다 우선하며 전역 env를 바꾸지 않는다.

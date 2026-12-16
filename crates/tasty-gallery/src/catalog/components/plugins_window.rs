@@ -3,12 +3,13 @@
 
 mod add;
 mod attention;
+#[cfg(test)]
+mod geometry_tests;
 mod installed;
 mod reserved;
 
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
-use tasty_ui_widgets::tokens::STRUCT_GAP_2;
 use tasty_ui_widgets::{ControlSize, paint_dashed_outline};
 
 use crate::catalog::icons::{CLOSE, PLUG};
@@ -32,13 +33,33 @@ enum Tab {
     Add { preview: bool },
 }
 
-/// 본체 Installed·Attention 목록과 같은 너비 접근자를 사용한다.
-fn list_w(theme: &Theme) -> f32 {
-    theme.plugins_side_panel_width().value()
+/// 목록 열의 폭. 본체·정본처럼 Installed 목록은 `plugins_list_width`, Attention 목록은
+/// `plugins_attention_list_width` 를 읽는다. 두 토큰은 지금 같은 240 이라 그린 폭만으로는 어느 쪽을
+/// 읽었는지 가를 수 없어, 탭별 폭을 이 값으로 묶어 시험이 서로 다른 폭을 넣어 볼 수 있게 한다.
+#[derive(Clone, Copy)]
+struct ListWidths {
+    installed: LogicalPx,
+    attention: LogicalPx,
+}
+
+impl ListWidths {
+    fn of(theme: &Theme) -> Self {
+        Self {
+            installed: theme.plugins_list_width(),
+            attention: theme.plugins_attention_list_width(),
+        }
+    }
+
+    fn for_tab(self, tab: Tab) -> LogicalPx {
+        match tab {
+            Tab::Attention { .. } => self.attention,
+            Tab::Installed { .. } | Tab::Add { .. } => self.installed,
+        }
+    }
 }
 
 /// 예제 창의 크기. 상세 정보를 한눈에 비교하도록 Installed 화면은 더 높게 잡는다.
-fn stage_size(theme: &Theme, tab: Tab) -> egui::Vec2 {
+fn stage_size(theme: &Theme, tab: Tab, widths: ListWidths) -> egui::Vec2 {
     let h = match tab {
         // Attention 액션 바는 Installed 처럼 열 바닥에 붙으므로 사유 detail 이 바 위에 다 들 높이가 필요하다.
         Tab::Installed { .. } | Tab::Attention { empty: false, .. } => theme.measure_xl,
@@ -47,7 +68,8 @@ fn stage_size(theme: &Theme, tab: Tab) -> egui::Vec2 {
         Tab::Add { preview: true } => ADD_VERIFIED_STAGE_H.scaled(theme.ui_zoom),
         _ => theme.measure_sm,
     };
-    egui::vec2(list_w(theme) + theme.measure_md.value(), h.value())
+    let w = widths.for_tab(tab) + theme.measure_md;
+    egui::vec2(w.value(), h.value())
 }
 
 /// 한 세그먼트 탭의 표시 상태 — 본체 `segment_tab` 의 뒤쪽 인자 4개를 묶은 것.
@@ -107,7 +129,7 @@ fn segment_tab(
 
     let pad_x = theme.spacing_md.value();
     let gap = theme.spacing_sm.value();
-    let height = theme.item_height_tab.value() + STRUCT_GAP_2.value();
+    let height = theme.plugins_tab_height().value();
     let badge_h = theme.spacing_lg.value();
     let badge_pad = theme.spacing_xs.value();
 
@@ -124,8 +146,8 @@ fn segment_tab(
         p.rect(
             rect,
             theme.corner_radius.value(),
-            theme.surface_active().to_egui(),
-            egui::Stroke::new(theme.border_width.value(), theme.border_default().to_egui()),
+            theme.surface_raised().to_egui(),
+            egui::Stroke::new(theme.border_width.value(), theme.border_strong().to_egui()),
             egui::StrokeKind::Inside,
         );
     }
@@ -186,7 +208,10 @@ fn header(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect, tab: Tab) {
     );
 
     let cy = rect.center().y;
-    let mut x = rect.min.x + theme.spacing_md.value();
+    // 본체 헤더 틀처럼 정본 헤더 padding(1px 보더 안쪽 값)에 보더 폭을 더한다.
+    let pad_left = (theme.plugins_header_pad_left() + theme.border_width).value();
+    let pad_right = (theme.plugins_header_pad_right() + theme.border_width).value();
+    let mut x = rect.min.x + pad_left;
 
     // 헤더 아이콘은 주의 환기가 아닌 장식용 색을 쓴다.
     let icon = theme.icon_glyph_size_md.value();
@@ -210,7 +235,8 @@ fn header(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect, tab: Tab) {
     );
     x += title.size().x + theme.spacing_sm.value();
 
-    let div_h = theme.spacing_lg.value() + theme.spacing_xs.value();
+    // 본체 헤더 구분선과 같은 역할 토큰이다.
+    let div_h = theme.plugins_header_divider_height().value();
     p.rect_filled(
         egui::Rect::from_min_size(
             egui::pos2(x, cy - div_h * 0.5),
@@ -221,25 +247,16 @@ fn header(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect, tab: Tab) {
     );
     x += theme.border_width.value() + theme.spacing_sm.value();
 
-    let tab_y = cy - (theme.item_height_tab.value() + STRUCT_GAP_2.value()) * 0.5;
-    x += segment_tab(
-        ui,
-        theme,
-        &p,
-        egui::pos2(x, tab_y),
-        &Segment {
+    let tab_h = theme.plugins_tab_height().value();
+    let tab_y = cy - tab_h * 0.5;
+    let segments = [
+        Segment {
             label: "Installed",
             count: Some(installed::ROWS.len()),
             danger: false,
             selected: matches!(tab, Tab::Installed { .. }),
         },
-    ) + STRUCT_GAP_2.value();
-    x += segment_tab(
-        ui,
-        theme,
-        &p,
-        egui::pos2(x, tab_y),
-        &Segment {
+        Segment {
             label: "Attention",
             // 0개일 때 배지가 사라지는 규칙도 이 함수에서 확인한다.
             count: Some(match tab {
@@ -249,26 +266,41 @@ fn header(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect, tab: Tab) {
             danger: true,
             selected: matches!(tab, Tab::Attention { .. }),
         },
-    ) + STRUCT_GAP_2.value();
-    segment_tab(
-        ui,
-        theme,
-        &p,
-        egui::pos2(x, tab_y),
-        &Segment {
+        Segment {
             label: "Add plugin",
             count: None,
             danger: false,
             selected: matches!(tab, Tab::Add { .. }),
         },
-    );
+    ];
+    let mut ring = None;
+    for (i, seg) in segments.iter().enumerate() {
+        let w = segment_tab(ui, theme, &p, egui::pos2(x, tab_y), seg);
+        if super::window_tab_focus::look() == Some(super::window_tab_focus::FocusLook::PluginTab(i))
+        {
+            ring = Some(egui::Rect::from_min_size(
+                egui::pos2(x, tab_y),
+                egui::vec2(w, tab_h),
+            ));
+        }
+        // 앱 탭 막대(src/view/plugins/ui.rs)와 같은 탭 사이 간격이다.
+        x += w + theme.plugins_tab_gap().value();
+    }
+    // 탭 사이가 링 폭보다 넓어 링은 mantle 위에만 놓인다. 세 탭을 모두 그린 뒤 얹는다.
+    if let Some(rect) = ring {
+        tasty_ui_widgets::paint_control_ring(
+            &p,
+            theme,
+            rect,
+            theme.corner_radius.value(),
+            tasty_ui_widgets::control_ring_gap(theme),
+            theme.border_focus().to_egui(),
+        );
+    }
 
     let close = theme.item_height_interactive.value();
     let close_rect = egui::Rect::from_min_size(
-        egui::pos2(
-            rect.max.x - theme.spacing_sm.value() - close,
-            cy - close * 0.5,
-        ),
+        egui::pos2(rect.max.x - pad_right - close, cy - close * 0.5),
         egui::vec2(close, close),
     );
     CLOSE
@@ -317,15 +349,18 @@ fn header(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect, tab: Tab) {
 }
 
 fn window(ui: &mut egui::Ui, theme: &Theme, tab: Tab) {
-    let (rect, _) = ui.allocate_exact_size(stage_size(theme, tab), egui::Sense::hover());
+    window_with(ui, theme, tab, ListWidths::of(theme));
+}
+
+fn window_with(ui: &mut egui::Ui, theme: &Theme, tab: Tab, widths: ListWidths) {
+    let (rect, _) = ui.allocate_exact_size(stage_size(theme, tab, widths), egui::Sense::hover());
     ui.painter().rect_filled(
         rect,
         theme.corner_radius.value(),
         theme.bg_panel().to_egui(),
     );
 
-    let header_h =
-        theme.item_height_interactive.value() + theme.spacing_lg.value() + theme.spacing_xs.value();
+    let header_h = theme.plugins_header_height().value();
     let header_rect = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), header_h));
     header(ui, theme, header_rect, tab);
 
@@ -333,8 +368,10 @@ fn window(ui: &mut egui::Ui, theme: &Theme, tab: Tab) {
     let body = egui::Rect::from_min_max(egui::pos2(rect.min.x, body_top), rect.max);
 
     let panes = |body: egui::Rect| {
-        let list_rect =
-            egui::Rect::from_min_max(body.min, egui::pos2(body.min.x + list_w(theme), body.max.y));
+        let list_rect = egui::Rect::from_min_max(
+            body.min,
+            egui::pos2(body.min.x + widths.for_tab(tab).value(), body.max.y),
+        );
         let detail_rect = egui::Rect::from_min_max(egui::pos2(list_rect.max.x, body_top), body.max);
         (list_rect, detail_rect)
     };
@@ -369,6 +406,22 @@ fn window(ui: &mut egui::Ui, theme: &Theme, tab: Tab) {
         }
         Tab::Add { preview } => add::form_pane(ui, theme, body, preview),
     }
+}
+
+/// 창 안 탭 포커스 예제가 쓰는 Installed 창(첫 행 선택). 시안 `plugins-tab-focus`처럼 창을 탭 막대가 든 헤더와
+/// 본문 첫 부분까지만 잘라 보인다.
+pub(super) fn installed_frame(ui: &mut egui::Ui, theme: &Theme) {
+    let tab = Tab::Installed {
+        detail: installed::Detail::Selected(0),
+    };
+    let full = stage_size(theme, tab, ListWidths::of(theme));
+    let header_h = theme.plugins_header_height().value();
+    let crop = egui::vec2(full.x, header_h * 2.0);
+    let (rect, _) = ui.allocate_exact_size(crop, egui::Sense::hover());
+    let mut child =
+        ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(rect.min, full)));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    window(&mut child, theme, tab);
 }
 
 /// 디자인 `ThemePair` — Mocha·Latte를 `bg-app` 바탕에 그린다. 예제 폭이 560이라 위아래로 쌓는다.
@@ -555,7 +608,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
     spec::cluster(
         ui,
         theme,
-        "Add plugin — action bar (trusted · permissions changed · 4 unverified · adding · already installed)",
+        "Add plugin — action bar (trusted · 4 unverified · adding · already installed)",
         |ui| {
             theme_pair(ui, theme, &mocha, &latte, |ui, th| {
                 add::add_bars(ui, th, th.measure_xl.value());
@@ -575,16 +628,17 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
     spec::cluster(
         ui,
         theme,
-        "Add plugin — trust judgment (6 kinds, 4 unverified share one danger box)",
+        "Add plugin — trust judgment (5 kinds, 4 unverified share one danger box)",
         |ui| {
             theme_pair(ui, theme, &mocha, &latte, |ui, th| {
                 add::trust_boxes(ui, th, th.measure_xl.value());
             });
         },
     );
-    spec::cluster(ui, theme, "attention reasons (5)", |ui| {
+    spec::cluster(ui, theme, "attention reasons (4)", |ui| {
         attention::reason_cards(ui, theme);
     });
+    reserved::draw_four_reasons(ui, theme, &mocha, &latte);
     reserved::draw(ui, theme, &mocha, &latte);
 
     spec::meta(
@@ -601,7 +655,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             ),
             (
                 "list",
-                "폭 `plugins_side_panel_width` · 아바타 32 · 이름 13 + 부제 10 muted",
+                "폭 Installed `plugins_list_width` · Attention `plugins_attention_list_width` · 아바타 32 · 이름 13 + 부제 10 muted",
             ),
             (
                 "builtin",
@@ -609,7 +663,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             ),
             (
                 "installed detail",
-                "identity(이름 font-size-max 보통 굵기 · 메타 작성자 · id · homepage 링크) → 설명(line-height-ui) → (health 박스) → Permissions Tag → Command(키캡 규칙) → Surface kinds Tag(있을 때만) → 경로",
+                "identity(이름 font-size-max 보통 굵기 · 메타 작성자 · id · homepage 링크) → 설명(line-height-ui) → (health 박스) → Command(키캡 규칙) → Surface kinds Tag(있을 때만) → 경로",
             ),
             (
                 "uninstall confirm",
@@ -622,7 +676,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             ),
             (
                 "add",
-                "단일 열 · 제목 없이 경로 선택 블록(Plugin folder 머리글 · mono 입력 + Find folder…(secondary) + Verify(primary) · 설명 문단) 바로 아래에 확인 전 안내 상자 또는 매니페스트 카드(아바타 lg · 이름 + 버전 Tag · id · 작성자 · 설명 · Permissions/Surface kinds Tag, 비면 caption None · Source · Homepage 링크) + 신뢰 상자 · 액션 바는 왼쪽 Grants 문구 또는 막힌 이유(caption, text-muted) + 오른쪽 Cancel(ghost) + Add plugin(primary, 권한 변경이면 Trust & add), 미인증 네 가지는 Add anyway(danger, 모르는 키는 Trust key & add anyway)이고 처음 포커스는 Cancel, 추가 중에는 두 버튼 disabled + Spinner Adding…, 막힘은 이미 설치됨뿐, 확인 전에는 Cancel 만",
+                "단일 열 · 제목 없이 경로 선택 블록(Plugin folder 머리글 · mono 입력 + Find folder…(secondary) + Verify(primary) · 설명 문단) 바로 아래에 확인 전 안내 상자 또는 매니페스트 카드(아바타 lg · 이름 + 버전 Tag · id · 작성자 · 설명 · Surface kinds Tag, 비면 caption None · Source · Homepage 링크) + 신뢰 상자 · 액션 바는 왼쪽 막힌 이유(caption, text-muted, 막히지 않았으면 비움) + 오른쪽 Cancel(ghost) + Add plugin(primary), 미인증 네 가지는 Add anyway(danger, 모르는 키는 Trust key & add anyway)이고 처음 포커스는 Cancel, 추가 중에는 두 버튼 disabled + Spinner Adding…, 막힘은 이미 설치됨뿐, 확인 전에는 Cancel 만",
             ),
             (
                 "copy fingerprint",
@@ -639,11 +693,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             ),
             (
                 "untrusted + .pub",
-                "Trust & add — Primary (agent is for AI-agent surfaces only)",
-            ),
-            (
-                "grants",
-                "No permissions · Grants 1 permission · Grants N permissions",
+                "Trust key & add anyway — Danger (agent is for AI-agent surfaces only)",
             ),
         ],
         &[
@@ -659,8 +709,18 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             ),
             TokenChip::new(
                 "surface-active",
-                "selected row · tab",
+                "selected row",
                 theme.surface_active().to_egui(),
+            ),
+            TokenChip::new(
+                "surface-raised",
+                "selected tab",
+                theme.surface_raised().to_egui(),
+            ),
+            TokenChip::new(
+                "border-strong",
+                "selected tab edge",
+                theme.border_strong().to_egui(),
             ),
             TokenChip::new("bg-sidebar", "header · list", theme.bg_sidebar().to_egui()),
             TokenChip::without_color("tint-fill-alpha", "box fill"),
@@ -687,8 +747,8 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
     spec::note(
         ui,
         theme,
-        "세 탭은 서로 다른 일을 한다 — Installed 는 설치된 plugin 의 상태·권한·명령을 보고, \
-         Attention 은 서명·권한 변경으로 등록이 거부됐거나 런타임에서 실패한 plugin 만 모아 \
+        "세 탭은 서로 다른 일을 한다 — Installed 는 설치된 plugin 의 상태·명령을 보고, \
+         Attention 은 서명 문제로 등록이 거부됐거나 런타임에서 실패한 plugin 만 모아 \
          이유와 필요한 조치를 보여주며, Add plugin 은 로컬 폴더 경로로 설치한다. 검색 입력은 \
          목록이 있는 Installed 탭에서만 나타난다. 사용자가 직접 끈 plugin 은 error 가 아니라 \
          정상 종료이므로 danger dot 이 붙지 않는다.",
@@ -698,9 +758,62 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
         ui,
         theme,
         "Attention 의 severity 는 사유로 갈린다 — 서명 계열(신뢰 안 됨 · 무효)과 예약 id 는 danger, \
-         권한 변경과 런타임 오류는 warning 이다. 이것은 Installed 목록의 health dot 과 다른 \
+         런타임 오류는 warning 이다. 이것은 Installed 목록의 health dot 과 다른 \
          축이다: health dot 은 '실행 중 실패' 하나만 보고, Attention 은 등록 거부까지 함께 \
          모은다. Add 는 미신뢰 plugin 에 공개키가 있을 때만 Add 버튼이 살아 있다 — 공개키가 \
          없거나 서명 오류면 신뢰를 등록할 방법이 없어 버튼이 꺼진다.",
     );
+}
+
+pub fn draw_recovery(ui: &mut egui::Ui, theme: &Theme) {
+    use tasty_i18n::t;
+    use tasty_ui_widgets::PluginRecoveryBar;
+    for (label, body, confirming) in [
+        (
+            "plugins.attn_no_approval_label",
+            "plugins.attn_no_approval_blurb",
+            false,
+        ),
+        (
+            "plugins.attn_files_changed_label",
+            "plugins.attn_files_changed_blurb",
+            true,
+        ),
+        (
+            "plugins.attn_record_damaged_label",
+            "plugins.attn_record_damaged_blurb",
+            false,
+        ),
+    ] {
+        ui.push_id(label, |ui| {
+            ui.set_max_width(theme.plugin_trust_specimen_width().value());
+            ui.label(egui::RichText::new(t(label)).color(theme.accent_danger_raised().to_egui()));
+            ui.label(t(body));
+            PluginRecoveryBar {
+                title: if confirming {
+                    t("plugins.attn_approve_title")
+                } else {
+                    t("plugins.attn_not_started")
+                },
+                note: if confirming {
+                    t("plugins.attn_approve_note")
+                } else {
+                    t("plugins.attn_recover_note")
+                },
+                secondary: Some(if confirming {
+                    t("button.cancel")
+                } else {
+                    t("plugins.attn_approve_files")
+                }),
+                primary: if confirming {
+                    t("plugins.attn_approve")
+                } else {
+                    t("plugins.attn_reinstall_pick")
+                },
+                confirming,
+                busy: false,
+            }
+            .show(ui, theme);
+        });
+    }
 }

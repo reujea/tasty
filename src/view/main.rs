@@ -5,6 +5,7 @@ pub(crate) mod debug_input;
 #[cfg(debug_assertions)]
 pub(crate) mod debug_menu;
 mod divider_drag;
+mod edit_keys;
 mod egui_mesh;
 mod explorer_create;
 mod explorer_history;
@@ -15,21 +16,36 @@ mod file_drop;
 mod fullscreen_window;
 mod html_address_keys;
 mod html_content;
-mod keyboard;
+pub(crate) mod input_segment;
+mod key_event_steps;
+pub(crate) mod keyboard;
 mod link_menu;
+mod local_reads;
 mod menu_target;
 mod mouse;
 mod move_menu;
+pub(crate) mod plugin_popup_keys;
+mod plugin_surface_keys;
 mod preset_actions;
 pub(crate) mod redraw;
+pub(crate) mod role;
+mod saved_row_menu;
 pub(crate) mod selection;
 mod shutdown;
+mod titlebar_press;
 pub(crate) mod vi_copy;
+mod vi_key_node;
 mod webview_menu;
+#[cfg(target_os = "linux")]
+mod x11_drop;
 
 pub(crate) mod ime;
+mod ime_owner;
+#[cfg(target_os = "linux")]
+pub(crate) use fullscreen_window::window_size_is_locked;
 
 pub(crate) use divider_drag::DividerDrag;
+pub(crate) use html_address_keys::address_keymap_receives;
 
 use crate::runtime::engine_read::EngineRead;
 use std::sync::Arc;
@@ -37,37 +53,61 @@ use std::sync::Arc;
 use winit::event::WindowEvent;
 use winit::keyboard::ModifiersState;
 
-use crate::gpu::{GpuState, ImePreeditState};
+use crate::AppEvent;
+use crate::adapters::ui::popup::frame_keys::Incoming;
+use crate::clipboard::terminal::TerminalClipboard;
+use crate::gpu::GpuState;
 use crate::model::{PhysicalPx, PhysicalRect};
-use crate::selection::TextSelection;
 use crate::state::MainViewState;
 use crate::view::ui::{View, sealed};
 use crate::view::{ViewAction, ViewBase, ViewCtx};
-use crate::{AppEvent, ClipboardContext};
 
 /// 메인 터미널 윈도우. 워크스페이스/사이드바/탭을 갖고 터미널 계열 Surface를 호스팅한다.
 /// `View` + `sealed::Sealed` 를 직접 구현한다.
 pub struct MainView {
     pub base: ViewBase,
+    /// 창 역할. 만들 때 정하고 바꾸지 않는다(`role.rs`).
+    role: role::WindowRole,
     pub(crate) state: MainViewState,
+    #[cfg(target_os = "linux")]
+    xdnd_pointer: Option<std::sync::Arc<x11_drop::Pointer>>,
     pub(crate) cursor_position: Option<winit::dpi::PhysicalPosition<f64>>,
+    /// 마지막 창 안 좌표. 창 밖에서 도착한 버튼 뗌에 쓴다.
+    last_drag_position: Option<winit::dpi::PhysicalPosition<f64>>,
     pub(crate) dragging_divider: Option<DividerDrag>,
-    pub(crate) clipboard: ClipboardContext,
-    pub(crate) ime_preedit: Option<ImePreeditState>,
+    pub(crate) clipboard: TerminalClipboard,
+    /// The terminal paste still being read from a foreign Wayland selection.
+    pub(crate) pending_terminal_paste: Option<clipboard::PendingPaste>,
+    /// The edit a replayed key was already judged as (`edit_keys.rs`). Set by App only while it
+    /// replays that key.
+    pub(crate) edit_replay: Option<crate::adapters::ui::input::edit_key::EditKey>,
+    /// 지금 키 사건의 단계 4 결과(경로 키의 수신자). 사건마다 포커스 정규화 뒤에 정하고 egui 적재(K9)와 단축키·
+    /// 끝 목적지 단계가 읽는다.
+    pub(crate) key_decision: crate::adapters::ui::input::key_nodes::KeyDecision,
+    /// 지금 키 사건의 App plugin 단계 값(게이트·경로 level). 단계 4 와 같은 자리에서 한 번 정한다
+    /// (`key_nodes::settle_key`).
+    key_bindings: crate::adapters::ui::input::key_level::BindingPlan,
+    held_popup_edit: Option<edit_keys::HeldPopupEdit>,
+    /// 지금 키 사건이 반복 누름이면 창의 누름 표가 그 판정을 어떻게 바꿨는지(`state::held_keys`). 단계 4 와 같은
+    /// 자리에서 정하고, 편집 판정·단축키 단계가 읽는다.
+    pub(crate) held_route: crate::state::held_keys::HeldRoute,
+    /// 지금 키 사건이 egui 입력에 실은 bare Esc 누름인지(단계 8 적재 결과). 단계 4 에서 지우고 egui 적재가 적으며 단계
+    /// 11 Esc 적용(`apply_escape_key_event`)이 읽는다.
+    pub(crate) escape_fed: bool,
+    /// App 이 다음에 넘길 사건의 출발 노드를 plugin 단축키 단계 앞에서 이미 정했는지(`settle_key_event`). App 이 사건을
+    /// 넘기기 직전에 적고(`App::dispatch_key_to_view`), 창은 그 사건 입구에서 꺼낸다(`handle_engine_event`). 참이면 창은
+    /// 같은 사건에서 다시 정하지 않고 그 결과를 읽는다.
+    pub(crate) key_settled: bool,
+    /// An edit key a plugin popup's field should try (`plugin_popup_keys.rs`). App takes it right
+    /// after the event and holds the original key until the plugin replies.
+    pub(crate) plugin_edit_ask: Option<plugin_popup_keys::PluginEditAsk>,
     pub(crate) ime_request_target: Option<ime::CompositionTarget>,
     #[cfg(target_os = "linux")]
     pub(crate) explorer_ime_keys: crate::adapters::ui::input::explorer_ime::ExplorerImeKeys,
     pub(crate) proxy: winit::event_loop::EventLoopProxy<AppEvent>,
-    pub(crate) text_selection: Option<TextSelection>,
-    /// vi-style 키보드 복사 모드. Some 일 때 키 입력이 PTY 로 전달되지 않고
-    /// vi_copy::handle_vi_key 가 가로채 cursor/visual/yank 등을 처리.
-    pub(crate) vi_copy: Option<vi_copy::ViCopyMode>,
+    pub(crate) presentation: tasty_view::main_view::MainView,
     pub(crate) left_mouse_down: bool,
     pub(crate) file_drag: file_drag::Gesture,
-    /// TUI에 실제 누름을 보낸 버튼·surface 목록. 마지막 항목으로 드래그 대상을 정한다.
-    /// 로컬 선택과 분리해 Shift 우회·링크 클릭 등 보고하지 않은 누름의 이동도 보내지 않는다.
-    /// 우클릭은 포커스를 옮기지 않으므로 포커스와 다른 surface가 대상일 수 있다.
-    pub(crate) report_buttons_down: Vec<(u8, u32)>,
     /// Shift로 TUI 입력을 우회해 시작한 로컬 선택. 드래그 중 Shift를 떼도 release까지 유지한다.
     pub(crate) left_select_bypass: bool,
     /// 링크 열기로 소비한 누름인지. 해당 뗌도 TUI에 보내지 않아 단독 release로 링크가 다시 열리는 것을 막는다.
@@ -76,26 +116,9 @@ pub struct MainView {
     pub(crate) right_link_press: Option<crate::state::TerminalLinkMenu>,
     /// 마지막으로 보고한 surface·셀 위치. surface를 포함해 같은 좌표의 다른 화면 입력까지 중복으로 버리지 않는다.
     pub(crate) last_mouse_report_cell: Option<(u32, usize, usize)>,
-    pub(crate) last_click_time: Option<std::time::Instant>,
-    pub(crate) last_click_pos: Option<tasty_selection::SelectionPoint>,
-    pub(crate) click_count: u8,
-    /// Whether IME composition is active (set by Ime::Enabled/Disabled).
-    /// When true, KeyboardInput text is ignored — only Ime::Commit sends text.
-    pub(crate) ime_active: bool,
-    /// Accumulated cursor advance from IME commits (in terminal columns).
-    /// After Ime::Commit, the PTY echo hasn't been processed yet, so
-    /// cursor_position() returns a stale value. This offset compensates
-    /// so the next Preedit anchor appears after the committed text.
-    pub(crate) ime_cursor_advance: usize,
-    /// Raw cursor position when ime_cursor_advance was last updated.
-    /// Used to reconcile: if the raw cursor moved past this point, PTY
-    /// echo has caught up and advance should be reduced accordingly.
-    pub(crate) ime_advance_base: (usize, usize),
     /// 포커스된 mesh surface가 보낸 IME 커서 영역. 조합 중이 아니어도
     /// 입력 위젯이 포커스 상태이면 OS 후보창 위치에 사용한다.
     pub(crate) egui_mesh_ime_cursor_area: Option<crate::model::PhysicalRect>,
-    /// Detector for double-tap modifier shortcuts (e.g. Shift+Shift).
-    pub(crate) double_tap: crate::double_tap::DoubleTapDetector,
     /// Native WebView instances keyed by surface ID.
     pub(crate) webviews: std::collections::HashMap<u32, crate::webview::PlatformWebView>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -106,8 +129,12 @@ pub struct MainView {
     /// surface 별 마지막으로 webview 에 적용한 HTML 설정 — 변경 시에만 재적용(매 프레임 호출 회피).
     pub(crate) webview_applied_settings:
         std::collections::HashMap<u32, crate::webview::HtmlWebViewSettings>,
+    /// surface별 마지막으로 페이지에 둔 바탕 포커스 상태와 그 재전송 횟수. 바탕 kind WebView만 들어 있다.
+    pub(crate) webview_bed_focus:
+        std::collections::HashMap<u32, crate::app::webview_sync::bed_focus::BedFocusRecord>,
     /// surface 별 마지막으로 webview 에 로드한 URL — `surface.webview_url()` 최신값과 달라지면
     /// (예: `webview.set_url` IPC) 기존 webview 인스턴스에 재로드를 트리거한다(파괴·재생성 없음).
+    /// 같은 값을 보낸 명시적 새로고침만 인스턴스를 새로 만든다(`webview_sync::explicit_rebuild`).
     pub(crate) webview_loaded_urls: std::collections::HashMap<u32, String>,
     /// surface별 webview 생성 시도 수. 실패가 창 이벤트를 만들어 스스로 재시도를
     /// 반복할 수 있어 MAX_WEBVIEW_CREATE_ATTEMPTS로 제한한다.
@@ -115,28 +142,30 @@ pub struct MainView {
     /// 이번 프레임에 만든 lazy kind WebView의 (surface, kind 소유 plugin). App이 프레임 동기화 뒤
     /// `surface.webview_created`로 알리고 비운다 — 그 plugin은 만들어지기 전 메시지를 잃었다.
     pub(crate) lazy_webviews_created: Vec<(u32, String)>,
-    /// 탐색 완료를 기다려 아직 표시하지 못한 webview의 시작 시각·경고 여부.
-    /// 오래 기다리면 한 번 기록하되 임의 재시도나 표시 방식 변경은 하지 않는다.
-    pub(crate) webview_reveal_pending: std::collections::HashMap<u32, (std::time::Instant, bool)>,
+    /// 탐색 완료를 기다려 아직 표시하지 못한 webview의 시작 시각·경고 여부·마지막으로 본 탐색 상태.
+    /// 오래 기다리면 한 번 기록하되 임의 재시도나 표시 방식 변경은 하지 않는다. 탐색 상태가 바뀌면
+    /// 그 변화마다 창을 한 번 다시 그린다(`app::webview_sync::reveal_wake`).
+    pub(crate) webview_reveal_pending:
+        std::collections::HashMap<u32, (std::time::Instant, bool, crate::webview::NavState)>,
     /// native 자식 창에서 받은 키·포커스를 host로 전달하는 브리지.
     pub(crate) webview_key_bridge: std::rc::Rc<crate::webview::WebViewKeyBridge>,
-    /// overlay 가 열려 webview 키보드 포커스를 이미 host 로 회수했는지(edge 판정).
-    /// overlay 가 닫히면 false 로 돌아가 다음 개폐에 다시 1 회만 회수한다.
-    pub(crate) webview_overlay_focus_released: bool,
     /// 직전 동기화에서 활성 탭에 있던 webview surface. 탭·workspace 전환으로
     /// 활성 탭에서 빠진 surface를 한 번만 가려내는 edge 판정에 쓴다.
     pub(crate) webview_prev_active: std::collections::HashSet<u32>,
     /// 배너 발화 판정이 마지막으로 본 포커스 surface. 첫 프레임 전에는 `None`이다.
     pub(crate) html_script_seen_focus: Option<Option<u32>>,
     /// html surface별 지금 보여야 할 배너 단계. 숨김은 넣지 않는다.
-    pub(crate) html_script_phases:
-        std::collections::HashMap<u32, tasty_model::html_script::BannerPhase>,
+    pub(crate) html_script_phases: std::collections::HashMap<u32, tasty_html_script::BannerPhase>,
     /// 활성 탭에서 빠졌지만 창이 OS 포커스를 갖지 않아 아직 키보드 포커스를 회수하지 않은 surface.
     pub(crate) webview_focus_release_pending: std::collections::HashSet<u32>,
     /// 마지막 동기화에서 실제 표시 중인 native webview가 있는지. Linux 키 조회 타이머에 사용한다.
     pub(crate) webview_any_visible: bool,
-    /// 바인딩 정책을 매 프레임 만들지 않도록 마지막 원본 설정을 보관한다.
-    pub(crate) webview_policy_src: Option<crate::settings::KeybindingSettings>,
+    /// 앞 `pump_webview_key_events` 패스에서 이 창의 Linux 폴링 조건(`webview_poll_needed`, 주기 미룸은 넣지 않음)이
+    /// 참이었는지. 폴링 조건이 끝나는 패스를 찾는다.
+    #[cfg(target_os = "linux")]
+    pub(crate) webview_polling: bool,
+    /// 바인딩 정책을 매 프레임 만들지 않도록 마지막 원본 설정과 카테고리 사용 여부를 보관한다.
+    pub(crate) webview_policy_src: Option<(crate::settings::KeybindingSettings, bool)>,
     /// 같은 스냅샷을 만들 때 본 plugin 쪽 epoch 쌍
     /// (`PluginCommandRegistry::revision`, `PluginsConfig::shortcut_revision`).
     /// plugin manager 가 아직 없으면 `None`. 두 값 모두 프로세스 전역 단조 증가라
@@ -148,6 +177,7 @@ pub struct MainView {
     /// 입력을 날려버리는 사고를 막기 위해 cooldown 구간 안의 Ctrl+C는 무시한다.
     pub(crate) last_terminal_paste_at: Option<std::time::Instant>,
     /// 로컬 mesh surface에 보낸 컨텍스트 상태.
+    mesh_keys: std::collections::HashMap<winit::keyboard::PhysicalKey, egui_mesh::MeshKeyPress>,
     pub(crate) egui_mesh: std::collections::HashMap<u32, egui_mesh::MeshForwardState>,
     /// attach mesh mirror surface(`AttachMeshSurface`) 별 client→server MeshContext/
     /// MeshInput forward 추적(`docs/dev-guide/egui-mesh-channel.md`의 "attach mesh
@@ -158,6 +188,8 @@ pub struct MainView {
     /// surface 전환 시 `PointerGone` 1 회 forward 판정에 쓴다. `mouse.rs::update_mesh_hover`.
     pub(crate) mesh_pointer_hover: Option<MeshHoverTarget>,
     /// Linux 비동기 네이티브 메뉴와 결과 처리. macOS·Windows는 호출에서 결과가 돌아온다.
+    #[cfg(target_os = "linux")]
+    pub(crate) fallback_cont: Option<MenuContinuation>,
     pub(crate) pending_menu: Option<PendingNativeMenuSlot>,
     /// 메뉴를 닫는 클릭의 누름·뗌을 모두 소비한다. 누름만 막으면 egui가 다음 프레임에 클릭으로 처리할 수 있다.
     pub(crate) menu_dismiss_swallow: Vec<winit::event::MouseButton>,
@@ -179,10 +211,9 @@ pub struct MainView {
 
 /// 화면에 떠 있는 네이티브 컨텍스트 메뉴 핸들 + 그 결과를 받을 continuation.
 /// `MainView::pending_menu` 슬롯의 내용물.
-pub(crate) type PendingNativeMenuSlot = (
-    crate::platform::native_menu::MenuHandle,
-    Box<dyn FnOnce(&mut MainView, &EngineRead<'_>, Option<u32>)>,
-);
+type MenuContinuation = Box<dyn FnOnce(&mut MainView, &EngineRead<'_>, Option<u32>)>;
+pub(crate) type PendingNativeMenuSlot =
+    (crate::platform::native_menu::MenuHandle, MenuContinuation);
 
 /// Ctrl+V 직후 Ctrl+C를 SIGINT로 흘려보내지 않을 보호 시간.
 pub(crate) const PASTE_CTRL_C_COOLDOWN: std::time::Duration = std::time::Duration::from_millis(500);
@@ -194,6 +225,8 @@ pub(crate) struct HoveredLink {
     pub surface_id: u32,
     pub uri: String,
     pub highlight: crate::terminal_link::LinkHighlight,
+    /// mirror 의 파일 경로 링크이면 원격 위치 툴팁의 자리와 호스트 글자. 로컬·URL 은 None.
+    pub remote_tip: Option<crate::adapters::ui::link_remote_tip::LinkRemoteAnchor>,
 }
 
 /// 마지막 mesh hover 대상. 로컬·원격 경로가 배타적이므로 하나만 보관하고 대상 변경 때 PointerGone을 보낸다.
@@ -201,6 +234,18 @@ pub(crate) struct HoveredLink {
 pub(crate) enum MeshHoverTarget {
     Local(u32),
     Attach(u32),
+}
+
+/// 창(`gpu`의 물리 크기·배율)에서 `layout` 배치의 터미널 작업 영역. 이번 프레임 배치로 부르면
+/// `MainView::compute_terminal_rect`다.
+fn terminal_rect_of(gpu: &GpuState, layout: &tasty_bay_layout::BayLayout) -> PhysicalRect {
+    let size = gpu.size();
+    crate::adapters::ui::bay::window_work_area(
+        PhysicalPx(size.width as f32),
+        PhysicalPx(size.height as f32),
+        layout,
+        gpu.scale_factor(),
+    )
 }
 
 impl MainView {
@@ -213,60 +258,73 @@ impl MainView {
     ) -> Self {
         let display = crate::clipboard::error::DisplayBackend::of(&window);
         state.file_clipboard.set_display(display);
+        state.composition = None;
+        state.tab_bar_height = crate::theme::theme()
+            .tab_bar_height
+            .to_physical(gpu.scale_factor());
         let base = ViewBase::new(gpu, window);
         state.webview_identity = base.state.identity();
+        let clipboard = TerminalClipboard::new(&base.winit, display_owner.clone());
         let file_drag = file_drag::Gesture::new(base.winit.clone(), display_owner);
         Self {
             base,
+            role: role::WindowRole::Main,
             state,
+            #[cfg(target_os = "linux")]
+            xdnd_pointer: None,
             cursor_position: None,
+            last_drag_position: None,
             dragging_divider: None,
-            clipboard: ClipboardContext::new(display),
-            ime_preedit: None,
+            clipboard,
+            pending_terminal_paste: None,
+            edit_replay: None,
+            key_decision: Default::default(),
+            key_bindings: Default::default(),
+            held_popup_edit: None,
+            held_route: Default::default(),
+            escape_fed: false,
+            key_settled: false,
+            plugin_edit_ask: None,
             #[cfg(target_os = "linux")]
             explorer_ime_keys: Default::default(),
             ime_request_target: None,
             proxy,
-            text_selection: None,
-            vi_copy: None,
+            presentation: Default::default(),
             left_mouse_down: false,
             file_drag,
-            report_buttons_down: Vec::new(),
             left_select_bypass: false,
             link_click_consumed: false,
             right_link_press: None,
             last_mouse_report_cell: None,
-            last_click_time: None,
-            last_click_pos: None,
-            click_count: 0,
-            ime_active: false,
-            ime_cursor_advance: 0,
             egui_mesh_ime_cursor_area: None,
-            ime_advance_base: (0, 0),
-            double_tap: crate::double_tap::DoubleTapDetector::new(),
             webviews: std::collections::HashMap::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             http_preparing: std::collections::HashMap::new(),
             webview_runtime: std::collections::HashMap::new(),
             webview_applied_settings: std::collections::HashMap::new(),
+            webview_bed_focus: std::collections::HashMap::new(),
             webview_loaded_urls: std::collections::HashMap::new(),
             webview_create_attempts: std::collections::HashMap::new(),
             lazy_webviews_created: Vec::new(),
             webview_reveal_pending: std::collections::HashMap::new(),
             webview_key_bridge: std::rc::Rc::new(crate::webview::WebViewKeyBridge::new()),
-            webview_overlay_focus_released: false,
             webview_prev_active: std::collections::HashSet::new(),
             html_script_seen_focus: None,
             html_script_phases: std::collections::HashMap::new(),
             webview_focus_release_pending: std::collections::HashSet::new(),
             webview_any_visible: false,
+            #[cfg(target_os = "linux")]
+            webview_polling: false,
             webview_policy_src: None,
             webview_policy_plugin_epoch: None,
             hovered_link: None,
             last_terminal_paste_at: None,
+            mesh_keys: Default::default(),
             egui_mesh: std::collections::HashMap::new(),
             attach_mesh_input: std::collections::HashMap::new(),
             mesh_pointer_hover: None,
+            #[cfg(target_os = "linux")]
+            fallback_cont: None,
             pending_menu: None,
             menu_dismiss_swallow: Vec::new(),
             stage_was_active: false,
@@ -280,11 +338,33 @@ impl MainView {
         }
     }
 
+    pub(crate) fn role(&self) -> role::WindowRole {
+        self.role
+    }
+
+    /// 시험 생성자: 역할을 `role`로 둔 MainView. 생산 경로(`new`)는 늘 Main으로 만든다.
+    /// 쓰는 곳이 Linux gui 시험(window_access_role_tests)뿐이라 같은 조건으로 둔다.
+    #[cfg(all(test, target_os = "linux", feature = "gui"))]
+    pub(crate) fn with_role(mut self: Box<Self>, role: role::WindowRole) -> Box<Self> {
+        self.role = role;
+        self
+    }
+
     /// 아직 결과가 안 나온 네이티브 컨텍스트 메뉴가 이 창에 떠 있는지.
     /// 이벤트 루프가 폴링 주기를 예약할지 판단하는 데 쓴다
     /// (`app/event_handler.rs::about_to_wait`).
     pub(crate) fn has_pending_native_menu(&self) -> bool {
         self.pending_menu.is_some()
+    }
+
+    /// 창 포커스 사건의 창 상태 몫. 보류 중인 입력과 상관없이 도착 때 적용한다(App `apply_window_focus_observation`).
+    pub(crate) fn note_window_focus(&mut self, focused: bool) {
+        #[cfg(target_os = "macos")]
+        if !focused {
+            self.webview_key_bridge.input_order.cancel();
+        }
+        self.base.state.focused = focused;
+        crate::stall_watchdog::record_window_focused(focused);
     }
 
     /// Request this window to close (will be handled by the event loop).
@@ -293,15 +373,7 @@ impl MainView {
     }
 
     pub fn compute_terminal_rect(&self) -> PhysicalRect {
-        let size = self.base.gpu.size();
-        crate::model::compute_terminal_rect(
-            PhysicalPx(size.width as f32),
-            PhysicalPx(size.height as f32),
-            self.state.sidebar_width,
-            crate::adapters::ui::titlebar::top_inset(self.base.gpu.scale_factor()),
-            crate::adapters::ui::status_bar_bottom_inset(self.base.gpu.scale_factor()),
-            self.base.gpu.scale_factor(),
-        )
+        terminal_rect_of(&self.base.gpu, &self.state.bay_layout)
     }
 
     /// 현재 preedit이 있으면 원래 surface에 확정 전송하고 IME 상태를 리셋한다.
@@ -339,7 +411,7 @@ impl MainView {
             self.set_ime_cursor_area(area);
             return;
         }
-        let Some(preedit) = &self.ime_preedit else {
+        let Some(preedit) = &self.presentation.ime_preedit else {
             return;
         };
         let Some(terminal) = engine.visible_terminal(preedit.surface_id) else {
@@ -408,113 +480,385 @@ impl MainView {
         }
     }
 
-    /// 창의 engine과 함께 창 이벤트를 처리한다. engine은 App registry가 창 ID로 찾아 넘긴다.
+    /// 가림 상태는 hang 보고서에 적기만 하고 가려진 창의 렌더 동작은 바꾸지 않는다.
+    /// 다시 보이면 한 번 다시 그린다.
+    fn note_occlusion(&mut self, occluded: bool) {
+        crate::stall_watchdog::record_window_occluded(occluded);
+        if !occluded {
+            self.mark_dirty();
+        }
+    }
+
+    /// 키보드 사건을 egui 에 보낸다. 팝업·무대 같은 키 오버레이가 열렸거나 egui 로 입력을 받는 host 위젯
+    /// surface 에 포커스가 있을 때만 보내고, 아니면 egui 는 받지 않는다. 결과는 (소비, 다시 그리기)다.
+    fn feed_egui_keyboard(
+        &mut self,
+        engine: &EngineRead<'_>,
+        event: &WindowEvent,
+        edit_judged: bool,
+    ) -> (bool, bool) {
+        // 무대 입력은 egui에 전달하며 배경으로 보내지 않는 검사는 keyboard.rs에서 한다.
+        // registry의 consumes_egui_input인 host 위젯만 egui에 직접 보낸다.
+        // plugin mesh 입력은 별도 전달 경로를 사용해 host가 먼저 소비하지 않게 한다.
+        let egui_surface =
+            crate::adapters::ui::input::key_nodes::focused_surface_takes_egui(&self.state, engine);
+        // 이 키를 실은 그리기의 키 주인을 입력 시점에 묶는다. 붙여넣기 대상도 같은 값이다. 묶은 값은 다음
+        // 그리기가 꺼내므로 그 그리기를 요청한다.
+        let binds = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_)
+        );
+        let fed = self
+            .state
+            .window_feeds_key(self.key_decision, egui_surface, binds);
+        // 뗌은 짝 누름의 수신자에게 간다(`state::held_keys`).
+        let fed = self.pair_key_release(event, fed);
+        // egui 수신자에 실은 누름은 그 수신자가 누름 노드다(`state::held_keys`).
+        if fed.is_some()
+            && let crate::adapters::ui::input::key_nodes::KeyDecision::Path(routed) =
+                self.key_decision
+        {
+            self.state
+                .note_press_node(engine, Self::held_key(event), routed.receiver);
+        }
+        // egui 수신자로 간 bare Esc 는 그 몫을 끝낸다(뒤 경계).
+        let bare_escape = matches!(
+            event,
+            WindowEvent::KeyboardInput { event: key, .. } if self.bare_escape_press(key)
+        );
+        self.state.mark_escape_segment(fed.is_some(), bare_escape);
+        self.escape_fed = fed.is_some() && bare_escape;
+        let Some(bound) = fed else {
+            self.note_unfed_key(event);
+            return (false, false);
+        };
+        if bound {
+            self.mark_dirty();
+        }
+        self.base
+            .gpu
+            .set_plugin_paste_target(self.plugin_popup_edit_target());
+        let from = self.base.gpu.egui_input_events_mut().len();
+        let result = self.base.gpu.handle_egui_event(&self.base.winit, event);
+        self.remap_html_address_keys(engine, event, from, edit_judged);
+        result
+    }
+
+    /// egui 로 보내지 않은 키 사건. Esc 뗌이면 egui 의 Escape 눌림 기록(넘긴 Esc 누름이 남긴 눌림)을 그 뗌이 실린
+    /// 입력 몫의 패스를 닫을 때 풀도록 남기고 그 패스를 요청한다(`PopupManager::note_unfed_escape_release`). 지금
+    /// 풀면 아직 그리지 않은 앞 몫의 Esc 누름이 뗌 뒤에 눌림을 다시 남긴다.
+    fn note_unfed_key(&mut self, event: &WindowEvent) {
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && event.state == winit::event::ElementState::Released
+            && crate::adapters::ui::input::key_class::egui_key(
+                &event.logical_key,
+                event.physical_key,
+            ) == Some(egui::Key::Escape)
+        {
+            self.state.popups.note_unfed_escape_release();
+            self.mark_dirty();
+        }
+    }
+
+    /// egui 게이트 결과를 짝 누름 기준으로 고친다(`MainViewState::pair_key_release`). 키 사건의 egui 키는 egui-winit 과
+    /// 같은 판정(`key_class::egui_key`)이다.
+    fn pair_key_release(&mut self, event: &WindowEvent, fed: Option<bool>) -> Option<bool> {
+        let WindowEvent::KeyboardInput { event: key, .. } = event else {
+            return fed;
+        };
+        let egui_key =
+            crate::adapters::ui::input::key_class::egui_key(&key.logical_key, key.physical_key)
+                .map(|k| (k, key.state == winit::event::ElementState::Pressed));
+        self.state.pair_key_release(egui_key, fed)
+    }
+
+    /// 모달이 열릴 때 남은 눌림을 그 자리에서 푼다(`MainViewState::release_on_modal_entry`).
+    pub(crate) fn release_held_keys_on_modal_entry(&mut self) {
+        self.cancel_field_composition();
+        let releases = self.state.release_on_modal_entry();
+        if !releases.is_empty() {
+            self.base.gpu.egui_input_events_mut().extend(releases);
+            self.mark_dirty();
+        }
+    }
+
+    /// 단계 3~5: 사건 하나의 출발 노드를 한 번 정한다. 포커스를 정규화하고, 사건 시점의 노드로 입력 몫을 끊은 뒤, 끊긴
+    /// 새 몫에서 단계 4 수신자를 정한다. winit 키는 App 이 plugin 단축키 단계 앞에서 부르고
+    /// (`App::route_window_input`), 그 밖의 사건과 편집 보류 재생은 창의 단계 3~5(`MainKeySteps::dispatch_node_input`)가
+    /// 부른다(App 이 정했으면 `key_settled`). 창 view 의 단계는 그 결과(포커스 노드·끊긴 몫·`key_decision`)를 읽고,
+    /// 같은 경로에서 선택한 명령 후보는 편집 판정 뒤에 실행한다.
+    pub(crate) fn settle_key_event(&mut self, engine: &EngineRead<'_>, event: &WindowEvent) {
+        let plan = self.prepare_key_event(engine, event, None, &mut Default::default());
+        let result = plan.resolve(
+            crate::input::tree::WindowAccess::Event(&mut self.state),
+            crate::input::tree::dispatch::LayoutAccess::Read(engine),
+        );
+        self.store_key_event(engine, event, result);
+    }
+
+    pub(crate) fn prepare_key_event(
+        &mut self,
+        engine: &EngineRead<'_>,
+        event: &WindowEvent,
+        manager: Option<&crate::plugin::PluginManager>,
+        commands: &mut crate::app::plugin_glue::shortcut::WindowPluginBindings,
+    ) -> crate::adapters::ui::input::key_nodes::PreparedKey {
+        if matches!(
+            event,
+            WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_)
+        ) {
+            self.state.normalize_focus(engine);
+        }
+        let held = self.cut_input_segment(engine, event);
+        self.escape_fed = false;
+        self.state.key_event_dragging = crate::shortcuts::egui_dragging(&self.base.gpu.egui_ctx);
+        if let Some(settled) = held {
+            return crate::adapters::ui::input::key_nodes::PreparedKey::Settled(settled);
+        }
+        let WindowEvent::KeyboardInput { event: key, .. } = event else {
+            return crate::adapters::ui::input::key_nodes::PreparedKey::Settled(Default::default());
+        };
+        let egui =
+            crate::adapters::ui::input::key_nodes::focused_surface_takes_egui(&self.state, engine);
+        crate::adapters::ui::input::key_nodes::PreparedKey::capture(
+            &self.state,
+            engine,
+            &self.key_value(key),
+            self.edit_replay.is_some(),
+            egui,
+            |lookup, path| {
+                *commands = crate::app::plugin_glue::shortcut::WindowPluginBindings::for_path(
+                    &self.state,
+                    engine,
+                    manager,
+                    |sid| self.webviews.contains_key(&sid),
+                    lookup,
+                    self.base.state.modifiers,
+                    path,
+                );
+                commands.matches()
+            },
+        )
+    }
+
+    pub(crate) fn store_key_event(
+        &mut self,
+        engine: &crate::core::CoreState,
+        event: &WindowEvent,
+        settled: crate::adapters::ui::input::key_nodes::SettledKey,
+    ) {
+        (self.key_decision, self.held_route) =
+            self.state
+                .route_held_key(engine, Self::held_key(event), settled.decision);
+        self.key_bindings = settled.bindings;
+    }
+
+    /// 키 사건의 egui 키와 누름 단계. egui-winit 과 같은 판정(`key_class::egui_key`)이다. 키 사건이 아니거나 egui
+    /// 키가 없으면 없다.
+    pub(super) fn held_key(
+        event: &WindowEvent,
+    ) -> Option<(egui::Key, crate::state::held_keys::KeyPhase)> {
+        let WindowEvent::KeyboardInput { event: key, .. } = event else {
+            return None;
+        };
+        crate::adapters::ui::input::key_class::egui_key(&key.logical_key, key.physical_key).map(
+            |k| {
+                (
+                    k,
+                    crate::state::held_keys::KeyPhase::of(
+                        key.state == winit::event::ElementState::Pressed,
+                        key.repeat,
+                    ),
+                )
+            },
+        )
+    }
+
+    /// 이 키 사건이 수식키 없는 Esc 누름인지(`key_class::is_bare_escape_press`, 사건 시점 창 수식키).
+    fn bare_escape_press(&self, key: &winit::event::KeyEvent) -> bool {
+        crate::adapters::ui::input::key_class::is_bare_escape_press(&self.key_value(key))
+    }
+
+    /// 키 사건 하나의 판정 값. 수식키는 사건 시점 창의 winit 값과 그 창 egui-winit 값이다.
+    fn key_value<'k>(
+        &self,
+        key: &'k winit::event::KeyEvent,
+    ) -> crate::adapters::ui::input::key_class::KeyEventValue<'k> {
+        crate::adapters::ui::input::key_class::KeyEventValue {
+            logical: &key.logical_key,
+            physical: key.physical_key,
+            pressed: key.state == winit::event::ElementState::Pressed,
+            mods: self.base.state.modifiers,
+        }
+    }
+
+    /// 키·modifier 가 아닌 창 사건을 egui 에 보낸다.
+    fn feed_egui_pointer_or_other(&mut self, event: &WindowEvent) -> (bool, bool) {
+        self.base.gpu.handle_egui_event(&self.base.winit, event)
+    }
+
+    /// 누름·키·IME 사건을 처리하기 전에 부른다. 그 사건 시점의 포커스 노드가 지금 그리기 몫의 노드와 다르거나 다를
+    /// 수 있으면 그 사건부터의 egui 입력을 뒤 그리기 몫으로 넘긴다(`MainViewState::cut_key_frame`). 누름·무대 종료 키
+    /// 같은 사건이 바꾼 포커스 노드는 즉시 적용되고, 다음 사건이 그 차이로 끊는다. 누름이 포커스를 옮기기 전(튜토리얼
+    /// 말풍선의 키보드 몫을 놓기 전)에 부른다.
+    fn cut_input_segment(
+        &mut self,
+        engine: &EngineRead<'_>,
+        event: &WindowEvent,
+    ) -> Option<crate::adapters::ui::input::key_nodes::SettledKey> {
+        let incoming = match event {
+            WindowEvent::MouseInput {
+                state: winit::event::ElementState::Pressed,
+                ..
+            } => Incoming::Press,
+            WindowEvent::KeyboardInput { event: key, .. } if self.bare_escape_press(key) => {
+                Incoming::Escape
+            }
+            WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_) => Incoming::Key,
+            _ => return None,
+        };
+        let held = self.held_input_receiver(engine, event);
+        let events = self.base.gpu.egui_input_events_mut();
+        let cuts = match &held {
+            Some((owner, _)) => self
+                .state
+                .cut_key_frame_at(engine, events, incoming, owner.node),
+            None => self.state.cut_key_frame(engine, events, incoming),
+        };
+        for _ in 0..cuts {
+            self.base.gpu.cut_egui_input_here();
+        }
+        if let WindowEvent::Ime(_) = event
+            && let Some((focus, settled)) = &held
+            && matches!(settled.decision, crate::adapters::ui::input::key_nodes::KeyDecision::Path(r) if r.port.feeds_egui() && !matches!(r.receiver, crate::adapters::ui::input::key_route::KeyReceiver::PluginPopup(_)))
+        {
+            let moved = self.state.focus_target(engine) != *focus;
+            self.state.bind_ime_field(*focus, moved);
+        }
+        held.map(|(_, settled)| settled)
+    }
+
+    /// 이 버튼 사건이 OS 창 테두리 리사이즈의 누름이나 그 짝인 뗌인지(`begin_os_resize_press`). 메뉴를 닫는
+    /// 클릭으로 삼킨 사건이면 리사이즈를 시작하지 않고 거짓이지만, 같은 버튼의 리사이즈 기록은 정리한다.
+    fn os_resize_owns_event(&mut self, event: &WindowEvent, menu_dismiss_swallow: bool) -> bool {
+        match event {
+            WindowEvent::MouseInput {
+                state: button_state,
+                button,
+                ..
+            } => self.begin_os_resize_press(*button_state, *button, menu_dismiss_swallow),
+            _ => false,
+        }
+    }
+
+    /// 레이아웃 스윕이 읽는 창 그리기 여부를 지금 창 상태로 맞춘다. 스윕을 부를 수 있는 입구가 먼저 부른다.
+    pub(crate) fn sync_window_drawn(&mut self) {
+        self.state.window_drawn = !crate::gfx::gpu::edit_keys::frames_stopped(&self.base.winit);
+    }
+
+    pub(crate) fn ready_for_surface(&self) -> bool {
+        self.base.state.dirty && self.base.ready_to_draw()
+    }
+
+    pub(crate) fn acquire_surface_frame(&mut self) -> crate::gpu::NativeSurface {
+        self.base.gpu.acquire_native_surface(&self.base.winit)
+    }
+
+    pub(crate) fn sync_terminal_scale(&mut self, font: &crate::settings::EffectiveFont) -> bool {
+        let old_scale = self.base.gpu.scale_factor();
+        if !self.base.gpu.sync_terminal_scale(&self.base.winit, font) {
+            return false;
+        }
+        // The tab strip is measured during paint, after the PTY grid is set.
+        // Keep its last logical height until that first paint at the new DPI.
+        self.state.tab_bar_height = self
+            .state
+            .tab_bar_height
+            .to_logical(old_scale)
+            .to_physical(self.base.gpu.scale_factor());
+        true
+    }
+
+    pub(crate) fn resize_native_surface(&mut self, font: &crate::settings::EffectiveFont) {
+        let rescaled = self.sync_terminal_scale(font);
+        self.state.titlebar_rect =
+            titlebar_press::titlebar_rect_after_rescale(self.state.titlebar_rect, rescaled);
+        let new_size = self.window_surface_size();
+        self.base.gpu.resize(new_size);
+    }
+
+    pub(crate) fn apply_window_geometry(&mut self, engine: &EngineRead<'_>) {
+        if self.state.fullscreen_stage_active() {
+            // 무대 중에는 배경 PTY 크기를 유지한다. 나간 뒤 첫 프레임에서 현재 영역으로 맞춘다.
+            self.state.stage_deferred_grid_resync = true;
+        } else {
+            let terminal_rect = self.compute_terminal_rect();
+            let (cols, rows) = self.base.gpu.grid_size_for_rect(&terminal_rect);
+            self.state.dispatch_intent(
+                crate::intent::Intent::Frame(
+                    crate::app::frame_effect::GeometryEffect::DefaultGrid { cols, rows }.into(),
+                )
+                .from_user_shortcut("window-resize"),
+            );
+            let cell_w = self.base.gpu.cell_width();
+            let cell_h = self.base.gpu.cell_height();
+            let scale_factor = self.base.gpu.scale_factor();
+            self.state
+                .resize_all(engine, terminal_rect, cell_w, cell_h, scale_factor);
+        }
+        self.mark_dirty();
+    }
+
+    /// 창의 engine과 함께 창 이벤트를 처리한다. engine은 App이 registry의 창 루트에서 찾아 넘긴다. 단계 순서는
+    /// `crate::view::key_event::run_key_event` 하나가 정하고, 메인 창이 가진 단계는 `key_event_steps`에 있다.
     fn handle_engine_event(
         &mut self,
         engine: &EngineRead<'_>,
         event: WindowEvent,
         ctx: &mut ViewCtx<'_>,
     ) -> ViewAction {
-        if self.outbound_drag_event(engine, &event, ctx.modal_active) {
-            return ViewAction::None;
-        }
-        // If a modal is active, block all input events before they reach egui.
-        // Only allow non-input events (resize, redraw, scale factor, focus) through.
-        if modal_blocks_input(ctx.modal_active, &event) {
-            return ViewAction::None;
-        }
-
+        self.sync_window_drawn();
         #[cfg(target_os = "linux")]
-        if self.consume_explorer_ime_key(engine, &event) {
-            return ViewAction::None;
+        if self.fallback_cont.is_some() && matches!(event, WindowEvent::Focused(false)) {
+            self.dismiss_pending_native_menu();
         }
-
-        // 팝업·host 위젯의 키 입력만 egui에 전달하고 나머지는 중앙 디스패처로 보낸다.
-        if self.route_tutorial_input(&event) {
-            return ViewAction::None;
-        }
-        let is_keyboard_event = matches!(
-            &event,
-            WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_)
-        );
-        let is_modifiers_event = matches!(&event, WindowEvent::ModifiersChanged(_));
-
-        // 무대 입력은 egui에 전달하며 배경으로 보내지 않는 검사는 keyboard.rs에서 한다.
-        let overlay_open =
-            self.state.keyboard_overlay_open() || self.state.fullscreen_stage_active();
-
-        // registry의 consumes_egui_input인 host 위젯만 egui에 직접 보낸다.
-        // plugin mesh 입력은 별도 전달 경로를 사용해 host가 먼저 소비하지 않게 한다.
-        let egui_surface = self
-            .state
-            .focused_surface_type(engine)
-            .kind_capability(engine, |d| d.consumes_egui_input);
-
-        let is_redraw_event = matches!(&event, WindowEvent::RedrawRequested);
-
-        // 메뉴를 닫는 클릭은 누름부터 뗌까지 egui와 Tasty 모두에 전달하지 않는다.
-        // 두 경로가 같은 판단을 쓰도록 egui 전달 전에 한 번 판정한다.
-        let menu_dismiss_swallow = self.begin_menu_dismiss_swallow(&event);
-
-        let (egui_consumed, egui_repaint) = if is_redraw_event {
-            // RedrawRequested를 egui에 넣으면 다시 그리기를 반복 요청하므로 제외한다.
-            (false, false)
-        } else if is_keyboard_event {
-            if overlay_open || egui_surface {
-                let from = self.base.gpu.egui_input_events_mut().len();
-                let result = self.base.gpu.handle_egui_event(&self.base.winit, &event);
-                self.remap_html_address_keys(engine, &event, from);
-                result
-            } else {
-                (false, false)
+        match &event {
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == winit::event::ElementState::Released =>
+            {
+                self.release_mesh_key(event.physical_key)
             }
-        } else if is_modifiers_event {
-            let (_, repaint) = self.base.gpu.handle_egui_event(&self.base.winit, &event);
-            (false, repaint)
-        } else if menu_dismiss_swallow {
-            (false, true)
-        } else {
-            self.base.gpu.handle_egui_event(&self.base.winit, &event)
-        };
-
-        if egui_repaint {
-            self.mark_dirty();
+            WindowEvent::Focused(false) => self.release_mesh_keys(),
+            _ => {}
         }
+        let key_settled = std::mem::take(&mut self.key_settled);
+        let mut host = key_event_steps::MainInputHost::new(self, engine, &mut ctx.plugin_bindings);
+        tasty_view::main_view::MainView::handle_event(
+            &mut host,
+            event,
+            ctx.modal_active,
+            key_settled,
+        )
+    }
 
-        let was_dirty = self.base.state.dirty;
-
-        match event {
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                self.base.gpu.sync_scale_factor(&self.base.winit);
-                let new_size = self.window_surface_size();
-                self.base.gpu.resize(new_size);
-                if self.state.fullscreen_stage_active() {
-                    // 무대 중에는 배경 PTY 크기를 유지한다. 나간 뒤 첫 프레임에서 현재 영역으로 맞춘다.
-                    self.state.stage_deferred_grid_resync = true;
-                } else {
-                    let terminal_rect = self.compute_terminal_rect();
-                    let (cols, rows) = self.base.gpu.grid_size_for_rect(&terminal_rect);
-                    self.state.dispatch_intent(
-                        crate::intent::Intent::Frame(
-                            crate::app::frame_effect::GeometryEffect::DefaultGrid { cols, rows }
-                                .into(),
-                        )
-                        .from_user_shortcut("window-resize"),
-                    );
-                    let cell_w = self.base.gpu.cell_width();
-                    let cell_h = self.base.gpu.cell_height();
-                    let scale_factor = self.base.gpu.scale_factor();
-                    self.state
-                        .resize_all(engine, terminal_rect, cell_w, cell_h, scale_factor);
-                }
-                self.mark_dirty();
-            }
-            WindowEvent::Focused(focused) => {
-                self.base.state.focused = focused;
-                // 포커스가 바뀌면 누름·뗌 짝이 끊길 수 있어 double-tap 추적을 초기화한다.
-                self.double_tap.reset();
+    /// 단계 11: egui 적재를 지난 창 사건을 종류별로 처리한다. `egui`는 적재 결과 (소비, 다시 그리기)다.
+    fn after_egui_feed(
+        &mut self,
+        engine: &EngineRead<'_>,
+        action: tasty_view::main_view::MainInput,
+        edit_judged: Option<crate::adapters::ui::input::edit_key::EditKey>,
+        egui_consumed: bool,
+        menu_dismiss_swallow: bool,
+    ) {
+        use tasty_view::main_view::MainInput;
+        match action {
+            // 창 상태 몫(`note_window_focus`)은 App 이 도착 때 적용했다. 여기는 입력 순서 몫이라 보류 뒤에 줄을 선다.
+            MainInput::Focus(focused) => {
+                let releases = self.state.release_on_window_focus(focused);
+                self.base.gpu.egui_input_events_mut().extend(releases);
                 if !focused {
-                    if self.ime_preedit.is_some() {
+                    self.cancel_field_composition();
+                    if self.presentation.ime_preedit.is_some() {
                         self.flush_ime_preedit(engine);
                     }
                     self.base.state.modifiers = ModifiersState::empty();
@@ -523,13 +867,11 @@ impl MainView {
                 }
                 self.mark_dirty();
             }
-            WindowEvent::Occluded(false) => {
-                self.mark_dirty();
-            }
+            MainInput::Occluded(occluded) => self.note_occlusion(occluded),
             // 오버레이 host 가 별도 최상위 창인 OS 는 주 창 이동을 직접 따라가야 한다.
-            WindowEvent::Moved(_) => self.base.gpu.follow_overlay_host(),
-            WindowEvent::ModifiersChanged(modifiers) => {
-                self.base.state.modifiers = modifiers.state();
+            MainInput::FollowOverlay => self.base.gpu.follow_overlay_host(),
+            MainInput::Modifiers(modifiers) => {
+                self.base.state.modifiers = modifiers;
                 let mut dirty = self.update_hovered_link(engine);
                 // modifier 변화에 따라 키캡 표시 대상과 다시 그리기를 갱신한다.
                 let mods = self.base.state.modifiers;
@@ -544,75 +886,56 @@ impl MainView {
                 {
                     dirty = true;
                 }
-                // 홀드 조합을 갱신한다. 조합별 표시 지연과 페이드는 draw_modifier_hint가 처리한다.
-                if self
-                    .state
-                    .modifier_hint
-                    .update_hold(ctrl, alt, option, shift)
-                {
+                // 홀드 조합을 갱신한다. 조합별 표시 지연과 페이드는 modifier_hint_overlay의 sync·draw_hint_popup이 처리한다.
+                if self.state.modifier_hint.update_hold(
+                    ctrl,
+                    alt,
+                    option,
+                    shift,
+                    self.base.gpu.event_arrival(),
+                ) {
                     dirty = true;
                 }
                 if dirty {
                     self.mark_dirty();
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } => {
-                self.handle_keyboard_input(engine, &event, egui_consumed);
+            MainInput::Key(event) => {
+                self.handle_keyboard_input(engine, &event, edit_judged);
             }
-            WindowEvent::Ime(ime_event) => {
-                self.handle_ime(engine, ime_event, egui_consumed);
+            MainInput::Ime(ime_event) => {
+                let owned = matches!(
+                    self.key_decision,
+                    crate::adapters::ui::input::key_nodes::KeyDecision::Path(_)
+                );
+                self.handle_ime(engine, ime_event, owned || egui_consumed);
             }
-            WindowEvent::CursorMoved { position, .. } => {
+            MainInput::MovePointer(position) => {
                 self.handle_cursor_moved(engine, position, egui_consumed);
             }
-            WindowEvent::CursorLeft { .. } => {
+            MainInput::LeavePointer => {
                 self.handle_cursor_left();
             }
-            WindowEvent::MouseInput {
-                state: button_state,
-                button,
-                ..
-            } => {
-                self.handle_mouse_input(
-                    engine,
-                    button_state,
-                    button,
-                    egui_consumed,
-                    menu_dismiss_swallow,
-                );
+            MainInput::Button(state, button) => {
+                self.handle_mouse_input(engine, state, button, egui_consumed, menu_dismiss_swallow)
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            MainInput::Wheel(delta) => {
                 self.handle_mouse_wheel(engine, delta, egui_consumed);
             }
-            WindowEvent::HoveredFile(path) => {
+            MainInput::HoverFile(path) => {
                 self.handle_hovered_file(path);
             }
-            WindowEvent::HoveredFileCancelled => {
+            MainInput::CancelHoverFile => {
                 self.handle_hovered_file_cancelled();
             }
-            WindowEvent::DroppedFile(path) => {
+            MainInput::DropFile(path) => {
                 self.handle_dropped_file(path);
             }
-            WindowEvent::RedrawRequested => {
-                // App owns prepare → execute geometry/input → render ordering.
-                self.mark_dirty();
-            }
-            _ => {}
         }
-
-        if self.base.state.dirty && !was_dirty {
-            self.base.winit.request_redraw();
-        }
-
-        ViewAction::None
     }
 }
 
 impl View for MainView {
-    fn poll_local_reads(&mut self, owner: &mut crate::app::local_reads::ReadRequests) {
-        self.poll_local_read_results(owner);
-    }
-
     fn base(&self) -> &ViewBase {
         &self.base
     }
@@ -661,16 +984,4 @@ impl MainView {
             );
         }
     }
-}
-
-fn modal_blocks_input(modal: bool, event: &WindowEvent) -> bool {
-    modal
-        && !matches!(
-            event,
-            WindowEvent::Resized(_)
-                | WindowEvent::RedrawRequested
-                | WindowEvent::ScaleFactorChanged { .. }
-                | WindowEvent::ModifiersChanged(_)
-                | WindowEvent::Focused(_)
-        )
 }

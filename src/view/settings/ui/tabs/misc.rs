@@ -1,4 +1,4 @@
-//! Lua 스크립트 관리와 Windows용 tastyrc 편집.
+//! Lua 스크립트 관리.
 //! 단축키는 조회만 하며 편집은 Keybindings의 Scripts 화면에서 한다.
 
 use std::collections::HashMap;
@@ -12,8 +12,6 @@ use tasty_ui_widgets::{
 use crate::adapters::ui::icons;
 use crate::i18n::t;
 use crate::settings::{AUTO_TRIGGER_EVENTS, AutoTrigger, KeybindingSettings, Settings, hash_file};
-#[cfg(windows)] // tastyrc 섹션(Windows 전용)에서만 사용.
-use tasty_ui_widgets::vspace;
 
 /// changed 배지 고정 높이 (디자인 `height: 16`).
 const BADGE_HEIGHT: LogicalPx = LogicalPx(16.0);
@@ -83,44 +81,6 @@ enum Pending {
     AddTrigger(String, AutoTrigger),
     /// id 의 자동실행 트리거 제거.
     RemoveTrigger(String, AutoTrigger),
-}
-
-/// tastyrc 섹션: Tasty 모드에서 적용되는 bashrc 사용자 영역 편집.
-#[cfg(windows)]
-pub fn draw_tastyrc_subtab(ui: &mut egui::Ui, bashrc_user_draft: &mut Option<String>) {
-    let th = crate::theme::theme();
-
-    ui.heading(t("settings.misc.bashrc.heading"));
-    vspace(ui, th.spacing_xs);
-    ui.label(
-        egui::RichText::new(t("settings.misc.bashrc.description"))
-            .small()
-            .color(th.text_muted()),
-    );
-    vspace(ui, th.spacing_sm);
-
-    // draft는 mod.rs 진입부에서 lazy 로드되므로 이 시점엔 항상 Some.
-    let draft = bashrc_user_draft.get_or_insert_with(crate::settings::general::load_user_bashrc);
-
-    ui.horizontal(|ui| {
-        if ui.button(t("settings.misc.bashrc.reset_button")).clicked() {
-            *draft = crate::settings::general::INITIAL_USER_BASHRC.to_string();
-        }
-    });
-    vspace(ui, th.spacing_xs);
-
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .drag_to_scroll(false)
-        .show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::multiline(draft)
-                    .font(egui::TextStyle::Monospace)
-                    .desired_rows(20)
-                    .desired_width(f32::INFINITY)
-                    .code_editor(),
-            );
-        });
 }
 
 // ── Scripts 관리 창 ───────────────────────────────────────────────────────
@@ -606,7 +566,7 @@ fn draw_script_path(ui: &mut egui::Ui, th: &tasty_type_appearance::theme::Theme,
     });
 }
 
-/// changed 배지 — warn 글리프 12 + "changed", mono micro(10), accent-warning
+/// changed 배지 — warn 글리프 12 + "changed", font-label micro(10), accent-warning
 /// color-mix(40% border / 12% bg).
 fn draw_changed_badge(ui: &mut egui::Ui, th: &tasty_type_appearance::theme::Theme) {
     let warn = th.accent_warning().to_egui();
@@ -616,7 +576,7 @@ fn draw_changed_badge(ui: &mut egui::Ui, th: &tasty_type_appearance::theme::Them
     let pad_x = th.spacing_sm.value(); // 8 (배지 좌우)
     let galley = ui.painter().layout_no_wrap(
         t("settings.scripts.changed_badge").to_string(),
-        egui::FontId::monospace(micro),
+        tasty_ui_widgets::label_font(micro),
         egui::Color32::PLACEHOLDER,
     );
     let w = pad_x * 2.0 + glyph + gap + galley.rect.width();
@@ -650,7 +610,7 @@ fn draw_changed_badge(ui: &mut egui::Ui, th: &tasty_type_appearance::theme::Them
     ui.painter().galley(pos, galley, ink);
 }
 
-/// Add card — 인라인 카드(surface-raised + border-default + radius). File(경로 +
+/// Add card — 인라인 카드(surface-raised + border-strong + radius). File(경로 +
 /// Browse…) / Display name / Cancel·Add script.
 fn draw_add_card(
     ui: &mut egui::Ui,
@@ -662,7 +622,7 @@ fn draw_add_card(
         .fill(th.surface_raised().to_egui())
         .stroke(egui::Stroke::new(
             th.border_width.value(),
-            th.border_default().to_egui(),
+            th.border_strong().to_egui(),
         ))
         .corner_radius(th.corner_radius.value())
         .inner_margin(egui::Margin::same(th.spacing_md.value() as i8))
@@ -672,7 +632,7 @@ fn draw_add_card(
             ui.label(
                 egui::RichText::new(t("settings.scripts.new_card").to_uppercase())
                     .size(th.font_size_micro.value())
-                    .monospace()
+                    .family(tasty_ui_widgets::label_font_family())
                     .color(th.text_muted_raised()),
             );
             // File 행 — 라벨(100) + 경로 Input + Browse….
@@ -807,6 +767,22 @@ mod tests {
 
     fn test_theme() -> tasty_type_appearance::theme::Theme {
         tasty_themes::mocha_fallback()
+    }
+
+    /// Scripts 추가 카드는 raised 카드라 외곽이 border-strong이다.
+    #[test]
+    fn the_add_card_edges_with_border_strong() {
+        let head = t("settings.scripts.new_card").to_uppercase();
+        for th in crate::painted_test_support::themes() {
+            let strong = th.border_strong().to_egui();
+            assert_ne!(strong, th.border_default().to_egui());
+            let p = crate::painted_test_support::paint(|ui| {
+                let mut settings = Settings::default();
+                let mut st = ScriptsUiState::default();
+                draw_add_card(ui, &th, &mut settings, &mut st);
+            });
+            assert_eq!(p.edge_around(p.text_rect(&head)), strong);
+        }
     }
 
     fn seeded_settings(count: usize) -> Settings {

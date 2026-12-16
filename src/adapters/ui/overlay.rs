@@ -1,22 +1,15 @@
-//! 토스트·배너·단축키 도움말·튜토리얼을 그린다.
+//! 토스트·배너·튜토리얼을 그린다. 단축키 도움말은 팝업 인스턴스다(`modifier_hint_overlay`).
 //! 팝업과 같은 LayoutContext를 공유하되 입력 처리는 각 오버레이의 규칙을 따른다.
 
 use crate::state::MainViewState;
 
-/// 더보기 메뉴가 열려 있는 배너의 범위. 팝업 상태와 대상 surface를 함께 확인한다.
+/// 더보기 메뉴가 열려 있는 배너의 범위들. 메뉴 인스턴스가 대상 surface를 가진다.
 fn mouse_capture_more_menu_open_for(
     state: &MainViewState,
-) -> Option<crate::adapters::ui::banner::BannerScope> {
-    if !state
-        .popups
-        .is_open(crate::adapters::ui::mouse_capture_menu::MOUSE_CAPTURE_BANNER_MENU_POPUP_ID)
-    {
-        return None;
-    }
-    state
-        .dialogs
-        .mouse_capture_banner_menu_target
+) -> Vec<crate::adapters::ui::banner::BannerScope> {
+    crate::adapters::ui::mouse_capture_menu::open_targets(state)
         .map(crate::adapters::ui::banner::BannerScope::Surface)
+        .collect()
 }
 
 /// 오버레이를 그린다. Foreground 레이어의 상대 순서는 egui_bridge에서도 조정한다.
@@ -34,22 +27,15 @@ pub(crate) fn draw_overlays(
         .set_lifetime_ms(engine.settings.overlay.toast_duration_ms);
     state.toasts.draw(ctx, draw_ctx, reduced_motion);
 
-    // View 배너의 기본 표시 영역은 탭바 아래다. 배너는 마우스만 소비한다.
+    // 타이틀바와 Bay를 제외한 작업 영역을 View 배너와 튜토리얼이 함께 쓴다.
     let th = crate::theme::theme();
-    let screen = ctx.screen_rect();
-    let view_placeholder = Some(egui::Rect::from_min_max(
-        egui::pos2(screen.left(), screen.top() + th.tab_bar_height.value()),
-        screen.max,
-    ));
+    let content_area = crate::adapters::ui::to_egui_rect(terminal_rect, scale_factor);
     // 메뉴가 열려 있는 동안에는 포인터가 떠나도 더보기 버튼을 강조한다.
     let more_menu_open_for = mouse_capture_more_menu_open_for(state);
     let active_workspace = engine
         .core
         .workspace_at(draw_ctx.active_workspace)
-        .map(|ws| (draw_ctx.active_workspace, ws.id));
-    state
-        .attach_notices
-        .sync_banner(&mut state.banners, active_workspace);
+        .map(|ws| ws.id);
     let tab_name = |surface: u32| {
         let layout = engine
             .core
@@ -70,30 +56,45 @@ pub(crate) fn draw_overlays(
         ctx,
         draw_ctx,
         &th,
-        view_placeholder,
+        Some(content_area),
         reduced_motion,
-        more_menu_open_for.as_ref(),
+        &more_menu_open_for,
     );
-    state.banner_hovered = banner_result.hovered;
-    state.banner_layer = Some(banner_result.layer);
-    if let Some((scope, trigger_rect)) = banner_result.more_clicked {
-        crate::adapters::ui::mouse_capture_menu::open(state, engine, ctx, &scope, trigger_rect);
-    }
-    if let Some((workspace_id, clicks)) = banner_result.attach_refusal {
-        if clicks.dismiss {
-            state.attach_notices.dismiss(workspace_id);
-        }
-        // 매핑 지우기는 `tasty set workspace --clear-mapping`과 같은 저널 경로로 지운다.
-        if clicks.remove && engine.find_workspace_index_for_id(workspace_id).is_some() {
-            state.dispatch_intent(
-                crate::intent::Intent::DirectRename(
-                    crate::intent::rename::DirectRename::ClearWorkspaceMapping { workspace_id },
-                )
-                .from_user_menu("attach_refusal_banner"),
-            );
-        }
+    for action in banner_result.web_actions.script {
+        state.dispatch_intent(
+            crate::intent::Intent::Frame(crate::app::frame_effect::DrawEffect::Html(action).into())
+                .from_user_menu("html-script-banner"),
+        );
     }
 
+    for action in banner_result.web_actions.receive {
+        state.dispatch_intent(
+            crate::intent::Intent::Frame(
+                crate::app::frame_effect::DrawEffect::HtmlReceive(action).into(),
+            )
+            .from_user_menu("html-receive-banner"),
+        );
+    }
+
+    state.banner_hovered = banner_result.hovered;
+    state.banner_layer = Some(banner_result.layer);
+    for popup in state
+        .popups
+        .entries_of_mut(super::mouse_capture_menu::MOUSE_CAPTURE_BANNER_MENU_POPUP_ID)
+    {
+        if let super::popup::PopupPayload::MouseCaptureMenu(menu) = &mut popup.payload {
+            menu.trigger_rect = banner_result
+                .more_buttons
+                .iter()
+                .find(|(scope, _, _)| {
+                    *scope == super::banner::BannerScope::Surface(menu.surface_id)
+                })
+                .map_or(egui::Rect::NOTHING, |(_, _, rect)| *rect);
+        }
+    }
+    for (scope, trigger_rect) in banner_result.more_clicked {
+        crate::adapters::ui::mouse_capture_menu::open(state, engine, ctx, &scope, trigger_rect);
+    }
     if let Some((workspace_id, clicks)) = banner_result.attach_size_sync {
         use crate::intent::AttachSizeSyncAction;
         let action = if clicks.retry {
@@ -106,19 +107,7 @@ pub(crate) fn draw_overlays(
         );
     }
 
-    // 단축키 도움말은 키보드 포커스를 받지 않으며, 홀드 조합에 따라 표시 지연이 다르다.
-    let hint_result = crate::adapters::ui::modifier_hint_overlay::draw_modifier_hint(
-        ctx,
-        &mut state.modifier_hint,
-        engine.settings,
-        &th,
-        reduced_motion,
-    );
-    state.modifier_hint_hovered = hint_result.hovered;
-    state.modifier_hint_layer = hint_result.layer;
-
     // 튜토리얼은 말풍선만 마우스를 소비하며 마커 위치는 매 프레임 다시 계산한다.
-    let content_area = crate::adapters::ui::to_egui_rect(terminal_rect, scale_factor);
     crate::adapters::ui::tutorial::draw_tutorial_overlay(
         ctx,
         state,
@@ -127,15 +116,37 @@ pub(crate) fn draw_overlays(
         content_area,
         &th,
     );
+}
 
-    if let Some((pos, size)) = hint_result.persist {
-        // 드래그를 놓았을 때 위치·크기를 저장한다. 다른 창과 공유하며 마지막 저장값이 남는다.
-        let mut new_settings = engine.settings.clone();
-        new_settings.modifier_hint.pos = Some(pos);
-        new_settings.modifier_hint.size = Some(size);
-        state.dispatch_intent(
-            crate::app::command::DomainIntent::UpdateSettings(new_settings)
-                .from_user_menu("modifier_hint.geometry"),
-        );
+#[test]
+fn view_banner_begins_inside_the_scaled_work_area_below_the_top_bar() {
+    use crate::adapters::ui::banner::{BannerKey, BannerScope, BannerState, defs};
+    use crate::model::{PhysicalPx, PhysicalRect};
+    let (mut state, mut session) = crate::state::tests::test_state();
+    let engine = session.borrow_mut();
+    let theme = crate::theme::theme();
+    let top = theme.titlebar_height.value() + 48.0;
+    let scale = 2.0;
+    let work = PhysicalRect {
+        x: PhysicalPx(0.0),
+        y: PhysicalPx(top * scale),
+        width: PhysicalPx(1600.0),
+        height: PhysicalPx(900.0),
+    };
+    let id = defs::BANNER_MOUSE_CAPTURE;
+    state
+        .banners
+        .push(BannerState::persistent(id, BannerScope::View));
+    let ctx = egui::Context::default();
+    let layout = crate::adapters::ui::LayoutContext::window_only();
+    for _ in 0..2 {
+        let _frame = ctx.run(egui::RawInput::default(), |ctx| {
+            draw_overlays(ctx, &mut state, &engine.read(), &layout, work, scale)
+        });
     }
+    let card = state
+        .banners
+        .card_rect(&BannerScope::View, &BannerKey::Host(id))
+        .unwrap();
+    assert_eq!(card.top(), top + theme.spacing_sm.value());
 }

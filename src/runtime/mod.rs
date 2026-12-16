@@ -8,6 +8,8 @@ pub(crate) mod engine_runtime;
 pub(crate) mod engine_session;
 pub(crate) mod journal;
 pub(crate) mod journal_product;
+pub(crate) mod layout_stream;
+pub(crate) mod surface_objects;
 pub(crate) mod surface_restorer;
 mod terminal_access;
 mod terminal_activity;
@@ -18,6 +20,7 @@ mod tests;
 
 pub(crate) mod agent;
 
+pub(crate) mod child_graph;
 pub(crate) mod child_terminal;
 
 pub(crate) mod terminal_store;
@@ -70,4 +73,4 @@ pub(crate) mod html_script;
 pub(crate) mod surface_binding;
 
 #[cfg(feature = "gui")]
-pub(crate) mod dag_query;
+pub(crate) mod workflow_query;

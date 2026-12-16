@@ -33,6 +33,8 @@ finish_boot
 - 오류 화면용 창이나 GPU를 만들지 못하면 같은 문구를 OS 메시지 상자로 보인다. Linux는 zenity가 없으면 데스크톱 알림이다(`single_instance::second::show_notice`). 데이터 폴더 사용 중 화면도 같은 폴백을 쓴다.
 - debug 빌드는 `TASTY_DEBUG_BOOT_FAULT=app_new|assemble`로 두 실패를 주입할 수 있다(`src/boot/debug_boot_fault.rs`). release에는 이 경로가 없다.
 
+GUI 시작 때 설정 경로 상태를 한 번 읽는다. 파일이 없으면 첫 창의 GPU와 셸 복구 창의 이벤트 처리 경로로 [구성 마법사](../features/settings/index.md#첫-실행-설정)를 먼저 연다. 경로 상태를 모르는 경우 임의로 새 설정을 시작하지 않는다. 마법사는 설정 저장 완료를 기다린 뒤 같은 창으로 부팅을 이어간다. 이 부팅은 개발 빌드에서도 번들을 다시 동기화하지 않는다. 이후 일반 개발 부팅은 기존 개발 번들 동기화 정책을 따른다.
+
 일반 부팅과 shell setup 완료는 같은 begin_boot로 합류한다. 새 창·parked 복원은 `window_lifecycle/pending.rs`의 pending 관계와 journal 준비 관측을 사용한다. 공유 registry는 AppServices의 같은 Arc를 주입한다. 특정 첫 View의 실행 자원을 전역 서비스 원본으로 사용하지 않는다.
 
 ## 부팅 가드 (bootstrap 불변식)
@@ -49,10 +51,15 @@ finish_boot
   WaitingEngine 이 아니거나 부팅 완료 후(steady-state 종료 cascade)에는 no-op.
   이 구간의 계측은 종료 쪽 마커 `S2 boot_worker_reclaim` 이다 —
   [shutdown-sequence](shutdown-sequence.md).
-- **AppEvent** 는 종료 계열(Shutdown/QuitRequested)만 즉시 처리하고 나머지는
-  `BootResources.pending_events` 에 지연 → Ready 후 도착 순서대로 재생한다. 특히
-  `TerminalOutput` 을 부팅 중 소비하면 대상 engine 이 아직 창에 붙기 전의 임시 관계
+- **AppEvent** 중 종료 요청과 `JournalReady`는 즉시 처리한다. 로딩 창은
+  `drive_boot_frame`이 다음 프레임을 직접 요청하므로 이 창의 즉시 `EguiRepaint`는
+  보류하지 않고 버린다. 나머지 이벤트는 journal 게시 중에는 `PublicationInputs`에,
+  그 외에는 `BootResources.pending_events`에 보관해 부팅 완료 후 처리한다. 특히
+  `SessionOutputReady`를 부팅 중 소비하면 대상 engine 이 아직 창에 붙기 전의 임시 관계
   (`App.engines`)에 있어 waker dedup 게이트가 닫힌 채 wake 가 유실된다.
+- **게시 중 보류** 시 `PublicationInputs`는 같은 창의 즉시 갱신 요청을 하나로 합치고
+  지연 갱신은 가장 이른 시각만 보존한다. 부팅 완료 후에도 같은 규칙을 적용한다.
+  내부 깨우기 요청만 거절되면 입력 손실 알림은 표시하지 않는다.
 - **IPC** 는 서버 자체가 `finish_boot` 에서 시작하므로 부팅 중 유입이 구조적으로
   없다. `about_to_wait` 의 steady-state 파이프라인(plugin pump / intent drain 등)도
   부팅 미완 동안 타지 않는다.
@@ -62,13 +69,15 @@ finish_boot
 
 첫 요청이 없어도 필요한 초기화는 부팅에서 수행한다. 플러그인 설치·namespace 표 등록과 프로세스 기동은 구분한다. 판단 기준은 [플러그인 제작 가이드](../dev-guide/plugin-development.md)에 있다.
 
+헤드리스는 `run_headless`에 들어가기 전에 GUI와 같은 데이터 홈 writer 잠금 선점(`src/boot/home_lock.rs`)을 거친다. 호스트 로그 파일을 열기 전이다. 잠금이 다른 인스턴스에 잡혀 있으면 홈을 바꾸지 않고 stderr에 "이미 사용 중인 데이터 폴더" 문구를 쓴 뒤 종료 코드 1로 끝나고, 얻은 잠금은 `App::new_headless`를 거쳐 저널 worker에 넘긴다([데이터 홈 단일 소유](../features/layout-persistence/index.md#데이터-홈-단일-소유)).
+
 `run_headless`의 메모리 저장소 초기화는 `src/boot/headless_memory.rs`의 `boot_memory`가 맡는다. 기존 부팅 정비와 오류 시 대체 저장소 연결을 수행한 뒤 같은 위치에서 App을 생성하며, IPC·플러그인·엔진 초기화 순서는 유지한다.
 
 지금 명부에 오른 일과 조합별 자리:
 
 | 일 | headless | gui |
 |----|----------|-----|
-| 번들 plugin 설치 (`install_builtins_if_needed`) | `run_headless` (`src/boot.rs`) | `prepare_plugin_manager` (`src/app/window_lifecycle.rs`) |
+| 개발 빌드의 번들 plugin 설치 (`install_builtins_if_needed`) | `run_headless` (`src/boot.rs`) | `prepare_plugin_manager` (`src/app/window_lifecycle.rs`) |
 | namespace 소유 표 설치 (`install_namespace_table`) | `run_headless` (`src/boot.rs`) | `prepare_plugin_manager` (`src/app/window_lifecycle.rs`) |
 | 공용 표 반영: 상속 환경변수 제거 규칙·namespace 소유 상태 (`publish_shared_tables`) | `run_headless` (`src/boot.rs`) | `prepare_plugin_manager` (`src/app/window_lifecycle.rs`) |
 | agent 재시작 기록 정리·핸들 재적재 (`purge_stale_agent_state_on_boot`) | `bootstrap_engine` (`src/boot.rs`) | `finish_boot` (`src/app/boot_machine.rs`) |
@@ -77,9 +86,9 @@ finish_boot
 
 설치와 namespace 표 등록 자체는 프로세스를 시작하지 않는다. 헤드리스는 이 메타데이터만 준비하고 플러그인이 필요한 첫 호출까지 기동을 미룬다. GUI는 `prepare_plugin_manager`로 메타데이터를 준비하고 엔진을 만든 뒤 `start_plugin_manager`(`discover_and_start`)로 활성 플러그인을 기동한다.
 
-두 환경 모두 메타데이터 준비(번들 설치·갱신, namespace 표, 설치 목록, 상속 환경변수 제거 규칙과 namespace 소유 상태 반영)를 엔진 생성보다 먼저 한다. 엔진은 생성 중에 복원 셸이나 기본 셸을 만들 수 있으므로, 활성 플러그인이 선언한 제거 규칙([플러그인 제작 가이드](../dev-guide/plugin-development.md#상속-환경변수-제거-contributesstrip_inherited_env))이 그 첫 셸부터 적용되고, agent task 생성·실행의 provider 자격 판정([작업 러너 §agent task](../dev-guide/agent-runner.md#agent-task))도 표 발행 뒤에만 일어난다. 헤드리스는 엔진과 매니저가 같은 waker factory를 쓴다. 가드는 이 순서도 본문 안 첫 등장 위치로 확인한다. agent 러너 스레드는 두 환경 모두 `agent.task_run --action start` 전까지 시작하지 않는다([작업 러너](../dev-guide/agent-runner.md)).
+배포 빌드는 번들을 자동 설치하지 않는다. 설치본마다 승인 기록과 파일을 대조하고 실행할 때도 다시 확인한다. 두 환경 모두 메타데이터 준비(개발 빌드의 번들 설치·갱신, namespace 표, 설치 목록, 상속 환경변수 제거 규칙과 namespace 소유 상태 반영)를 엔진 생성보다 먼저 한다. 엔진은 생성 중에 복원 셸이나 기본 셸을 만들 수 있으므로, 활성 플러그인이 선언한 제거 규칙([플러그인 제작 가이드](../dev-guide/plugin-development.md#상속-환경변수-제거-contributesstrip_inherited_env))이 그 첫 셸부터 적용되고, agent task 생성·실행의 provider 자격 판정([작업 러너 §agent task](../dev-guide/agent-runner.md#agent-task))도 표 발행 뒤에만 일어난다. 헤드리스는 엔진과 매니저가 같은 waker factory를 쓴다. 가드는 이 순서도 본문 안 첫 등장 위치로 확인한다. agent 러너 스레드는 두 환경 모두 `agent.task_run --action start` 전까지 시작하지 않는다([작업 러너](../dev-guide/agent-runner.md)).
 
-`src/source_guards/jobs_anchored_at_boot.rs`는 GUI와 헤드리스의 지정된 부팅 함수가 필요한 초기화를 호출하는지 확인한다. 한쪽 환경의 호출이 빠져도 실패한다.
+`crates/tasty-doc-guards/src/source_guards/jobs_anchored_at_boot.rs`는 GUI와 헤드리스의 지정된 부팅 함수가 필요한 초기화를 호출하는지 확인한다. 한쪽 환경의 호출이 빠져도 실패한다.
 
 ## 로딩 프레임
 
@@ -121,30 +130,34 @@ hidden 창은 `RedrawRequested` 를 못 받을 수 있으므로 첫 프레임은
   [shutdown-sequence "종료 화면"](shutdown-sequence.md) · [종료 시퀀스 — 종료 cascade + Drop tail](shutdown-sequence.md).
 - 갤러리 specimen: `crates/tasty-gallery/src/catalog/chrome_loading.rs`
   (Chrome 카테고리) — 부팅 5종(기본/최소창/phase 문구 3종/문구 없음/Latte) +
-  종료 2종(기본/phase 문구 4종) + 첫 실행 셸 설정 화면 9장(Windows 판정 4종, macOS 3종 — 디렉터리·실행 권한 없음·fish 확정, Latte 2장)
+  종료 2종(기본/phase 문구 4종) + 첫 실행 셸 설정 화면 14장(Windows 판정 4종, macOS 4종 — 파일 없음·디렉터리·실행 권한 없음·fish 확정, Latte 2장, 저장값이 거부되고 기본 위치에 Git Bash가 있는 Windows 4장)
   + 부팅 오류 화면 4장(엔진 오류, 데이터 폴더 사용 중, 웹훅 포트, Latte 데이터 폴더 사용 중).
   웹훅 포트 장은 디자인 시안 순서를 지키는 긴 CLI 안내 문구 예시이며, 본체는 이 경우 화면을 띄우지 않는다.
 - **첫 실행 셸 설정 화면** — `render_shell_setup` 은 공용 view
   `tasty_ui_widgets::shell_setup_screen` 을 부르고 갤러리도 같은 함수를 그린다. 부팅 화면과
   같은 `bg-app` 채움(GPU clear 색 포함)과 락업 아래에 `size-360` 폭 폼을 세로 가운데에 쌓는다.
-  카드는 없다. 폼은 제목 "Choose a shell", 부제, Windows 전용 Git Bash 안내 줄(상자 없는
+  카드는 없다. 폼은 제목 "Choose a shell", 부제, Windows Git Bash 안내 줄(상자 없는
   경고색 caption, `alertTriangle`), mono 경로 `Input`, 검증 줄, 오른쪽 정렬 버튼 줄이며
   간격은 `spacing_sm` 이고 버튼 줄 위에 `spacing_sm` 을 한 번 더 둔다.
   - 검증 줄은 호스트 판정마다 한 문구다. 빈 경로는 문구 없이 caption 한 줄 높이만 잡고,
-    파일이 없으면 "No file at this path", Windows 에서 파일은 있지만 이름에 bash·zsh가 없으면
-    "Not a bash or zsh executable", macOS·Linux 에서 디렉터리면 "This path is a folder, not a
+    파일이 없으면 "No file at this path", Windows 에서 경로에 무언가 있지만 Git Bash 가 아니면
+    "Not Git Bash. Use bash.exe from Git for Windows", macOS·Linux 에서 디렉터리면 "This path is a folder, not a
     program", 실행 권한이 없으면 "This file has no permission to run"(모두 `alertCircle`·accent-danger),
-    쓸 수 있으면 "Shell found"(`check`·accent-success)다. 판정은 설정의 `ShellPathStatus` 를 그대로
+    쓸 수 있으면 macOS·Linux 는 "Shell found", Windows 는 "Git Bash found"(`check`·accent-success)다. 판정은 설정의 `ShellPathStatus` 를 그대로
     옮긴다. macOS·Linux 는 이름을 보지 않으므로 fish 같은 셸도 확정할 수 있다.
-  - 이 화면은 설정 셸을 쓸 수 없고 대체할 셸도 없을 때, 그리고 macOS·Linux 에서 설정 셸이
-    디렉터리이거나 실행 권한 없는 파일일 때(대체하지 않는 판정) 열린다([터미널 surface "실행할 셸"](../surfaces/terminal/index.md)).
+  - 이 화면은 설정 셸을 쓸 수 없고 대체할 셸도 없을 때, macOS·Linux 에서 설정 셸이 디렉터리이거나
+    실행 권한 없는 파일일 때, Windows 에서 저장값이 Git Bash 가 아니거나 없는 경로일 때(대체하지 않는 판정) 열린다([터미널 surface "실행할 셸"](../surfaces/terminal/index.md)).
     입력란은 설정한 셸 경로로 채워 열리므로 판정 줄이 곧바로 원인을 보인다. 빈 설정이면 빈 칸이다.
+    Windows 안내 줄은 항상 보인다. 기본 위치에서 Git Bash 를 찾지 못했으면 "Git Bash was not found in the
+    default install locations. Install Git for Windows, or enter the path to bash.exe if it is elsewhere.", 찾았으면
+    "On Windows, Tasty runs only Git Bash. Enter the path to its bash.exe." 다. 이 탐색 결과만 따르므로 입력 중에
+    판정이 바뀌어도 그대로다.
   - 버튼은 공용 `Button` Secondary "Quit"(앱 종료)과 Primary "Use this shell"(md)이다.
     판정이 유효할 때만 확인이 활성이며 Enter 확인도 같은 조건을 따른다. disabled 모양은
     공용 규칙(중립 상자와 disabled ink)을 따른다.
   - 경로 판정 시험은 플랫폼별로 나뉜다. `src/gfx/gpu/shell_setup.rs`의 시험 모듈은 Unix
-    실행 권한 fixture를 쓰므로 Windows 빌드에서 제외한다. Windows의 bash·zsh 이름 조건은
-    `tasty-settings`의 `shell_path` 시험으로 확인하며, 이 시험들은 실제 화면 입력 검증을 대신하지 않는다.
+    실행 권한 fixture를 쓰므로 Windows 빌드에서 제외한다. Windows의 Git Bash 배치 조건은
+    `tasty-utils`의 `shell_family`와 `tasty-settings`의 `shell_path` 시험으로 확인하며, 이 시험들은 실제 화면 입력 검증을 대신하지 않는다.
 - **부팅 오류 화면** — `render_boot_error` 는 공용 view `tasty_ui_widgets::boot_error_screen` 을
   부르고 갤러리도 같은 함수를 그린다. 로딩·셸 설정 화면과 같은 구조로 `bg-app` 채움 위에 락업 →
   `spacing_xl` → `boot-form-width`(360) 폼을 세로 가운데에 쌓는다. 카드와 그림자는 없다. 폼은

@@ -127,6 +127,19 @@ impl ViewportInfo {
 }
 
 impl TerminalState {
+    /// 배치 순번을 올린다. 한 처리는 한 지점에서만 부른다.
+    pub(crate) fn note_relayout(&mut self) {
+        self.relayout_seq = self.relayout_seq.wrapping_add(1);
+    }
+
+    /// 대체 화면 사용 여부를 바꾼다. 실제로 바뀔 때만 배치 순번을 올린다.
+    pub(crate) fn set_use_alternate(&mut self, on: bool) {
+        if self.use_alternate != on {
+            self.use_alternate = on;
+            self.note_relayout();
+        }
+    }
+
     pub(crate) fn content_cut(&self) -> ContentCut {
         ContentCut {
             epoch: if self.use_alternate {
@@ -167,23 +180,56 @@ impl Terminal {
         viewport: &TerminalViewport,
         read: impl FnOnce(crate::TerminalReadView<'_>) -> R,
     ) -> R {
+        let lock_requested = crate::lock_timing::requested();
         let state = self.lock_state();
+        let lock_acquired = crate::lock_timing::acquired(lock_requested);
         let view = viewport.resolve(state.content_cut());
-        read(crate::TerminalReadView {
+        let result = read(crate::TerminalReadView {
             state: &state,
             viewport: view,
-        })
+        });
+        drop(state);
+        crate::lock_timing::released(
+            crate::lock_timing::LockSite::View,
+            lock_requested,
+            lock_acquired,
+        );
+        result
     }
 
     /// Read the live grid/history without constructing or owning a local View.
     pub fn with_content<R>(&self, read: impl FnOnce(crate::TerminalReadView<'_>) -> R) -> R {
         self.with_view(&TerminalViewport::LIVE, read)
     }
+
+    /// [`Terminal::feed_bytes`]와 같지만 이미 연 대체 화면의 epoch를 그대로 둔다.
+    /// 호출자가 같은 화면을 다시 그린다고 보장하는 바이트에 쓴다. 그 안의 `?1049h`가
+    /// 열린 대체 화면을 다시 지워도 그 위의 선택을 새 화면으로 보지 않는다.
+    pub fn feed_redraw(&mut self, data: &[u8]) -> bool {
+        let changed = {
+            let mut state = self.lock_state();
+            let kept = state.use_alternate.then_some(state.alternate_epoch);
+            let changed = state.ingest_at(data, std::time::Instant::now());
+            if let Some(epoch) = kept.filter(|_| state.use_alternate) {
+                state.alternate_epoch = epoch;
+            }
+            changed
+        };
+        if changed {
+            self.dirty.store(true, Ordering::Release);
+        }
+        changed
+    }
 }
 
 impl crate::TerminalReadView<'_> {
     pub fn cut(&self) -> ContentCut {
         self.viewport.cut
+    }
+    /// 배치 순번: 스크롤·글자 삽입과 삭제·화면 전체 초기화·대체 화면 전환·크기 변경마다 오른다.
+    /// 칸 안의 변경과 화면에 효과가 없는 명령에서는 그대로다. 같은 터미널 안에서 같은지만 비교한다.
+    pub fn relayout_seq(&self) -> u64 {
+        self.state.relayout_seq
     }
     pub fn viewport(&self) -> ViewportInfo {
         self.viewport
@@ -246,6 +292,19 @@ impl crate::TerminalReadView<'_> {
             .into_iter()
             .map(|l| l.into_owned())
             .collect()
+    }
+    /// 화면 행 `rows`를 복제하지 않고 차례로 읽는다. 격자 밖의 행은 건너뛴다.
+    pub fn for_each_screen_line(
+        &self,
+        rows: std::ops::Range<usize>,
+        mut read: impl FnMut(usize, &termwiz::surface::line::Line),
+    ) {
+        let lines = self.state.surface().screen_lines();
+        for row in rows {
+            if let Some(line) = lines.get(row) {
+                read(row, line);
+            }
+        }
     }
     pub fn scrollback_line_owned(
         &self,
@@ -518,5 +577,26 @@ mod tests {
             viewport.resolve(replacement.content_cut()).scroll_offset(),
             0
         );
+    }
+
+    #[test]
+    fn a_redraw_keeps_the_open_alternate_epoch_and_a_plain_feed_does_not() {
+        let mut terminal = Terminal::new_detached(8, 3);
+        terminal.feed_bytes(b"\x1b[?1049hA");
+        let opened = terminal.content_cut().epoch;
+        assert!(terminal.feed_redraw(b"\x1b[?1049h\x1b[2J\x1b[HB"));
+        assert_eq!(terminal.content_cut().epoch, opened);
+        assert!(terminal.screen_text(false).contains('B'));
+        terminal.feed_bytes(b"\x1b[?1049h");
+        assert_ne!(terminal.content_cut().epoch, opened);
+    }
+
+    #[test]
+    fn a_redraw_that_leaves_the_alternate_screen_reports_the_primary_epoch() {
+        let mut terminal = Terminal::new_detached(8, 3);
+        let primary = terminal.content_cut().epoch;
+        terminal.feed_bytes(b"\x1b[?1049hA");
+        terminal.feed_redraw(b"\x1b[?1049l");
+        assert_eq!(terminal.content_cut().epoch, primary);
     }
 }

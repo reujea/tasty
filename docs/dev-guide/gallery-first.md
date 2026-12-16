@@ -19,6 +19,17 @@
 ### 2. 본체 반영
 그 후 본체 앱에 넣는다(팝업이면 [popup-implementation](popup-implementation.md) 의 `PopupDef` 3단계).  본체와 갤러리가 **같은 view-only 함수**를 호출하도록 props 를 분리한다([model-view-split](model-view-split.md)). 새로 그리지 말고 1 단계에서 만든 함수를 본체에서 호출한다.
 
+## 디자인에 맞출 때
+
+디자인은 구현 세션이 정하지 않는다. 디자인 정본, 디자이너 세션의 역할, 앱이 따르는 디자인 판(`crates/tasty-design-tokens/dtcg/SOURCE`)은 [디자인 변경 워크플로](design-change-workflow.md)에 있다. 갤러리와 본체는 같은 컴포넌트 소스를 쓰므로 모양만 바꾸는 변경은 갤러리 단계에서 본체에도 반영된다.
+
+UI를 디자인에 맞출 때는 구조와 토큰을 모두 확인한다.
+
+1. **레이아웃 구조**: [디자인 정합 지침](../design/systems/design-parity-notes.md)과 [디자인·갤러리 매핑](../design/systems/design-gallery-mapping.md)을 읽는다. 디자인의 grid·컬럼·패딩·정렬 구조를 컴포넌트와 코드에 그대로 옮긴다.
+2. **토큰**: [theme.md](../design/systems/theme.md) "UI 디자인 규칙"의 토큰 규칙을 적용한다.
+
+레이아웃 구조가 맞아도 토큰이 다를 수 있으므로 두 항목을 따로 확인한다.
+
 <a id="이미-본체에만-있는-view-를-갤러리로-끌어올릴-때"></a>
 
 ## 이미 본체에만 있는 view 를 갤러리로 옮길 때
@@ -29,12 +40,12 @@ gallery-first 이전에 만들어져 본체 binary 에만 있는 view 는 갤러
 - **i18n** — 위젯 crate 는 `tasty-i18n` 을 의존하지 않는다. 라벨·tooltip 은 props 필드로 올려 본체 wrapper 가 주입한다. 그리기와 폭 계산이 **같은 필드**를 읽게 해서 문자열이 두 곳에서 독립 조립되지 않게 한다.
 - **글로벌 `theme()` 접근** — crate 함수는 항상 `&Theme` 을 명시적으로 받는다.
 
-선례: StatusBar(`crates/tasty-ui-widgets/src/status_bar.rs` ↔ `src/adapters/ui/status_bar.rs` ↔ `catalog/components/status_bar.rs`).
+선례: StatusBar(`crates/tasty-ui-widgets/src/status_bar.rs` ↔ `src/adapters/ui/status_bar.rs` ↔ `catalog/components/status_bar.rs`), 공통 그래프 뷰(`crates/tasty-ui-widgets/src/graph_view/` ↔ `src/adapters/ui/surface/workflow_graph/` ↔ `catalog/components/workflow/`, [graph-view](../design/systems/graph-view.md)).
 
 ## 무엇이 이 순서를 강제하는가
 
-절차만 적어 두면 지켜지지 않는다. 아래 셋이 `src/source_guards/` 에 있고 본체 lib의 단위
-테스트로 돈다.
+등록표를 호출하는 검사는 `tasty`의 lib에서 실행한다. 갤러리 소스와 치수를 읽는 두 검사는
+`tasty-doc-guards`의 lib에서 실행한다.
 
 - **등록처 ↔ specimen**(`gallery_specimen_parity`) — 본체 popup 등록처(`all_defs`)와 전체화면
   무대 표(`all_metas`)의 각 항목에 대응하는 갤러리 specimen 이 명부에 있는지 본다. 새 popup 이

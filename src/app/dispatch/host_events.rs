@@ -8,6 +8,8 @@ mod workspace;
 
 #[cfg(test)]
 mod created_window_tests;
+#[cfg(test)]
+mod focus_delivery_tests;
 
 use crate::app::App;
 use crate::app::window_access::engines_mut;
@@ -25,7 +27,8 @@ pub(crate) fn take_current_host_events(engine: &mut EngineMut<'_>) -> Vec<Pendin
             .runtime
             .terminals
             .matches_generation(*surface_id, *generation),
-        PendingHostEvent::SurfaceRefreshRequested { target, kind, .. } => {
+        PendingHostEvent::SurfaceRefreshRequested { target, kind, .. }
+        | PendingHostEvent::SurfaceZoomRequested { target, kind, .. } => {
             crate::core::host_event::refresh_target_current(&engine.as_ref(), target, kind)
         }
         _ => true,
@@ -36,19 +39,13 @@ pub(crate) fn take_current_host_events(engine: &mut EngineMut<'_>) -> Vec<Pendin
 impl App {
     pub(crate) fn dispatch_pending_host_events(&mut self) {
         let mut drained = std::mem::take(&mut self.state.pending_host_events);
-        for (state, engine) in engines_mut!(self).sessions() {
-            let mut observed = state.detect_focus_change(engine.core);
-            observed.extend(state.detect_workspace_activation(engine.core));
-            observed.extend(state.detect_tab_focus_change(engine.core));
-            engine.runtime.pending_host_events.extend(observed);
+        for (state, mut engine) in engines_mut!(self).sessions() {
+            observe_window_focus(state, &mut engine);
         }
         // Includes parked, pending and retiring owners; delivery never depends on a live View.
         for session in self.engines.all_sessions_mut() {
             let mut engine = session.borrow_mut();
-            let events = take_current_host_events(&mut engine);
-            reproject_osc_title_on_focus(&mut engine, &events);
-            resolve_hook_fired_task_waits(&self.services, &engine.as_ref(), &events);
-            drained.extend(events);
+            drained.extend(drain_session_host_events(&self.services, &mut engine));
         }
         if drained.is_empty() {
             return;
@@ -63,7 +60,8 @@ impl App {
                 }
             };
         }
-        let lua = self.lua_engine.as_ref();
+        let lua_send = crate::app::dispatch::lua_commands::lua_send!(self);
+        let lua = lua_send.as_ref();
         let Some(mgr) = self.plugin_manager.as_mut() else {
             return;
         };
@@ -73,6 +71,10 @@ impl App {
                     surface_id,
                     prev_surface_id,
                 } => surface::emit_focused(mgr, surface_id, prev_surface_id),
+                PendingHostEvent::SurfaceUnfocused {
+                    surface_id,
+                    next_surface_id,
+                } => surface::emit_unfocused(mgr, surface_id, next_surface_id),
                 PendingHostEvent::SurfaceTitleChanged {
                     surface_id, title, ..
                 } => surface::emit_title_changed(mgr, surface_id, title),
@@ -213,19 +215,52 @@ impl App {
                     kind,
                     trigger,
                 } => surface::emit_refresh_requested(mgr, target.surface_id(), kind, trigger),
+                PendingHostEvent::SurfaceZoomRequested {
+                    target,
+                    kind,
+                    change,
+                    trigger,
+                    zoom,
+                } => surface::emit_zoom_requested(
+                    mgr,
+                    target.surface_id(),
+                    kind,
+                    (change, trigger),
+                    zoom,
+                ),
             }
         }
     }
 }
 
-/// 포커스가 옮겨온 surface의 제목을 탭에 반영한다.
-/// 배경 탭의 포커스 변경은 여기서 감지하지 않아 닫기·이동 경로가 직접 반영한다.
-fn reproject_osc_title_on_focus(engine: &mut EngineMut<'_>, events: &[PendingHostEvent]) {
-    for ev in events {
-        if let PendingHostEvent::SurfaceFocused { surface_id, .. } = ev {
-            engine.refresh_tab_osc_title(*surface_id);
-        }
+/// 창 하나의 포커스 변화를 감지해 plugin 이벤트 큐에 넣는다. 탭의 OSC 제목은 선택이 바뀔 때만 새 선택 surface의
+/// 것으로 다시 읽는다. 키 포커스 진입(`surface.focused`)은 제목을 다시 읽지 않는다. 배경 탭의 포커스 변경은 여기서
+/// 감지하지 않아 닫기·이동 경로가 직접 반영한다.
+pub(crate) fn observe_window_focus(
+    state: &mut crate::state::MainViewState,
+    engine: &mut EngineMut<'_>,
+) {
+    if let Some(selected) = state.detect_selection_change(engine.core) {
+        engine.refresh_tab_osc_title(selected);
     }
+    let mut observed = {
+        let core: &crate::core::CoreState = engine.core;
+        state.detect_focus_change(|sid| core.has_surface(sid))
+    };
+    observed.extend(state.detect_workspace_activation(engine.core));
+    observed.extend(state.detect_tab_focus_change(engine.core));
+    engine.runtime.pending_host_events.extend(observed);
+}
+
+/// 세션 하나의 대기 이벤트를 꺼낸다. 낡은 제목·새로고침 요청을 거르고 그 engine으로 훅 대기를 완료한다. 키 포커스
+/// 진입(`surface.focused`)이 있어도 탭 제목을 다시 읽지 않는다. 제목 갱신은 `observe_window_focus`의 선택 변경 하나다.
+pub(crate) fn drain_session_host_events(
+    services: &crate::app::services::AppServices,
+    engine: &mut EngineMut<'_>,
+) -> Vec<PendingHostEvent> {
+    let events = take_current_host_events(engine);
+    resolve_hook_fired_task_waits(services, &engine.as_ref(), &events);
+    events
 }
 
 /// 이벤트를 다른 창의 이벤트와 합치기 전에 해당 engine으로 대기 작업을 완료한다.

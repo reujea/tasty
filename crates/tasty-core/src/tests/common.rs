@@ -158,7 +158,22 @@ pub fn scenario() -> Vec<Vec<DomainEvent>> {
             },
             DomainEvent::WorkspaceAttachMappingSet {
                 id: ws,
-                mapping: Some(tasty_model::WorkspaceAttachMapping::profile("box", Some(4))),
+                mapping: serde_json::json!({"target": {"Profile": {"name": "box"}}, "remote_workspace": 4}),
+            },
+            DomainEvent::RemoteRowSet {
+                id: 900,
+                row: crate::RemoteRow {
+                    name: "box".to_owned(),
+                    subtitle: String::new(),
+                    description: String::new(),
+                    category: 0,
+                    after: Some(1),
+                    rank: 0,
+                    binding: tasty_model::RemoteBinding {
+                        profile: "box".to_owned(),
+                        remote_workspace: 4,
+                    },
+                },
             },
             DomainEvent::TabExplicitNameSet {
                 id: 1,
@@ -187,8 +202,9 @@ pub fn scenario() -> Vec<Vec<DomainEvent>> {
             },
             DomainEvent::WorkspaceAttachMappingSet {
                 id: ws,
-                mapping: None,
+                mapping: serde_json::Value::Null,
             },
+            DomainEvent::RemoteRowRemoved { id: 900 },
         ],
         vec![
             DomainEvent::SurfaceClosed { id: 3 },

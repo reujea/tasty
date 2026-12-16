@@ -29,7 +29,7 @@ const SPECIMEN_H_STACK: LogicalPx = LogicalPx(280.0);
 const SCOPE_LABEL_INSET_Y: LogicalPx = LogicalPx(6.0);
 
 /// 카드 그룹을 보여주기 위해 surface1 보더의 영역을 할당하고 그 안에 toast view 호출.
-fn frame_case(
+pub(super) fn frame_case(
     ui: &mut egui::Ui,
     theme: &Theme,
     width: f32,
@@ -88,9 +88,13 @@ fn copy_hint() -> Vec<String> {
 }
 
 pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
+    // 표본에 관한 설명과 Case 제목은 갤러리 설명이라 prose family로 그린다(`spec`의 설명과 같다).
+    // 예제 안 toast 글자는 앱 글꼴 그대로다.
+    let prose = crate::fonts::prose_family(ui.ctx());
     ui.label(
         egui::RichText::new("ToastViewProps + draw_toast_scopes — 본체와 공유하는 그리기 함수.")
             .small()
+            .family(prose.clone())
             .color(egui::Color32::from(theme.text_muted())),
     );
     vspace(ui, theme.spacing_xs);
@@ -99,6 +103,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             "Wrapper: src/adapters/ui/toast.rs::ToastManager::draw (상태 관리 + view 호출)",
         )
         .small()
+        .family(prose.clone())
         .color(egui::Color32::from(theme.text_muted())),
     );
     vspace(ui, theme.spacing_md);
@@ -108,6 +113,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
         ui.label(
             egui::RichText::new("Case 1 — Info (blue accent, alpha=1.0)")
                 .strong()
+                .family(prose.clone())
                 .color(egui::Color32::from(theme.text_primary())),
         );
         vspace(ui, STRUCT_GAP_2);
@@ -117,6 +123,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             SPECIMEN_W.value(),
             SPECIMEN_H_SINGLE.value(),
             vec![ToastEntryView {
+                id: 1,
                 kind: ToastKind::Info,
                 message: "Reloaded settings.json".into(),
                 hint: Vec::new(),
@@ -128,6 +135,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
         ui.label(
             egui::RichText::new("Case 2 — Success (green accent)")
                 .strong()
+                .family(prose.clone())
                 .color(egui::Color32::from(theme.text_primary())),
         );
         vspace(ui, STRUCT_GAP_2);
@@ -137,6 +145,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             SPECIMEN_W.value(),
             SPECIMEN_H_SINGLE.value(),
             vec![ToastEntryView {
+                id: 2,
                 kind: ToastKind::Success,
                 message: "Workspace saved.".into(),
                 hint: Vec::new(),
@@ -148,6 +157,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
         ui.label(
             egui::RichText::new("Case 3 — Warning (yellow accent)")
                 .strong()
+                .family(prose.clone())
                 .color(egui::Color32::from(theme.text_primary())),
         );
         vspace(ui, STRUCT_GAP_2);
@@ -157,6 +167,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             SPECIMEN_W.value(),
             SPECIMEN_H_SINGLE.value(),
             vec![ToastEntryView {
+                id: 3,
                 kind: ToastKind::Warning,
                 message: "Low disk space — clean up downloads.".into(),
                 hint: Vec::new(),
@@ -168,6 +179,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
         ui.label(
             egui::RichText::new("Case 4 — Error (red accent)")
                 .strong()
+                .family(prose.clone())
                 .color(egui::Color32::from(theme.text_primary())),
         );
         vspace(ui, STRUCT_GAP_2);
@@ -177,6 +189,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             SPECIMEN_W.value(),
             SPECIMEN_H_SINGLE.value(),
             vec![ToastEntryView {
+                id: 4,
                 kind: ToastKind::Error,
                 message: "Plugin crashed: tasty-plugin-foo. See logs.".into(),
                 hint: Vec::new(),
@@ -188,6 +201,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
         ui.label(
             egui::RichText::new("Case 5 — 긴 본문 (카드 폭 상한 toast-max-width 320 안에서 줄바꿈 wrap)")
                 .strong()
+                .family(prose.clone())
                 .color(egui::Color32::from(theme.text_primary())),
         );
         vspace(ui, STRUCT_GAP_2);
@@ -197,6 +211,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             SPECIMEN_W.value(),
             SPECIMEN_H_WRAP.value(),
             vec![ToastEntryView {
+                id: 5,
                 kind: ToastKind::Warning,
                 message:
                     "이것은 매우 긴 toast 메시지로, 카드 폭 상한 toast-max-width(320)를 넘으면 여러 줄에 \
@@ -216,6 +231,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
                      여섯 번째가 오면 가장 오래된 것이 빠지며 \"+N more\" 행은 없다.",
             )
             .strong()
+            .family(prose.clone())
             .color(egui::Color32::from(theme.text_primary())),
         );
         vspace(ui, STRUCT_GAP_2);
@@ -226,18 +242,21 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             SPECIMEN_H_STACK.value(),
             vec![
                 ToastEntryView {
+                    id: 6,
                     kind: ToastKind::Info,
                     message: "Two notices while importing the bundle".into(),
                     hint: Vec::new(),
                     alpha: 1.0,
                 },
                 ToastEntryView {
+                    id: 7,
                     kind: ToastKind::Warning,
                     message: "Held by another client (readonly)".into(),
                     hint: Vec::new(),
                     alpha: 1.0,
                 },
                 ToastEntryView {
+                    id: 8,
                     kind: ToastKind::Info,
                     message: "Settings applied".into(),
                     hint: Vec::new(),
@@ -245,12 +264,14 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
                 },
                 // 메뉴·마우스로 복사했고 binding이 있을 때 붙는 hint. 시안 Toast stack과 같다.
                 ToastEntryView {
+                    id: 9,
                     kind: ToastKind::Success,
                     message: "Path copied to clipboard".into(),
                     hint: copy_hint(),
                     alpha: 1.0,
                 },
                 ToastEntryView {
+                    id: 10,
                     kind: ToastKind::Error,
                     message: "Force detach — connection dropped".into(),
                     hint: Vec::new(),
@@ -266,6 +287,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
                      불투명도는 등장·소멸 페이드에만 쓴다. 그리기 함수는 시간을 재지 않는다.",
             )
             .small()
+            .family(prose.clone())
             .color(egui::Color32::from(theme.text_muted())),
         );
     });

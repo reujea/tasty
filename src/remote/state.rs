@@ -18,6 +18,18 @@ pub(crate) struct ExplorerRemoteHost {
     pub(crate) needs_update: bool,
 }
 
+/// mirror workspace가 어디에 붙어 있는지. 상태바·핸들러 picker·링크 툴팁의 원격 위치 표시가 읽는다.
+#[cfg(feature = "gui")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MirrorLocation {
+    /// 이 연결은 서버가 알린 문법이 없어 원격 경로 모양을 따른다.
+    pub(crate) guess_paths: bool,
+    /// 호스트 글자(`ClientSessionState::host_text`). 비면 화면이 `Remote` 낱말을 쓴다.
+    pub(crate) host: String,
+    /// 연결이 끊겨 다시 연결하는 중이다. 화면은 원격 색을 빼고 상태어를 붙인다.
+    pub(crate) reconnecting: bool,
+}
+
 /// 원격으로 보낸 캡처를 붙여넣을 수 있는 동안의 기록.
 #[cfg(feature = "gui")]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +55,10 @@ impl MirrorCapturePaste {
 #[cfg(feature = "gui")]
 pub(crate) fn explorer_write_refusal(host: Option<&ExplorerRemoteHost>) -> String {
     match host {
+        // 프로필 이름이 없는 attach(빈 호스트)는 자리표시 없는 문구다.
+        Some(host) if host.needs_update && host.label.is_empty() => {
+            crate::i18n::t("explorer.remote.write_needs_update_no_host").to_string()
+        }
         Some(host) if host.needs_update => {
             crate::i18n::t_fmt("explorer.remote.write_needs_update", &host.label)
         }
@@ -57,7 +73,13 @@ pub(crate) struct RemoteState {
     pub(crate) html_transfers: crate::remote::html_transfer::HtmlTransfers,
     pub(crate) attach_subscriptions:
         std::collections::HashMap<(u32, u32), super::subscription::Subscription>,
-    pub(crate) attach_mapping_tokens: std::collections::HashMap<u32, std::sync::Arc<()>>,
+    /// 저장된 원격 행의 연결 토큰. 행을 닫거나 사용자가 끊으면 바꿔 진행 중인 연결을 낡게 만든다.
+    pub(crate) row_tokens: std::collections::HashMap<u32, std::sync::Arc<()>>,
+    /// 저장된 원격 행의 연결 상태 이름. App이 매 회차 채우고 `workspace.list`가 읽는다.
+    pub(crate) row_states: std::collections::HashMap<u32, &'static str>,
+    /// 저장된 원격 행의 화면 표지에 필요한 사실. App이 `row_states`와 함께 채운다.
+    #[cfg(feature = "gui")]
+    pub(crate) row_views: std::collections::HashMap<u32, RowView>,
     pub(crate) presentation: crate::model::StructurePresentationSnapshot,
     notifier: Option<tasty_ipc::stream_hub::StreamHub>,
     structure_changed: std::collections::BTreeSet<u32>,
@@ -69,14 +91,18 @@ pub(crate) struct RemoteState {
     /// client가 조립한 mesh frame을 로컬 surface ID로 보관한다. 서버 구독 상태와는 별개다.
     #[cfg(feature = "gui")]
     pub(crate) attach_mesh_frames: crate::remote::mesh_frames::AttachMeshFrameStore,
-    /// IPC가 요청한 GUI attach 대기열(포트, 원격 workspace, 결과를 받을 run).
+    /// IPC가 요청한 GUI attach 대기열(포트, 원격 workspace, 결과를 받을 run, 연결 레코드 파일).
     /// 처리 후 사용자의 선택을 옮기지 않는다.
     #[cfg(feature = "gui")]
-    pub(crate) pending_gui_attach: Vec<(u16, u32, u64)>,
+    pub(crate) pending_gui_attach: Vec<(u16, u32, u64, Option<std::path::PathBuf>)>,
     /// 캡처 시점에 정한 mirror workspace. None이면 로컬 클립보드에 기록한다.
-    /// 캡처 도중 포커스가 바뀌어도 업로드 대상은 바뀌지 않는다.
+    /// 캡처 도중 포커스가 바뀌어도 업로드 대상은 바뀌지 않는다. 대기열 목적지는 mirror가 없다.
     #[cfg(feature = "gui")]
-    pub(crate) pending_screenshot_captures: Vec<(Option<u32>, std::sync::Weak<()>)>,
+    pub(crate) pending_screenshot_captures: Vec<(
+        Option<u32>,
+        std::sync::Weak<()>,
+        crate::app::screenshot_capture::CaptureDestination,
+    )>,
     /// mirror 이미지 붙여넣기 요청. App이 업로드하고 저장 경로를 미리 정한 surface로 보낸다.
     #[cfg(feature = "gui")]
     pub(crate) pending_image_uploads: Vec<PendingImageUpload>,
@@ -94,7 +120,8 @@ pub(crate) struct RemoteState {
     /// 원격 실행 요청과 사용자 선택 보정 태그. anchor는 로컬 ID이며 전송 직전에 원격 ID로 바꾼다.
     /// 로컬 mirror ID별 최신 resize 목표. 로컬에 먼저 적용하지 않고 서버 echo를 기다린다.
     #[cfg(feature = "gui")]
-    pub(crate) pending_resize_forward: std::collections::HashMap<u32, (usize, usize)>,
+    pub(crate) pending_resize_forward:
+        std::collections::HashMap<u32, (usize, usize, tasty_model::banner_kind::BannerOrigin)>,
     /// mirror에서 실제 attention을 지웠을 때의 로컬 ID를 모아 서버에 해제를 요청한다.
     pub(crate) pending_attention_clear_forward: std::collections::HashSet<u32>,
     /// 원격 디렉터리 조회 요청만 담는다. 응답은 MirrorEvent로 따로 들어온다.
@@ -106,6 +133,12 @@ pub(crate) struct RemoteState {
     /// mirror workspace(로컬 ID)마다 붙은 원격 Tasty. App 이 연결 상태에서 맞춘다.
     #[cfg(feature = "gui")]
     pub(crate) explorer_hosts: std::collections::HashMap<u32, ExplorerRemoteHost>,
+    /// 로컬 mirror ID → 서버 workspace ID. 표시 이름과 서버 ID를 분리한다.
+    #[cfg(feature = "gui")]
+    pub(crate) mirror_workspace_ids: std::collections::HashMap<u32, u32>,
+    /// mirror workspace(로컬 ID)마다 원격 위치 표시 값. App 이 연결 상태에서 맞춘다.
+    #[cfg(feature = "gui")]
+    pub(crate) mirror_locations: std::collections::HashMap<u32, MirrorLocation>,
     /// 마지막 서버 descriptor와 연결. 클라이언트의 탐색 경로와 분리한다.
     #[cfg(feature = "gui")]
     pub(crate) explorer_sources: explorer::MirrorExplorers,
@@ -135,6 +168,8 @@ pub(crate) struct RemoteState {
     pub(crate) mirror_busy_surfaces: std::collections::HashSet<u32>,
     /// 원격 surface의 cwd. 두 호스트의 파일시스템이 달라 로컬 Path로 해석하지 않는다.
     pub(crate) mirror_surface_cwd: std::collections::HashMap<u32, RemoteCwd>,
+    /// 원격 surface의 전경 프로세스 이름과 세대. 로컬 폴링이 덮어쓰지 않도록 별도로 보관한다.
+    pub(crate) mirror_foreground: crate::core::state::MirrorForegrounds,
     /// busy 전송 후보를 마지막으로 만든 (holder, 값). 송신 성공 기록은 아니다.
     /// holder도 비교해야 같은 값으로 점유자가 바뀌어도 새 client에 초기 상태를 보낸다.
     pub(crate) last_forwarded_busy:
@@ -146,6 +181,9 @@ pub(crate) struct RemoteState {
     >,
     /// cwd 전송 후보의 (holder, 값). 같은 값이어도 holder가 바뀌면 새 후보를 만든다.
     pub(crate) last_forwarded_cwd:
+        std::collections::HashMap<u32, (crate::core::attach::AttachClientId, Option<String>)>,
+    /// 전경 이름 전송 후보의 (holder, 값). 같은 값이어도 holder가 바뀌면 새 후보를 만든다.
+    pub(crate) last_forwarded_foreground:
         std::collections::HashMap<u32, (crate::core::attach::AttachClientId, Option<String>)>,
     /// workspace별로 holder에 보낸 마지막 트리·surface 직렬화 값. 구조 변경 표시는 다른
     /// workspace의 확정에도 찍히므로, 같은 holder에 같은 트리를 다시 보내지 않는 데 쓴다.
@@ -159,7 +197,10 @@ impl RemoteState {
             html_transfers: Default::default(),
             html_http: Default::default(),
             attach_subscriptions: Default::default(),
-            attach_mapping_tokens: Default::default(),
+            row_tokens: Default::default(),
+            row_states: Default::default(),
+            #[cfg(feature = "gui")]
+            row_views: Default::default(),
             presentation: Default::default(),
             notifier: None,
             structure_changed: Default::default(),
@@ -190,6 +231,10 @@ impl RemoteState {
             #[cfg(feature = "gui")]
             explorer_hosts: std::collections::HashMap::new(),
             #[cfg(feature = "gui")]
+            mirror_workspace_ids: Default::default(),
+            #[cfg(feature = "gui")]
+            mirror_locations: std::collections::HashMap::new(),
+            #[cfg(feature = "gui")]
             explorer_sources: Default::default(),
             #[cfg(feature = "gui")]
             pending_git_query_forward: Vec::new(),
@@ -203,9 +248,11 @@ impl RemoteState {
             pending_mesh_input_forward: std::collections::HashMap::new(),
             mirror_busy_surfaces: std::collections::HashSet::new(),
             mirror_surface_cwd: std::collections::HashMap::new(),
+            mirror_foreground: Default::default(),
             last_forwarded_busy: std::collections::HashMap::new(),
             last_forwarded_attention: std::collections::HashMap::new(),
             last_forwarded_cwd: std::collections::HashMap::new(),
+            last_forwarded_foreground: std::collections::HashMap::new(),
             last_structure_sent: std::collections::HashMap::new(),
         }
     }
@@ -263,15 +310,40 @@ impl RemoteState {
         self.structure_changed.extend(held);
         ready
     }
-    /// Control 사유와 Detach를 차례로 push한다. 허브가 없거나 송신에 실패해도 점유 해제는 되돌리지 않는다.
-    pub(crate) fn notify_detached(&self, holder: AttachClientId, reason: &str) {
+    /// Control 사유와 Detach를 넣고 등록을 끝낸 뒤, 통지를 큐에 넣었는지 반환한다.
+    /// 들어간 프레임은 뒤이은 연결 정리가 버리지 않고, writer는 큐를 다 쓰면 소켓을 닫는다
+    /// ([`StreamHub::end_with`](tasty_ipc::stream_hub::StreamHub::end_with)). 큐에 넣었다는 뜻이며
+    /// 전달 보장은 아니다. 앞선 쓰기가 실패하거나 기한에 걸리면 통지는 쓰이지 않는다. Control을 못
+    /// 넣었으면 남은 큐를 버리고 닫으므로 holder는 통지 없이 끊김만 본다. 어느 경우든 점유 해제는
+    /// 되돌리지 않는다. 연결이 이미 없으면 false다.
+    pub(crate) fn notify_detached(&self, holder: AttachClientId, reason: &str) -> bool {
         let Some(hub) = &self.notifier else {
-            return;
+            return false;
         };
-        let msg = serde_json::json!({ "event": "force_detached", "reason": reason });
+        let msg = tasty_ipc::stream::ForceDetachedControl {
+            reason: reason.to_string(),
+        };
         let payload = serde_json::to_vec(&msg).unwrap_or_default();
-        let _ = hub.push(holder, StreamFrame::new(StreamTag::Control, payload)); // 손실·연결 종료는 허브에 맡기며 여기서 재시도하지 않는다.
-        let _ = hub.push(holder, StreamFrame::new(StreamTag::Detach, Vec::new())); // 송신 실패에도 점유 해제는 유지한다.
+        let frames = vec![
+            StreamFrame::new(StreamTag::Control, payload),
+            StreamFrame::new(StreamTag::Detach, Vec::new()),
+        ];
+        match hub.end_with(holder, frames) {
+            Some(2) => true,
+            Some(1) => {
+                tracing::warn!(
+                    "attach: holder {holder} 에 Detach를 넣지 못했다. 통지를 쓴 뒤 연결을 닫는다"
+                );
+                true
+            }
+            Some(_) => {
+                tracing::warn!(
+                    "attach: holder {holder} 에 force_detached 통지를 넣지 못해 통지 없이 연결을 닫는다"
+                );
+                false
+            }
+            None => false,
+        }
     }
 }
 
@@ -279,11 +351,13 @@ impl RemoteState {
 impl RemoteState {
     /// This runs on the App thread before exposing a replacement connection. Queued local-ID
     /// requests still refer to the retired mapping and must not be resolved through the new one.
+    /// The plugin already holds the ids of the queued markdown content requests, so those come
+    /// back as (request_id, local surface) for the caller to end.
     pub(crate) fn discard_connection_requests(
         &mut self,
         mapping: &std::collections::HashMap<u32, u32>,
         workspace: u32,
-    ) {
+    ) -> Vec<(u64, u32)> {
         let ids: std::collections::HashSet<u32> = mapping.values().copied().collect();
         self.pending_resize_forward
             .retain(|id, _| !ids.contains(id));
@@ -299,12 +373,19 @@ impl RemoteState {
             .retain(|request| request.local_ws_id != workspace);
         self.pending_git_query_forward
             .retain(|request| !ids.contains(&request.local_surface_id));
-        self.pending_markdown_content_forward
-            .retain(|request| !ids.contains(&request.local_surface_id));
+        let mut unsent_markdown = Vec::new();
+        self.pending_markdown_content_forward.retain(|request| {
+            let keep = !ids.contains(&request.local_surface_id);
+            if !keep {
+                unsent_markdown.push((request.request_id, request.local_surface_id));
+            }
+            keep
+        });
         self.pending_image_uploads
             .retain(|request| request.mirror_ws_id != workspace);
         self.pending_screenshot_captures
-            .retain(|(target, _)| *target != Some(workspace));
+            .retain(|(target, _, _)| *target != Some(workspace));
+        unsent_markdown
     }
 }
 
@@ -318,6 +399,7 @@ impl RemoteState {
         self.last_forwarded_busy.remove(&id);
         self.last_forwarded_attention.remove(&id);
         self.last_forwarded_cwd.remove(&id);
+        self.last_forwarded_foreground.remove(&id);
         self.pending_attention_clear_forward.remove(&id);
         #[cfg(feature = "gui")]
         {
@@ -338,6 +420,45 @@ impl RemoteState {
 mod tests {
     use super::RemoteState;
 
+    /// 호스트 자리를 가진 탐색기 원격 문구는 호스트 글자가 비면(프로필 이름이 없는 attach) 자리표시 없는
+    /// `_no_host` 문구를 고르고, 이름이 있으면 그 이름을 넣는다. 127.0.0.1:<port> 는 어디에도 없다.
+    #[cfg(feature = "gui")]
+    #[test]
+    fn the_explorer_remote_sentences_pick_the_no_host_form_for_an_empty_host() {
+        use super::{ExplorerRemoteHost, explorer_write_refusal};
+        use crate::adapters::ui::dialog::renaming_line;
+        use crate::adapters::ui::surface::explorer::create::remote_waiting;
+        let host = |label: &str, needs_update| ExplorerRemoteHost {
+            label: label.into(),
+            needs_update,
+        };
+        // 옛 Tasty: 이름이 있으면 이름을 넣고, 비면 호스트 없는 안내다.
+        assert_eq!(
+            explorer_write_refusal(Some(&host("build-eu", true))),
+            "Update Tasty on build-eu to change remote files."
+        );
+        assert_eq!(
+            explorer_write_refusal(Some(&host("", true))),
+            "Update remote Tasty to change remote files."
+        );
+        // 옛 Tasty가 아니거나 연결 정보가 없으면 호스트와 관계없이 미지원 문구다.
+        let unsupported = crate::i18n::t("explorer.state.remote_write_unsupported");
+        assert_eq!(explorer_write_refusal(Some(&host("", false))), unsupported);
+        assert_eq!(explorer_write_refusal(None), unsupported);
+        // 새 항목 줄의 대기 툴팁.
+        assert_eq!(
+            remote_waiting(Some(&host("build-eu", false))),
+            "Waiting for build-eu"
+        );
+        assert_eq!(
+            remote_waiting(Some(&host("", false))),
+            "Waiting for remote Tasty"
+        );
+        // 이름 바꾸기 팝업의 대기 줄.
+        assert_eq!(renaming_line("build-eu"), "Renaming on build-eu…");
+        assert_eq!(renaming_line(""), "Renaming remotely…");
+    }
+
     #[test]
     fn a_sent_structure_is_skipped_only_for_the_same_holder_and_value() {
         let mut remote = RemoteState::new();
@@ -354,4 +475,21 @@ mod tests {
         remote.forget_structure_sent(8);
         assert!(!remote.structure_already_sent(8, 2, b"tree-b"));
     }
+}
+
+/// 저장된 원격 행의 연결 팝업과 표지가 상태 이름 밖에서 읽는 사실.
+#[cfg(feature = "gui")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RowView {
+    /// 사용자가 직접 끊은 행이다. 원격 Tasty 가 끊은 행은 아니다.
+    pub(crate) user_disconnected: bool,
+    /// 이번 실행에서 원격 Tasty 가 이 행을 강제로 끊었다. 저장하지 않는다.
+    pub(crate) force_detached: bool,
+    /// 이 행이 끊긴 것은 아니고 연결 대상의 강제 끊김 표지·보류로만 막혔다(같은 원격 workspace 의 다른
+    /// 행이 끊겼거나 재시작 뒤 저장 표지가 남았다).
+    pub(crate) held: bool,
+    /// 이번 실행에서 연결돼 있던 동안 원격 workspace 가 다른 곳에서 닫혔다. 저장하지 않는다.
+    pub(crate) closed_elsewhere: bool,
+    /// 연결을 시도하기 시작한 시각. 시도 중이 아니면 없다. 행 로딩 표시의 시작점이다.
+    pub(crate) trying_since: Option<std::time::Instant>,
 }

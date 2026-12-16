@@ -26,7 +26,12 @@ use std::path::{Path, PathBuf};
 
 use tasty_doc_guards::floored_walk::{Descend, Floor, Walked, normalized_rel, walk_with_floor};
 use tasty_doc_guards::temp_scratch::Scratch;
-use tasty_doc_guards::workflow_triggers::automatic_job_bodies;
+use tasty_doc_guards::workflow_triggers::{
+    automatic_cargo_test_tails, cargo_option_values, excludes_package, push_trigger,
+};
+use tasty_doc_guards::workflow_yaml::{
+    StepConditions, boolean, parse, runs_on_labels, scalar, step_conditions,
+};
 
 fn repo_root() -> PathBuf {
     tasty_doc_guards::repo_root()
@@ -117,14 +122,37 @@ const MIN_LIB_TESTS: usize = 100;
 /// 문서 수집이 크게 줄었는지 확인하는 하한.
 const MIN_SCANNED_FILES: usize = 400;
 /// 통합 타깃 인용 수의 하한. 제한 없는 자동 호출이 있으면 검사 전에 반환해 적용되지 않는다.
-/// the_enforcement_arm_is_dormant_only_while_an_unnarrowed_automatic_job_exists에서 반환 조건을 확인한다.
+/// the_self_silencing_axis_names_what_silenced_it에서 반환 조건을 확인한다.
 const MIN_TEST_CITATIONS: usize = 40;
 
 /// 명령이 --lib·--bins·--test로 검사 대상을 제한하는지 확인한다.
 fn is_narrowed(tail: &str) -> bool {
-    logical_command(tail)
+    let command = logical_command(tail);
+    !cargo_option_values(&command, &["--exclude"]).is_empty()
+        || is_narrowed_without_excludes(&command)
+}
+
+fn is_narrowed_without_excludes(command: &str) -> bool {
+    command
         .split_whitespace()
-        .any(|w| w.starts_with("--lib") || w.starts_with("--bins") || w.starts_with("--test"))
+        .take_while(|w| *w != "--")
+        .any(|w| {
+            let flag = w.split_once('=').map_or(w, |(flag, _)| flag);
+            matches!(
+                flag.trim_end_matches('`'),
+                "--lib"
+                    | "--bin"
+                    | "--bins"
+                    | "--test"
+                    | "--tests"
+                    | "--example"
+                    | "--examples"
+                    | "--bench"
+                    | "--benches"
+                    | "--doc"
+                    | "--all-targets"
+            )
+        })
 }
 
 /// 명령 시작부터 줄 끝 백슬래시로 이어진 행만 합친다. 이어지지 않은 다음 스텝은 포함하지 않는다.
@@ -212,35 +240,41 @@ fn workflow_files(workflows: &Path, floor: &Floor) -> Vec<Walked> {
         .collect()
 }
 
-fn automatic_job_bodies_of_dir(workflows: &Path, floor: &Floor) -> Vec<String> {
-    let mut bodies = Vec::new();
-    for w in workflow_files(workflows, floor) {
-        let text = std::fs::read_to_string(&w.path).unwrap_or_default();
-        // jobs: 이전의 push:·pull_request:·schedule: 문자열로 자동 트리거를 판독한다.
-        let head: String = text
-            .lines()
-            .take_while(|l| !l.starts_with("jobs:"))
-            .collect();
-        if !(head.contains("push:") || head.contains("pull_request:") || head.contains("schedule:"))
-        {
-            continue;
-        }
-        // 잡 분할과 수동 전용 분류는 workflow_triggers의 공유 함수를 사용한다.
-        bodies.extend(automatic_job_bodies(&text));
-    }
-    bodies
+fn has_automatic_trigger(text: &str) -> bool {
+    text.lines()
+        .take_while(|line| !line.starts_with("jobs:"))
+        .any(|line| ["push:", "pull_request:", "schedule:"].contains(&line.trim()))
 }
 
-/// 한 잡에 제한 없는 workspace 테스트 호출이 있는지 확인한다.
-fn a_job_body_runs_the_full_suite(body: &str) -> bool {
-    cargo_test_tails(body)
+fn automatic_cargo_tails_of_dir(workflows: &Path, floor: &Floor) -> Vec<String> {
+    let mut tails = Vec::new();
+    for w in workflow_files(workflows, floor) {
+        let text = std::fs::read_to_string(&w.path).unwrap_or_default();
+        if has_automatic_trigger(&text) {
+            tails.extend(
+                automatic_cargo_test_tails(&w.rel, &text)
+                    .unwrap_or_else(|e| panic!("{}", e.join("\n"))),
+            );
+        }
+    }
+    tails
+}
+
+#[cfg(test)]
+fn a_job_body_runs_the_full_suite(run: &str) -> bool {
+    let body = format!("  ci:\n    steps:\n      - name: suite\n{run}");
+    cargo_test_tails(&body)
         .iter()
         .any(|tail| a_full_suite_invocation(tail))
 }
 
-/// cargo_test_tails가 추출한 테스트 인자에서 workspace 전체 호출인지 확인한다.
+/// 테스트 인자에서 workspace 전체 호출인지 확인한다.
 fn a_full_suite_invocation(tail: &str) -> bool {
-    tail.contains("--workspace") && !is_narrowed(tail)
+    tail.split_whitespace()
+        .take_while(|w| *w != "--")
+        .any(|w| w == "--workspace")
+        && !is_narrowed(tail)
+        && cargo_option_values(tail, &["-p", "--package"]).is_empty()
 }
 
 /// 기본 feature 조합의 전체 호출만 인정한다. 헤드리스 호출로 기본 조합의 주장을 정당화하지 않는다.
@@ -259,7 +293,11 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if path.is_dir() {
-            if SKIP_DIRS.contains(&name.as_ref()) || name.starts_with('.') && name != ".github" {
+            // 공식 플러그인 픽스처는 공식 플러그인 레포의 원문이라 tasty CI 주장이 아니다.
+            if SKIP_DIRS.contains(&name.as_ref())
+                || name.starts_with('.') && name != ".github"
+                || tasty_doc_guards::is_official_plugin_fixtures_dir(&path)
+            {
                 continue;
             }
             collect_files(&path, out);
@@ -273,73 +311,10 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// run: 명령만 읽는다. 스텝 이름에 적힌 명령은 포함하지 않는다.
-/// 접힘 스칼라(>)와 일반 스칼라는 행을 합치고, 리터럴 스칼라(|)는 백슬래시 연속행만 합친다.
-fn run_commands(body: &str) -> Vec<String> {
-    let indent_of = |l: &str| l.len() - l.trim_start().len();
-    let lines: Vec<&str> = body.lines().collect();
-    let mut out: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        let bare = line.trim_start();
-        let bare = bare.strip_prefix("- ").unwrap_or(bare);
-        let Some(rest) = bare.strip_prefix("run:") else {
-            i += 1;
-            continue;
-        };
-        let base = indent_of(line);
-        let head = rest.trim();
-        // 블록 스칼라 표시가 없으면 같은 줄부터 명령이 시작된다.
-        let literal = head.starts_with('|');
-        let block = literal || head.starts_with('>');
-        let mut collected: Vec<String> = Vec::new();
-        if !block && !head.is_empty() {
-            collected.push(head.to_string());
-        }
-        i += 1;
-        while i < lines.len() {
-            let l = lines[i];
-            if l.trim().is_empty() {
-                collected.push(String::new());
-                i += 1;
-                continue;
-            }
-            if indent_of(l) <= base {
-                break;
-            }
-            collected.push(l.trim().to_string());
-            i += 1;
-        }
-        let mut cur = String::new();
-        for l in &collected {
-            if l.is_empty() {
-                if !cur.trim().is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-                cur.clear();
-                continue;
-            }
-            let continues = !literal || l.ends_with('\\');
-            cur.push_str(l.trim_end_matches('\\'));
-            cur.push(' ');
-            if !continues {
-                out.push(std::mem::take(&mut cur));
-            }
-        }
-        if !cur.trim().is_empty() {
-            out.push(cur);
-        }
-    }
-    out
-}
-
-/// `run:` 안의 `cargo test` 호출들 — 명령 이름 뒤의 인자 꼬리로 돌려준다.
+/// 합성 잡의 스텝도 실제 워크플로와 같은 구조 판독을 거친다.
 fn cargo_test_tails(body: &str) -> Vec<String> {
-    run_commands(body)
-        .iter()
-        .filter_map(|cmd| cmd.split_once("cargo test").map(|(_, t)| t.to_string()))
-        .collect()
+    automatic_cargo_test_tails("fixture.yml", &format!("jobs:\n{body}"))
+        .expect("합성 워크플로를 읽는다")
 }
 
 /// feature 조합에 따라 테스트 실행 범위가 다르므로 따로 집계한다.
@@ -360,51 +335,49 @@ impl Combo {
     }
 }
 
+fn invocation(tail: String) -> (Combo, String) {
+    let combo = if tail.contains("--no-default-features") {
+        Combo::Headless
+    } else {
+        Combo::Default
+    };
+    (combo, tail)
+}
+
 /// 자동 잡의 `cargo test` 호출들 — (조합, 인자 꼬리).
 fn automatic_test_invocations(root: &Path) -> Vec<(Combo, String)> {
-    let mut out = Vec::new();
-    // 합성 저장소도 받으므로 고정된 저장소 파일 수를 하한으로 쓰지 않는다.
-    for body in automatic_job_bodies_of_dir(&root.join(".github/workflows"), &CALLER_SUPPLIED_FLOOR)
-    {
-        for tail in cargo_test_tails(&body) {
-            let combo = if tail.contains("--no-default-features") {
-                Combo::Headless
-            } else {
-                Combo::Default
-            };
-            out.push((combo, tail));
-        }
-    }
-    out
+    automatic_cargo_tails_of_dir(&root.join(".github/workflows"), &CALLER_SUPPLIED_FLOOR)
+        .into_iter()
+        .map(invocation)
+        .collect()
 }
 
-/// 타깃 플래그뿐 아니라 패키지 선택도 실행 범위 제한으로 본다.
-fn tail_is_narrowed(tail: &str) -> bool {
-    tail.split_whitespace().any(|w| {
-        w.starts_with("--lib")
-            || w.starts_with("--bins")
-            || w == "--test"
-            || w == "-p"
-            || w == "--package"
-    })
-}
-
-fn integration_tests_run_automatically(root: &Path) -> Option<std::collections::BTreeSet<String>> {
-    let mut named = std::collections::BTreeSet::new();
+/// 모든 패키지를 고른 호출이 없으면 실제로 도는 통합 타깃만 보고한다.
+fn integration_tests_run_automatically(
+    root: &Path,
+    files: &[PathBuf],
+) -> Option<std::collections::BTreeSet<String>> {
+    let invocations = automatic_test_invocations(root);
+    if invocations
+        .iter()
+        .any(|(_, tail)| a_full_suite_invocation(tail))
     {
-        for (_combo, tail) in automatic_test_invocations(root) {
-            let words: Vec<&str> = tail.split_whitespace().collect();
-            if !tail_is_narrowed(&tail) {
-                return None;
-            }
-            for pair in words.windows(2) {
-                if pair[0] == "--test" {
-                    named.insert(pair[1].to_string());
-                }
-            }
-        }
+        return None;
     }
-    Some(named)
+
+    let features = test_target_features(root);
+    let candidates: std::collections::BTreeSet<String> = files
+        .iter()
+        .filter_map(|p| integration_test_name(&normalized_rel(p, root)).map(str::to_owned))
+        .collect();
+    Some(
+        candidates
+            .into_iter()
+            .filter(|name| {
+                !integration_target_channels(root, name, &invocations, &features).is_empty()
+            })
+            .collect(),
+    )
 }
 
 /// 명시적 feature 선택은 두 조합만 다루는 모델로 해석할 수 없어 별도로 검출한다.
@@ -670,25 +643,12 @@ fn integration_target_path(root: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-/// 패키지 선택 인자를 읽는다. 한 패키지의 실행을 전체 워크스페이스 실행으로 세면 안 된다.
-fn packages_named(tail: &str) -> Vec<String> {
-    let logical = logical_command(tail);
-    let words: Vec<&str> = logical.split_whitespace().collect();
-    let mut out: Vec<String> = words
-        .windows(2)
-        .filter(|w| w[0] == "-p" || w[0] == "--package")
-        .map(|w| w[1].to_string())
-        .collect();
-    out.extend(
-        words
-            .iter()
-            .filter_map(|w| {
-                w.strip_prefix("--package=")
-                    .or_else(|| w.strip_prefix("-p="))
-            })
-            .map(str::to_string),
-    );
-    out
+/// Cargo 옵션에 나타난 패키지 선택과 제외를 적용한다.
+fn selects_package(tail: &str, owner: Option<&str>) -> bool {
+    let named = cargo_option_values(tail, &["-p", "--package"]);
+    let excluded = cargo_option_values(tail, &["--exclude"]);
+    (named.is_empty() || owner.is_some_and(|name| named.contains(&name)))
+        && (excluded.is_empty() || owner.is_some_and(|name| !excludes_package(&excluded, name)))
 }
 
 /// 매니페스트의 `[package] name`.
@@ -729,10 +689,7 @@ fn integration_target_channels(
     };
     let owner = owning_package(root, &source);
     for (combo, tail) in invocations {
-        // `-p` 로 좁힌 호출은 그 패키지의 타깃만 돌린다.
-        let named_packages = packages_named(tail);
-        if !named_packages.is_empty() && !owner.as_ref().is_some_and(|o| named_packages.contains(o))
-        {
+        if !selects_package(tail, owner.as_deref()) {
             continue;
         }
         if let Some((required, defaults)) = features.get(target) {
@@ -744,18 +701,14 @@ fn integration_target_channels(
                 continue;
             }
         }
-        let words: Vec<&str> = tail.split_whitespace().collect();
-        let named: Vec<&str> = words
-            .windows(2)
-            .filter(|p| p[0] == "--test")
-            .map(|p| p[1])
-            .collect();
-        if named.is_empty() {
-            // `--lib`/`--bins` 로 좁힌 호출은 통합 타깃을 하나도 만들지 않는다.
-            if words.iter().any(|w| *w == "--lib" || *w == "--bins") {
-                continue;
-            }
-        } else if !named.contains(&target) {
+        let named = cargo_option_values(tail, &["--test"]);
+        if !named.contains(&target)
+            && !tail
+                .split_whitespace()
+                .take_while(|w| *w != "--")
+                .any(|w| matches!(w, "--tests" | "--all-targets"))
+            && (!named.is_empty() || is_narrowed_without_excludes(tail))
+        {
             continue;
         }
         let skips = skip_names(tail);
@@ -793,9 +746,7 @@ fn lib_tests_run_automatically(root: &Path) -> bool {
     let main = package_name(&root.join("Cargo.toml"));
     automatic_test_invocations(root).iter().any(|(_, tail)| {
         // `-p <다른 패키지>` 로 좁힌 잡은 본체의 lib 유닛을 안 돌린다.
-        let named_packages = packages_named(tail);
-        if !named_packages.is_empty() && !main.as_ref().is_some_and(|m| named_packages.contains(m))
-        {
+        if !selects_package(tail, main.as_deref()) {
             return false;
         }
         let words: Vec<&str> = tail.split_whitespace().collect();
@@ -1026,7 +977,7 @@ const TIME_MARKERS: &[(&str, &str)] = &[
     ),
     (
         "결정 시점",
-        "무엇을 정하던 때를 명시하는 말 — ADR 본문이 이 모양이다",
+        "무엇을 정하던 때를 명시하는 말 — 결정의 이유를 적는 문장이 이 모양이다",
     ),
 ];
 
@@ -1305,13 +1256,13 @@ fn no_file_claims_ci_enforces_an_integration_target_no_automatic_job_runs() {
 #[test]
 fn no_file_claims_ci_enforces_an_integration_test_it_does_not_run() {
     let root = repo_root();
-    let Some(automatic) = integration_tests_run_automatically(&root) else {
+    let mut files = Vec::new();
+    collect_files(&root, &mut files);
+    let Some(automatic) = integration_tests_run_automatically(&root, &files) else {
         // 타깃·패키지 제한 없는 호출이 있으면 이름 열거 검사는 생략한다.
         return;
     };
 
-    let mut files = Vec::new();
-    collect_files(&root, &mut files);
     assert!(
         files.len() >= MIN_SCANNED_FILES,
         "수집한 파일이 {}개로 하한 {MIN_SCANNED_FILES}보다 적다. SKIP_DIRS·TEXT_EXTS 변경과 실제 파일 삭제를 구별한다. 수집 오류를 고치고 실제 대상이 줄었을 때만 하한을 다시 정한다.",
@@ -1343,7 +1294,7 @@ fn no_file_claims_ci_enforces_an_integration_test_it_does_not_run() {
     violations.dedup();
     assert!(
         violations.is_empty(),
-        "자동 호출에 명시된 통합 타깃 {automatic:?} 밖의 테스트를 CI 검사로 소개한 설명이다. 테스트 자체의 설명은 유지하고 실행 주장을 docs/dev-guide/ci-gates.md와 맞춘다:\n  {}{SCOPE_NOTE}{SUBJECT_NOTE}{TIME_NOTE}",
+        "자동으로 실행하는 통합 타깃 {automatic:?} 밖의 테스트를 CI 검사로 소개한 설명이다. 테스트 자체의 설명은 유지하고 실행 주장을 docs/dev-guide/ci-gates.md와 맞춘다:\n  {}{SCOPE_NOTE}{SUBJECT_NOTE}{TIME_NOTE}",
         violations.join("\n  ")
     );
 }
@@ -1501,54 +1452,6 @@ fn the_gui_layer_a_display_revives_is_exactly_the_one_named_test() {
     );
 }
 
-/// markdown webview 레이아웃 시험을 이름으로 고르는 자동 호출이 실제 시험 이름과 맞는지 확인한다.
-/// 지목 실행은 이름이 어긋나면 `0 passed` 로 통과하므로, 시험 이름과 호출을 여기서 함께 대조한다.
-#[test]
-fn the_webview_layout_step_names_the_one_layout_test() {
-    const PACKAGE: &str = "tasty-plugin-markdown";
-    const MODULE: &str = "render::webview_layout_tests";
-    const FILE: &str = "crates/tasty-plugin-markdown/src/render/webview_layout_tests.rs";
-    const PARENT: &str = "crates/tasty-plugin-markdown/src/render.rs";
-    let root = repo_root();
-
-    let parent = std::fs::read_to_string(root.join(PARENT)).expect("render.rs 를 읽지 못했다");
-    assert!(
-        parent.contains("mod webview_layout_tests;"),
-        "{PARENT} 가 webview_layout_tests 모듈을 선언하지 않는다. 모듈 경로 {MODULE} 가 바뀌었다면 이 검사와 워크플로를 함께 고친다."
-    );
-    let text =
-        std::fs::read_to_string(root.join(FILE)).expect("webview_layout_tests.rs 를 읽지 못했다");
-    let fns = test_fns_with_ignore(&text);
-    assert_eq!(
-        fns.len(),
-        1,
-        "{FILE} 의 시험이 {}개다({fns:?}). 지목 실행은 한 이름만 고르므로 시험을 늘리면 워크플로 호출과 이 검사를 함께 바꾼다.",
-        fns.len()
-    );
-    let (name, ignored) = &fns[0];
-    assert!(
-        *ignored,
-        "{name} 에 #[ignore] 가 없다. Xvfb 안에서 도는 차단 단계인 --lib --bins 단계에서도 실행된다."
-    );
-    let full = format!("{MODULE}::{name}");
-
-    let invocations = automatic_test_invocations(&root);
-    assert!(
-        !invocations.is_empty(),
-        "자동 잡의 cargo test 호출을 찾지 못했다. 수집 범위와 명령 판독을 확인한다."
-    );
-    let selected = invocations.iter().any(|(_, tail)| {
-        let words: Vec<&str> = tail.split_whitespace().collect();
-        let package = words.windows(2).any(|w| w[0] == "-p" && w[1] == PACKAGE);
-        let (filters, exact) = positive_filters(tail);
-        package && exact && words.contains(&"--ignored") && filters.contains(&full)
-    });
-    assert!(
-        selected,
-        "`-p {PACKAGE} … -- --ignored --exact {full}` 로 이 시험을 고르는 자동 호출이 없다. 시험 이름이 바뀌었다면 워크플로의 webview layout 단계를 함께 고친다."
-    );
-}
-
 /// gui_tests 전체가 #[ignore] 상태인지 확인한다. 디스플레이만 있어서는 일반 실행에 포함되지 않는다.
 #[test]
 fn the_gui_suite_needs_a_flag_not_a_display() {
@@ -1671,26 +1574,15 @@ fn the_gui_suite_channel_claim_points_the_same_way_as_the_workflows() {
     const CLAIM_DOC: &str = "docs/dev-guide/ci-gates.md";
     let root = repo_root();
 
-    let bodies = automatic_job_bodies_of_dir(&root.join(".github/workflows"), &WORKFLOW_FLOOR);
+    let calls = automatic_cargo_tails_of_dir(&root.join(".github/workflows"), &WORKFLOW_FLOOR);
     assert!(
-        bodies.len() >= 8,
-        "자동 잡을 {}개만 읽었다. 수집이 누락되면 ignored 실행 플래그의 부재를 잘못 판단할 수 있다.",
-        bodies.len()
+        calls.len() >= 8,
+        "자동 시험 호출을 {}개만 읽었다. 수집이 누락되면 ignored 실행 플래그의 부재를 잘못 판단할 수 있다.",
+        calls.len()
     );
 
-    // 설명 주석에 적힌 플래그를 명령으로 읽지 않도록 # 뒤를 제거한다.
-    let firing: Vec<String> = bodies
-        .iter()
-        .flat_map(|b| run_commands(b))
-        .map(|c| {
-            c.lines()
-                .map(|l| match l.find('#') {
-                    Some(at) => &l[..at],
-                    None => l,
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
+    let firing: Vec<String> = calls
+        .into_iter()
         // --include-ignored는 --ignored를 부분문자열로 포함하지 않아 따로 확인한다.
         .filter(|c| c.contains("--ignored") || c.contains("--include-ignored"))
         .filter(|c| can_reach_gui_tests(c))
@@ -1729,8 +1621,7 @@ fn can_reach_gui_tests(command: &str) -> bool {
             .map(|w| w[1])
             .collect()
     };
-    let packages = value_of("-p");
-    if !words.contains(&"--workspace") && !packages.is_empty() && !packages.contains(&"tasty") {
+    if !selects_package(command, Some("tasty")) {
         return false;
     }
     let targets = value_of("--test");
@@ -1740,7 +1631,7 @@ fn can_reach_gui_tests(command: &str) -> bool {
 #[test]
 fn only_calls_that_can_build_gui_tests_count_for_its_channel() {
     assert!(!can_reach_gui_tests(
-        "cargo test -p tasty-plugin-markdown --locked -- --ignored --exact x"
+        "cargo test -p tasty-plugin-sample --locked -- --ignored --exact x"
     ));
     assert!(!can_reach_gui_tests(
         "cargo test --workspace --locked --test e2e_tests -- --ignored"
@@ -1760,7 +1651,7 @@ fn only_calls_that_can_build_gui_tests_count_for_its_channel() {
 #[test]
 fn the_self_silencing_axis_names_what_silenced_it() {
     let root = repo_root();
-    if integration_tests_run_automatically(&root).is_some() {
+    if integration_tests_run_automatically(&root, &[]).is_some() {
         return;
     }
 
@@ -1771,7 +1662,7 @@ fn the_self_silencing_axis_names_what_silenced_it() {
     );
     let unnarrowed: Vec<&String> = invocations
         .iter()
-        .filter(|(_, tail)| !tail_is_narrowed(tail))
+        .filter(|(_, tail)| a_full_suite_invocation(tail))
         .map(|(_, tail)| tail)
         .collect();
     assert!(
@@ -1825,27 +1716,13 @@ fn theme_target_workflows(root: &Path, target: &str) -> Vec<String> {
     let mut channels = Vec::new();
     for workflow in workflow_files(&root.join(".github/workflows"), &WORKFLOW_FLOOR) {
         let text = std::fs::read_to_string(&workflow.path).expect("워크플로를 읽지 못했다");
-        let head: String = text
-            .lines()
-            .take_while(|line| !line.starts_with("jobs:"))
-            .collect();
-        if !["push:", "pull_request:", "schedule:"]
-            .iter()
-            .any(|trigger| head.contains(trigger))
-        {
+        if !has_automatic_trigger(&text) {
             continue;
         }
-        let invocations: Vec<_> = automatic_job_bodies(&text)
-            .iter()
-            .flat_map(|body| cargo_test_tails(body))
-            .map(|tail| {
-                let combo = if tail.contains("--no-default-features") {
-                    Combo::Headless
-                } else {
-                    Combo::Default
-                };
-                (combo, tail)
-            })
+        let invocations: Vec<_> = automatic_cargo_test_tails(&workflow.rel, &text)
+            .unwrap_or_else(|e| panic!("{}", e.join("\n")))
+            .into_iter()
+            .map(invocation)
             .collect();
         if !integration_target_channels(root, target, &invocations, &features).is_empty() {
             channels.push(
@@ -2398,6 +2275,29 @@ fn a_package_narrowed_job_does_not_reach_another_package() {
 }
 
 #[test]
+fn a_workspace_exclusion_requires_another_call_for_that_packages_targets() {
+    let probe = fake_two_package_repo("pkgexclude");
+    let root = probe.path();
+    let workflow = root.join(".github/workflows/only-sub.yml");
+    let mut files = Vec::new();
+    collect_files(root, &mut files);
+    let excluded = AUTOMATIC_FULL.replace("--workspace", "--workspace --exclude=subpkg");
+    std::fs::write(&workflow, &excluded).expect("합성 워크플로를 쓰지 못했다");
+    let targets =
+        integration_tests_run_automatically(root, &files).expect("제외가 있는 workspace 호출");
+    assert!(targets.contains("root_side"));
+    assert!(!targets.contains("sub_side"));
+
+    let restored =
+        format!("{excluded}      - run: cargo test --package subpkg --locked --no-fail-fast\n");
+    std::fs::write(workflow, restored).expect("합성 워크플로를 쓰지 못했다");
+    let targets =
+        integration_tests_run_automatically(root, &files).expect("두 패키지별 범위를 합친다");
+    assert!(targets.contains("root_side"));
+    assert!(targets.contains("sub_side"));
+}
+
+#[test]
 fn a_package_narrowed_job_is_not_a_lib_channel() {
     let dir_probe = fake_two_package_repo("pkglib");
     let dir = dir_probe.path();
@@ -2444,13 +2344,6 @@ fn a_folded_scalar_is_one_command() {
         is_narrowed(&tails[0]),
         "접힌 줄에 놓인 --test 를 못 봤다: {tails:?}"
     );
-    // 블록 지시자는 cargo 앞에 있으므로 인자만 보지 않고 명령 전체도 확인한다.
-    let commands = run_commands(body);
-    assert_eq!(commands.len(), 1, "접힌 블록을 쪼갰다: {commands:?}");
-    assert!(
-        commands[0].trim_start().starts_with("cargo"),
-        "블록 지시자를 명령 내용으로 읽었다: {commands:?}"
-    );
 }
 
 #[test]
@@ -2467,6 +2360,20 @@ fn a_literal_scalar_keeps_the_shell_continuation_rule() {
         "다음 줄의 --lib 를 첫 명령의 좁힘으로 읽었다: {tails:?}"
     );
     assert_eq!(skip_names(&tails[0]), vec!["only_this".to_string()]);
+}
+
+#[test]
+fn two_tests_on_one_run_line_keep_their_own_options() {
+    let body = "  j:\n    steps:\n      - run: cargo test --workspace --exclude tasty-gallery && cargo test -p tasty-gallery --doc\n";
+    let tails = cargo_test_tails(body);
+    assert_eq!(tails.len(), 2, "{tails:?}");
+    assert_eq!(
+        cargo_option_values(&tails[0], &["--exclude"]),
+        ["tasty-gallery"]
+    );
+    assert!(cargo_option_values(&tails[0], &["-p"]).is_empty());
+    assert_eq!(cargo_option_values(&tails[1], &["-p"]), ["tasty-gallery"]);
+    assert!(cargo_option_values(&tails[1], &["--exclude"]).is_empty());
 }
 
 #[test]
@@ -2770,15 +2677,15 @@ fn a_workflow_is_read_under_either_extension() {
     for (name, file) in [("yml", "ci.yml"), ("yaml", "ci.yaml")] {
         let dir_probe = workflow_dir(name, &[(file, AUTOMATIC_FULL)]);
         let dir = dir_probe.path();
-        let bodies = automatic_job_bodies_of_dir(dir, &CALLER_SUPPLIED_FLOOR);
+        let bodies = automatic_cargo_tails_of_dir(dir, &CALLER_SUPPLIED_FLOOR);
         assert_eq!(bodies.len(), 1, "{file} 을 워크플로로 읽지 않았다");
-        assert!(bodies[0].contains("cargo test --workspace"));
+        assert_eq!(bodies[0], "--workspace --locked");
     }
 
     let dir_probe = workflow_dir("other", &[("notes.md", AUTOMATIC_FULL)]);
     let dir = dir_probe.path();
     assert!(
-        automatic_job_bodies_of_dir(dir, &CALLER_SUPPLIED_FLOOR).is_empty(),
+        automatic_cargo_tails_of_dir(dir, &CALLER_SUPPLIED_FLOOR).is_empty(),
         "워크플로가 아닌 파일을 잡 본문으로 읽었다"
     );
 }
@@ -2790,7 +2697,7 @@ fn widening_the_extension_does_not_widen_the_trigger_rule() {
         let dir_probe = workflow_dir(name, &[(file, manual)]);
         let dir = dir_probe.path();
         assert!(
-            automatic_job_bodies_of_dir(dir, &CALLER_SUPPLIED_FLOOR).is_empty(),
+            automatic_cargo_tails_of_dir(dir, &CALLER_SUPPLIED_FLOOR).is_empty(),
             "{file}: 수동 전용 워크플로가 자동 잡으로 들어왔다"
         );
     }
@@ -2839,30 +2746,19 @@ fn each_affirmative_run_marker_is_pinned_by_a_literal() {
 const MAX_SKIPPED_IN_UNNARROWED: usize = 1;
 
 #[test]
-fn the_enforcement_arm_is_dormant_only_while_an_unnarrowed_automatic_job_exists() {
+fn workspace_suite_calls_limit_skipped_names() {
     let root = repo_root();
-    let dormant = integration_tests_run_automatically(&root).is_none();
-
-    let unnarrowed: Vec<(Combo, String)> = automatic_test_invocations(&root)
+    let suite_calls = automatic_test_invocations(&root)
         .into_iter()
-        .filter(|(_, tail)| !tail_is_narrowed(tail))
-        .collect();
-
-    if !dormant {
-        assert!(
-            unnarrowed.is_empty(),
-            "이름 열거 검사를 실행하지만 제한 없는 자동 호출도 있다. 두 판정을 대조한다."
-        );
-        return;
-    }
-
-    assert!(
-        !unnarrowed.is_empty(),
-        "이름 열거 검사를 생략했지만 제한 없는 자동 호출이 없다. integration_tests_run_automatically가 None을 반환한 이유를 확인한다."
-    );
+        .filter(|(_, tail)| {
+            tail.split_whitespace()
+                .take_while(|w| *w != "--")
+                .any(|w| w == "--workspace")
+                && !is_narrowed_without_excludes(tail)
+        });
 
     let mut skipped: Vec<String> = Vec::new();
-    for (_, tail) in &unnarrowed {
+    for (_, tail) in suite_calls {
         let words: Vec<&str> = tail.split_whitespace().collect();
         for pair in words.windows(2) {
             if pair[0] == "--skip" {
@@ -3281,15 +3177,20 @@ fn every_time_marker_carries_its_own_reason() {
     assert_eq!(before, seen.len(), "같은 표지가 명부에 두 번 있다");
 }
 
-/// swallowable_verification_steps가 분류한 스텝 수(2026-09-08, b134d28e3).
-/// 앞선 스텝이 있고 cargo test/clippy를 호출하며 if·continue-on-error가 없는 스텝이다.
-/// YAML 주석을 제외한 사본에서 센다. 실제 실행 결과를 수집한 수는 아니다.
+/// swallowable_verification_steps가 분류하는 스텝 수의 상한이다. 같은 잡에 앞선 스텝이 있고
+/// cargo test/clippy를 호출하며 if·continue-on-error가 없는 스텝을 센다.
+/// YAML 주석을 지운 선언을 세므로 수동 실행 전용 잡의 스텝도 들고, 실제 실행 결과를 수집한 수는 아니다.
+/// 시험은 상한으로 비교해(늘면 실패, 줄면 통과) 통과만으로 실제 수를 알 수 없다.
+/// aa47a379d9의 .github/workflows에서 6개를 셌다(2026-11-22). 세는 스텝 목록은 실패 메시지가 출력한다.
 const SWALLOWABLE_STEPS: usize = 6;
 
-/// if가 있는 검증 스텝 수(2026-10-07, check-headless의 webview 레이아웃 관측 단계를 더해 7).
+/// protected_verification_steps가 분류하는 스텝 수다. if가 있고 cargo test/clippy를 호출하는 스텝을 세며,
+/// continue-on-error: true인 관측용 스텝도 든다. 시험은 같은지 비교한다.
+/// 세는 스텝 목록은 실패 메시지가 출력한다.
 /// 조건식을 계산하지 않아 앞선 실패 뒤 실행을 보장하지 않는다.
 /// 두 분류를 함께 대조하지만 수만으로 스텝 삭제와 조건 변경을 구별할 수는 없다.
-const PROTECTED_STEPS: usize = 7;
+/// Linux GUI의 두 위임 검사는 `linux_gui_checks_keep_both_blocking_results`가 따로 판정한다.
+const PROTECTED_STEPS: usize = 14;
 
 fn workflow_texts() -> Vec<(String, String)> {
     let root = repo_root();
@@ -3308,6 +3209,337 @@ fn workflow_texts() -> Vec<(String, String)> {
         .collect()
 }
 
+const GALLERY_CHECKS: &[&str] = &[
+    "cargo check -p tasty-gallery --no-default-features --locked",
+    "cargo clippy -p tasty-gallery --all-targets --no-default-features --locked -- -D warnings",
+    "cargo clippy -p tasty-gallery --all-targets --no-default-features --release --locked -- -D warnings",
+    "cargo test -p tasty-gallery --no-default-features --locked --no-fail-fast",
+];
+
+const GALLERY_WORKFLOW: &str = "crossplatform-check.yml";
+const PREPARE_SUCCESS: &str = "${{ !cancelled() && steps.prepare.outcome == 'success' }}";
+
+fn gallery_workflow() -> String {
+    let path = repo_root().join(".github/workflows").join(GALLERY_WORKFLOW);
+    std::fs::read_to_string(path).expect("워크플로를 읽는다")
+}
+
+#[test]
+fn linux_auxiliary_checks_wait_for_headless_without_skipping_its_failures() {
+    let (jobs, errors) = parse(GALLERY_WORKFLOW, &gallery_workflow());
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+
+    for (name, needs, condition) in [
+        ("check-headless", None, None),
+        ("check-linux-gui", None, None),
+        ("check-windows", None, None),
+        (
+            "check-release",
+            Some("check-headless"),
+            Some("${{ !cancelled() }}"),
+        ),
+        (
+            "check-android",
+            Some("check-headless"),
+            Some("${{ !cancelled() }}"),
+        ),
+    ] {
+        let job = jobs.iter().find(|job| job.name == name).expect(name);
+        for (key, expected) in [
+            ("needs", needs),
+            ("if", condition),
+            ("continue-on-error", None),
+        ] {
+            let value = scalar(GALLERY_WORKFLOW, &job.fields, key)
+                .unwrap_or_else(|error| panic!("{error}"));
+            assert_eq!(value.as_deref(), expected, "{name}의 {key}");
+        }
+        if name != "check-windows" {
+            assert_eq!(
+                runs_on_labels(GALLERY_WORKFLOW, job),
+                Ok(vec!["X64-check".into()]),
+                "{name}의 runs-on"
+            );
+        }
+    }
+}
+
+fn gallery_runner_labels(labels: &[String]) -> bool {
+    const LEGACY: [&str; 3] = ["self-hosted", "Linux", "X64"];
+    matches!(labels, [label] if label.eq_ignore_ascii_case("X64-check"))
+        || (labels.len() == LEGACY.len()
+            && LEGACY.iter().all(|expected| {
+                labels
+                    .iter()
+                    .any(|label| label.eq_ignore_ascii_case(expected))
+            }))
+}
+
+fn missing_gallery_checks(file: &str, yaml: &str) -> Vec<&'static str> {
+    if !push_trigger(yaml).is_some_and(|trigger| trigger.present && !trigger.tags_only) {
+        return GALLERY_CHECKS.to_vec();
+    }
+    let (jobs, errors) = parse(file, yaml);
+    assert!(errors.is_empty(), "워크플로 판독 실패: {errors:?}");
+    // 분할된 워크플로는 GUI 잡에서 갤러리를 실행한다.
+    let job = jobs
+        .iter()
+        .find(|job| job.name == "check-linux-gui")
+        .or_else(|| jobs.iter().find(|job| job.name == "check-headless"));
+    let Some(job) = job else {
+        return GALLERY_CHECKS.to_vec();
+    };
+    if !runs_on_labels(file, job).is_ok_and(|labels| gallery_runner_labels(&labels))
+        || !matches!(scalar(file, &job.fields, "if"), Ok(None))
+        || !matches!(
+            boolean(file, &job.fields, "continue-on-error"),
+            Ok(None | Some(false))
+        )
+    {
+        return GALLERY_CHECKS.to_vec();
+    }
+
+    let after_prepare = job.steps.iter().skip_while(|step| {
+        !(scalar(file, &step.fields, "id").is_ok_and(|id| id.as_deref() == Some("prepare"))
+            && scalar(file, &step.fields, "run").is_ok_and(|run| run.is_some())
+            && step_conditions(file, step).is_ok_and(|cond| cond == StepConditions::default()))
+    });
+    let mut commands = Vec::new();
+    for step in after_prepare.skip(1) {
+        let cond = step_conditions(file, step).expect("스텝 조건을 읽는다");
+        if cond.if_expr.is_some_and(|expr| {
+            expr.split_whitespace()
+                .eq(PREPARE_SUCCESS.split_whitespace())
+        }) && cond.continue_on_error != Some(true)
+            && matches!(scalar(file, &step.fields, "uses"), Ok(None))
+            && scalar(file, &step.fields, "shell")
+                .is_ok_and(|shell| shell.as_deref() == Some("bash"))
+            && let Ok(Some(run)) = scalar(file, &step.fields, "run")
+        {
+            commands.push(run);
+        }
+    }
+    GALLERY_CHECKS
+        .iter()
+        .copied()
+        .filter(|expected| {
+            !commands
+                .iter()
+                .any(|cmd| cmd.split_whitespace().eq(expected.split_whitespace()))
+        })
+        .collect()
+}
+
+#[test]
+fn linux_gallery_keeps_its_package_checks_blocking() {
+    let missing = missing_gallery_checks(GALLERY_WORKFLOW, &gallery_workflow());
+    assert!(missing.is_empty(), "Linux 갤러리 검사 누락: {missing:?}");
+}
+
+fn linux_gui_results_are_blocking(yaml: &str) -> bool {
+    let (jobs, errors) = parse(GALLERY_WORKFLOW, yaml);
+    assert!(errors.is_empty(), "워크플로 판독 실패: {errors:?}");
+    let Some(job) = jobs.iter().find(|job| job.name == "check-linux-gui") else {
+        return false;
+    };
+    let gated = |step| {
+        step_conditions(GALLERY_WORKFLOW, step).is_ok_and(|cond| {
+            cond.if_expr.as_deref() == Some(PREPARE_SUCCESS) && cond.continue_on_error != Some(true)
+        })
+    };
+    let Some(owner) = job.steps.iter().position(|step| {
+        gated(step)
+            && scalar(GALLERY_WORKFLOW, &step.fields, "id")
+                .is_ok_and(|id| id.as_deref() == Some("gui-checks"))
+            && scalar(GALLERY_WORKFLOW, &step.fields, "run").is_ok_and(|run| {
+                run.as_deref() == Some("exec python3 scripts/ci-linux-gui-checks.py")
+            })
+    }) else {
+        return false;
+    };
+    [
+        ("cargo clippy (linux, gui)", "clippy"),
+        ("cargo test (linux, gui, unit)", "unit"),
+    ]
+    .into_iter()
+    .all(|(label, command)| {
+        let output = format!("CHECK_RC: ${{{{ steps.gui-checks.outputs.{command}_rc }}}}");
+        let log = format!(r#"cat "$RUNNER_TEMP/gui-{command}.log""#);
+        job.steps[owner + 1..].iter().any(|step| {
+            gated(step)
+                && scalar(GALLERY_WORKFLOW, &step.fields, "name")
+                    .is_ok_and(|name| name.as_deref() == Some(label))
+                && step.fields.iter().any(|field| {
+                    field.key == "env"
+                        && field.children.iter().any(|(_, line)| line.trim() == output)
+                })
+                && step.fields.iter().any(|field| {
+                    field.key == "run"
+                        && field.children.iter().any(|(_, line)| line.trim() == log)
+                        && field
+                            .children
+                            .last()
+                            .is_some_and(|(_, line)| line.trim() == r#"test "$CHECK_RC" = 0"#)
+                })
+        })
+    })
+}
+
+#[test]
+fn linux_gui_checks_keep_both_blocking_results() {
+    let yaml = gallery_workflow();
+    assert!(linux_gui_results_are_blocking(&yaml));
+    for (from, to) in [
+        ("id: gui-checks", "id: unused"),
+        ("outputs.clippy_rc", "outputs.unit_rc"),
+        ("outputs.unit_rc", "outputs.clippy_rc"),
+        ("cat \"$RUNNER_TEMP/gui-unit.log\"", "echo unit"),
+        ("test \"$CHECK_RC\" = 0", "true"),
+        (
+            "- name: cargo test (linux, gui, unit)\n        if:",
+            "- name: cargo test (linux, gui, unit)\n        continue-on-error: true\n        if:",
+        ),
+    ] {
+        let changed = yaml.replacen(from, to, 1);
+        assert_ne!(changed, yaml);
+        assert!(!linux_gui_results_are_blocking(&changed), "{from}");
+    }
+}
+
+fn gallery_job_fixture(job: &str, labels: &str, commands: &[&str]) -> String {
+    use std::fmt::Write;
+
+    let mut yaml = format!(
+        "  {job}:\n    runs-on: {labels}\n    steps:\n      - id: prepare\n        run: bash scripts/ci-prepare-workspace.sh\n"
+    );
+    for command in commands {
+        writeln!(
+            yaml,
+            "      - if: {PREPARE_SUCCESS}\n        shell: bash\n        run: {command}"
+        )
+        .expect("write gallery step");
+    }
+    yaml
+}
+
+const GALLERY_FIXTURE_HEAD: &str = "on:\n  push:\njobs:\n";
+
+#[test]
+fn both_gallery_runner_labels_require_all_four_package_calls() {
+    for (job, labels) in [
+        ("check-headless", "[self-hosted, Linux, X64]"),
+        ("check-headless", "[X64-check]"),
+        ("check-linux-gui", "[self-hosted, Linux, X64]"),
+        ("check-linux-gui", "[X64-check]"),
+    ] {
+        let yaml = format!(
+            "{GALLERY_FIXTURE_HEAD}{}",
+            gallery_job_fixture(job, labels, GALLERY_CHECKS)
+        );
+        assert!(
+            missing_gallery_checks(GALLERY_WORKFLOW, &yaml).is_empty(),
+            "{job}: {labels}"
+        );
+        for removed in GALLERY_CHECKS {
+            let kept: Vec<_> = GALLERY_CHECKS
+                .iter()
+                .copied()
+                .filter(|command| command != removed)
+                .collect();
+            let yaml = format!(
+                "{GALLERY_FIXTURE_HEAD}{}",
+                gallery_job_fixture(job, labels, &kept)
+            );
+            assert_eq!(
+                missing_gallery_checks(GALLERY_WORKFLOW, &yaml),
+                [*removed],
+                "{job}: {labels}"
+            );
+        }
+    }
+}
+
+#[test]
+fn other_jobs_cannot_supply_a_missing_gallery_call() {
+    for (job, labels) in [
+        ("check-windows", "[self-hosted, Windows]"),
+        ("check-windows", "[X64-check]"),
+        ("publish-release", "[self-hosted, Linux]"),
+        ("check-release", "[self-hosted, Linux, X64]"),
+        ("publish-release", "[X64-check]"),
+        ("check-linux-gui", "[self-hosted, Linux]"),
+    ] {
+        let yaml = format!(
+            "{GALLERY_FIXTURE_HEAD}{}",
+            gallery_job_fixture(job, labels, GALLERY_CHECKS)
+        );
+        assert_eq!(
+            missing_gallery_checks(GALLERY_WORKFLOW, &yaml),
+            GALLERY_CHECKS,
+            "{job}: {labels}"
+        );
+    }
+
+    let headless = gallery_job_fixture("check-headless", "[X64-check]", GALLERY_CHECKS);
+    let gui = gallery_job_fixture("check-linux-gui", "[X64-check]", &GALLERY_CHECKS[..3]);
+    let yaml = format!("{GALLERY_FIXTURE_HEAD}{headless}{gui}");
+    assert_eq!(
+        missing_gallery_checks(GALLERY_WORKFLOW, &yaml),
+        [GALLERY_CHECKS[3]]
+    );
+}
+
+#[test]
+fn a_gallery_step_removed_narrowed_or_made_nonblocking_is_rejected() {
+    let yaml = gallery_workflow();
+    let test = GALLERY_CHECKS[3];
+    for replacement in [
+        "run: echo gallery step omitted",
+        "run: cargo test -p tasty-gallery --lib --no-default-features --locked --no-fail-fast",
+        &format!("continue-on-error: true\n        run: {test}"),
+        &format!("run: |\n          cat <<'EOF'\n          {test}\n          EOF"),
+        &format!("run: true || {test}"),
+    ] {
+        let command = format!("run: {test}");
+        assert_eq!(yaml.matches(&command).count(), 1);
+        let fixture = yaml.replace(&command, replacement);
+        assert_eq!(missing_gallery_checks(GALLERY_WORKFLOW, &fixture), [test]);
+    }
+}
+
+#[test]
+fn a_gallery_step_requires_the_prepare_success_condition() {
+    let yaml = gallery_workflow();
+    let step = yaml
+        .split_once("- name: cargo test (linux, gallery)")
+        .unwrap()
+        .1;
+    for condition in [
+        "${{ false }}",
+        "${{ !cancelled() }}",
+        "${{ !cancelled() && steps.prepare.outcome == 'failure' }}",
+    ] {
+        let fixture = yaml.replace(step, &step.replacen(PREPARE_SUCCESS, condition, 1));
+        assert_ne!(fixture, yaml);
+        assert_eq!(
+            missing_gallery_checks(GALLERY_WORKFLOW, &fixture),
+            [GALLERY_CHECKS[3]]
+        );
+    }
+}
+
+#[test]
+fn a_gallery_action_input_is_not_a_run_step() {
+    let yaml = gallery_workflow();
+    let test = GALLERY_CHECKS[3];
+    let fixture = yaml.replace(
+        &format!("run: {test}"),
+        &format!("uses: actions/checkout@v4\n        with:\n          run: {test}"),
+    );
+    assert_ne!(fixture, yaml);
+    assert_eq!(missing_gallery_checks(GALLERY_WORKFLOW, &fixture), [test]);
+}
+
 /// 앞선 스텝이 있는 검증 스텝 중 if·continue-on-error가 없는 항목 수의 변화를 확인한다.
 #[test]
 fn the_verification_steps_a_dead_neighbour_can_swallow_are_pinned() {
@@ -3320,7 +3552,9 @@ fn the_verification_steps_a_dead_neighbour_can_swallow_are_pinned() {
 
     let mut found: Vec<String> = Vec::new();
     for (name, text) in &texts {
-        for s in tasty_doc_guards::workflow_triggers::swallowable_verification_steps(text) {
+        for s in tasty_doc_guards::workflow_triggers::swallowable_verification_steps(name, text)
+            .unwrap_or_else(|e| panic!("{}", e.join("\n")))
+        {
             found.push(format!(
                 "{name}:{} {} #{} {}",
                 s.line, s.job, s.ordinal, s.name
@@ -3343,7 +3577,9 @@ fn the_steps_that_were_lifted_out_of_the_failure_chain_stay_lifted() {
     let texts = workflow_texts();
     let mut protected: Vec<String> = Vec::new();
     for (name, text) in &texts {
-        for s in tasty_doc_guards::workflow_triggers::protected_verification_steps(text) {
+        for s in tasty_doc_guards::workflow_triggers::protected_verification_steps(name, text)
+            .unwrap_or_else(|e| panic!("{}", e.join("\n")))
+        {
             protected.push(format!("{name}:{} {} {}", s.line, s.job, s.name));
         }
     }
@@ -3354,5 +3590,25 @@ fn the_steps_that_were_lifted_out_of_the_failure_chain_stay_lifted() {
         "if가 있는 검증 스텝이 {}개다(기준 {PROTECTED_STEPS}).\n    {}\n스텝 추가·삭제와 조건식을 확인하고 SWALLOWABLE_STEPS와 함께 비교한다. if가 있다는 것만으로 앞선 실패 뒤 실행이 보장되지는 않는다.",
         protected.len(),
         protected.join("\n    ")
+    );
+}
+
+#[test]
+fn official_plugin_fixtures_are_not_collected() {
+    let dir = tasty_doc_guards::temp_scratch::Scratch::new("ci-claims-fixtures");
+    let root = dir.path();
+    let kept = tasty_doc_guards::seed_official_plugin_fixture_probe(
+        root,
+        "tasty-plugin.toml",
+        "crates/tasty-plugin-probe",
+        "description = \"CI 에서 돈다\"\n",
+    );
+    let mut files = Vec::new();
+    collect_files(root, &mut files);
+    let rels: Vec<String> = files.iter().map(|p| normalized_rel(p, root)).collect();
+    assert_eq!(
+        rels,
+        vec![kept],
+        "픽스처나 갱신 후보를 수집했거나 일반 매니페스트를 놓쳤다"
     );
 }

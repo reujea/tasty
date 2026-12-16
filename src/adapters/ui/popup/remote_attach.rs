@@ -18,7 +18,7 @@ use tasty_ui_widgets::{
 use crate::adapters::ui::icons;
 use crate::adapters::ui::popup::PopupAction;
 
-use crate::i18n::t;
+use crate::i18n::{t, t_fmt};
 use crate::state::MainViewState;
 use crate::theme;
 use crate::theme::Theme;
@@ -181,12 +181,17 @@ fn attach_summaries(profiles: &RemoteProfiles) -> Vec<ProfileSummary> {
         .collect()
 }
 
-fn enqueue(state: &mut MainViewState, request: BrowserRequest) {
+pub(super) fn enqueue(state: &mut MainViewState, request: BrowserRequest) {
     state.dispatch_intent(crate::intent::Intent::RemoteBrowser(request).from_user_context_menu());
 }
-fn connect(state: &mut MainViewState, st: &mut UiState, name: String) {
+fn connect(
+    view: &std::sync::Weak<()>,
+    send: &mut dyn FnMut(BrowserRequest),
+    st: &mut UiState,
+    name: String,
+) {
     if let Some(id) = st.request.take() {
-        enqueue(state, BrowserRequest::Cancel { id });
+        send(BrowserRequest::Cancel { id });
     }
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -197,38 +202,35 @@ fn connect(state: &mut MainViewState, st: &mut UiState, name: String) {
     st.ready = false;
     st.created = None;
     st.conn = Conn::Connecting;
-    enqueue(
-        state,
-        BrowserRequest::Browse {
-            id,
-            profile: name,
-            view: state.webview_identity.clone(),
-        },
-    );
+    send(BrowserRequest::Browse {
+        id,
+        profile: name,
+        view: view.clone(),
+    });
 }
-fn start_create(state: &mut MainViewState, st: &mut UiState) {
+fn start_create(send: &mut dyn FnMut(BrowserRequest), st: &mut UiState) {
     if st.creating() || !st.ready {
         return;
     }
     if let Some(id) = st.request {
         st.phase = NewWsPhase::Creating;
-        enqueue(state, BrowserRequest::Create { id });
+        send(BrowserRequest::Create { id });
     }
 }
-fn push_attach(state: &mut MainViewState, st: &mut UiState, workspace: u32) {
+fn push_attach(send: &mut dyn FnMut(BrowserRequest), st: &mut UiState, workspace: u32) {
     if let Some(id) = st.request.take() {
         st.ready = false;
-        enqueue(state, BrowserRequest::Connect { id, workspace });
+        send(BrowserRequest::Connect { id, workspace });
     }
 }
-fn cancel_browse(state: &mut MainViewState, st: &mut UiState) {
+fn cancel_browse(send: &mut dyn FnMut(BrowserRequest), st: &mut UiState) {
     if let Some(id) = st.request.take() {
-        enqueue(state, BrowserRequest::Cancel { id });
+        send(BrowserRequest::Cancel { id });
     }
     *st = UiState::default();
 }
 fn cleanup(ctx: &egui::Context, state: &mut MainViewState) {
-    cancel_browse(state, &mut read_ui(ctx));
+    cancel_browse(&mut |request| enqueue(state, request), &mut read_ui(ctx));
     clear_ui(ctx);
 }
 pub fn on_close_remote_attach_popup(
@@ -273,10 +275,11 @@ pub(crate) fn receive_update(
 }
 
 /// PopupDef.draw_fn 진입점.
-pub fn draw_remote_attach_popup(
+pub(super) fn draw_remote_attach_popup(
     ui: &mut egui::Ui,
-    state: &mut MainViewState,
-    _engine: &crate::runtime::engine_read::EngineRead<'_>,
+    view: std::sync::Weak<()>,
+    mut send: impl FnMut(BrowserRequest),
+    keys: &mut super::keys::PopupKeys,
 ) -> PopupAction {
     let th = theme::theme();
     let ctx = ui.ctx().clone();
@@ -287,13 +290,8 @@ pub fn draw_remote_attach_popup(
 
     let mut close = false;
     if let Some(new_ws) = st.created.take() {
-        push_attach(state, &mut st, new_ws);
+        push_attach(&mut send, &mut st, new_ws);
         close = true;
-    }
-
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        cleanup(&ctx, state);
-        return PopupAction::Close;
     }
 
     let profiles = RemoteProfiles::load();
@@ -338,17 +336,17 @@ pub fn draw_remote_attach_popup(
     );
 
     if let Some(name) = draw_left_pane(ui, &th, left_rect, &summaries, st.attach_sel.as_deref()) {
-        connect(state, &mut st, name);
+        connect(&view, &mut send, &mut st, name);
     }
-    let (scroll_to_sel, enter) = nav::handle_keys(&ctx, &mut st);
+    let (scroll_to_sel, enter) = nav::handle_keys(keys, &mut st);
     do_connect |= enter;
     match draw_right_pane(ui, &th, right_rect, &mut st, scroll_to_sel) {
         RightAction::RetryBrowse => {
             if let Some(name) = st.attach_sel.clone() {
-                connect(state, &mut st, name);
+                connect(&view, &mut send, &mut st, name);
             }
         }
-        RightAction::RetryCreate => start_create(state, &mut st),
+        RightAction::RetryCreate => start_create(&mut send, &mut st),
         RightAction::None => {}
     }
 
@@ -362,7 +360,7 @@ pub fn draw_remote_attach_popup(
         connecting,
         st.create_mode(),
     ) {
-        FooterAction::Cancel if connecting => cancel_browse(state, &mut st),
+        FooterAction::Cancel if connecting => cancel_browse(&mut send, &mut st),
         FooterAction::Cancel => close = true,
         FooterAction::Connect => do_connect = true,
         FooterAction::None => {}
@@ -371,9 +369,9 @@ pub fn draw_remote_attach_popup(
     // 새로 만들기는 생성 완료 뒤 연결하므로 지금 닫지 않는다.
     if do_connect && can_connect {
         match st.ws_sel {
-            Some(WsSel::New) => start_create(state, &mut st),
+            Some(WsSel::New) => start_create(&mut send, &mut st),
             Some(WsSel::Existing(ws)) => {
-                push_attach(state, &mut st, ws);
+                push_attach(&mut send, &mut st, ws);
                 close = true;
             }
             None => {}
@@ -381,7 +379,7 @@ pub fn draw_remote_attach_popup(
     }
 
     if close {
-        cancel_browse(state, &mut st);
+        cancel_browse(&mut send, &mut st);
         clear_ui(&ctx);
         PopupAction::Close
     } else {
@@ -978,7 +976,8 @@ fn ws_row(
     selected: bool,
     interactive: bool,
 ) -> bool {
-    let disabled = w.attached;
+    // 원격 쪽에서도 mirror인 workspace는 다시 mirror할 수 없어 점유된 행처럼 고를 수 없다.
+    let disabled = w.attached || w.mirror;
     let sense = if disabled || !interactive {
         egui::Sense::hover()
     } else {
@@ -986,12 +985,13 @@ fn ws_row(
     };
     let (resp, mut child) = ws_row_frame(ui, th, sense, selected, !disabled && interactive);
     let state = ws_row_state(selected, !disabled && interactive, &resp);
-    let kind = if w.busy_count > 0 {
+    let busy = w.busy_count > 0 && !w.mirror;
+    let kind = if busy {
         StatusKind::Running
     } else {
         StatusKind::Idle
     };
-    dot_slot_status(&mut child, th, kind, w.busy_count > 0, selected);
+    dot_slot_status(&mut child, th, kind, busy, selected);
     // 다른 클라이언트가 쓰는 워크스페이스도 이름은 읽으므로 text-muted다. 상태는 "in use" Tag가 알린다.
     let name_c = if disabled || !interactive {
         th.text_muted()
@@ -1014,7 +1014,16 @@ fn ws_row(
             .color(meta_c),
     );
     child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if disabled {
+        if w.mirror {
+            tag_with_icon(
+                ui,
+                th,
+                t("remote_attach.chain_badge"),
+                TagVariant::Default,
+                icons::REMOTE,
+            )
+            .on_hover_text(t_fmt("remote.row.reason.chain", &w.name));
+        } else if w.attached {
             tag(
                 ui,
                 th,
@@ -1095,7 +1104,7 @@ fn draw_footer(
     action
 }
 
-/// caps 헤더 — mono micro uppercase muted. `suffix` 있으면 "· {suffix}" 를 붙인다.
+/// caps 헤더 — font-label micro uppercase muted. `suffix` 있으면 "· {suffix}" 를 붙인다.
 fn caps_header(ui: &mut egui::Ui, th: &Theme, label: &str, suffix: Option<&str>) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), CAPS_H.value()),
@@ -1105,7 +1114,7 @@ fn caps_header(ui: &mut egui::Ui, th: &Theme, label: &str, suffix: Option<&str>)
     let y = rect.top() + th.spacing_md.value();
     let galley = ui.painter().layout_no_wrap(
         label.to_uppercase(),
-        egui::FontId::monospace(th.font_size_micro.value()),
+        tasty_ui_widgets::label_font(th.font_size_micro.value()),
         th.text_muted().into(),
     );
     let w = galley.rect.width();
@@ -1119,5 +1128,24 @@ fn caps_header(ui: &mut egui::Ui, th: &Theme, label: &str, suffix: Option<&str>)
             egui::FontId::proportional(th.font_size_caption.value()),
             th.text_muted().into(),
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn narrow_remote_attach_header_leaves_room_for_close() {
+    let th = theme::theme();
+    for width in [390., 480.] {
+        let mut rect = egui::Rect::NOTHING;
+        let p = crate::painted_test_support::paint(|ui| {
+            rect = egui::Rect::from_min_size(
+                ui.cursor().min,
+                egui::vec2(width, th.item_height_interactive.value()),
+            );
+            draw_header(ui, &th, rect);
+        });
+        let title = p.text_rect(t("remote_attach.heading"));
+        let gap = rect.right() - title.right();
+        assert!(gap > th.item_height_interactive.value() + th.spacing_sm.value());
     }
 }

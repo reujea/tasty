@@ -3,6 +3,14 @@
 use crate::app::App;
 use crate::{plugins_ui, window};
 
+#[derive(Clone, Copy)]
+enum InstallAction {
+    Add,
+    Reinstall,
+    Approve,
+    Register,
+}
+
 impl App {
     /// Keep the live process and visible state unchanged until the write succeeds.
     fn handle_set_enabled(&mut self, id: String, enabled: bool) {
@@ -39,33 +47,6 @@ impl App {
         }
     }
 
-    fn handle_reapprove(&mut self, id: String) {
-        let modal = self.view.active_modal_id();
-        let display_id = id.clone();
-        let admitted = self.enqueue_plugin_reapprove(id, move |app, result| {
-            let (message, kind) = match result {
-                Ok(_) => (
-                    crate::i18n::t_fmt("plugins.attn_reapproved", &display_id),
-                    crate::adapters::ui::ToastKind::Success,
-                ),
-                Err(error) => (
-                    crate::i18n::t_fmt("plugins.attn_reapprove_failed", &error.message),
-                    crate::adapters::ui::ToastKind::Error,
-                ),
-            };
-            if let Some(modal) = modal.and_then(|id| app.view.views.get_mut(&id))
-                && let Some(view) = modal.as_any_mut().downcast_mut::<window::PluginsView>()
-            {
-                view.push_toast(message, kind);
-            } else {
-                app.toast_settings_result(message, kind);
-            }
-        });
-        if let Err(error) = admitted {
-            self.toast_settings_result(error.message, crate::adapters::ui::ToastKind::Error);
-        }
-    }
-
     /// 사용자가 누른 열기가 실패하면 이 창에 띄울 실패 토스트를 돌려준다. 성공은 알리지 않는다.
     fn handle_open_uri(
         &self,
@@ -93,28 +74,40 @@ impl App {
             Some(reviewed.into()),
             true,
             move |app, result| {
-                app.finish_plugin_add(modal, result, true);
+                app.finish_plugin_add(modal, result, InstallAction::Add);
             },
         );
         if let Err(error) = admitted {
-            self.finish_plugin_add(modal, Err(error), true);
+            self.finish_plugin_add(modal, Err(error), InstallAction::Add);
         }
     }
 
     fn handle_register_unverified(&mut self, id: &str, reviewed: &str) {
         let modal = self.view.active_modal_id();
-        let source = self
+        let rejected = self
             .plugin_manager
             .as_ref()
             .and_then(|mgr| mgr.rejected.iter().find(|p| p.id == id))
-            .map(|p| p.dir.clone());
+            .map(|p| (p.dir.clone(), &p.reason));
+        let action = if matches!(
+            rejected,
+            Some((
+                _,
+                crate::plugin::discovery::RejectionReason::ApprovalRequired(_)
+            ))
+        ) {
+            InstallAction::Approve
+        } else {
+            InstallAction::Register
+        };
+        let source = rejected.map(|(path, _)| path);
         let Some(source) = source else {
             self.finish_plugin_add(
                 modal,
                 Err(crate::app::plugin_file_lifecycle::Failure::before(
                     "plugin is not waiting for a choice",
                 )),
-                false,
+                action,
             );
             return;
         };
@@ -123,10 +116,10 @@ impl App {
             super::install_trust::InstallChoice::AllowUnverified,
             Some(reviewed.into()),
             false,
-            move |app, result| app.finish_plugin_add(modal, result, false),
+            move |app, result| app.finish_plugin_add(modal, result, action),
         );
         if let Err(error) = admitted {
-            self.finish_plugin_add(modal, Err(error), false);
+            self.finish_plugin_add(modal, Err(error), action);
         }
     }
 
@@ -134,16 +127,18 @@ impl App {
         &mut self,
         modal: Option<winit::window::WindowId>,
         result: Result<serde_json::Value, crate::app::plugin_file_lifecycle::Failure>,
-        add: bool,
+        action: InstallAction,
     ) {
+        let add = matches!(action, InstallAction::Add | InstallAction::Reinstall);
         let (ok, message) = match result {
             Ok(body) => (
                 true,
                 crate::i18n::t_fmt(
-                    if add {
-                        "plugins.add_installed"
-                    } else {
-                        "plugins.attn_registered"
+                    match action {
+                        InstallAction::Add => "plugins.add_installed",
+                        InstallAction::Reinstall => "plugins.attn_reinstalled",
+                        InstallAction::Approve => "plugins.attn_approved",
+                        InstallAction::Register => "plugins.attn_registered",
                     },
                     body["installed"].as_str().unwrap_or_default(),
                 ),
@@ -168,9 +163,7 @@ impl App {
         if let Some(modal) = modal.and_then(|id| self.view.views.get_mut(&id))
             && let Some(view) = modal.as_any_mut().downcast_mut::<window::PluginsView>()
         {
-            if add {
-                view.finish_add(ok);
-            }
+            view.finish_add(add && ok);
             view.push_toast(message, kind);
         } else if !ok {
             self.toast_settings_result(message, kind);
@@ -213,9 +206,6 @@ impl App {
                     close_modal = true;
                     open_settings_plugin_tab = true;
                 }
-                plugins_ui::PluginsAction::Reapprove { id } => {
-                    self.handle_reapprove(id);
-                }
                 plugins_ui::PluginsAction::RemoveReserved { dir } => {
                     self.handle_remove_reserved(dir);
                 }
@@ -247,6 +237,33 @@ impl App {
                         &super::install_trust::InstallChoice::AllowUnverified,
                         &manifest_sha256,
                     );
+                }
+                plugins_ui::PluginsAction::Reinstall {
+                    id,
+                    previous,
+                    src_path,
+                    manifest_sha256,
+                    unverified,
+                } => {
+                    use super::install_trust::InstallChoice;
+                    let choice = if unverified {
+                        InstallChoice::AllowUnverified
+                    } else {
+                        InstallChoice::VerifiedOnly
+                    };
+                    let modal = self.view.active_modal_id();
+                    if let Err(error) = self.enqueue_reinstall(
+                        src_path.into(),
+                        choice,
+                        manifest_sha256,
+                        id,
+                        previous,
+                        move |app, result| {
+                            app.finish_plugin_add(modal, result, InstallAction::Reinstall)
+                        },
+                    ) {
+                        self.finish_plugin_add(modal, Err(error), InstallAction::Reinstall);
+                    }
                 }
                 plugins_ui::PluginsAction::RegisterUnverified {
                     id,
@@ -299,7 +316,7 @@ mod rfc3339_tests {
     /// UTC 초 단위 형식의 길이·접미사·구분자 위치를 확인한다.
     #[test]
     fn now_rfc3339_is_seconds_z_utc() {
-        let s = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let s = crate::clock::utc_now_rfc3339();
         assert_eq!(s.len(), 20, "unexpected length: {s}");
         assert!(s.ends_with('Z'), "must end with Z: {s}");
         assert_eq!(s.as_bytes()[4], b'-');
@@ -309,3 +326,7 @@ mod rfc3339_tests {
         assert_eq!(s.as_bytes()[16], b':');
     }
 }
+
+// X11 EventLoop 도우미로 App 을 세우는 시험이라 Linux 에서만 컴파일한다.
+#[cfg(all(test, target_os = "linux"))]
+mod settings_conform_tests;

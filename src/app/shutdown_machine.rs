@@ -74,6 +74,29 @@ pub(crate) struct ShutdownState {
     journal_deadline: Option<Instant>,
 }
 
+impl ShutdownState {
+    pub(super) fn saving_layout(exit_code: u8, save_final_view: bool) -> Self {
+        Self {
+            exit_code,
+            save_final_view,
+            phase: ShutdownPhase::SavingLayout,
+            final_view_sequence: None,
+            port_scan_deadline: Some(Instant::now() + PORT_SCAN_RECLAIM_TIMEOUT),
+            profile_detection_deadline: Some(Instant::now() + Duration::from_secs(5)),
+            screenshot_deadline: Some(Instant::now() + Duration::from_secs(5)),
+            explorer_files_deadline: Some(Instant::now() + Duration::from_secs(5)),
+            runner_stop_deadline: Instant::now() + Duration::from_secs(5),
+            observer_drain: Default::default(),
+            observer_started: None,
+            observer_reported: false,
+            memory_drain: Default::default(),
+            state_drain: Default::default(),
+            file_drain: Default::default(),
+            journal_deadline: None,
+        }
+    }
+}
+
 enum StepOutcome {
     Advanced,
     Waiting,
@@ -97,41 +120,28 @@ impl App {
         }
         self.stop_plugin_file_producers();
         shutdown_trace::mark_start();
-        self.state.shutdown = Some(ShutdownState {
-            exit_code,
-            save_final_view,
-            phase: ShutdownPhase::SavingLayout,
-            final_view_sequence: None,
-            port_scan_deadline: Some(Instant::now() + PORT_SCAN_RECLAIM_TIMEOUT),
-            profile_detection_deadline: Some(Instant::now() + Duration::from_secs(5)),
-            screenshot_deadline: Some(Instant::now() + Duration::from_secs(5)),
-            explorer_files_deadline: Some(Instant::now() + Duration::from_secs(5)),
-            runner_stop_deadline: Instant::now() + Duration::from_secs(5),
-            observer_drain: Default::default(),
-            observer_started: None,
-            observer_reported: false,
-            memory_drain: Default::default(),
-            state_drain: Default::default(),
-            file_drain: Default::default(),
-            journal_deadline: None,
-        });
+        self.state.shutdown = Some(ShutdownState::saving_layout(exit_code, save_final_view));
 
         // 게이트 결과를 기다리던 요청은 실행하지 않고 종료 오류로 답한다. IPC 서버가 닫히기 전이다.
+        self.native_calls.reject_all();
         self.gate_queue.reject_all(self.plugin_manager.as_mut());
+        self.row_waits.reject_all(self.plugin_manager.as_mut());
         for session in self.engines.all_sessions_mut() {
             // Begin stop now; the retained session receipt is observed by the shutdown phase.
             let _ = session.poll_runner_stop(&self.services.tasks);
         }
         self.services.webhooks.begin_shutdown();
+        self.services.queue_notices.begin_shutdown();
         self.port_scans.begin_shutdown();
         self.services.profile_detections.begin_shutdown();
         self.screenshot_workers.begin_shutdown();
         self.image_jobs.begin_shutdown();
+        self.end_queue_paste_at_shutdown();
         self.explorer_files.begin_shutdown();
         self.tutorial_progress.stop();
-        self.dag_reads.begin_shutdown();
+        self.workflow_reads.begin_shutdown();
         for session in self.engines.all_sessions() {
-            session.runtime.dag_reads.clear();
+            session.runtime.workflow_reads.clear();
         }
 
         // Native child views sit above the GPU loading frame. Normal redraws no
@@ -209,12 +219,16 @@ impl App {
                 "shutdown_total (shutdown enter -> event_loop.exit())"
             );
         }
+        // 정상 종료에서 장비 등록부의 이 인스턴스 기록을 지운다.
+        crate::app::budget_settings::withdraw_instance();
         event_loop.exit();
     }
 
     /// 일반 핸들러를 실행하지 않고 종료 오류를 돌려줘 정리된 상태를 건드리지 않는다.
     fn reject_pending_ipc(&mut self) {
+        self.native_calls.reject_all();
         self.gate_queue.reject_all(self.plugin_manager.as_mut());
+        self.row_waits.reject_all(self.plugin_manager.as_mut());
         let Some(ipc) = self.hub.ipc_server.as_ref() else {
             return;
         };
@@ -307,6 +321,14 @@ impl App {
                             self.journal.retire_engine(session.id, binding, false);
                         }
                     }
+                    let sessions: Vec<&crate::runtime::engine_session::EngineSession> =
+                        self.engines.all_sessions().collect();
+                    retire_kept_layouts_at_shutdown(
+                        &mut self.journal,
+                        self.services.latest_settings(),
+                        &sessions,
+                        crate::settings::Settings::load,
+                    );
                 }
             }
             self.state
@@ -500,7 +522,7 @@ impl App {
         let remaining = self.explorer_files.poll_shutdown()
             + self.image_jobs.poll_shutdown()
             + self.local_reads.poll_shutdown()
-            + self.dag_reads.poll_shutdown();
+            + self.workflow_reads.poll_shutdown();
         if let Some(state) = self.state.shutdown.as_mut() {
             return explorer_shutdown_wait::keep_waiting(
                 remaining,
@@ -700,14 +722,9 @@ impl App {
 mod capture_file_tests {
     use super::*;
     use crate::app::preset_shutdown_tests::{make_gui, run_case};
-    use winit::platform::x11::EventLoopBuilderExtX11;
     #[test]
     fn app_capture_reply_is_collected_before_final_zero_and_timeout_returns() {
-        let event_loop = winit::event_loop::EventLoop::<crate::AppEvent>::with_user_event()
-            .with_x11()
-            .with_any_thread(true)
-            .build()
-            .unwrap();
+        let event_loop = crate::x11_test_loop::x11_event_loop::<crate::AppEvent>();
         for timeout in [true, false] {
             let proxy = event_loop.create_proxy();
             run_case(
@@ -755,3 +772,28 @@ mod settings_export_tests;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "plugin_file_lifecycle/gui_shutdown_tests.rs"]
 mod plugin_file_shutdown_tests;
+
+/// 레이아웃 복원을 끈 종료에서 engine 없이 보관된 디스플레이 레이아웃을 은퇴 대기열에 넣는다. 열린
+/// 디스플레이는 자기 engine으로 은퇴하므로 고르지 않는다. 설정은 마지막으로 적용한 값을 쓴다. 이번
+/// 실행에서 적용한 값이 없으면 engine의 값, engine도 없으면 설정 파일의 값이다. engine이 모두 닫힌
+/// 뒤의 종료도 같은 설정을 따른다.
+pub(crate) fn retire_kept_layouts_at_shutdown(
+    journal: &mut crate::app::journal::JournalApplication,
+    latest: Option<&crate::settings::Settings>,
+    sessions: &[&crate::runtime::engine_session::EngineSession],
+    load: impl FnOnce() -> crate::settings::Settings,
+) {
+    let restore_layout = match (latest, sessions.first()) {
+        (Some(settings), _) => settings.general.restore_layout,
+        (None, Some(session)) => session.runtime.settings.general.restore_layout,
+        (None, None) => load().general.restore_layout,
+    };
+    if restore_layout {
+        return;
+    }
+    let open = sessions
+        .iter()
+        .filter_map(|session| session.persistence.display)
+        .collect();
+    journal.retire_kept_displays_except(&open);
+}

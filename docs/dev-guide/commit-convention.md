@@ -1,6 +1,12 @@
 # 커밋 컨벤션
 
-tasty 는 [Conventional Commits](https://www.conventionalcommits.org/) 를 따른다. 강제 정책은 [`../../CLAUDE.md`](../../CLAUDE.md) "커밋 정책" — 이 문서는 형식·type·단위 기준의 상세다.
+tasty 는 [Conventional Commits](https://www.conventionalcommits.org/) 를 따른다. 강제 정책은 아래 "커밋 정책"이고, 나머지 절은 형식·type·단위 기준의 상세다.
+
+## 커밋 정책
+
+기능 하나의 수정이나 추가가 끝나면 사용자에게 다시 묻지 않고 커밋한다. 서로 다른 기능을 한 커밋에 묶지 않는다.
+
+Conventional Commits 형식을 따른다(예: `feat(themes): add latte theme`). 커밋 제목과 본문은 모두 영어 평문으로 작성한다. 제목과 본문 각각에 Markdown 서식(강조, 백틱, 제목, 목록, 링크, 코드 블록 등)을 사용하지 않는다. 형식·type 목록·body 작성 기준은 아래 절에 있다.
 
 ## 형식
 
@@ -37,10 +43,12 @@ tasty 는 [Conventional Commits](https://www.conventionalcommits.org/) 를 따�
 | `test` | 테스트 추가/수정 |
 | `perf` | 동작은 같고 성능만 개선 |
 | `style` | 동작·구조 변화 없는 표기 변경(포맷, 정렬 등) |
-| `i18n` | 번역 변경 — 하드코딩 문자열의 번역 키 전환, `lang/{en,ko,ja}.toml` 키 추가/수정 |
-| `chore` | 빌드 설정, 의존성, CI, 버전 bump 등 |
+| `i18n` | 번역 변경 — 하드코딩 문자열의 번역 키 전환, `lang/{en,ko,ja,zh-Hans}.toml` 키 추가/수정 |
+| `ci` | CI 설정 — `.github/workflows/` 의 워크플로, 러너 설정 |
+| `build` | 빌드·패키징 설정 — Cargo 빌드 설정과 프로필, 빌드·패키징 스크립트 |
+| `chore` | 의존성, 버전 bump 등 그 밖의 유지 작업. CI 설정과 빌드·패키징 설정은 넣지 않는다 |
 
-`i18n` 을 `refactor` 로 흡수하지 않는 이유: 리뷰어가 "어떤 문자열이 번역 대상이 됐고 어떤 lang 파일이 같이 바뀌었나" 로 히스토리를 걸러야 하는데, 그 기준이 구조 개선과 섞이면 잡히지 않는다. 키 정합(3 파일 동일 키 · placeholder 개수)이 깨지는 회귀도 이 type 안에서 추적된다. 번역 키를 건드리지 않는 문자열 리팩토링은 그대로 `refactor`.
+`i18n` 을 `refactor` 로 흡수하지 않는 이유: 리뷰어가 "어떤 문자열이 번역 대상이 됐고 어떤 lang 파일이 같이 바뀌었나" 로 히스토리를 걸러야 하는데, 그 기준이 구조 개선과 섞이면 잡히지 않는다. 키 정합(4 파일 동일 키 · placeholder 개수)이 깨지는 회귀도 이 type 안에서 추적된다. 번역 키를 건드리지 않는 문자열 리팩토링은 그대로 `refactor`.
 
 ## 단위 — 한 커밋 = 한 변경
 
@@ -54,19 +62,11 @@ tasty 는 [Conventional Commits](https://www.conventionalcommits.org/) 를 따�
 
 ## body 작성
 
-다음 중 하나면 body 를 적는다: 표제만으로 *왜* 가 부족할 때 · 거부한 대안이 있을 때 · 다른 코드의 가정/호환성을 깰 때 · issue/PR 인용이 필요할 때. body 가 길어지면 별도 design 문서/ADR 로 빼고 커밋은 그것을 참조한다.
-
-## ADR 커밋
-
-ADR([`../adr/index.md`](../adr/index.md)) 관련은 `docs(adr)` scope 권장.
-
-- 신규: `docs(adr): add ADR-XXXX <slug>`
-- Supersede: `docs(adr): supersede ADR-XXXX by ADR-YYYY`
-- Deprecate: `docs(adr): deprecate ADR-XXXX`
+다음 중 하나면 body 를 적는다: 표제만으로 *왜* 가 부족할 때 · 거부한 대안이 있을 때 · 다른 코드의 가정/호환성을 깰 때 · issue/PR 인용이 필요할 때. body 가 길어지면 별도 설계 문서로 빼고 커밋은 그것을 참조한다.
 
 ## 버전 bump 커밋
 
-릴리스 버전 bump 의 형식·절차는 [`release.md`](release.md). 본체/plugin 패치 자동 +1 규칙은 [`../../CLAUDE.md`](../../CLAUDE.md) "버전 정책".
+릴리스 버전 bump 의 형식·절차는 [`release.md`](release.md). 본체/plugin 패치 자동 +1 규칙은 [`release.md`](release.md) "버전 정책".
 
 ## 예시
 
@@ -76,6 +76,8 @@ fix(focus): preserve focus when closing non-active tab
 refactor(intent): split surface intent module by action type
 docs(dev-guide): add i18n policy
 i18n(cli): route passkey CLI strings through translation keys
+ci(crossplatform): add a headless clippy step to the Windows job
+build(profile): split debug info in the dev profile
 chore(deps): bump wgpu to 22.1
 ```
 

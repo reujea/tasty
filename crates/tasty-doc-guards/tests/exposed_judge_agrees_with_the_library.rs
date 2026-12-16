@@ -69,7 +69,9 @@ fn the_exposed_judge_reports_the_same_population_as_the_library() {
             "{name}: 태그전용 판정이 갈렸다"
         );
 
-        let lib_auto = automatic_job_bodies(&text).len();
+        let lib_auto = automatic_job_bodies(name, &text)
+            .unwrap_or_else(|e| panic!("{}", e.join("\n")))
+            .len();
         assert_eq!(
             auto.parse::<usize>().unwrap_or(usize::MAX),
             lib_auto,
@@ -120,7 +122,7 @@ fn the_exposed_judge_reports_the_same_coverage_as_the_library() {
     };
 
     let lib = filter_free_coverage(&root.join(".github/workflows"))
-        .unwrap_or_else(|bad| panic!("`on:` 을 못 읽은 워크플로: {bad:?}"));
+        .unwrap_or_else(|bad| panic!("판독하지 못한 워크플로: {bad:?}"));
 
     assert_eq!(
         split(&field("named=")),
@@ -137,10 +139,12 @@ fn the_exposed_judge_reports_the_same_coverage_as_the_library() {
         lib.whole_workspace,
         "`--workspace` 판정이 갈렸다"
     );
-    assert!(
-        !lib.named.is_empty() || !lib.packages.is_empty() || lib.whole_workspace,
-        "필터 없는 실행 경로를 수집하지 못했다"
+    assert_eq!(
+        field("workspace_exclusions=") == "yes",
+        lib.has_workspace_exclusions(),
+        "`--workspace --exclude` 판정이 갈렸다"
     );
+    assert!(!lib.is_empty(), "필터 없는 실행 경로를 수집하지 못했다");
 }
 
 /// --check-fresh가 현재 소스로 빌드한 실행 파일을 유효하다고 판정하는지 확인한다.
@@ -157,14 +161,14 @@ fn the_freshness_probe_answers() {
 /// 행 수 하한과 필터 유무 확인은 독립된 조건이다. 합성 입력에서 각각만 실패하는 경우와 빈 디렉터리 거부를 구별한다.
 #[test]
 fn the_row_floor_sees_a_collapsed_collection() {
-    let root =
-        std::env::temp_dir().join(format!("tasty-rowfloor-{}-{}", std::process::id(), line!()));
+    let scratch = tasty_doc_guards::temp_scratch::Scratch::new("rowfloor");
+    let root = scratch.path().to_path_buf();
     let dir = root.join(".github/workflows");
 
-    // 앞선 실행의 잔여를 치운다 — 없는 것이 정상이라 실패가 정보가 아니다.
+    // 앞서 심은 행을 치운다. 루트는 scratch가 소유하고 끝에서 지운다.
     let reset = || {
         // 지우고 다시 만든다. 없어서 나는 실패는 정보가 아니다.
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("임시 디렉토리를 못 만들었다");
     };
 
@@ -246,8 +250,35 @@ fn the_row_floor_sees_a_collapsed_collection() {
         filtered > 0 && unfiltered == 0,
         "필터 있는 워크플로만 넣었는데 다른 결과가 나왔다(있음 {filtered}·없음 {unfiltered})"
     );
+}
 
-    // 뒷정리 실패는 무시한다 — 임시 디렉토리라 남아도 다음 실행이 먼저 지우고, 여기서
-    // 죽으면 위 단정의 결과가 정리 오류에 가린다.
-    let _ = std::fs::remove_dir_all(&root);
+/// 잡 구조를 못 읽은 파일이 하나라도 있으면 rc 2, stdout은 비고, stderr에 `on:`과 잡 구조(파일:행)를 함께 적는다.
+/// 이름순으로 앞선 정상 워크플로를 같이 두어 중간 결과가 stdout으로 새지 않는지도 본다.
+#[test]
+fn an_unreadable_job_structure_fails_the_binary_without_partial_output() {
+    let root = tasty_doc_guards::temp_scratch::Scratch::new("channels-structure");
+    let dir = root.path().join(".github/workflows");
+    std::fs::create_dir_all(&dir).expect("임시 워크플로 디렉터리를 못 만들었다");
+    let good = "on:\n  push:\n    branches: [main]\njobs:\n  a:\n    steps:\n      - run: cargo test --workspace\n";
+    let bad = "on: [push]\njobs:\n  build: # x\n    steps:\n      - run: cargo test\n";
+    std::fs::write(dir.join("a.yml"), good).expect("a.yml 쓰기 실패");
+    std::fs::write(dir.join("b.yml"), bad).expect("b.yml 쓰기 실패");
+    let (rc, stdout, stderr) = run(&[&root.path().to_string_lossy()]);
+    assert_eq!(
+        rc, 2,
+        "판독하지 못한 파일이 있는데 rc가 2가 아니다. stderr: {stderr}"
+    );
+    assert!(
+        stdout.is_empty(),
+        "판독 실패인데 stdout에 결과가 나왔다: {stdout}"
+    );
+    for want in [
+        "b.yml: `on:` 을 못 읽었다",
+        "b.yml:3 지원하지 않는 표기: 잡 머리가 아니다",
+    ] {
+        assert!(
+            stderr.contains(want),
+            "`{want}`를 기대했다. stderr: {stderr}"
+        );
+    }
 }

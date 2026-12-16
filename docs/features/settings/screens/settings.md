@@ -29,19 +29,21 @@
 - **L1 탭바** (상단, 7탭, 이 순서): General / Terminal / Appearance / Keybindings / FileHandler(표시 라벨 **Handler**) / Misc / Plugins.
 - **L2 섹션 목록** (좌측): 현재 L1 의 하위 섹션 + **필터 검색**. (L1 전환 시 필터 클리어.) L1 별 L2:
   - **General**: General / Notifications / Accessibility / Overlay(토스트 표시 시간 `Toast duration`, 1~10s · 0.5s 눈금) / Remote transfer / Remote attach(원격 attach 무응답 끊김 시간 `Disconnect after`, 10~600s) / Display(macOS 전용) / Permissions(macOS 전용)
-  - **Terminal**: General(터미널 동작 설정) / Input(앱별 Shift+Enter 설정) / Mouse Capture(마우스 캡처 안내 배너 토글 + Shift 우회 Note + 캡처 비활성화 블랙리스트 + 배너만 억제하는 블랙리스트) / TUI(OSC 52 클립보드 읽기 허용 토글 + bordered warning callout) / Performance
-  - **Appearance**: Theme / Colors(프리셋 색 개별 override picker) / General / Display(UI 스케일 전용) / Tasty(앱 크롬 색상) / Terminal / Explorer(내장 파일 관리자 폰트) / (플러그인 기여 페이지 동적 — 예: HTML)
+  - **Terminal**: General(터미널 동작 설정) / Input(앱별 Shift+Enter 설정) / Mouse Capture(마우스 캡처 안내 배너 토글 + Shift 우회 Note + 캡처 비활성화 블랙리스트 + 배너만 억제하는 블랙리스트) / TUI(OSC 52 클립보드 읽기 허용 토글 + bordered warning callout) / Performance / Frame rate(출력·입력 다시 그리기 상한 Select 두 행 + 캡션)
+  - **Appearance**: Theme / Colors(프리셋 색 개별 override picker) / General / Display(UI 스케일 전용) / Bars(메인 창 네 변의 바 배치: 바 켬·사이드바 폭·모서리·위젯 목록) / Toolbars(도구 모음 번호마다의 항목과 미리보기) / Tasty(앱 크롬 색상) / Terminal / Explorer(내장 파일 관리자 폰트) / (플러그인 기여 페이지 동적 — 예: HTML)
   - **Keybindings**: General / Workspace / Pane / Tab / Surface / Clipboard / Zoom / Explorer / Scripts / Preset / Plugins / ─ / Import / Export — 마지막 항목 위에만 1px separator 가 붙고, 필터 검색 중에는 separator 를 숨긴다
   - **FileHandler**(표시 "Handler"): File Extension Mapping / File Detectors / File Handlers / Hook Handlers(공유 훅 핸들러 레지스트리 편집 — 리스너 설정은 CLI 전용, 여기 미노출)
-  - **Misc**: Scripts (전 플랫폼·최상단) / Tastyrc (Windows 전용).
+  - **Misc**: Scripts (최상단) / Task pipeline / Anomaly detection / Child graph / Resource budget.
   - **Plugins**: 플러그인 기여 설정 페이지 (동적)
 - **콘텐츠** (중앙): 선택된 L2 섹션의 설정 항목. 도메인별 내용은 해당 기능 문서에서 설명:
   - Keybindings → [`features/keybindings/`](../../keybindings/index.md) / [`design/policies/key-mapping`](../../../design/policies/key-mapping.md)
   - Theme(Appearance) → [`design/systems/theme`](../../../design/systems/theme.md)
   - Notifications → [`features/notifications/`](../../notifications/index.md) · FileHandler(파일 서브탭) → [`features/file-handler/`](../../file-handler/index.md) · Hook Handlers → [`features/webhook/`](../../webhook/index.md)·[`features/hooks/`](../../hooks/index.md)
   - Plugins → [`features/plugin-system/`](../../plugin-system/index.md)
-- **Save / Cancel** (하단): draft 커밋 / 폐기. plugin 단축키 draft(Plugins 서브탭 편집 · 가져오기 Apply)도 같은 규칙이다 — Save 로 닫혔을 때만 적용되고, Cancel · 타이틀바 close · `toggle_settings` 로 닫히면 버린다. 헤더 밴드에 close ✕ 는 없다 — 닫기/취소 진입점은
-  footer **Cancel** · OS 타이틀바 close · `toggle_settings` 바인딩(기본 `Ctrl+,`) 셋이다. 마지막 것은
+- **Save / Cancel** (하단): draft 커밋 / 폐기. 플러그인 페이지의 관계 규칙이 어긋나 있으면 Save 는 저장하지 않고 창을 그대로 둔 채 Cancel 왼쪽에 개수와 Show 를 보인다([플러그인 기여 설정](../index.md#플러그인-기여-설정-generic-컨트롤)). plugin 단축키 draft(Plugins 서브탭 편집 · 가져오기 Apply)도 같은 규칙이다 — Save 로 닫혔을 때만 적용되고, Cancel · 타이틀바 close · `toggle_settings` 로 닫히면 버린다. 헤더 밴드에 close ✕ 는 없다 — 닫기/취소 진입점은
+  footer **Cancel** · 타이틀바 close · `toggle_settings` 바인딩(기본 `Ctrl+,`) 셋이다. 타이틀바는 macOS·Windows와
+  서버 장식을 고른 Wayland 에서는 OS 제목 줄이고, 그 밖의 Linux 에서는 앱이 그린 제목 줄이다([윈도우 크롬](../../window-chrome/index.md#linux-설정창-제목-줄)).
+  어느 쪽이든 draft 를 버린다. `toggle_settings` 는
   타이틀바 close 와 같은 경로(`ViewAction::Close`)로 닫으므로 draft 처리가 같다. 바인딩 녹화 중에는
   닫지 않는다 — 그때 키는 캡처로 가야 한다. **Escape 는 넷째 진입점이 아니다** — 대응 바인딩
   필드가 없고, 이 화면에는 편집 가능한 텍스트 필드가 여러 탭에 있어 편집 중 Escape 가 "편집 취소"

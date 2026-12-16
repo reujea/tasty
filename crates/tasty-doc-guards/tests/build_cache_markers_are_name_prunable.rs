@@ -22,7 +22,7 @@ const COMMON_PRUNED: &[&str] = &["target", ".git"];
 /// 표식 판독을 하지 않는 순회까지 안전하다고 보장하는 목록은 아니다.
 const KNOWN_OUTSIDE: &[(&str, &str)] = &[(
     "target-e2e-headless",
-    "문서의 E2E 전용 CARGO_TARGET_DIR이다(docs/dev-guide/e2e-tests.md). ensure_dev_bundle이 실행 파일 디렉터리의 조부모를 워크스페이스로 사용하므로 target/ 아래에 한 단계 더 넣으면 번들 plugin을 스테이징하지 못한다. Cargo의 CACHEDIR.TAG가 있어 is_build_cache_dir를 호출하는 순회에서는 이름에 관계없이 제외된다.",
+    "문서의 E2E 전용 CARGO_TARGET_DIR이다(docs/dev-guide/e2e-tests.md). 저장소 루트에 둬야 했던 부팅 번들 동기화는 없어졌지만 scripts/build-e2e-headless.sh와 기존 작업 트리의 빌드 캐시가 이 경로를 쓰므로 target/ 아래로 옮기지 않았다. Cargo의 CACHEDIR.TAG가 있어 is_build_cache_dir를 호출하는 순회에서는 이름에 관계없이 제외된다.",
 )];
 
 /// 표식 수는 빌드 전이나 외부 target 경로를 사용할 때 0일 수 있어 순회한 디렉터리 수에 하한을 둔다.
@@ -138,13 +138,8 @@ fn every_build_cache_marker_sits_under_a_name_that_every_scanner_prunes() {
 
 #[test]
 fn the_scan_separates_a_marker_outside_the_pruned_names_from_one_inside() {
-    let base = std::env::temp_dir().join(format!(
-        "tasty-cachetag-probe-{}-{}",
-        std::process::id(),
-        line!()
-    ));
-    // 이유: 이전 실행의 임시 경로가 없어도 된다. 생성 성공은 아래에서 따로 확인한다.
-    let _ = std::fs::remove_dir_all(&base);
+    let scratch = tasty_doc_guards::temp_scratch::Scratch::new("cachetag-probe");
+    let base = scratch.path().to_path_buf();
 
     let outside = base.join("tools").join("cache");
     let inside = base.join("target").join("nested");
@@ -193,9 +188,6 @@ fn the_scan_separates_a_marker_outside_the_pruned_names_from_one_inside() {
         vec![&"tools/cache".to_string()],
         "공통 제외 경로와 KNOWN_OUTSIDE 항목을 제외하고 tools/cache만 위반이어야 한다"
     );
-
-    // 이유: 정리는 판정 뒤라 여기서 실패해도 이 테스트의 결론이 안 바뀐다.
-    std::fs::remove_dir_all(&base).ok();
 }
 
 /// 경로를 제외하는 이유와 표식 처리 근거를 적었는지 최소 길이로 확인한다. 내용의 타당성은 사람이 검토한다.

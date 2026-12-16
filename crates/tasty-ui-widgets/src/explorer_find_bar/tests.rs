@@ -207,3 +207,23 @@ fn the_match_underline_reaches_the_text_mesh() {
     };
     assert!(vertices(true) > vertices(false));
 }
+
+/// explorer-match-fg 는 지금 모든 테마에서 accent-primary-raised 와 같은 값이라 색 대조로는 위젯이 어느
+/// 토큰을 읽는지 가릴 수 없다. 쉬는 일치 구간 색이 역할 토큰 접근자를 부르는지 소스에서 본다.
+#[test]
+fn the_resting_match_run_reads_the_explorer_match_token() {
+    let src = include_str!("../explorer_find_bar.rs");
+    let start = src
+        .find("pub fn explorer_match_job(")
+        .expect("explorer_match_job not found");
+    let body = &src[start..];
+    let body = &body[..body.find("\n}\n").expect("explorer_match_job has no end")];
+    assert!(
+        body.contains("theme.explorer_match_fg()"),
+        "the resting match run must read explorer_match_fg():\n{body}"
+    );
+    assert!(
+        !body.contains("accent_primary_raised"),
+        "the match run must not read accent_primary_raised directly:\n{body}"
+    );
+}

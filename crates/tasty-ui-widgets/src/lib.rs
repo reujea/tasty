@@ -16,21 +16,32 @@ mod balanced_wrap;
 mod banner;
 mod banner_more_row;
 mod banner_more_unknown;
+mod bar_reopen;
 mod boot_error;
 pub mod brand;
 mod button;
+mod capture_region;
 mod center_state;
+mod child_graph;
+mod graph_base_picker;
+pub use child_graph::{
+    Card as ChildGraphCard, Link as ChildGraphLink, Painter as ChildGraphPainter,
+    Plot as ChildGraphPlot,
+};
 mod chip;
 mod chrome_slot;
 mod clipboard_viewer;
+mod close_remote_confirm;
 mod code_area;
+mod collapsed_popup;
 mod compact_state;
 mod control;
 pub mod crumb_alloc;
-mod dag_empty;
 mod dashed_edge;
 mod display_text;
 mod drilldown;
+mod drop_target;
+mod empty_surface;
 mod explorer_columns;
 mod explorer_commands;
 mod explorer_find_bar;
@@ -38,11 +49,15 @@ mod explorer_name_edit;
 mod explorer_ops;
 mod explorer_perm_box;
 mod explorer_select;
+mod field_error;
 mod file_drop_overlay;
 pub mod file_handler;
 mod file_handler_form;
+mod file_picker;
 mod filter_readout;
+mod focus_ring;
 mod folder_picker;
+mod graph_view;
 mod help_hint;
 mod horizontal_tab_bar;
 mod html_address_bar;
@@ -53,9 +68,12 @@ mod html_size_banner;
 mod icon_button;
 mod info_modal;
 mod input;
+mod kb_ie_notice;
 mod kb_plugins;
 mod kb_record;
+mod key_recorder;
 mod keyboard_cursor;
+mod label_font;
 mod language_select;
 mod listctrl;
 mod mac_permissions;
@@ -65,31 +83,48 @@ mod multi_select;
 mod notifications;
 mod number_field;
 mod override_row;
+#[cfg(feature = "test-support")]
+pub mod paint_order;
 mod path_field;
 mod plugin_add;
 mod plugin_avatar;
 mod plugin_banner_body;
 mod plugin_detail;
 mod plugin_paths;
+mod popup_focus_border;
 mod popup_title;
+mod ports_header;
 mod ports_table;
-mod rail_marks;
+mod remote_mark;
+mod remote_row_menu;
+mod remote_row_popup;
 mod remote_tool;
 mod rename_popup;
 mod resize_grip;
 mod restore_notice;
 mod row_ink;
+mod running_count;
 mod script_confirm;
 mod script_trigger;
 mod searchable_select;
 mod segmented;
 mod select;
+mod selectable_text;
 mod sequence_editor;
 mod settings_anomaly;
+mod settings_budget;
+mod settings_display;
+mod settings_frame_rate;
 mod settings_group;
+mod settings_relation;
 mod settings_row;
 mod settings_row_stack;
 mod settings_text_row;
+mod setup_wizard;
+pub use setup_wizard::{
+    Action as SetupAction, Panel as SetupPanel, choice as setup_choice, draw as setup_wizard_panel,
+    size as setup_wizard_size,
+};
 mod shell_setup;
 mod spacing;
 mod spinner;
@@ -107,26 +142,25 @@ mod tree_row;
 mod two_depth;
 mod ui_code;
 mod warning_callout;
+mod webview_page_tile;
+mod workflow_empty;
 pub use approval_choice::approval_choice;
 pub use attach_loading::{LoadingPlacement, PendingIndicator, paint_loading_overlay};
 pub use attach_refusal::{
-    AttachRefusalBannerClicks, AttachRefusalBannerView, attach_refusal_avatar_tooltip,
-    attach_refusal_banner, attach_refusal_banner_content, attach_refusal_mark,
-    attach_refusal_mark_size, paint_attach_refusal_chip,
+    attach_refusal_mark, attach_refusal_mark_size, paint_attach_refusal_mark,
 };
 pub use attach_size_sync::{
     AttachSizeSyncBannerClicks, AttachSizeSyncBannerView, attach_size_sync_banner,
     attach_size_sync_banner_content,
 };
 pub use attention::{
-    Attention, RailDot, attention_count_label, attention_edge_stroke, occupancy_edge_shows,
-    occupancy_edge_stroke, paint_rail_dot, surface_edge_attention, tab_title_color,
-    workspace_attention_badges,
+    Attention, attention_count_label, attention_edge_stroke, occupancy_edge_shows,
+    occupancy_edge_stroke, surface_edge_attention, tab_title_color, workspace_attention_badges,
 };
 pub use autocomplete::{
     AutoComplete, AutoCompleteAction, AutoCompleteResponse, MatchMode, autocomplete_dropdown,
 };
-pub use banner::{banner_is_narrow, banner_shell, inset_banner_zone, inset_content_rect};
+pub use banner::{banner_is_narrow, banner_shell, floating_banner_zone};
 pub use banner_more_row::{
     BannerMoreLabel, banner_more_row, banner_more_row_height, banner_more_row_natural_width,
 };
@@ -134,27 +168,42 @@ pub use banner_more_unknown::{
     BannerMoreUnknownCopy, banner_more_unknown, banner_more_unknown_height,
 };
 pub use boot_error::{BootErrorView, boot_error_screen};
-pub use button::{Button, ButtonVariant, banner_surface, banner_surface_ctx, in_banner_surface};
+pub use button::{
+    Button, ButtonActivation, ButtonVariant, banner_surface, banner_surface_ctx, in_banner_surface,
+    keys_are_press_only, pane_button_keys_ctx, press_only_keys_ctx,
+};
+pub use capture_region::CaptureInks;
 pub use center_state::{
     CENTER_STATE_ERROR_GLYPH, CenterState, CenterStateOutput, CenterStateVariant,
 };
 pub use chip::{
     BadgeVariant, KbdKey, TagVariant, badge, badge_disabled, badge_dot, disabled_chip_scope,
     in_disabled_chip_scope, kbd, kbd_parts, kbd_parts_at, kbd_parts_width, kbd_text_parts_painted,
-    kbd_width, num_keycap, paint_badge_dot, paint_num_keycap, tag, tag_caps, tag_disabled,
-    tag_truncated, tag_width, tag_with_icon,
+    kbd_width, num_keycap, num_keycap_fade, paint_badge_dot, paint_num_keycap, tag, tag_caps,
+    tag_disabled, tag_mono, tag_mono_width, tag_truncated, tag_width, tag_with_icon,
 };
 pub use chrome_slot::top_right_inset_square;
 pub use clipboard_viewer::{
     SEG_COMPACT_AT, SegmentIconPainter, TypeSegment, draw_type_segments, seg_shows_label,
 };
+pub use close_remote_confirm::{
+    CloseRemoteConfirmOutput, CloseRemoteConfirmView, close_remote_confirm,
+};
 pub use code_area::{CodeArea, CodeAreaKeys, CodeAreaOutput};
+pub use collapsed_popup::{
+    CollapseButton, CollapseButtonOutput, CollapsedForm, CollapsedLook, CollapsedPlacement,
+    ExpandedPlacement, collapsed_frame_sizes, fits_bounds, paint_collapsed_popup, place_collapsed,
+    place_collapsed_at, place_expanded, popup_collapse_button, scope_inset,
+};
 pub use compact_state::{CompactStateGlyph, CompactStateRow, compact_state_row};
 pub use control::{ControlSize, Ground};
-pub use dag_empty::{DAG_EMPTY_ICON_SIZE, DagEmptyView, paint_dag_empty};
 pub use dashed_edge::paint_dashed_outline;
 pub use display_text::nfc as display_nfc;
 pub use drilldown::{DrillDown, DrillDownActions, DrillDownOutput, DrillDownView};
+pub use drop_target::{DropTintSlot, paint_drop_ring, paint_drop_tint};
+pub use empty_surface::{
+    EmptySurfaceOutput, EmptySurfaceView, empty_reason_line_fit, empty_surface,
+};
 pub use explorer_columns::{
     ExplorerDetailHeads, explorer_detail_columns, explorer_detail_tail_width,
 };
@@ -173,30 +222,60 @@ pub use explorer_name_edit::{
 pub use explorer_ops::{
     ConflictPick, ConflictProps, DragChipProps, DragOp, HostMark, OpStatusProps, OpStatusResponse,
     QueueHeader, QueueRowProps, ResultAction, ResultCardProps, ResultCardResponse, ResultLine,
-    conflict_card, drag_chip, host_mark, op_queue_frame, op_queue_popover, op_queue_rows,
-    op_queue_width, op_status_line, paint_drop_target, result_card,
+    conflict_card, drag_chip, host_mark, op_queue_frame, op_queue_header, op_queue_popover,
+    op_queue_rows, op_queue_width, op_status_line, result_card,
 };
 pub use explorer_perm_box::{
     PermBoxClick, PermBoxProps, PermBoxText, PermBoxValue, PermLayout, perm_box, perm_layout,
     perm_readout,
 };
 pub use explorer_select::{paint_cursor_ring, paint_marquee};
+pub use field_error::{FieldErrorLine, FieldErrorState, field_error_state};
 pub use file_drop_overlay::file_drop_overlay;
 pub use file_handler_form::{
     FH_SUMMARY_SEP, FhCardEvents, FhCardLabels, FhFit, FhLine, FhOrigin, FhRowEvents, FhRowView,
     FhSummarySeg, FhTrailing, fh_card, fh_empty, fh_field, fh_fit_step, fh_intro, fh_line,
     fh_list_head, fh_row, fh_summary_text,
 };
+pub use file_picker::{
+    CrumbView, FilePickerAction, FilePickerEntryView, FilePickerMode, FilePickerProps, FpViewState,
+    PaintedPicker, confirm_enabled as file_picker_confirm_enabled,
+    draw as draw_file_picker_contents, host_badge as file_picker_host_badge,
+    list_head_height as file_picker_list_head_height, row_height as file_picker_row_height,
+};
 pub use filter_readout::{filter_readout, filter_readout_label, filter_readout_width};
+pub use focus_ring::{
+    control_ring_color, control_ring_gap, paint_control_ring, paint_field_ring, paint_inset_ring,
+    paint_tab_inset_ring, pinned_focus, switch_ring_gap, tab_ring_inset,
+};
 pub use folder_picker::FolderPickerFooter;
+pub use graph_view::{
+    EdgeInk, EdgeLink, FrameVisual as GraphFrameVisual, GRAPH_NARROW_HEADER, GRAPH_POPUP_MINIMUM,
+    GraphCanvasProps, GraphChromeAction, GraphChromeLabels, GraphData, GraphDrawerSplit,
+    GraphEdgeData, GraphFrame, GraphMinimap, GraphNodeData, GraphNodeKind, GraphPainter, GraphView,
+    JobFrameView, Lod as GraphLod, NodeVisual as GraphNodeVisual, Transform as GraphTransform,
+    WorkflowCardView, WorkflowStatus, ZOOM_FIT_MAX as GRAPH_ZOOM_FIT_MAX,
+    ZOOM_MAX as GRAPH_ZOOM_MAX, ZOOM_MIN as GRAPH_ZOOM_MIN, ZOOM_STEP as GRAPH_ZOOM_STEP,
+    draw_graph_canvas, draw_zoom_cluster, drawer_body, drawer_heading, drawer_mono_row,
+    drawer_prose_block, drawer_row, drawer_section, drawer_text_block,
+    ellipsize as graph_ellipsize, frame_header_rect as graph_frame_header_rect, graph_with_drawer,
+    machine_scoped_id, orientation_key as graph_orientation_key,
+    orthogonalize as graph_orthogonalize, paint_arrow as graph_paint_arrow, paint_drawer_divider,
+    paint_edge_line as graph_paint_edge_line, paint_graph_minimap, paint_job_frame,
+    paint_lod_chip as graph_paint_lod_chip, paint_selection_ring as graph_paint_selection_ring,
+    paint_workflow_card, round_corners as graph_round_corners, run_layout_config,
+    shape_key as graph_shape_key, text_width as graph_text_width, workflow_card_colors,
+    workflow_kind_icon, workflow_status_border, workflow_status_colors,
+    zoom_cluster_rect as graph_zoom_cluster_rect, zoom_cluster_size as graph_zoom_cluster_size,
+};
 pub use help_hint::HelpHint;
 pub use horizontal_tab_bar::{
     TabScrollArrowInk, TabScrollArrowSide, horizontal_tab_bar_with_arrows, paint_tab_scroll_arrow,
 };
 pub use html_address_bar::{
     HtmlAddressAction, HtmlAddressKind, HtmlAddressLabels, HtmlAddressOutput, HtmlAddressState,
-    HtmlAddressView, html_address_bar, html_address_content_inset, html_address_field_id,
-    html_address_height, html_address_surrender_focus,
+    HtmlAddressView, html_address_bar, html_address_field_id, html_address_height,
+    html_address_surrender_focus,
 };
 pub use html_receive_state::{HtmlReceiveKind, HtmlReceiveView, html_receive_state};
 pub use html_remote_banner::{
@@ -219,39 +298,49 @@ pub use info_modal::{
     parse_emphasis as info_modal_parse, shell_height as info_modal_shell_height,
 };
 pub use input::Input;
+pub use kb_ie_notice::{
+    NoticeInk, bundle_notice_line_ink, bundle_notices_ink, export_failure_ink, notice_body_ink,
+    parse_failure_body_ink, parse_failure_ink,
+};
 pub use kb_plugins::{
     KB_PLUGIN_MODE_CUSTOM, KB_PLUGIN_MODE_INHERIT, KB_PLUGIN_MODE_NONE, KbPluginKeyProblem,
     KbPluginLabels, KbPluginRowOutput, KbPluginRowRects, KbPluginRowView, KbPluginSlot,
     KbPluginsOutput, KbPluginsView, kb_plugins_subtab,
 };
 pub use kb_record::{KbRecordSlot, kb_record_slot, kb_record_slot_sized};
+pub use key_recorder::{
+    KeyRecorderAction, KeyRecorderLabels, KeyRecorderState, KeyRecorderView, key_recorder,
+    note_recorded_key, release_recording_lock,
+};
+pub use label_font::{label_font, label_font_family, label_font_family_for, set_label_language};
 pub use language_select::{LanguageOption, LanguageSelectLabels, language_select};
 pub use listctrl::{ListCtrl, ListCtrlItem, ListCtrlOutput, ListCtrlTrailing};
 pub use mac_permissions::{
     MacPermissionsOutput, MacPermissionsView, PermRow, PermState, mac_permissions,
 };
 pub use menu_item::{
-    MenuItemVariant, fit_menu_width, menu_item, menu_item_kbd, menu_item_kbd_with_hover,
-    menu_item_with_hover, menu_label_galley, menu_option, menu_option_icon, menu_option_value,
-    menu_separator,
+    MenuItemVariant, WrappedMenuRow, fit_menu_width, menu_item, menu_item_kbd,
+    menu_item_kbd_with_hover, menu_item_with_hover, menu_label_galley, menu_option,
+    menu_option_icon, menu_option_value, menu_separator,
 };
-pub use move_source::{
-    move_source_glyph_size, paint_move_source_chip, paint_move_source_glyph, paint_move_source_ring,
-};
+pub use move_source::{move_source_glyph_size, paint_move_source_glyph, paint_move_source_ring};
 pub use multi_select::{
     MultiSelectAllToggle, MultiSelectLabels, multi_select, multi_select_popup_id,
     multi_select_summary, popup_chrome_width,
 };
 pub use number_field::{number_field_note, number_field_unit, number_field_width};
-pub use override_row::{OverrideCell, override_row, override_row_fits};
+pub use override_row::{
+    OverrideCell, OverrideLayout, override_row, override_row_fits, override_row_layout,
+    override_row_with_error,
+};
 pub use path_field::{PathField, PathFieldOutcome, PathFieldPending};
 pub use plugin_add::{
-    PLUGIN_ADD_INSET, PluginAddBarClicks, PluginAddBarView, PluginAddPickerOutput,
-    PluginAddPickerView, PluginFingerprintLineView, PluginManifestCardOutput,
-    PluginManifestCardView, PluginTrustKind, mono_header as plugin_mono_header, plugin_add_bar,
-    plugin_add_empty_hint, plugin_add_path_picker, plugin_add_read_error, plugin_fingerprint_line,
-    plugin_manifest_card, plugin_reserved_id_banner, plugin_signature_invalid_detail,
-    plugin_trust_box, short_fingerprint,
+    PluginAddBarClicks, PluginAddBarView, PluginAddPickerOutput, PluginAddPickerView,
+    PluginFingerprintLineView, PluginManifestCardOutput, PluginManifestCardView, PluginTrustKind,
+    label_header as plugin_label_header, plugin_add_bar, plugin_add_empty_hint,
+    plugin_add_path_picker, plugin_add_read_error, plugin_fingerprint_line, plugin_manifest_card,
+    plugin_reserved_id_banner, plugin_signature_invalid_detail, plugin_trust_box,
+    short_fingerprint,
 };
 pub use plugin_avatar::{PluginAvatarSize, paint_plugin_avatar, plugin_avatar};
 pub use plugin_banner_body::{
@@ -263,36 +352,47 @@ pub use plugin_detail::{
     PluginAttentionBarAction, PluginAttentionBarView, PluginAttentionRowView,
     PluginDetailBarClicks, PluginDetailBarView, PluginIdentityView, PluginKeycap,
     PluginKeycapAltStyle, PluginKeycapStyle, PluginKeycapWordStyle, PluginMetaView,
-    PluginUninstallConfirmClicks, PluginUninstallConfirmView, homepage_display, is_web_homepage,
-    paint_plugin_attention_row, plugin_attention_bar, plugin_command_row, plugin_detail_bar,
-    plugin_detail_bar_frame, plugin_detail_bar_height, plugin_detail_desc_hidden,
-    plugin_detail_description, plugin_detail_identity, plugin_detail_meta, plugin_detail_name_row,
-    plugin_keycap_parts, plugin_keycaps, plugin_uninstall_confirm_bar,
-    plugin_uninstall_confirm_bar_height,
+    PluginRecoveryBar, PluginRecoveryClick, PluginUninstallConfirmClicks,
+    PluginUninstallConfirmView, homepage_display, is_web_homepage, paint_plugin_attention_row,
+    plugin_attention_bar, plugin_command_row, plugin_detail_bar, plugin_detail_bar_frame,
+    plugin_detail_bar_height, plugin_detail_desc_hidden, plugin_detail_description,
+    plugin_detail_identity, plugin_detail_meta, plugin_detail_name_row, plugin_keycap_parts,
+    plugin_keycaps, plugin_uninstall_confirm_bar, plugin_uninstall_confirm_bar_height,
 };
 pub use plugin_paths::{
     PluginInstallPathsView, plugin_detail_section, plugin_detail_section_gap, plugin_folder_path,
     plugin_install_paths,
 };
+pub use popup_focus_border::PopupFocusBorder;
 pub use popup_title::{
     elide_popup_title, paint_popup_title_glyph, popup_title_font, popup_title_text_rect,
     show_popup_title_tooltip,
 };
+pub use ports_header::{PortsHeader, PortsHeaderButton};
 pub use ports_table::{
-    PORTS_PANEL_PAD_X, PortsColumn, ports_favorite_detail_and_state,
-    ports_favorite_state_min_width, ports_process_cell, ports_star_column_width, ports_table,
+    ElidedLabel, PortsColumn, ports_favorite_detail_and_state, ports_process_cell,
+    ports_star_column_width, ports_table,
 };
-pub use rail_marks::{
-    paint_rail_category_line, paint_rail_flat_divider, paint_workspace_mirror_chip,
-    rail_category_line_length, rail_flat_divider_size,
+pub use remote_mark::{
+    LinkRemoteTip, RemoteMark, fh_remote_mark_width, fh_remote_path_budget,
+    fh_remote_path_budget_from, fh_remote_word_width, link_tip_rect, paint_fh_remote_mark,
+};
+pub use remote_row_menu::{
+    REMOTE_ROW_CLOSE_LOCAL_KEY, REMOTE_ROW_CLOSE_REMOTE_KEY, REMOTE_ROW_CONNECT_KEY,
+    REMOTE_ROW_DISCONNECT_KEY, REMOTE_ROW_RECONNECT_KEY, RemoteRowMenu, RemoteRowState,
+    remote_row_menu,
+};
+pub use remote_row_popup::{
+    REMOTE_ROW_POPUP_WIDTH, REMOTE_ROW_USER_BODY_STAY, RemoteRowPopupBody, RemoteRowPopupCopy,
+    RemoteRowPopupKind, RemoteRowPopupView, RemoteRowReason, remote_row_line, remote_row_popup,
+    remote_row_popup_copy, remote_row_state_word_key, remote_row_tag_line,
 };
 pub use remote_tool::{
-    FILTER_DROPDOWN_MAX_HEIGHT, LocalSshHost, LocalSshSectionData, ProtocolFilterItem,
-    ProtocolFilterLabels, RemoteRowChip, TabStripData, TextWrap, draw_local_ssh_section,
-    draw_protocol_filter_body, draw_protocol_filter_button, draw_tab_strip,
-    filter_dropdown_content_width, ghost_button, primary_button, remote_list_row,
-    remote_row_actions_width, remote_row_title, secondary_button, selectable_label,
-    selectable_text, warn_badge, warn_badge_width,
+    LocalSshHost, LocalSshSectionData, ProtocolFilterItem, ProtocolFilterLabels, RemoteRowChip,
+    TabStripData, draw_local_ssh_section, draw_protocol_filter_body, draw_protocol_filter_button,
+    draw_tab_strip, draw_tab_strip_with_focus_look, filter_dropdown_content_width, ghost_button,
+    primary_button, remote_list_row, remote_row_actions_width, remote_row_title, secondary_button,
+    warn_badge, warn_badge_width,
 };
 pub use rename_popup::{
     RenamePopupAction, RenamePopupLayout, RenamePopupView, rename_pad_x, rename_popup,
@@ -303,6 +403,10 @@ pub use restore_notice::{
     RestoreNoticeOutput, RestoreNoticeView, notice_column_rect, restore_notice,
 };
 pub use row_ink::{RowParent, RowState};
+pub use running_count::{
+    paint_running_count, running_count_column, running_count_column_width, running_count_label,
+    workspace_row_body_offset,
+};
 pub use script_confirm::{
     SCRIPT_CONFIRM_PAD_X, ScriptConfirmOutput, ScriptConfirmView, script_confirm,
 };
@@ -314,47 +418,78 @@ pub use searchable_select::{
     SearchableSelectSpecimen, searchable_select_filter, searchable_select_popup_id,
     searchable_select_search_id,
 };
-pub use segmented::segmented;
+pub use segmented::{segment_row, segmented};
 pub use select::{
-    SelectLook, select, select_on, select_or_placeholder, select_or_placeholder_on, select_pinned,
+    SelectLook, SelectOption, select, select_by_id, select_list, select_list_width, select_on,
+    select_or_placeholder, select_or_placeholder_on, select_pinned,
 };
+pub use selectable_text::{TextWrap, selectable_label, selectable_text};
 pub use sequence_editor::{
     SequenceEditorAction, SequenceEditorError, SequenceEditorView, sequence_editor,
 };
+pub use settings_budget::{
+    BudgetFieldCopy, BudgetFieldRead, BudgetMeasured, budget_field, budget_measured_line,
+    budget_section_caption,
+};
+pub use settings_display::{
+    DISPLAY_CARD_HEIGHT, DISPLAY_CARD_WIDTH, DisplayCopy, ScaleChoice, display_scale_card,
+    display_section,
+};
+pub use settings_frame_rate::{FpsField, FrameRateCopy, frame_rate_section};
 pub use settings_group::settings_group_header;
+pub use settings_relation::{
+    SaveBlockedNotice, elided_line, paint_relation_mark, relation_l2_title_width,
+    relation_mark_width, save_blocked_notice,
+};
 pub use settings_row::{
-    SettingsRow, settings_apply_note, settings_label_cell, settings_label_column,
-    settings_label_gap, settings_row_caption,
+    RowLine, RowLineTone, SettingsRow, settings_apply_note, settings_label_cell,
+    settings_label_column, settings_label_gap, settings_row_caption,
 };
 pub use settings_row_stack::{StackRow, row_should_stack, settings_stack_row};
 pub use settings_text_row::settings_text_row;
 pub use shell_setup::{
-    SHELL_SETUP_FORM_WIDTH, ShellSetupCheck, ShellSetupOutput, ShellSetupView, shell_setup_screen,
+    SHELL_SETUP_FORM_WIDTH, ShellSetupCheck, ShellSetupOutput, ShellSetupView,
+    git_bash_display_path, shell_setup_screen,
 };
 pub use spacing::{hspace, margin_all, margin_sym, vspace};
 pub use spinner::{Spinner, busy_caption, busy_caption_in_ink, busy_caption_width};
 pub use state_screen::{GlyphPainter, StateGlyph, StateScreenView, state_screen};
-pub use status_bar::{StatusBarAction, StatusBarData, StatusBarDrawResult, draw_status_bar_view};
+pub use status_bar::{
+    StatusBarAction, StatusBarData, StatusBarDrawResult, StatusBarRemote, draw_status_bar_view,
+};
 pub use status_dot::{StatusKind, status_dot};
-pub use surface_focus::{SurfaceFocusEdge, surface_bed};
+pub use surface_focus::{
+    SurfaceFocusEdge, SurfaceFocusEdgeRows, surface_bed, surface_focus_edge_rows,
+};
 pub use tab_content_frame::{settings_content_column, tab_content_frame};
 pub use table::{
     Table, TableAlign, TableColumn, TableColumnWidth, TableOutput, TableSortDir, fixed_total_width,
-    in_selected_table_row, table_cell_ink,
+    in_hovered_table_row, in_selected_table_row, table_cell_ink,
 };
 pub use toast::{
     CardColors as ToastCardColors, FADE_IN_MS as TOAST_FADE_IN_MS,
     FADE_OUT_MS as TOAST_FADE_OUT_MS, ToastEntryView, ToastScopeView, ToastStackBottom,
     ToastViewProps, accent_color as toast_accent_color, card_colors as toast_card_colors,
-    draw_card as draw_toast_card, draw_single_card as draw_toast_single_card, draw_toast_scopes,
-    fade_alpha as toast_fade_alpha, layout_card as toast_layout_card,
+    card_width_cap as toast_card_width_cap, draw_card as draw_toast_card,
+    draw_single_card as draw_toast_single_card,
+    draw_single_card_capped as draw_toast_single_card_capped, draw_toast_scopes,
+    draw_toast_scopes_over_pages, fade_alpha as toast_fade_alpha, layout_card as toast_layout_card,
     stack_anchor as toast_stack_anchor,
 };
 pub use toggle::{
     checkbox, checkbox_width, checkbox_with_label_color, checkbox_wrapping, switch,
     switch_on_raised, switch_with_label_color,
 };
-pub use tooltip::{Tooltip, TooltipPlacement, tooltip_hover_delay_elapsed};
+pub use tooltip::{
+    Tooltip, TooltipPlacement, hover_tooltip_above_end, hover_tooltip_toward, shown_tooltip_rect,
+    tooltip_hover_delay_elapsed,
+};
+pub use workflow_empty::{WORKFLOW_EMPTY_ICON_SIZE, WorkflowEmptyView, paint_workflow_empty};
+
+pub use bar_reopen::{
+    BarReopenEdge, BarReopenState, bar_reopen_button, bar_reopen_rect, bar_reopen_status_lead,
+    paint_bar_reopen,
+};
 pub use tree_row::{
     italicize_name, tree_row, tree_row_cut, tree_row_icon_center, tree_row_matching,
     tree_row_with_tail, tree_row_with_tail_fg,
@@ -365,11 +500,19 @@ pub use ui_code::{
     ui_code_font, ui_code_rects, ui_copy, ui_copy_in, ui_copy_job, ui_copy_size,
 };
 pub use warning_callout::warning_callout;
+pub use webview_page_tile::{
+    DisplayNotice, WebviewPageState, WebviewPageTileOutput, webview_page_min_height,
+    webview_page_tile,
+};
 
 pub use notifications::{
-    NotificationAction, NotificationLabels, NotificationPanelState, NotificationRow,
-    NotificationSummary, NotificationTone, notification_item_expanded, notification_panel,
-    notification_summary,
+    NotificationAction, NotificationJump, NotificationLabels, NotificationPanelState,
+    NotificationRow, NotificationSummary, NotificationTone, notification_item_expanded,
+    notification_panel, notification_summary, notification_summary_across,
+    notification_summary_across_width, notification_summary_block_height,
+    notification_summary_toward,
 };
 
 pub use settings_anomaly::{AnomalySection, settings_anomaly};
+
+pub use graph_base_picker::{GraphPickerLabels, GraphPickerRow, graph_base_picker};

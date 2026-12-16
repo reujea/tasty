@@ -5,7 +5,7 @@
 [실패·복구 원칙](../../principles/feedback-and-recovery.md)에 따라 webhook 실패와 기본 터미널 작업의 지속 가능성을 구분한다. 명시 포트를 열지 못하면 다른 포트로 옮기지 않고 리스너 없이 실행하며, 원인과 영향 범위를 경고 알림으로 남긴다. 실행 결과는 발신자에게 돌려주지 않고(아래 ACK 불변식) 실패를 알림으로 남긴다.
 
 - **Status**: Implemented
-- **주체**: 로컬 사용자 · AI Agent (`webhook.*` — `register` 만 plugin 허용(`Network` 권한), 나머지 local-only)
+- **주체**: 로컬 사용자 · AI Agent (`webhook.*` — `register` 만 plugin·Agent 허용(Agent 는 `network` 권한), 나머지 local-only)
 - **설계**: 이 문서(신뢰 모델·불변식) · [훅 (Surface / Global hooks)](../hooks/index.md)(공유 핸들러 레지스트리)
 - **코드**: `src/webhook/`(리스너·레지스트리·lifetime·인증·남용차단·영속화) · `src/adapters/ipc/handler/webhook.rs`(IPC) · `crates/tasty-cli/src/commands/webhook.rs`(CLI)
 - **화면**: 전용 화면 없음. GUI와 headless에서 동작하며 시작 경고와 실행 실패는 알림 저장소에 남긴다
@@ -168,7 +168,7 @@ IPv6·proxy 출처 처리나 실제 메모리 제한을 추가할 때는 차단 
 - **이전 형식 파일**: 이전 버전은 파일이 없을 때 `port = 28429`를 자동으로 써 넣었다. `format = 2` 표시가 없는 파일의 `port = 28429`는 그 자동 값으로 보고 처음 읽을 때 지운다(탐색으로 바뀐다). 다른 값은 사용자가 정한 명시 지정으로 남긴다. 이 모듈이 파일을 쓸 때마다 `format = 2`를 함께 쓴다.
 - 같은 컴퓨터에서 release·debug·격리 홈 인스턴스를 함께 띄우면 각 인스턴스가 비어 있는 다음 포트를 쓴다(측정: 다른 프로세스가 28429를 쥔 상태에서 격리 인스턴스가 28430).
 
-**단일 실행 넘김**: release에서 같은 데이터 폴더의 Tasty가 이미 실행 중이고 두 번째 실행에 `--webhook-port`가 있으면, 실행 중인 쪽에 `webhook.config`로 포트를 묻는다. 다르면(리스너가 없는 경우 포함) 넘기지 않고 메시지 상자로 알린 뒤 종료 코드 1로 끝낸다. 같으면 평소처럼 넘긴다. 조회하지 못하면 막지 않고 평소처럼 넘기며, 확인하지 못했다는 경고를 `tracing::warn!`과 실행 기록(launch log)에 남긴다.
+**단일 실행 넘김**: 같은 데이터 폴더의 Tasty가 이미 실행 중일 때 release GUI로 다시 실행하고 그 두 번째 실행에 `--webhook-port`가 있으면, 실행 중인 쪽에 `webhook.config`로 포트를 묻는다. 다르면(리스너가 없는 경우 포함) 넘기지 않고 메시지 상자로 알린 뒤 종료 코드 1로 끝낸다. 같으면 평소처럼 넘긴다. 조회하지 못하면 막지 않고 평소처럼 넘기며, 확인하지 못했다는 경고를 `tracing::warn!`과 실행 기록(launch log)에 남긴다. 두 번째 실행이 헤드리스면 포트를 비교하거나 넘기지 않는다. writer 잠금이 잡혀 있음을 확인하면(`Held`) 웹훅 소켓을 열기 전에 거절하고, 잠금 상태를 확인하지 못하면(`Unchecked`) 지금처럼 부팅을 진행한다([데이터 홈 단일 소유](../layout-persistence/index.md#데이터-홈-단일-소유)).
 
 **값이 저장되는 파일**:
 
@@ -204,7 +204,7 @@ GUI(`boot::run_gui`)와 headless(`boot::run_headless`)는 설정을 읽은 직�
 
 ## 인터페이스
 
-`webhook.register` 는 plugin 도 호출할 수 있고(`Network` 권한), 나머지는 **`local_only`** — CLI/로컬 클라이언트만 가능하다. 포커스 독립(대상은 `id` 로 지정, `list` 는 전 범위 순회).
+`webhook.register` 는 plugin 도 호출할 수 있고(Agent 는 `network` 권한), 나머지는 **`local_only`** — CLI/로컬 클라이언트만 가능하다. 포커스 독립(대상은 `id` 로 지정, `list` 는 전 범위 순회).
 
 | IPC | CLI | 동작 |
 |-----|-----|------|
@@ -247,7 +247,7 @@ GUI(`boot::run_gui`)와 headless(`boot::run_headless`)는 설정을 읽은 직�
 - Given 기본 설정 Then 리스너는 `127.0.0.1`에만 있다. `allow_external = true`로 다시 실행하면 `0.0.0.0`.
 - Given 두 인스턴스(다른 데이터 폴더)를 함께 실행 Then 둘 다 서로 다른 포트에 리스너를 띄운다.
 - Given 포트가 탐색으로 밀렸고 Persistent 웹훅이 있음 When 실행 Then 경고가 뜨고 `tasty webhook list`의 URL이 새 포트를 쓴다.
-- Given release 인스턴스가 웹훅 포트 P로 실행 중 When 같은 데이터 폴더에서 `--webhook-port Q`(Q≠P)로 다시 실행 Then 메시지 상자 뒤 종료 코드 1, Q=P면 평소처럼 넘긴다.
+- Given 인스턴스가 웹훅 포트 P로 실행 중 When 같은 데이터 폴더에서 release GUI를 `--webhook-port Q`(Q≠P)로 다시 실행 Then 메시지 상자 뒤 종료 코드 1, Q=P면 평소처럼 넘긴다.
 
 ## 관련
 

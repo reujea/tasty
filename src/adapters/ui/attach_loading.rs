@@ -11,7 +11,7 @@ pub(crate) fn draw(
     engine: &EngineRead<'_>,
     rect: PhysicalRect,
     scale: f32,
-    notice_column_occupied: Option<egui::Rect>,
+    notice_column: NoticeColumnPlace,
 ) {
     let theme = crate::theme::theme();
     let now = Instant::now();
@@ -98,23 +98,43 @@ pub(crate) fn draw(
             .map(|entry| Wait::new(entry.wait_kind, entry.receipt.admitted)),
     );
     let wait_delay = Duration::from_secs_f64(theme.pending_indicator_delay().to_secs_f64());
-    let Some(summary) = tasty_remote::pending_request::WaitSummary::at(
+    // 일반 대기는 가장 오래된 것이 지연을 넘으면 전부 보인다. 원격 복사는 지연 없이 합친다.
+    let general = tasty_remote::pending_request::WaitSummary::at(
         times.iter().map(|wait| wait.admitted),
         now,
         wait_delay,
+    );
+    if let Some(general) = &general {
+        ctx.request_repaint_after(general.next_update);
+    }
+    if !general.as_ref().is_some_and(|general| general.visible) {
+        times.clear();
+    }
+    let copy_only = times.is_empty();
+    times.extend(
+        state
+            .attach_copy_waits
+            .get(&workspace)
+            .into_iter()
+            .flatten()
+            .copied(),
+    );
+    let Some(summary) = tasty_remote::pending_request::WaitSummary::at(
+        times.iter().map(|wait| wait.admitted),
+        now,
+        Duration::ZERO,
     ) else {
         return;
     };
     ctx.request_repaint_after(summary.next_update);
-    if !summary.visible {
-        return;
-    }
     let bounds = super::to_egui_rect(rect, scale);
     let inset = theme.notice_column_inset();
     let width = theme
         .notice_column_width()
         .min((LogicalPx(bounds.width()) - inset * 2.0).max(LogicalPx(0.0)));
-    let label = if summary.count == 1 {
+    let label = if copy_only {
+        crate::i18n::t("attach.pending.copy").to_string()
+    } else if summary.count == 1 {
         crate::i18n::t("attach.pending.one").to_string()
     } else {
         crate::i18n::t_fmt("attach.pending.many", &summary.count.to_string())
@@ -131,31 +151,72 @@ pub(crate) fn draw(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let base_top = LogicalPx(bounds.top()) + state.tab_bar_height.to_logical(scale) + inset;
-    let top = notice_column_occupied.map_or(base_top, |occupied| {
-        base_top.max(LogicalPx(occupied.bottom()) + theme.notice_column_gap())
-    });
+    let fallback = LogicalPx(bounds.top()) + state.tab_bar_height.to_logical(scale) + inset;
+    let top = notice_column.chip_top(fallback, theme.notice_column_gap());
+    show_chip(
+        ctx,
+        &theme,
+        egui::pos2(
+            (LogicalPx(bounds.right()) - inset - width).value(),
+            top.value(),
+        ),
+        width,
+        bounds,
+        &tasty_ui_widgets::PendingIndicator {
+            label: &label,
+            time: &time,
+            compact: false,
+            details: &details,
+            open: false,
+        },
+    );
+}
+
+/// Draws the chip with its left top at `left_top` in the work area `bounds`. Like the design work
+/// area (overflow hidden), a chip pushed past the bottom by the notices above it is clipped there,
+/// not pulled back up over them.
+fn show_chip(
+    ctx: &egui::Context,
+    theme: &tasty_type_appearance::theme::Theme,
+    left_top: egui::Pos2,
+    width: LogicalPx,
+    bounds: egui::Rect,
+    chip: &tasty_ui_widgets::PendingIndicator<'_>,
+) {
     // Does not hide native child windows or register a keyboard/pointer target.
     egui::Area::new(egui::Id::new("attach_response_wait"))
         .order(egui::Order::Foreground)
         .interactable(false)
-        .fixed_pos(egui::pos2(
-            (LogicalPx(bounds.right()) - inset - width).value(),
-            top.value(),
-        ))
+        .fixed_pos(left_top)
+        .constrain_to(bounds)
+        .constrain(false)
         .show(ctx, |ui| {
             ui.set_width(width.value());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                tasty_ui_widgets::PendingIndicator {
-                    label: &label,
-                    time: &time,
-                    compact: false,
-                    details: &details,
-                }
-                .show(ui, &theme);
+                chip.show(ui, theme);
             });
         });
 }
+
+/// Where the window's notice column is this frame, as the popup manager placed it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct NoticeColumnPlace {
+    /// Top of the column: under the tab strip, a window-scope banner and an open search bar.
+    pub(crate) top: Option<LogicalPx>,
+    /// What the restore / halt notices stacked in the column take.
+    pub(crate) occupied: Option<egui::Rect>,
+}
+
+impl NoticeColumnPlace {
+    /// The chip goes at the column top, under any notice already in it. `fallback` is the top
+    /// under the tab strip, for a frame where the column was not placed.
+    fn chip_top(self, fallback: LogicalPx, gap: LogicalPx) -> LogicalPx {
+        let top = self.top.unwrap_or(fallback);
+        self.occupied
+            .map_or(top, |occupied| top.max(LogicalPx(occupied.bottom()) + gap))
+    }
+}
+
 fn elapsed_label(seconds: u64) -> String {
     let part = |key, n: u64| crate::i18n::t_fmt(key, &n.to_string());
     let padded = |key, n: u64| crate::i18n::t_fmt(key, &format!("{n:02}"));
@@ -176,115 +237,127 @@ fn elapsed_label(seconds: u64) -> String {
     }
 }
 
-/// 지연 시간을 넘겨 로딩 중인 사이드바 항목에 overlay를 그린다. 아직이면 그 시각에 다시 그리게 한다.
-/// 오버레이를 그렸으면 `true`다. 호출자는 이 값으로 툴팁 둘째 줄을 정한다.
-/// `row_fill`은 카드가 이미 칠한 현재 행 채움이다. 시안 받침은 사이드바 배경 위에 그 채움을 겹친 색이라
-/// 사이드바 배경을 먼저 깔고 같은 채움을 받침으로 넘긴다. 레일은 받침이 없어 무시된다.
-pub(crate) fn paint_sidebar_loading(
-    ui: &mut egui::Ui,
-    theme: &tasty_type_appearance::theme::Theme,
-    since: Option<Instant>,
-    rect: egui::Rect,
-    placement: tasty_ui_widgets::LoadingPlacement,
-    row_fill: egui::Color32,
-) -> bool {
-    let visible = loading_visible(ui, theme, since);
-    if visible {
-        if matches!(placement, tasty_ui_widgets::LoadingPlacement::Lnb) {
-            ui.painter()
-                .rect_filled(rect, 0.0, theme.bg_sidebar().to_egui());
-        }
-        tasty_ui_widgets::paint_loading_overlay(ui, theme, rect, placement, row_fill);
-    }
-    visible
-}
-
-fn loading_visible(
-    ui: &egui::Ui,
-    theme: &tasty_type_appearance::theme::Theme,
-    since: Option<std::time::Instant>,
-) -> bool {
-    let Some(since) = since else {
-        return false;
-    };
-    let elapsed = since.elapsed();
-    let delay = std::time::Duration::from_secs_f64(theme.loading_overlay_delay().to_secs_f64());
-    if elapsed < delay {
-        ui.ctx().request_repaint_after(delay - elapsed);
-        false
-    } else {
-        true
-    }
-}
-
-/// 로딩 표시의 그리기 순서를 출력 도형으로 확인하는 시험 도구.
 #[cfg(test)]
-pub(crate) mod paint_order {
-    use egui::epaint::{ColorMode, Shape};
+mod chip_top_tests {
+    use super::NoticeColumnPlace;
+    use crate::model::LogicalPx;
 
-    fn colors(shape: &Shape, out: &mut Vec<(egui::Color32, Option<egui::Rect>)>) {
-        match shape {
-            Shape::Vec(shapes) => {
-                for s in shapes {
-                    colors(s, out);
-                }
-                return;
-            }
-            Shape::Rect(r) => {
-                out.push((r.fill, Some(r.rect)));
-                return;
-            }
-            Shape::Circle(c) => out.push((c.fill, None)),
-            Shape::Path(p) => {
-                if let ColorMode::Solid(c) = p.stroke.color {
-                    out.push((c, None));
-                }
-                return;
-            }
-            Shape::LineSegment { stroke, .. } => out.push((stroke.color, None)),
-            _ => {}
-        }
-        out.push((egui::Color32::TRANSPARENT, None));
+    const GAP: LogicalPx = LogicalPx(8.0);
+    const UNDER_TABS: LogicalPx = LogicalPx(44.0);
+
+    /// Given a window banner or an open search bar pushed the notice column down and no notice is in
+    /// it, When the chip is placed, Then it starts at the column top, not under the tab strip.
+    #[test]
+    fn the_chip_starts_at_the_column_top_below_banners_and_the_search_bar() {
+        let place = NoticeColumnPlace {
+            top: Some(LogicalPx(96.0)),
+            occupied: None,
+        };
+        assert_eq!(place.chip_top(UNDER_TABS, GAP), LogicalPx(96.0));
     }
 
-    /// 불투명도를 곱한 premultiplied 색도 같은 잉크로 본다. 탭 줄은 상태에 따라 전체 불투명도를 낮춰 그린다.
-    fn same_ink(c: egui::Color32, target: egui::Color32) -> bool {
-        if c.a() == 0 {
-            return false;
-        }
-        let k = f32::from(c.a()) / f32::from(target.a());
-        let near = |x: u8, t: u8| (f32::from(x) - f32::from(t) * k).abs() <= 2.0;
-        near(c.r(), target.r()) && near(c.g(), target.g()) && near(c.b(), target.b())
+    /// Given a restore notice is stacked in the column, When the chip is placed, Then it sits a gap
+    /// under the notice.
+    #[test]
+    fn the_chip_goes_under_the_notices_in_the_column() {
+        let place = NoticeColumnPlace {
+            top: Some(LogicalPx(96.0)),
+            occupied: Some(egui::Rect::from_min_max(
+                egui::pos2(600.0, 96.0),
+                egui::pos2(960.0, 200.0),
+            )),
+        };
+        assert_eq!(place.chip_top(UNDER_TABS, GAP), LogicalPx(208.0));
     }
 
-    /// 그리기 순서대로 펼친 (색, 사각형이면 그 rect) 목록이다.
-    pub(crate) fn flatten(output: &egui::FullOutput) -> Vec<(egui::Color32, Option<egui::Rect>)> {
-        let mut out = Vec::new();
-        for clipped in &output.shapes {
-            colors(&clipped.shape, &mut out);
+    /// Given the column was not placed this frame, When the chip is placed, Then it goes under the tabs.
+    #[test]
+    fn without_a_column_the_chip_goes_under_the_tab_strip() {
+        assert_eq!(
+            NoticeColumnPlace::default().chip_top(UNDER_TABS, GAP),
+            UNDER_TABS
+        );
+    }
+}
+
+#[cfg(test)]
+mod chip_area_tests {
+    use crate::model::LogicalPx;
+
+    const BOUNDS: egui::Rect = egui::Rect {
+        min: egui::pos2(0.0, 0.0),
+        max: egui::pos2(800.0, 300.0),
+    };
+    const LEFT_TOP: egui::Pos2 = egui::pos2(432.0, 290.0);
+
+    /// Draws the chip at `LEFT_TOP` in `BOUNDS` for a few frames on a screen `screen_height` tall.
+    fn drawn(screen_height: f32) -> (egui::Rect, Vec<egui::epaint::ClippedShape>) {
+        let theme = crate::theme::theme();
+        let ctx = egui::Context::default();
+        let mut shapes = Vec::new();
+        for step in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, screen_height),
+                )),
+                time: Some(f64::from(step) * 0.1),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                super::show_chip(
+                    ctx,
+                    &theme,
+                    LEFT_TOP,
+                    LogicalPx(360.0),
+                    BOUNDS,
+                    &tasty_ui_widgets::PendingIndicator {
+                        label: "Copying to clipboard",
+                        time: "2s",
+                        compact: false,
+                        details: "Copying to clipboard · 2s",
+                        open: false,
+                    },
+                );
+            });
+            shapes = output.shapes;
         }
-        out
+        let area = ctx
+            .memory(|m| m.area_rect(egui::Id::new("attach_response_wait")))
+            .expect("the chip was drawn");
+        (area, shapes)
     }
 
-    /// 스피너 호(indicator 색)의 마지막 위치와 키캡 바탕(크기·색이 키캡과 같은 사각형)의 마지막 위치.
-    pub(crate) fn spinner_and_keycap(
-        output: &egui::FullOutput,
-        theme: &tasty_type_appearance::theme::Theme,
-    ) -> (Option<usize>, Option<usize>) {
-        let shapes = flatten(output);
-        let indicator = theme.loading_overlay_indicator().to_egui();
-        let side = theme.switch_overlay_size().value();
-        let keycap = [
-            theme.switch_overlay_bg().to_egui(),
-            theme.switch_overlay_active_bg().to_egui(),
-        ];
-        let spinner = shapes.iter().rposition(|(c, _)| same_ink(*c, indicator));
-        let cap = shapes.iter().rposition(|(c, rect)| {
-            keycap.iter().any(|k| same_ink(*c, *k))
-                && rect.is_some_and(|r| {
-                    (r.width() - side).abs() < 0.01 && (r.height() - side).abs() < 0.01
-                })
-        });
-        (spinner, cap)
+    /// Given notices pushed the chip past the bottom of a work area that ends at the screen
+    /// bottom, When the chip is drawn, Then it stays where the column put it (under the notices)
+    /// instead of being pulled back up over them.
+    #[test]
+    fn a_chip_at_the_screen_bottom_is_not_pulled_up_over_the_notices() {
+        let (area, _) = drawn(BOUNDS.bottom());
+        assert_eq!(area.top(), LEFT_TOP.y, "the chip is pulled up: {area:?}");
+        assert!(
+            area.bottom() > BOUNDS.bottom(),
+            "the chip runs past the bottom"
+        );
+    }
+
+    /// Given the chip runs past the work area bottom with screen left below it, When it is drawn,
+    /// Then every shape is clipped at the work area, as the design work area hides overflow.
+    #[test]
+    fn a_chip_past_the_work_area_bottom_is_clipped_at_the_work_area() {
+        let (area, shapes) = drawn(BOUNDS.bottom() + 100.0);
+        assert_eq!(area.top(), LEFT_TOP.y, "the chip is pulled up: {area:?}");
+        let drawn: Vec<_> = shapes
+            .iter()
+            .filter(|c| !matches!(c.shape, egui::Shape::Noop))
+            .collect();
+        assert!(!drawn.is_empty(), "the chip paints");
+        for c in drawn {
+            assert!(
+                BOUNDS.contains_rect(c.clip_rect),
+                "chip shape clipped to {:?}, past the work area",
+                c.clip_rect
+            );
+        }
     }
 }

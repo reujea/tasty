@@ -1,6 +1,8 @@
 //! Remote holder authorization precedes admission; key lookup precedes target resolution.
 use super::*;
-use tasty_ipc::stream::{ForwardOrigin, StreamControl, StreamFrame, StreamTag, StructuralOp};
+use tasty_ipc::stream::{
+    ForwardOrigin, InheritCwd, StreamControl, StreamFrame, StreamTag, StructuralOp,
+};
 use tasty_ipc::stream_hub::StreamHub;
 
 pub(crate) struct RemoteReply {
@@ -15,6 +17,8 @@ pub(crate) struct RemoteReply {
     /// 전체 workspace 닫기. 서버가 닫지 않았다는 회신(`closed:false`)은 실패로 돌려준다.
     pub closes_workspace: bool,
     pub converted: Option<u32>,
+    /// 생성 op가 실은 cwd 상속 원본. 접수 뒤 대상 해석에서 확인하고, 생성 해석이 이 값으로 상속 원본을 정한다.
+    pub inherit_cwd: Option<InheritCwd>,
 }
 /// 원격 홀더가 보낸 구조 변경 요청 하나. `PumpOutcome::structural_ops` 의 항목이
 /// 그대로 이 네 값이다.
@@ -76,6 +80,7 @@ impl JournalApplication {
                 StructuralOp::ConvertSurface { surface_id, .. } => Some(*surface_id),
                 _ => None,
             },
+            inherit_cwd: op.inherit_cwd().cloned(),
         };
         let request = remote_request(client, runtime_epoch, registration, op_id, op, origin);
         self.admit_request(
@@ -148,6 +153,7 @@ impl JournalApplication {
             {
                 return Err("workspace not found".into());
             }
+            check_inherit_cwd(core, &op, pane, remote.workspace)?;
             let mut request = pending.request.clone();
             request.idempotency_key = None;
             let merged = |params: &serde_json::Value, fields: serde_json::Value| {
@@ -230,22 +236,21 @@ impl JournalApplication {
                     surface_kind,
                     params,
                     cwd,
+                    inherit_cwd,
                 } => {
-                    if let Some(reason) = missing_markdown_file(&surface_kind, &params) {
+                    if let Some(reason) = missing_document_file(
+                        &session.runtime.surface_registry,
+                        &surface_kind,
+                        &params,
+                    ) {
                         return Err(reason);
                     }
-                    let cwd = cwd
-                        .filter(|value| !value.trim().is_empty())
-                        .map(std::path::PathBuf::from)
-                        .or_else(|| {
-                            session
-                                .runtime
-                                .settings
-                                .general
-                                .inherit_cwd
-                                .then(|| session.as_ref().local_surface_cwd(surface_id))
-                                .flatten()
-                        });
+                    let cwd = convert_cwd(
+                        &session.as_ref(),
+                        surface_id,
+                        cwd.as_deref(),
+                        inherit_cwd.as_ref(),
+                    );
                     let spec = super::create_spec::Spec {
                         destination: super::create_spec::Destination::Convert {
                             surface: surface_id,
@@ -314,11 +319,78 @@ impl JournalApplication {
         std::mem::take(&mut self.commands.completed_remote)
     }
 }
-/// 원격 경로의 존재는 원격이 판정한다. 로컬 `markdown.navigate` 처럼 없는 파일로는 markdown surface 를
-/// 바꾸지 않고 거절 사유를 돌려준다. 바꾸면 보던 문서가 불러오지 못한 문서로 대체된다.
-fn missing_markdown_file(surface_kind: &str, params: &serde_json::Value) -> Option<String> {
+/// 원격 kind 변환의 cwd. 명시 cwd가 먼저다. 기준이 없으면 이 서버의 설정으로 변환할 surface의 cwd를 잇고
+/// (fallback), 명시한 기준이 있으면 그 기준의 cwd를 로컬 규칙(`local_surface_cwd`)으로 잇는다.
+pub(super) fn convert_cwd(
+    engine: &crate::runtime::engine_access::EngineRef<'_>,
+    surface: u32,
+    cwd: Option<&str>,
+    inherit_cwd: Option<&InheritCwd>,
+) -> Option<std::path::PathBuf> {
+    use super::create_spec::CwdSource;
+    if let Some(cwd) = cwd.filter(|value| !value.trim().is_empty()) {
+        return Some(std::path::PathBuf::from(cwd));
+    }
+    match CwdSource::of_remote(inherit_cwd) {
+        CwdSource::View => engine
+            .runtime
+            .settings
+            .general
+            .inherit_cwd
+            .then(|| engine.local_surface_cwd(surface))
+            .flatten(),
+        CwdSource::Surface(source) => super::create_spec::named_source_cwd(engine, source),
+        CwdSource::NoInherit => None,
+    }
+}
+/// 생성 op가 실은 cwd 상속 원본을 확인한다. 원본 surface는 이 연결이 점유한 workspace에 있고, 새 탭·pane
+/// 분할은 anchor와, surface 분할·변환은 대상 surface와 같은 pane에 있어야 한다. 모르는 값도 거절한다.
+/// 거절하면 아무것도 만들지 않는다. 원본의 kind나 cwd를 모르는 것은 거절 사유가 아니다.
+pub(super) fn check_inherit_cwd(
+    core: &crate::core::CoreState,
+    op: &StructuralOp,
+    pane: u32,
+    workspace: u32,
+) -> Result<(), String> {
+    match op.inherit_cwd() {
+        None | Some(InheritCwd::NoInherit) => Ok(()),
+        Some(unknown @ InheritCwd::Unknown(_)) => Err(format!(
+            "unsupported inherit_cwd value {} in structural_op.{}",
+            unknown.wire_text(),
+            op.wire_kind()
+        )),
+        Some(InheritCwd::Surface(source)) => {
+            let owned = core
+                .find_workspace_index_for_surface(*source)
+                .and_then(|(index, _)| core.workspace_at(index))
+                .is_some_and(|held| held.id == workspace);
+            if !owned {
+                return Err(tasty_utils::target::unowned_target_message(
+                    "surface",
+                    u64::from(*source),
+                    &format!("structural_op.{}.inherit_cwd", op.wire_kind()),
+                ));
+            }
+            if core.find_pane_for_surface(*source) != Some(pane) {
+                return Err(format!(
+                    "inherit_cwd surface {source} is not in pane {pane} of structural_op.{}",
+                    op.wire_kind()
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// 원격 파일을 여는 변환은 원격 호스트가 경로를 검사한다. 실패하면 원래 문서를 유지한다.
+fn missing_document_file(
+    registry: &crate::runtime::surface_registry::SurfaceKindRegistry,
+    surface_kind: &str,
+    params: &serde_json::Value,
+) -> Option<String> {
     let file = params.get("file")?.as_str()?;
-    (surface_kind == "markdown" && !std::path::Path::new(file).exists()).then(|| {
+    let kind = registry.get_live(surface_kind)?;
+    (kind.opens_file() && !std::path::Path::new(file).exists()).then(|| {
         format!(
             "{}{file}",
             tasty_ipc::stream::STRUCTURAL_REASON_PATH_NOT_FOUND_PREFIX
@@ -333,9 +405,10 @@ pub(crate) fn reply(
     ok: bool,
     reason: Option<String>,
 ) -> bool {
-    reply_with_created(hub, client, op_id, ok, reason, None, None)
+    reply_with_created(hub, client, op_id, ok, reason, None, None, None)
 }
 
+#[allow(clippy::too_many_arguments)] // reason: 프레임의 선택 필드를 그대로 받는다
 fn reply_with_created(
     hub: &StreamHub,
     client: u32,
@@ -344,6 +417,7 @@ fn reply_with_created(
     reason: Option<String>,
     created_surface_id: Option<u32>,
     history_omitted: Option<u32>,
+    workspace_closed: Option<bool>,
 ) -> bool {
     let result = StreamControl::StructuralResult {
         op_id,
@@ -351,6 +425,7 @@ fn reply_with_created(
         reason,
         created_surface_id,
         history_omitted,
+        workspace_closed,
     };
     match serde_json::to_vec(&result) {
         Ok(payload) => {
@@ -375,6 +450,17 @@ pub(super) fn history_omitted(response: &JsonRpcResponse) -> Option<u32> {
         .get("history_omitted")?
         .as_array()?;
     u32::try_from(omitted.len()).ok().filter(|count| *count > 0)
+}
+
+/// 이 op의 적용이 대상 workspace를 없앴는지. 회신 시점에 workspace가 없다는 관찰이 아니라 그 op에 커밋된
+/// 닫기 결과(`RetirementPlan.removed`)에서 온 값이다. 그래서 다른 op가 사이에 닫은 경우는 싣지 않는다.
+pub(super) fn workspace_closed(response: &JsonRpcResponse) -> Option<bool> {
+    response
+        .result
+        .as_ref()?
+        .get("workspace_closed")?
+        .as_bool()
+        .filter(|closed| *closed)
 }
 
 pub(crate) fn deliver_result(
@@ -438,6 +524,7 @@ pub(crate) fn deliver_result(
         None,
         created,
         history_omitted(&response),
+        workspace_closed(&response),
     ) {
         hub.unregister(remote.client);
         return;
@@ -446,7 +533,7 @@ pub(crate) fn deliver_result(
         return;
     }
     let Some(index) = engine.find_workspace_index_for_id(remote.workspace) else {
-        engine.force_detach_workspace(remote.workspace);
+        engine.detach_missing_workspace(remote.workspace);
         return;
     };
     if engine.live.occupancy.workspace_holder(remote.workspace) != Some(remote.client) {
@@ -542,6 +629,7 @@ mod correlation_tests {
             direction: tasty_ipc::stream::SplitAxis::Horizontal,
             surface_kind: "terminal".into(),
             params: serde_json::json!({}),
+            inherit_cwd: None,
         };
         let request = remote_request(3, u64::MAX, u128::MAX, 1, op.clone(), ForwardOrigin::User);
         let stored: serde_json::Value = serde_json::from_slice(&request_digest(&request)).unwrap();
@@ -560,24 +648,50 @@ mod correlation_tests {
         assert_ne!(request_digest(&request), request_digest(&successor));
     }
 
-    /// 원격에 없는 파일로 바꾸는 markdown 변환만 거절한다. 있는 파일, 파일 없는 변환, 다른 kind 는 통과한다.
     #[test]
-    fn markdown_conversion_to_a_missing_remote_file_is_refused() {
+    fn remote_conversion_checks_the_live_document_declaration() {
+        use crate::runtime::surface_registry::{
+            KindSource, PresetFieldInput, PresetFieldSpec, PresetFieldTarget, SurfaceKindRegistry,
+            test_definition,
+        };
+        let registry = SurfaceKindRegistry::new();
+        let mut viewer = test_definition("third-party");
+        viewer.source = KindSource::Plugin("example.reader".into());
+        viewer.preset_fields.push(PresetFieldSpec {
+            id: "document".into(),
+            label_key: "document".into(),
+            target: PresetFieldTarget::Params("file".into()),
+            input: PresetFieldInput::FilePath,
+            required: true,
+            placeholder_key: None,
+            default: None,
+            derive_cwd: false,
+        });
+        registry.register(viewer);
+        let mut mirror = test_definition("reader");
+        mirror.capabilities.mirror_content = true;
+        registry.register(mirror);
+        registry.register(test_definition("markdown"));
         let missing = "/definitely/not/on/this/server.md";
-        let reason = missing_markdown_file("markdown", &serde_json::json!({ "file": missing }))
-            .expect("missing markdown file must be refused");
-        assert_eq!(reason, format!("path not found: {missing}"));
-        let here = env!("CARGO_MANIFEST_DIR");
+        let params = serde_json::json!({"file":missing});
+        for name in ["third-party", "reader"] {
+            assert_eq!(
+                missing_document_file(&registry, name, &params),
+                Some(format!("path not found: {missing}"))
+            );
+            assert_eq!(
+                missing_document_file(&registry, name, &serde_json::json!({"file":file!()})),
+                None
+            );
+            assert_eq!(
+                missing_document_file(&registry, name, &serde_json::json!({})),
+                None
+            );
+        }
+        assert_eq!(missing_document_file(&registry, "markdown", &params), None);
+        registry.withdraw_plugin("example.reader");
         assert_eq!(
-            missing_markdown_file("markdown", &serde_json::json!({ "file": here })),
-            None
-        );
-        assert_eq!(
-            missing_markdown_file("markdown", &serde_json::json!({})),
-            None
-        );
-        assert_eq!(
-            missing_markdown_file("image", &serde_json::json!({ "file": missing })),
+            missing_document_file(&registry, "third-party", &params),
             None
         );
     }

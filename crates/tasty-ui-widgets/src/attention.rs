@@ -63,10 +63,10 @@ pub fn occupancy_edge_stroke(theme: &Theme, hard: bool) -> egui::Stroke {
     egui::Stroke::new(theme.surface_occupied_border_width().value(), color)
 }
 
-/// 워크스페이스 행 개수 배지의 글자. 99를 넘으면 99+로 줄인다.
+/// 워크스페이스 행 개수 배지의 글자. 상한을 넘으면 `상한+`(99+)로 줄인다.
 pub fn attention_count_label(count: usize) -> String {
-    if count > 99 {
-        "99+".to_string()
+    if count > crate::tokens::COUNT_DISPLAY_MAX {
+        format!("{}+", crate::tokens::COUNT_DISPLAY_MAX)
     } else {
         count.to_string()
     }
@@ -103,64 +103,9 @@ pub fn workspace_attention_badges(
     needs_input + completion > 0
 }
 
-/// 접힌 레일 아바타의 점 하나. 순위는 NeedsInput > Completion > 실행 중이다.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RailDot {
-    NeedsInput,
-    Completion,
-    Busy,
-}
-
-impl RailDot {
-    pub fn resolve(needs_input: bool, completion: bool, busy: bool) -> Option<Self> {
-        if needs_input {
-            Some(RailDot::NeedsInput)
-        } else if completion {
-            Some(RailDot::Completion)
-        } else if busy {
-            Some(RailDot::Busy)
-        } else {
-            None
-        }
-    }
-}
-
-/// 아바타 오른쪽 위에 레일 점을 그린다. 실행 중 점을 포함한 모든 점을 사이드바 배경 고리로
-/// 둘러 아바타와 겹쳐도 점이 떨어져 보이게 한다.
-pub fn paint_rail_dot(painter: &egui::Painter, theme: &Theme, avatar: egui::Rect, dot: RailDot) {
-    let radius = theme.status_dot_size_compact().value() * 0.5;
-    let pad = theme.spacing_xs.value();
-    let center = egui::pos2(avatar.max.x - pad - radius, avatar.min.y + pad + radius);
-    let color = match dot {
-        RailDot::NeedsInput => theme.status_dot_needs_input(),
-        RailDot::Completion => theme.status_dot_completion(),
-        RailDot::Busy => theme.status_dot_success(),
-    };
-    painter.circle_filled(
-        center,
-        radius + theme.status_dot_ring_width().value(),
-        theme.status_dot_ring(),
-    );
-    painter.circle_filled(center, radius, color);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rail_dot_takes_the_highest_rank() {
-        assert_eq!(
-            RailDot::resolve(true, true, true),
-            Some(RailDot::NeedsInput)
-        );
-        assert_eq!(
-            RailDot::resolve(false, true, true),
-            Some(RailDot::Completion)
-        );
-        assert_eq!(RailDot::resolve(false, false, true), Some(RailDot::Busy));
-        assert_eq!(RailDot::resolve(false, false, false), None);
-    }
 
     #[test]
     fn completion_edge_hides_under_occupancy_but_needs_input_does_not() {
@@ -188,6 +133,69 @@ mod tests {
     fn counts_over_two_digits_collapse() {
         assert_eq!(attention_count_label(99), "99");
         assert_eq!(attention_count_label(100), "99+");
+    }
+
+    #[test]
+    fn every_count_notation_follows_the_design_maximum() {
+        // 생성기는 number 토큰에 소수를 허용한다. 정수로 자르기 전에 f32 그대로 대조해야
+        // 99.5 같은 값이 99로 잘려 통과하지 않는다.
+        let token = tasty_design_tokens::generated::semantic::COUNT_DISPLAY_MAX;
+        assert_eq!(
+            token,
+            crate::tokens::COUNT_DISPLAY_MAX as f32,
+            "the widget cap must equal the count-display-max token"
+        );
+        assert_eq!(
+            token.fract(),
+            0.0,
+            "count-display-max must be a whole number"
+        );
+        let max = token as usize;
+        let over = format!("{max}+");
+        assert_eq!(attention_count_label(max), max.to_string());
+        assert_eq!(attention_count_label(max + 1), over);
+        assert_eq!(crate::notifications::count_label(max), max.to_string());
+        assert_eq!(crate::notifications::count_label(max + 1), over);
+        assert_eq!(
+            crate::running_count::running_count_label(max + 1).as_deref(),
+            Some(over.as_str())
+        );
+    }
+
+    /// 값만 보는 시험은 상한이 99인 동안 리터럴 99로 되돌린 코드도 통과시킨다. 그래서 두 함수의
+    /// 본문이 리터럴 대신 상수를 읽는지 소스에서 본다. 실행 중 개수는 attention_count_label을 부른다.
+    #[test]
+    fn the_count_labels_read_the_display_max_instead_of_a_literal() {
+        fn body<'a>(src: &'a str, head: &str) -> &'a str {
+            let start = src.find(head).unwrap_or_else(|| panic!("{head} not found"));
+            let rest = &src[start..];
+            let end = rest
+                .find("\n}\n")
+                .unwrap_or_else(|| panic!("{head} has no end"));
+            &rest[..end]
+        }
+        for (file, src, head) in [
+            (
+                "attention.rs",
+                include_str!("attention.rs"),
+                "pub fn attention_count_label(",
+            ),
+            (
+                "notifications.rs",
+                include_str!("notifications.rs"),
+                "pub(crate) fn count_label(",
+            ),
+        ] {
+            let body = body(src, head);
+            assert!(
+                body.contains("COUNT_DISPLAY_MAX"),
+                "{file} {head} must read COUNT_DISPLAY_MAX:\n{body}"
+            );
+            assert!(
+                !body.contains("99"),
+                "{file} {head} must not compare against a literal:\n{body}"
+            );
+        }
     }
 
     #[test]

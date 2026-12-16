@@ -3,7 +3,7 @@
 
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
-use tasty_ui_widgets::{TagVariant, tag};
+use tasty_ui_widgets::{TagVariant, tag, tag_mono};
 
 use crate::catalog::spec::{self, StageVariant, TokenChip};
 use crate::catalog::widgets::dialog as kit;
@@ -52,12 +52,12 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
         &[
             TokenChip::new(
                 "accent-info",
-                "oid · refs · main · hunk",
+                "oid · refs · main",
                 theme.accent_info().to_egui(),
             ),
             TokenChip::new(
                 "accent-success",
-                "current · added · +",
+                "current · added",
                 theme.accent_success().to_egui(),
             ),
             TokenChip::new(
@@ -67,8 +67,13 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             ),
             TokenChip::new(
                 "accent-danger",
-                "invalid · deleted · -",
+                "invalid · deleted",
                 theme.accent_danger().to_egui(),
+            ),
+            TokenChip::new(
+                "git-diff-add-bg",
+                "diff + row fill · ink accent-*-raised",
+                theme.git_diff_add_bg().to_egui(),
             ),
         ],
     );
@@ -217,7 +222,7 @@ fn context_strip(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect) {
         theme.font_size_term_sm.value(),
         theme.text_secondary(),
     );
-    tag(&mut cui, theme, "0b0b9a9d", TagVariant::Info, false);
+    tag_mono(&mut cui, theme, "0b0b9a9d", TagVariant::Info, false);
     ui.painter().text(
         egui::pos2(rect.right() - pad, rect.center().y),
         egui::Align2::RIGHT_CENTER,
@@ -453,7 +458,7 @@ fn ch_row(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     cui.spacing_mut().item_spacing.x = theme.spacing_sm.value();
-    tag(&mut cui, theme, glyph, variant, false);
+    tag_mono(&mut cui, theme, glyph, variant, false);
     let x = cui.cursor().left() + theme.spacing_sm.value();
     let p = ui.painter();
     let cy = rect.center().y;
@@ -491,7 +496,7 @@ fn commits_pane(ui: &mut egui::Ui, theme: &Theme, area: egui::Rect) {
         "0b0b9a9d",
         &["HEAD", "main"],
         "feat(egui-mesh): git-viewer new design",
-        "zilhak",
+        "user",
         "2026-06-30 17:23",
     );
     cm_row(
@@ -502,7 +507,7 @@ fn commits_pane(ui: &mut egui::Ui, theme: &Theme, area: egui::Rect) {
         "25b2908c",
         &[],
         "fix(build): mark script executable",
-        "zilhak",
+        "user",
         "2026-06-30 16:10",
     );
 }
@@ -539,7 +544,7 @@ fn cm_row(
         theme.accent_info(),
     );
     for r in refs {
-        tag(&mut left, theme, r, TagVariant::Info, false);
+        tag_mono(&mut left, theme, r, TagVariant::Info, false);
     }
     let left_end = left.min_rect().right();
     let mut right = ui.new_child(
@@ -685,32 +690,21 @@ fn diff_line(
     let sz = theme.font_size_caption.value();
     let h = (sz * 1.65).round();
     let rect = egui::Rect::from_min_size(egui::pos2(well.left(), *ly), egui::vec2(well.width(), h));
-    // diff 줄 배경 톤. hunk 머리만 한 단계 더 옅다. 대응 토큰 없음.
-    const DIFF_HUNK_BG_OPACITY: f32 = 0.09;
-    const DIFF_LINE_BG_OPACITY: f32 = 0.10;
+    // diff 줄 채움은 정본 git-diff-*-bg(tint-fill-alpha)다. 본문과 부호는 같은 줄 잉크를 그대로 쓴다.
     let (fg, bg, sign) = match kind {
         DiffKind::Hunk => (
-            theme.accent_info().to_egui(),
-            theme
-                .accent_info()
-                .to_egui()
-                .gamma_multiply(DIFF_HUNK_BG_OPACITY),
+            theme.accent_info_raised().to_egui(),
+            theme.git_diff_hunk_bg().to_egui(),
             "",
         ),
         DiffKind::Add => (
-            theme.accent_success().to_egui(),
-            theme
-                .accent_success()
-                .to_egui()
-                .gamma_multiply(DIFF_LINE_BG_OPACITY),
+            theme.accent_success_raised().to_egui(),
+            theme.git_diff_add_bg().to_egui(),
             "+",
         ),
         DiffKind::Del => (
-            theme.accent_danger().to_egui(),
-            theme
-                .accent_danger()
-                .to_egui()
-                .gamma_multiply(DIFF_LINE_BG_OPACITY),
+            theme.accent_danger_raised().to_egui(),
+            theme.git_diff_del_bg().to_egui(),
             "-",
         ),
         DiffKind::Ctx => (
@@ -724,7 +718,12 @@ fn diff_line(
     }
     let p = ui.painter();
     let cy = rect.center().y;
-    let gutter = theme.text_muted_raised().to_egui();
+    // 줄 번호는 행 바탕의 text-muted 칸을 쓴다: 채운 추가·삭제 줄은 raised 칸, 그 밖은 crust 칸.
+    let gutter = match kind {
+        DiffKind::Add | DiffKind::Del => theme.text_muted_raised(),
+        DiffKind::Hunk | DiffKind::Ctx => theme.text_muted(),
+    }
+    .to_egui();
     let mono = |s| egui::FontId::monospace(s);
     p.text(
         egui::pos2(rect.left() + DIFF_OLD_LINE_NUMBER_RIGHT_X.value(), cy),
@@ -772,7 +771,7 @@ fn section_head(ui: &mut egui::Ui, theme: &Theme, area: egui::Rect, text: &str) 
         egui::pos2(rect.left() + theme.spacing_md.value(), rect.center().y),
         egui::Align2::LEFT_CENTER,
         text,
-        egui::FontId::monospace(theme.font_size_micro.value()),
+        tasty_ui_widgets::label_font(theme.font_size_micro.value()),
         theme.text_muted().to_egui(),
     );
 }
@@ -811,3 +810,7 @@ fn vline(ui: &mut egui::Ui, theme: &Theme, x: LogicalPx, y0: LogicalPx, y1: Logi
         ),
     );
 }
+
+#[cfg(test)]
+#[path = "git_viewer_tests.rs"]
+mod tests;

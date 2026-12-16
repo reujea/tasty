@@ -12,8 +12,18 @@ use crate::platform::screen_capture::CaptureError;
 use crate::ports::clipboard::CaptureCopy;
 use crate::view::ui::View as _;
 
+/// 캡처 결과를 보낼 곳. 단건 캡처는 클립보드, 연속 캡처는 그 세션의 대기열이다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureDestination {
+    Clipboard,
+    Queue {
+        session: crate::app::screenshot_queue::SessionId,
+    },
+}
+
 pub(crate) struct ScreenshotCaptureOutcome {
     pub(crate) engine: crate::runtime::engine_session::EngineId,
+    pub(crate) destination: CaptureDestination,
     pub(crate) source_view: Option<std::sync::Weak<()>>,
     pub(crate) remote_target: Option<crate::app::attach_client::RemoteTarget>,
     /// 요청의 원 View에 해당하는 창. View 없는 요청은 worker 시작 전에 버린다.
@@ -35,6 +45,8 @@ pub(crate) enum CapturePayload {
         bytes: Vec<u8>,
         clipboard_before: Option<u64>,
     },
+    /// 대기열에 넣을 파일. 디코드해 열 수 있음을 확인했다. 넘기기 전에 버려지면 파일이 지워진다.
+    Queue(crate::app::screenshot_queue::OwnedCaptureFile),
 }
 
 impl App {
@@ -53,8 +65,8 @@ impl App {
                     .map(|workspace| (session.id, workspace)),
             );
         }
-        for (engine, (mirror_ws_id, origin_view)) in reqs {
-            self.start_screenshot_capture(engine, mirror_ws_id, origin_view);
+        for (engine, (mirror_ws_id, origin_view, destination)) in reqs {
+            self.start_screenshot_capture(engine, mirror_ws_id, origin_view, destination);
         }
     }
 
@@ -74,13 +86,29 @@ impl App {
         engine: crate::runtime::engine_session::EngineId,
         mirror_ws_id: Option<u32>,
         origin_view: std::sync::Weak<()>,
+        destination: CaptureDestination,
     ) {
         let source_window = self.engines.window_of(engine);
         if !self.screenshot_view_is_current(source_window, &origin_view) {
             tracing::debug!("discarding screenshot request from retired View");
             return;
         }
+        if !pending_capture_may_start(&self.screenshot_queue, destination) {
+            tracing::debug!("discarding a capture request of an ended queue session");
+            return;
+        }
         let source_view = Some(origin_view.clone());
+        if let CaptureDestination::Queue { session } = destination {
+            // 대기열 항목은 로컬 파일이다. mirror 사전 검사와 클립보드 지문을 쓰지 않는다.
+            self.spawn_screenshot_capture(
+                engine,
+                source_view,
+                None,
+                WorkerDestination::Queue(session),
+                source_window,
+            );
+            return;
+        }
 
         let remote_target =
             mirror_ws_id.and_then(|workspace| self.capture_remote_target(workspace, None));
@@ -93,11 +121,16 @@ impl App {
             );
             return;
         }
+        let destination = if mirror_ws_id.is_some() {
+            WorkerDestination::Mirror
+        } else {
+            WorkerDestination::Local
+        };
         self.spawn_screenshot_capture(
             engine,
             source_view,
             remote_target,
-            mirror_ws_id,
+            destination,
             source_window,
         );
     }
@@ -107,14 +140,15 @@ impl App {
         engine: crate::runtime::engine_session::EngineId,
         source_view: Option<std::sync::Weak<()>>,
         remote_target: Option<crate::app::attach_client::RemoteTarget>,
-        mirror_ws_id: Option<u32>,
+        worker_destination: WorkerDestination,
         source_window: Option<WindowId>,
     ) {
+        let destination = worker_destination.outcome_destination();
         let tx = self.screenshot_capture_tx.clone();
         let proxy = self.view.proxy.clone();
         let origin = source_view.clone();
         if let Err(error) = self.screenshot_workers.spawn(move || {
-            let result = capture_and_maybe_read(mirror_ws_id.is_some());
+            let result = capture_and_maybe_read(worker_destination);
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "The receiving session or event loop may have already ended."
@@ -122,6 +156,7 @@ impl App {
             // 수신자가 사라지면 캡처 결과를 전달할 곳이 없어 오류를 무시한다.
             let _ = tx.send(ScreenshotCaptureOutcome {
                 engine,
+                destination,
                 source_view,
                 remote_target,
                 source_window,
@@ -135,7 +170,8 @@ impl App {
             let _ = proxy.send_event(crate::AppEvent::ScreenshotCaptureReady);
         }) {
             tracing::warn!(%error, "screenshot capture admission failed");
-            if let (Some(origin), Some((message, kind))) = (origin, admission_toast(&error)) {
+            let toast = admission_failure(&mut self.screenshot_queue, destination, &error);
+            if let (Some(origin), Some((message, kind))) = (origin, toast) {
                 self.toast_screenshot_origin(&origin, message, kind);
             }
         }
@@ -145,6 +181,7 @@ impl App {
         while let Ok(outcome) = self.screenshot_capture_rx.try_recv() {
             let ScreenshotCaptureOutcome {
                 engine,
+                destination,
                 source_view,
                 remote_target,
                 source_window,
@@ -165,7 +202,12 @@ impl App {
                             })
                 })
             {
+                // 대기열 결과는 버리는 값과 함께 파일이 지워진다.
                 tracing::debug!("discarding screenshot result for retired origin");
+                continue;
+            }
+            if let CaptureDestination::Queue { session } = destination {
+                self.admit_queue_capture(session, result);
                 continue;
             }
             // 시작 전에 View 없는 요청을 버리므로 여기 도달한 결과에는 원 View가 있다.
@@ -197,6 +239,44 @@ impl App {
                         clipboard_before,
                     );
                 }
+                CapturePayload::Queue(_) => {
+                    tracing::warn!("queue capture reached the clipboard path; file removed");
+                }
+            }
+        }
+    }
+
+    /// 연속 캡처 결과를 그 세션의 대기열에 넣는다. 취소는 세션을 이어 가고, 받지 않은 파일은 지워진다.
+    fn admit_queue_capture(
+        &mut self,
+        session: crate::app::screenshot_queue::SessionId,
+        result: Result<CapturedFile, CaptureError>,
+    ) {
+        let file = match result {
+            Ok(CapturedFile {
+                payload: CapturePayload::Queue(file),
+                ..
+            }) => file,
+            Ok(_) => {
+                tracing::warn!("queue capture came back without its file");
+                return;
+            }
+            Err(err) => {
+                log_capture_failure(&err);
+                if !matches!(err, CaptureError::Cancelled | CaptureError::NoOutput(_)) {
+                    self.screenshot_queue
+                        .capture_failed(session, err.to_string());
+                }
+                return;
+            }
+        };
+        match self.screenshot_queue.admit_capture(session, file) {
+            Ok(_) => {}
+            Err(crate::app::screenshot_queue::CaptureRejected::SessionEnded) => {
+                tracing::debug!("capture arrived after its queue session ended; file removed");
+            }
+            Err(crate::app::screenshot_queue::CaptureRejected::Store(error)) => {
+                tracing::warn!(%error, "capture not moved into the queue; file removed");
             }
         }
     }
@@ -267,12 +347,11 @@ impl App {
         }
     }
 
-    /// 사용자 취소만 조용히 끝낸다. 나머지는 원 View에 사유를 알린다.
+    /// 취소를 포함한 캡처 결과를 원 View에 알린다.
     fn report_capture_failure(&mut self, origin: &std::sync::Weak<()>, err: CaptureError) {
         log_capture_failure(&err);
-        if let Some((message, kind)) = capture_failure_toast(&err) {
-            self.toast_screenshot_origin(origin, message, kind);
-        }
+        let (message, kind) = capture_failure_toast(&err);
+        self.toast_screenshot_origin(origin, message, kind);
     }
 
     /// 단축키 요청의 결과는 요청한 View에만 알린다. 그 사이 포커스가 다른 창으로 옮겨도 같다.
@@ -287,7 +366,7 @@ impl App {
             .view
             .views
             .values_mut()
-            .filter_map(|view| view.as_main_mut())
+            .filter_map(|view| view.main_in_mut(crate::view::main::role::RoleScope::Workspace))
             .find(|main| main.base.state.matches_identity(origin));
         let Some(main) = main else {
             tracing::debug!("screenshot result for a closed View: {message}");
@@ -357,12 +436,12 @@ impl App {
     }
 }
 
-/// 캡처 실패 안내. 사용자 취소는 안내하지 않는다. 파일 없이 끝났지만 취소인지 알 수 없는
+/// 캡처 실패 안내. 사용자 취소와 파일 없이 끝났지만 취소인지 알 수 없는
 /// 경우(일부 도구는 취소해도 성공 코드로 끝난다)는 오류가 아니라 정보로 알린다.
-fn capture_failure_toast(err: &CaptureError) -> Option<(String, ToastKind)> {
+fn capture_failure_toast(err: &CaptureError) -> (String, ToastKind) {
     use crate::i18n::{t, t_fmt_fit};
-    Some(match err {
-        CaptureError::Cancelled => return None,
+    match err {
+        CaptureError::Cancelled => (t("toast.screenshot_cancelled").to_string(), ToastKind::Info),
         CaptureError::PermissionDenied => (
             t("toast.screen_recording_permission_required").to_string(),
             ToastKind::Warning,
@@ -380,7 +459,7 @@ fn capture_failure_toast(err: &CaptureError) -> Option<(String, ToastKind)> {
             t_fmt_fit("toast.screenshot_save_failed", &format!("{err:#}")),
             ToastKind::Error,
         ),
-    })
+    }
 }
 
 /// 로컬 클립보드에 실제로 올라간 범위를 알린다. 경로만 올렸으면 성공으로 표시하지 않는다.
@@ -396,6 +475,37 @@ fn local_copy_toast(copy: &CaptureCopy, path: &std::path::Path) -> (String, Toas
             t_fmt_fit("toast.screenshot_copy_failed", &path.display().to_string()),
             ToastKind::Error,
         ),
+    }
+}
+
+/// 보류 큐의 대기열 캡처 요청은 그 세션이 아직 지금 세션일 때만 작업자를 시작한다.
+fn pending_capture_may_start(
+    queue: &crate::app::screenshot_queue::ScreenshotQueue,
+    destination: CaptureDestination,
+) -> bool {
+    match destination {
+        CaptureDestination::Clipboard => true,
+        CaptureDestination::Queue { session } => queue
+            .capture_session()
+            .is_some_and(|current| current.id == session),
+    }
+}
+
+/// 작업자를 시작하지 못했을 때 단건 캡처는 원 창에 띄울 안내를 돌려준다. 대기열 캡처는 안내하지
+/// 않고 그 세션의 `CaptureFailed`로 알린다.
+fn admission_failure(
+    queue: &mut crate::app::screenshot_queue::ScreenshotQueue,
+    destination: CaptureDestination,
+    error: &CaptureAdmissionError,
+) -> Option<(String, ToastKind)> {
+    match destination {
+        CaptureDestination::Clipboard => admission_toast(error),
+        CaptureDestination::Queue { session } => {
+            if !matches!(error, CaptureAdmissionError::ShuttingDown) {
+                queue.capture_failed(session, error.to_string());
+            }
+            None
+        }
     }
 }
 
@@ -442,11 +552,80 @@ fn log_capture_failure(err: &CaptureError) {
     }
 }
 
+/// worker가 캡처 파일을 준비하는 방식.
+#[derive(Clone, Copy, Debug)]
+enum WorkerDestination {
+    Local,
+    Mirror,
+    Queue(crate::app::screenshot_queue::SessionId),
+}
+
+impl WorkerDestination {
+    fn outcome_destination(self) -> CaptureDestination {
+        match self {
+            Self::Local | Self::Mirror => CaptureDestination::Clipboard,
+            Self::Queue(session) => CaptureDestination::Queue { session },
+        }
+    }
+}
+
+fn capture_region() -> Result<std::path::PathBuf, CaptureError> {
+    #[cfg(windows)]
+    {
+        let style = region_style().map_err(CaptureError::Tool)?;
+        crate::platform::screen_capture::capture_interactive(&style)
+    }
+    #[cfg(not(windows))]
+    crate::platform::screen_capture::capture_interactive()
+}
+
+/// 색과 번역은 스크립트 본문에 삽입하지 않고 자식 프로세스의 데이터로만 전달한다.
+#[cfg(any(windows, test))]
+fn region_style() -> anyhow::Result<String> {
+    use crate::i18n::t;
+    use tasty_design_tokens::generated::semantic;
+    let theme = crate::theme::theme();
+    let picture = tasty_ui_widgets::CaptureInks::for_theme(&theme).map_err(anyhow::Error::msg)?;
+    let separator = theme.separator.unpremultiplied();
+    // WinForms의 ColorTranslator에는 알파를 제외한 HTML RGB를 넘긴다.
+    let opaque = |c: tasty_type_appearance::color::HexColor| c.with_alpha(u8::MAX).to_hex();
+    Ok(serde_json::json!({
+        "words": [
+            t("screenshot_region.hint_idle").to_string(),
+            t("screenshot_region.hint_dragging").to_string(),
+            t("button.cancel").to_string()
+        ],
+        "colors": [
+            opaque(theme.bg_app()), opaque(theme.bg_sidebar()),
+            opaque(theme.text_primary()), opaque(theme.text_secondary()),
+            opaque(separator), opaque(theme.border_frame()),
+            opaque(picture.dim), opaque(picture.light), opaque(picture.dark),
+            opaque(theme.kbd_bg()), opaque(theme.kbd_border()), opaque(theme.kbd_fg())
+        ],
+        "dimensions": [
+            theme.capture_band_height().value(), theme.capture_stage_inset().value(),
+            theme.capture_edge_width().value(), theme.capture_min_drag().value(),
+            semantic::SPACE_MD.value(), semantic::FONT_SIZE_BODY.value(), picture.opacity,
+            theme.kbd_size().value(), theme.kbd_padding_x().value(), theme.kbd_font_size().value(),
+            theme.kbd_radius().value(), theme.kbd_shadow_depth().value(), separator.a
+        ]
+    })
+    .to_string())
+}
+
 /// 캡처한 파일을 읽어 목적지에 맞게 준비한다. 큰 그림의 디코딩도 여기(워커)에서 한다.
-fn capture_and_maybe_read(for_mirror: bool) -> Result<CapturedFile, CaptureError> {
+fn capture_and_maybe_read(destination: WorkerDestination) -> Result<CapturedFile, CaptureError> {
+    let for_mirror = match destination {
+        WorkerDestination::Local => false,
+        WorkerDestination::Mirror => true,
+        WorkerDestination::Queue(_) => {
+            let path = capture_region()?;
+            return prepare_queue_file(path);
+        }
+    };
     // 사용자가 영역을 고르는 동안 복사한 내용을 캡처 이전 상태로 잘못 기록하지 않게 먼저 읽는다.
     let clipboard_before = for_mirror.then(local_clipboard_fingerprint).flatten();
-    let path = crate::platform::screen_capture::capture_interactive()?;
+    let path = capture_region()?;
     // 캡처 뒤 파일 읽기 실패는 사용자 취소·캡처 권한 거절과 구별한다.
     let bytes = std::fs::read(&path).map_err(|e| CaptureError::Storage(e.into()))?;
     let payload = if for_mirror {
@@ -460,6 +639,19 @@ fn capture_and_maybe_read(for_mirror: bool) -> Result<CapturedFile, CaptureError
     Ok(CapturedFile { path, payload })
 }
 
+/// 대기열 파일은 뷰어가 열 수 있는지 디코드해 확인한다(서명·끝 표지 검사보다 강하다). 파일은
+/// 만들어진 직후부터 소유 값이 들고 있어 확인에 실패하면 지워진다.
+fn prepare_queue_file(path: std::path::PathBuf) -> Result<CapturedFile, CaptureError> {
+    let file = crate::app::screenshot_queue::OwnedCaptureFile::new(path.clone());
+    let bytes = std::fs::read(file.path()).map_err(|e| CaptureError::Storage(e.into()))?;
+    crate::clipboard::capture_image::decode_png(bytes)
+        .map_err(|reason| CaptureError::Storage(anyhow::anyhow!(reason)))?;
+    Ok(CapturedFile {
+        path,
+        payload: CapturePayload::Queue(file),
+    })
+}
+
 /// 읽지 못하면 없음으로 돌려준다. 이 캡처만 붙여넣기 대상에서 빠지고 전송은 그대로 진행한다.
 fn local_clipboard_fingerprint() -> Option<u64> {
     let mut clipboard =
@@ -469,10 +661,26 @@ fn local_clipboard_fingerprint() -> Option<u64> {
             content.as_ref(),
         )),
         Err(error) => {
-            tracing::warn!("screenshot capture: local clipboard read failed: {error}");
+            if fingerprint_read_fails_by_design(crate::clipboard::error::DisplayBackend::at_start())
+            {
+                tracing::debug!(
+                    "screenshot capture: no local clipboard fingerprint on a native Wayland start: {error}"
+                );
+            } else {
+                tracing::warn!("screenshot capture: local clipboard read failed: {error}");
+            }
             None
         }
     }
+}
+
+/// The fingerprint reads through arboard, which cannot read a native Wayland selection; there
+/// every read fails and is an expected branch, not a fault worth a warning per capture.
+fn fingerprint_read_fails_by_design(start: crate::clipboard::error::DisplayBackend) -> bool {
+    matches!(
+        start,
+        crate::clipboard::error::DisplayBackend::Wayland { .. }
+    )
 }
 
 /// Native capture may wait for the user. No timeout is treated as completion or OS cancellation.

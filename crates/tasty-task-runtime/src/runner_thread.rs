@@ -28,8 +28,7 @@ use tasty_memory::{HOST_OWNER, ListOpts, MemoryValue, Scope};
 use super::runner_host::{
     DISPATCH_OUTCOME_UNKNOWN, HANDLE_ATTEMPT_FIELD, HANDLE_KEY_PREFIX, HostExecutor,
     RUN_RESULT_LOST, RunnerContext, evict_run_result, evict_task_side_keys, handle_key,
-    load_run_result, process_of_record, release_own_holdings, restored_postprocess_handle,
-    resumes_after_restart,
+    load_run_result, process_of_record, restored_postprocess_handle,
 };
 use tasty_agent::runner::PollOutcome;
 use tasty_agent::task::postprocess::PostprocessCause;
@@ -70,7 +69,8 @@ fn store_list_failure_log(consecutive: u32) -> StoreListFailureLog {
 struct RunnerControl {
     owner: std::sync::Weak<crate::task_waker::TaskWakerHub>,
     stop_tx: mpsc::Sender<()>,
-    stopping: AtomicBool,
+    /// 정지 요청 표시. 러너 스레드의 executor도 같은 값을 읽어 tick 안에서 남은 dispatch를 멈춘다.
+    stopping: Arc<AtomicBool>,
     crashed: Arc<AtomicBool>,
     list_failures: Arc<AtomicU32>,
     join: Mutex<Option<thread::JoinHandle<()>>>,
@@ -116,6 +116,7 @@ impl RunnerControl {
             _ => RunnerStopObservation::Waiting,
         }
     }
+    #[cfg(test)]
     fn join_blocking(&self) {
         let mut slot = tasty_utils::poison::recover_mutex(
             self.join.lock(),
@@ -171,10 +172,27 @@ impl RunnerStopReceipt {
 pub struct RunnerStatus {
     pub running: bool,
     pub crashed: bool,
+    /// 정지를 요청했지만 러너 스레드가 아직 끝나지 않았다. 아직 보내지 않은 Ready 작업은 보내지 않지만
+    /// 진행 중인 dispatch·poll·후처리 정리가 끝날 때까지 걸릴 수 있다. 회수 여부가 아니라 스레드 종료가 기준이다.
+    pub stopping: bool,
     pub ready_count: Option<u32>,
     pub running_count: Option<u32>,
     pub store_error: Option<String>,
     pub list_failures: u32,
+}
+impl RunnerStatus {
+    /// `running`·`stopping`·`stopped`·`crashed` 중 하나. crash 가 가장 앞선다.
+    pub fn state(&self) -> &'static str {
+        if self.crashed {
+            "crashed"
+        } else if self.running {
+            "running"
+        } else if self.stopping {
+            "stopping"
+        } else {
+            "stopped"
+        }
+    }
 }
 pub struct RunnerRegistry {
     threads: Mutex<HashMap<u32, Arc<RunnerControl>>>,
@@ -260,6 +278,8 @@ impl RunnerRegistry {
         }
         threads.remove(&workspace_id);
         let (stop_tx, stop_rx) = mpsc::channel();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let thread_stopping = stopping.clone();
         let crashed = Arc::new(AtomicBool::new(false));
         let thread_crashed = crashed.clone();
         let list_failures = Arc::new(AtomicU32::new(0));
@@ -269,7 +289,13 @@ impl RunnerRegistry {
             .name(format!("agent-runner-ws{workspace_id}"))
             .spawn(move || {
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_loop(ctx, workspace_id, stop_rx, &thread_failures)
+                    run_loop(
+                        ctx,
+                        workspace_id,
+                        stop_rx,
+                        thread_stopping,
+                        &thread_failures,
+                    )
                 }))
                 .is_err()
                 {
@@ -292,7 +318,7 @@ impl RunnerRegistry {
             Arc::new(RunnerControl {
                 owner,
                 stop_tx,
-                stopping: AtomicBool::new(false),
+                stopping,
                 crashed,
                 list_failures,
                 join: Mutex::new(Some(join)),
@@ -301,7 +327,9 @@ impl RunnerRegistry {
         );
         true
     }
-    /// Compatibility entry retains explicit synchronous stop semantics; lifecycle uses receipts.
+    /// 시험 전용 동기 정지. 제품 경로는 메인 스레드를 막지 않도록 [`Self::request_stop`] 의 receipt 와
+    /// [`Self::poll_stops`] 를 쓴다. 러너 tick 이 메인 스레드의 host 응답을 기다릴 수 있어서다.
+    #[cfg(test)]
     pub(crate) fn stop(&self, workspace: u32) -> bool {
         let control = self.lock_recovering().get(&workspace).cloned();
         if let Some(control) = control {
@@ -313,24 +341,17 @@ impl RunnerRegistry {
             false
         }
     }
-    pub(crate) fn stop_scoped(
-        &self,
-        owner: &Arc<crate::task_waker::TaskWakerHub>,
-        workspace: u32,
-    ) -> bool {
-        let control = self
-            .lock_recovering()
-            .get(&workspace)
-            .filter(|control| control.owner.ptr_eq(&Arc::downgrade(owner)))
-            .cloned();
-        if let Some(control) = control {
-            control.request_stop();
-            control.join_blocking();
-            self.unregister(workspace, &control);
-            true
-        } else {
-            false
-        }
+    /// 시험 전용. workspace 러너 스레드가 실제로 끝났는가. 등록부에서 지우지 않고 join 하지도 않는다.
+    /// 등록된 러너가 없으면 `None`, 이미 join 했으면 `Some(true)`다.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn worker_finished(&self, workspace: u32) -> Option<bool> {
+        let control = self.lock_recovering().get(&workspace).cloned()?;
+        let slot = tasty_utils::poison::recover_mutex(
+            control.join.lock(),
+            "task runner join slot",
+            &JOIN_POISON_REPORTED,
+        );
+        Some(slot.as_ref().is_none_or(|handle| handle.is_finished()))
     }
     /// workspace 에 멈추지 않은 러너가 있는가. 어느 engine 의 러너인지는 보지 않는다.
     pub(crate) fn has_live_runner(&self, workspace: u32) -> bool {
@@ -357,6 +378,22 @@ impl RunnerRegistry {
                 )
             })
     }
+    /// 정지를 요청한 원 범위의 러너가 아직 끝나지 않았는가. join 을 기다리지 않는다.
+    fn scoped_stopping(
+        &self,
+        owner: &Arc<crate::task_waker::TaskWakerHub>,
+        workspace: u32,
+    ) -> bool {
+        let control = self
+            .lock_recovering()
+            .get(&workspace)
+            .filter(|control| control.owner.ptr_eq(&Arc::downgrade(owner)))
+            .cloned();
+        control.is_some_and(|control| {
+            control.stopping.load(Ordering::Acquire)
+                && control.observe_join() == RunnerStopObservation::Waiting
+        })
+    }
     pub(crate) fn status(&self, ctx: &RunnerContext, workspace: u32) -> RunnerStatus {
         self.status_with(
             &ctx.task_waker_hub,
@@ -373,6 +410,7 @@ impl RunnerRegistry {
         counts: Result<(u32, u32), String>,
     ) -> RunnerStatus {
         let (running, crashed) = self.scoped_liveness(hub, workspace);
+        let stopping = self.scoped_stopping(hub, workspace);
         let list_failures = self
             .lock_recovering()
             .get(&workspace)
@@ -382,6 +420,7 @@ impl RunnerRegistry {
             Ok((ready, running_count)) => RunnerStatus {
                 running,
                 crashed,
+                stopping,
                 ready_count: Some(ready),
                 running_count: Some(running_count),
                 store_error: None,
@@ -390,6 +429,7 @@ impl RunnerRegistry {
             Err(error) => RunnerStatus {
                 running,
                 crashed,
+                stopping,
                 ready_count: None,
                 running_count: None,
                 store_error: Some(error),
@@ -507,6 +547,9 @@ fn reload_persistent_handles(
             }
             HandleClassification::Dead(task_id, attempt, err) => dead.push((task_id, attempt, err)),
             HandleClassification::Stale(task_id) => stale.push(task_id),
+            HandleClassification::Unread(task_id) => {
+                tracing::warn!("agent runner ws{workspace_id}: task {task_id} unread, handle kept")
+            }
             HandleClassification::NotRunning(task) => settled.push(*task),
             HandleClassification::Precise(task_id, attempt, outcome) => {
                 precise.push((task_id, attempt, outcome))
@@ -518,7 +561,7 @@ fn reload_persistent_handles(
     for task in &settled {
         settle_ended_task(ctx, workspace_id, task);
     }
-    mark_dead_tasks(ctx, workspace_id, &scope, now, &dead);
+    restart_holders::mark_dead_tasks(ctx, workspace_id, &scope, now, &dead);
     finalize_precise_tasks(ctx, workspace_id, &scope, now, &precise);
 
     if !alive.is_empty()
@@ -546,6 +589,8 @@ enum HandleClassification {
     AwaitingExternal(TaskId, Option<String>, DispatchHandle),
     Dead(TaskId, Option<String>, String),
     Stale(TaskId),
+    /// task 를 읽지 못했다. handle 을 지우지 않고 다음 복원·정리가 다시 판정한다.
+    Unread(TaskId),
     /// handle 이 남았는데 task 는 이미 Running 이 아니다(러너가 꺼진 동안 취소 등). 남은 프로세스를
     /// 끝내고 종료를 확인한 뒤 handle 을 지우고 그 task 가 자기 id 로 쥔 점유도 반환한다
     /// ([`settle_ended_task`]). 반환할 러너가 그때 없었기 때문이다.
@@ -581,14 +626,16 @@ fn classify_persisted_handle(
         }
     };
 
-    // task 가 없으면(조회 오류 포함) handle 만 지운다. Running 이 아니면 쥔 점유도 반환한다.
+    // task 가 없으면 handle 만 지운다. 읽지 못하면 handle 을 남겨 다음 판정에 맡긴다. Running 이
+    // 아니면 쥔 점유도 반환한다.
     let (seq, id) = (ctx.agent_seq.clone(), task_id.clone());
-    let task_opt = ctx.with_memory(move |mem| {
-        let store = TaskStore::new(mem, HOST_OWNER, seq.as_ref());
-        store.get(workspace_id, &id).ok().flatten()
+    let read = ctx.with_memory(move |mem| {
+        Some(TaskStore::new(mem, HOST_OWNER, seq.as_ref()).get(workspace_id, &id))
     });
-    let Some(task) = task_opt else {
-        return HandleClassification::Stale(task_id);
+    let task = match read {
+        Some(Ok(Some(task))) => task,
+        Some(Ok(None)) => return HandleClassification::Stale(task_id),
+        _ => return HandleClassification::Unread(task_id),
     };
     if !matches!(task.state, TaskState::Running) {
         return HandleClassification::NotRunning(Box::new(task));
@@ -644,6 +691,9 @@ fn classify_persisted_handle(
         DispatchHandle::PolledDispatch { .. } | DispatchHandle::BarrierPoll { .. } => {
             HandleClassification::Alive(task_id, handle)
         }
+        // 대기는 task 레코드에 있어 재시작을 넘는다. 러너의 다음 tick 이 레코드의 기한으로
+        // 판정하므로(지났으면 input_timeout 실패) 그대로 복원한다.
+        DispatchHandle::AwaitAnswer { .. } => HandleClassification::Alive(task_id, handle),
         DispatchHandle::ReduceImmediate(_)
         | DispatchHandle::CustomImmediate(_)
         | DispatchHandle::ImmediateFail(_) => HandleClassification::Stale(task_id),
@@ -661,13 +711,30 @@ fn classify_persisted_handle(
         ),
         // 턴 표는 영속하지 않는다. 재시작 사이에 끝난 턴의 답변을 이 회차에 귀속할 수 없다.
         // 세션은 그대로 두고 회차만 실패로 정리한다.
-        DispatchHandle::AgentTurn { surface_id, .. } => HandleClassification::Dead(
-            task_id,
-            attempt,
-            tasty_agent::task::FailureCode::AgentUnavailable.message(format!(
-                "host restart: the turn on surface {surface_id} can no longer be attributed to this attempt"
-            )),
-        ),
+        DispatchHandle::AgentTurn { surface_id, .. } => {
+            // 선언해 둔 입력 대기는 재시작으로 닫혔다고 남긴다. 회차는 아래에서 실패로 정리한다.
+            let seq = ctx.agent_seq.clone();
+            let id = task_id.clone();
+            let closed = ctx.with_memory(move |mem| {
+                tasty_agent::TaskStore::new(mem, tasty_memory::HOST_OWNER, seq.as_ref())
+                    .close_input_wait(
+                        workspace_id,
+                        &id,
+                        tasty_agent::task::input_wait::WaitClosed::HostRestart,
+                        now,
+                    )
+            });
+            if let Err(e) = closed {
+                tracing::warn!("agent task {task_id}: close the input wait on restart: {e}");
+            }
+            HandleClassification::Dead(
+                task_id,
+                attempt,
+                tasty_agent::task::FailureCode::AgentUnavailable.message(format!(
+                    "host restart: the turn on surface {surface_id} can no longer be attributed to this attempt"
+                )),
+            )
+        }
     }
 }
 
@@ -684,21 +751,6 @@ fn evict_stale_handles(ctx: &RunnerContext, scope: &Scope, stale: &[TaskId]) {
             });
         }
     });
-}
-
-fn mark_dead_tasks(
-    ctx: &RunnerContext,
-    workspace_id: u32,
-    scope: &Scope,
-    now: u64,
-    dead: &[(TaskId, Option<String>, String)],
-) {
-    for (task_id, attempt, err) in dead {
-        let completion = Completion::failed(attempt.clone(), err.clone());
-        if record_reload_completion(ctx, workspace_id, task_id, completion, now) {
-            evict_handle(ctx, scope, task_id);
-        }
-    }
 }
 
 /// 재시작 복구의 완료 보고를 기록한다. 기록하지 못했으면 handle 을 남겨 다음 reload 가 다시
@@ -768,22 +820,12 @@ fn finalize_precise_tasks(
         let held = load_task(ctx, workspace_id, task_id);
         if record_reload_completion(ctx, workspace_id, task_id, completion, now) {
             if let Some(task) = held {
-                ctx.with_memory(move |mem| release_own_holdings(mem, workspace_id, &task));
+                restart_holders::release_reloaded_holdings(ctx, workspace_id, task);
             }
             evict_handle(ctx, scope, task_id);
             evict_run_result(ctx, workspace_id, task_id);
         }
     }
-}
-
-/// 복원한 Run·후처리가 부팅 정리가 남긴 점유를 이어받는가. 읽지 못하면 이어받지 않는다.
-fn resumes(ctx: &RunnerContext, workspace_id: u32, task: &tasty_agent::Task) -> bool {
-    let task = task.clone();
-    ctx.store(move |mem| resumes_after_restart(mem, workspace_id, &task))
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, workspace_id, "restored holdings not checked");
-            false
-        })
 }
 
 fn load_task(ctx: &RunnerContext, workspace_id: u32, task_id: &str) -> Option<tasty_agent::Task> {
@@ -885,7 +927,11 @@ fn purge_and_reload_on_restart(
     purge_stale_semaphore_holders(ctx, workspace_id);
     purge_stale_lease_holders(ctx, workspace_id);
     let reloaded = reload_persistent_handles(ctx, workspace_id);
+    crate::runner_host::budget_gate::reconcile_after_restart(ctx, workspace_id);
     resettle_waiting_tasks(ctx, workspace_id);
+    // 종결되지 않은 workflow 실행 전체를 다시 판정한다. 결과를 굳힌 직후 멈췄어도 뒤 job 은
+    // 활성화 레코드 기준으로 한 번만 열린다.
+    crate::workflow_run::judge_open_runs(ctx, workspace_id);
     crate::terminal_recovery::reconcile(ctx, workspace_id);
     reloaded
 }
@@ -911,6 +957,9 @@ pub(crate) fn purge_stale_agent_state_on_boot(ctx: &RunnerContext, workspace_ids
         let _ = purge_and_reload_on_restart(ctx, workspace_id);
         gc_stale_tasks(ctx, workspace_id);
     }
+    // 장부는 인스턴스 하나다. 복원하지 않은 workspace 의 항목까지 맞추고, runner 가 없는 동안
+    // 모든 runner 대기 항목을 순서·보호에서 뺀다.
+    crate::runner_host::budget_gate::reconcile_on_boot(ctx);
 }
 
 /// 사용자가 며칠 안에 결과를 확인한다는 가정으로 정한 잠정 보존 기간. 실사용 측정에 근거한 값은 아니다.
@@ -1034,6 +1083,7 @@ fn run_loop(
     ctx: RunnerContext,
     workspace_id: u32,
     stop_rx: mpsc::Receiver<()>,
+    stopping: Arc<AtomicBool>,
     list_failures: &AtomicU32,
 ) {
     if ctx.scope_stopping.load(Ordering::Acquire)
@@ -1042,18 +1092,16 @@ fn run_loop(
         return;
     }
     let reloaded = purge_and_reload_on_restart(&ctx, workspace_id);
-    let executor = HostExecutor::new(ctx.clone());
+    crate::budget::runner_presence(&ctx, workspace_id, false);
+    let executor = HostExecutor::new(ctx.clone()).with_stop_signal(stopping);
     let mut runner = RunnerLoop::new(executor);
     let mut reports = CompletionReports::default();
     for (task_id, handle) in reloaded {
-        // 복원한 Run·후처리는 부팅 정리가 남겨 둔 점유를 쥐고 있다. 끝날 때 반환하도록 넘겨받는다.
-        if let Some(task) = load_task(&ctx, workspace_id, &task_id)
-            && resumes(&ctx, workspace_id, &task)
-        {
-            runner.executor.adopt_restored_run(workspace_id, &task);
-        }
+        restart_holders::adopt_reloaded(&ctx, workspace_id, &mut runner.executor, &task_id);
         runner.running.insert(task_id, handle);
     }
+    let mut last_judge = std::time::Instant::now();
+    let mut budget_prune_at = 0;
     loop {
         if ctx.scope_stopping.load(Ordering::Acquire)
             || !matches!(stop_rx.try_recv(), Err(mpsc::TryRecvError::Empty))
@@ -1064,10 +1112,20 @@ fn run_loop(
         let now = now_ms();
         expire_overdue_hook_waits(&ctx, now);
 
+        // 대기열 밖에서 뜨거나 닫힌 세션을 장부에 쓴다. 쌓인 것이 없으면 저장소에 가지 않는다.
+        crate::budget::sessions::flush(&ctx);
+
+        // 판정 묶음이 거절됐거나 첫 job 열기가 실패한 실행을 후속 요청 없이 다시 판정한다.
+        if last_judge.elapsed() >= crate::workflow_run::JUDGE_INTERVAL {
+            last_judge = std::time::Instant::now();
+            crate::workflow_run::judge_open_runs(&ctx, workspace_id);
+        }
+
         // 러너가 지켜보지 않는 남은 handle(취소된 회차 등)의 종료를 다시 확인한다.
         settle::settle_unwatched_handles(&ctx, workspace_id, |id| runner.executor.watches(id));
 
         let snapshot = tick_snapshot(&ctx, workspace_id, list_failures);
+        restart_holders::prune_budget_due(&ctx, workspace_id, now, &mut budget_prune_at, &runner);
 
         let ctx_for_set = ctx.clone();
         let ctx_for_res = ctx.clone();
@@ -1106,6 +1164,7 @@ fn run_loop(
             Err(RecvTimeoutError::Timeout) => continue,
         }
     }
+    crate::budget::runner_presence(&ctx, workspace_id, true);
 }
 
 #[cfg(test)]
@@ -1166,6 +1225,8 @@ mod tests {
             agent_turns: Default::default(),
             completion: Arc::new(crate::completion::fixture::Resolver::default()),
             report_limits: Default::default(),
+            budget: Default::default(),
+            host_dispatch_timeout: crate::runner_host::HOST_DISPATCH_TIMEOUT,
         };
         (td, ctx)
     }
@@ -1193,6 +1254,7 @@ mod tests {
             let mut store = TaskStore::new(mem, HOST_OWNER, seq.as_ref());
             store
                 .create(TaskCreateOpts {
+                    created_by_surface: None,
                     workspace_id: 1,
                     name: "t".into(),
                     command: TaskCommand::Run {
@@ -1265,6 +1327,7 @@ mod tests {
             let mut store = TaskStore::new(mem, HOST_OWNER, seq.as_ref());
             store
                 .create(TaskCreateOpts {
+                    created_by_surface: None,
                     workspace_id: 1,
                     name: "t".into(),
                     command: TaskCommand::Run {
@@ -1321,6 +1384,7 @@ mod tests {
             let mut store = TaskStore::new(mem, HOST_OWNER, seq.as_ref());
             store
                 .create(TaskCreateOpts {
+                    created_by_surface: None,
                     workspace_id: 1,
                     name: "t".into(),
                     command: TaskCommand::Run {
@@ -1360,14 +1424,14 @@ mod tests {
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut observed = 0;
-        while std::time::Instant::now() < deadline {
-            let st = registry.status(&ctx, 1);
-            if st.list_failures > 0 {
-                observed = st.list_failures;
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(10));
-        }
+        tasty_utils::test_wait::holds_by_every(
+            deadline,
+            std::time::Duration::from_millis(10),
+            |_| {
+                observed = registry.status(&ctx, 1).list_failures;
+                observed > 0
+            },
+        );
         let final_status = registry.status(&ctx, 1);
         registry.stop(1);
 
@@ -1392,6 +1456,7 @@ mod tests {
             let mut store = TaskStore::new(mem, HOST_OWNER, seq.as_ref());
             let t = store
                 .create(TaskCreateOpts {
+                    created_by_surface: None,
                     workspace_id: 1,
                     name: "t".into(),
                     command: TaskCommand::Run {
@@ -1425,6 +1490,7 @@ mod tests {
             let mut store = TaskStore::new(mem, HOST_OWNER, seq.as_ref());
             let t = store
                 .create(TaskCreateOpts {
+                    created_by_surface: None,
                     workspace_id: 1,
                     name: "t".into(),
                     command: TaskCommand::Run {
@@ -1496,6 +1562,7 @@ mod tests {
             let mut store = TaskStore::new(mem, HOST_OWNER, seq.as_ref());
             let t = store
                 .create(TaskCreateOpts {
+                    created_by_surface: None,
                     workspace_id: ws,
                     name: "t".into(),
                     command: TaskCommand::Run {
@@ -1695,6 +1762,7 @@ mod tests {
             let mut store = TaskStore::new(mem, HOST_OWNER, seq.as_ref());
             store
                 .create(TaskCreateOpts {
+                    created_by_surface: None,
                     workspace_id: 1,
                     name: "t".into(),
                     command: TaskCommand::Run {
@@ -1742,6 +1810,7 @@ mod tests {
             let mut store = TaskStore::new(mem, HOST_OWNER, seq.as_ref());
             let t = store
                 .create(TaskCreateOpts {
+                    created_by_surface: None,
                     workspace_id: 1,
                     name: "t".into(),
                     command: TaskCommand::Custom {
@@ -1804,6 +1873,7 @@ mod tests {
             let mut store = TaskStore::new(mem, HOST_OWNER, seq.as_ref());
             let t = store
                 .create(TaskCreateOpts {
+                    created_by_surface: None,
                     workspace_id: 1,
                     name: "t".into(),
                     command: TaskCommand::Custom {
@@ -1855,6 +1925,7 @@ mod tests {
             let mut store = TaskStore::new(mem, HOST_OWNER, seq.as_ref());
             let t = store
                 .create(TaskCreateOpts {
+                    created_by_surface: None,
                     workspace_id: 1,
                     name: "t".into(),
                     command: TaskCommand::Custom {
@@ -1912,6 +1983,7 @@ mod tests {
             let mut store = TaskStore::new(mem, HOST_OWNER, seq.as_ref());
             let t = store
                 .create(TaskCreateOpts {
+                    created_by_surface: None,
                     workspace_id: 1,
                     name: "t".into(),
                     command: TaskCommand::Custom {
@@ -1963,6 +2035,7 @@ mod tests {
         let (parent, child) = origin.with_store(|mem| {
             let mut store = TaskStore::new(mem, HOST_OWNER, origin.agent_seq.as_ref());
             let opts = |name: &str, depends_on| TaskCreateOpts {
+                created_by_surface: None,
                 workspace_id: 7,
                 name: name.into(),
                 command: TaskCommand::Custom {
@@ -2021,6 +2094,7 @@ mod tests {
             let mut store = TaskStore::new(mem, HOST_OWNER, seq.as_ref());
             let t = store
                 .create(TaskCreateOpts {
+                    created_by_surface: None,
                     workspace_id: 1,
                     name: "t".into(),
                     command: TaskCommand::Custom {
@@ -2097,7 +2171,7 @@ mod lifecycle_tests {
             Arc::new(RunnerControl {
                 owner: Arc::downgrade(owner),
                 stop_tx,
-                stopping: AtomicBool::new(false),
+                stopping: Arc::new(AtomicBool::new(false)),
                 crashed: Arc::new(AtomicBool::new(false)),
                 list_failures: Arc::new(AtomicU32::new(0)),
                 join: Mutex::new(Some(join)),
@@ -2172,6 +2246,10 @@ mod reload_shrink_tests;
 #[path = "runner_thread/restored_await_external_tests.rs"]
 mod restored_await_external_tests;
 
+#[cfg(test)]
+#[path = "runner_thread/input_wait_reload_tests.rs"]
+mod input_wait_reload_tests;
+
 #[cfg(all(test, unix))]
 #[path = "runner_thread/post_spawn_tests.rs"]
 mod post_spawn_tests;
@@ -2179,3 +2257,7 @@ mod post_spawn_tests;
 #[cfg(test)]
 #[path = "runner_thread/unanswered_completion_tests.rs"]
 mod unanswered_completion_tests;
+
+#[cfg(test)]
+#[path = "runner_thread/stop_dispatch_tests.rs"]
+mod stop_dispatch_tests;

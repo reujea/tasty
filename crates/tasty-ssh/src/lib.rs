@@ -1,10 +1,9 @@
 #![forbid(unsafe_code)]
 
-//! 시스템 ssh를 실행해 원격 attach용 터널·포트 발견·취소를 관리한다.
-//! CLI와 GUI 클라이언트가 사용하며 IPC 서버는 로컬 연결만 처리한다.
-//!
-//! `resolve_ssh_path`로 실행 파일을 찾고 `discover_remote_port`로 원격 포트를 얻는다.
-//! `SshTunnel::establish`가 로컬 포워딩을 열면 클라이언트가 해당 포트로 attach한다.
+//! 원격 attach의 ssh 위임. 터널·포트 발견·취소·재시도 간격·리스너 판정은 tasty-net-ssh가 하고,
+//! 이 크레이트는 tasty 쪽 몫만 남긴다: 프로필에서 연결 대상을 만드는 함수, 발견 설정의 tasty 관례
+//! (원격 `tasty port`, `.tasty`/`.tasty-debug`, `tasty.port`), 실패 문구 번역, spawn 훅 주입,
+//! 대화형 `tasty tool ssh`.
 //!
 //! # 공개 계약
 //!
@@ -13,130 +12,91 @@
 //!
 //! | 항목 | 소비자 |
 //! |------|--------|
-//! | [`SshTarget`] · [`PortMode`] · [`Backoff`] | 본체 · CLI |
+//! | [`SshTarget`] · [`PortMode`] · [`Backoff`] (tasty-net-ssh 다시 내보냄) | 본체 · CLI |
 //! | [`SshTunnel`] · [`SshCancel`] ([`SshCancelScope`] 는 그 반환형) | 본체 · CLI |
-//! | [`resolve_ssh_path`] · [`resolve_attach_target`] · [`discover_remote_port`] | 본체 · CLI |
+//! | [`resolve_ssh_path`] · [`resolve_attach_target`] · [`discover_remote_record`] · [`launcher`] | 본체 · CLI |
+//! | [`target_from_remote_profile`] · [`target_from_attach_inline`] | 본체 · CLI |
 //! | [`detect_and_persist`] · [`tunnel_drop_totals`] | 본체 |
 //! | [`SSH_CONNECT_TIMEOUT`] · [`PORT_DISCOVERY_STEP_TIMEOUT`] · [`PORT_DISCOVERY_TOTAL_TIMEOUT`] | 소비자가 진행 표시·문구를 같은 값에 맞추도록 노출(`docs/dev-guide/attach-behavior.md#ssh-터널-원격-client-공통`) |
-//! | [`PortDiscoveryError`] · [`PortDiscoveryFailureKind`] | 실패 원인으로 분기하려는 소비자 |
+//! | [`PortDiscoveryError`] · [`PortDiscoveryFailureKind`] | 실패 원인으로 분기하려는 소비자. `Display`는 번역 문구다 |
+//! | [`PORT_COMMAND_EXITED_INSTANCE_CODE`] | `tasty port`(CLI)와 원격 포트 발견이 공유하는 종료 코드 |
+//! | [`RemoteListenerAbsent`] · [`connection_closed_error`] · [`is_dropped_connection`] | 터널 너머 IPC 실패를 분류하는 본체 · CLI · tasty-remote |
+//! | [`ListenerVerdict`] | 채널을 열기 직전에 [`SshTunnel::listener_verdict`]로 받아 그 채널의 실패를 분류하는 본체 · CLI · tasty-remote |
 
+mod listener;
 mod tunnel;
-#[cfg(test)]
-use tunnel::reserve_local_port;
-pub use tunnel::{Backoff, SshTunnel, tunnel_drop_totals};
+pub use listener::{
+    ListenerVerdict, RemoteListenerAbsent, connection_closed_error, is_dropped_connection,
+};
+/// 라이브러리 handshake가 리스너 없음으로 판정한 근거(번역 안 된 영어 문구). 사용자 문구는
+/// [`RemoteListenerAbsent`]로 바꿔 쓴다([`listener_absent_port`]).
+pub use tasty_net_ssh::RemoteListenerAbsent as LibraryListenerAbsent;
+pub use tasty_net_ssh::{
+    Backoff, PORT_COMMAND_EXITED_INSTANCE_CODE, PORT_DISCOVERY_STEP_TIMEOUT,
+    PORT_DISCOVERY_TOTAL_TIMEOUT, PortDiscoveryFailureKind, PortMode, SSH_CONNECT_TIMEOUT,
+    SshCancel, SshCancelScope, SshTarget, resolve_ssh_path, tunnel_drop_totals,
+};
+pub use tunnel::SshTunnel;
 
-use std::cell::RefCell;
-use std::net::TcpStream;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::process::Command;
 
 use anyhow::{Result, bail};
+use tasty_net_ssh::{PortDiscoveryConfig, SpawnHook, SshLauncher};
 use tasty_remote_profiles::{Passkeys, RemoteProfile, RemoteProfiles, shell_to_port_mode};
 
-/// 시스템 ssh 바이너리 경로.
-///
-/// Windows는 ssh-agent 연동을 위해 시스템 OpenSSH를 우선한다. 없으면 경고하고
-/// PATH의 ssh.exe를 쓴다. 다른 OS는 PATH의 ssh를 쓴다.
-pub fn resolve_ssh_path() -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Ok(windir) = std::env::var("WINDIR") {
-            let full = PathBuf::from(windir).join(r"System32\OpenSSH\ssh.exe");
-            if full.exists() {
-                return full;
-            }
-        }
-        tracing::warn!(
-            "시스템 OpenSSH(%WINDIR%\\System32\\OpenSSH\\ssh.exe) 미발견 — PATH 의 ssh.exe 로 \
-             fallback. git 번들 ssh 면 윈도우 agent 를 못 봐 무암호 인증이 실패할 수 있음."
-        );
-        PathBuf::from("ssh.exe")
-    }
-    #[cfg(not(windows))]
-    {
-        PathBuf::from("ssh")
+/// `ssh`를 띄우는 설정. 터널과 포트 발견의 자식은 모두 호스트 수명에 묶는다
+/// (호스트가 SIGTERM 등으로 끝나도 고아로 남지 않는다). `verify`면 `StrictHostKeyChecking=accept-new`.
+pub fn launcher(ssh: &Path, verify: bool) -> SshLauncher {
+    SshLauncher::new(ssh)
+        .with_verify(verify)
+        .with_spawn_hook(SpawnHook::new(tasty_reaper::spawn_bound_to_host))
+}
+
+/// 프로필 passkey 참조를 identity 파일 경로로 푼다.
+fn passkey_identity(p: &RemoteProfile, passkeys: &Passkeys) -> Result<Option<String>> {
+    match &p.passkey_ref {
+        Some(name) => Ok(Some(
+            passkeys
+                .get(name)
+                .ok_or_else(|| anyhow::anyhow!("passkey '{name}' 을 찾을 수 없습니다"))?
+                .path
+                .clone(),
+        )),
+        None => Ok(None),
     }
 }
 
-/// 접속 대상과 SSH 옵션. destination 해석은 ssh에 맡긴다.
-/// 저장 프로필의 identity_file과 extra_options도 함께 전달한다.
-/// 일회성 --ssh 대상은 두 값이 비어 있다.
-#[derive(Clone, Debug, Default)]
-pub struct SshTarget {
-    /// ssh 에 그대로 넘길 destination (`user@host` | `host` | config alias).
-    pub destination: String,
-    /// 사용자가 명시한 ssh 포트(없으면 ssh config / 22 위임).
-    pub ssh_port: Option<u16>,
-    /// identity 파일 경로(-i). 전달하기 전에 홈 디렉터리 표기를 확장한다.
-    pub identity_file: Option<String>,
-    /// 추가 ssh `-o` 옵션. `"Key=Value"` → `-o Key=Value`.
-    pub extra_options: Vec<String>,
+/// ssh 프로필의 접속 정보와 passkey 파일 경로로 연결 대상을 만든다.
+/// 다른 kind나 존재하지 않는 passkey 참조는 거절한다.
+pub fn target_from_remote_profile(p: &RemoteProfile, passkeys: &Passkeys) -> Result<SshTarget> {
+    let v = p.as_ssh().ok_or_else(|| {
+        anyhow::anyhow!("attach 는 ssh kind 프로필만 지원합니다 (kind='{}')", p.kind)
+    })?;
+    Ok(SshTarget {
+        destination: v.ssh_destination(),
+        ssh_port: v.port(),
+        identity_file: passkey_identity(p, passkeys)?,
+        extra_options: v.extra_options(),
+        memory_keys: Vec::new(),
+    })
 }
 
-impl SshTarget {
-    /// `user@host` / `host` / config alias 를 그대로 보관한다. ssh 포트는
-    /// `~/.ssh/config` 에 위임하므로 여기서는 destination 만 받는다(1회성 `--ssh`).
-    pub fn parse(dest: &str) -> Self {
-        Self {
-            destination: dest.to_string(),
-            ssh_port: None,
-            identity_file: None,
-            extra_options: Vec::new(),
-        }
-    }
-
-    /// ssh 프로필의 접속 정보와 passkey 파일 경로로 연결 대상을 만든다.
-    /// 다른 kind나 존재하지 않는 passkey 참조는 거절한다.
-    pub fn from_remote_profile(p: &RemoteProfile, passkeys: &Passkeys) -> Result<Self> {
-        let v = p.as_ssh().ok_or_else(|| {
-            anyhow::anyhow!("attach 는 ssh kind 프로필만 지원합니다 (kind='{}')", p.kind)
-        })?;
-        let identity_file = match &p.passkey_ref {
-            Some(name) => Some(
-                passkeys
-                    .get(name)
-                    .ok_or_else(|| anyhow::anyhow!("passkey '{name}' 을 찾을 수 없습니다"))?
-                    .path
-                    .clone(),
-            ),
-            None => None,
-        };
-        Ok(Self {
-            destination: v.ssh_destination(),
-            ssh_port: v.port(),
-            identity_file,
-            extra_options: v.extra_options(),
-        })
-    }
-
-    /// ssh_ref가 없는 tasty-attach 프로필 자체의 접속 정보와 passkey 경로를 사용한다.
-    pub fn from_attach_inline(p: &RemoteProfile, passkeys: &Passkeys) -> Result<Self> {
-        let v = p.as_attach().ok_or_else(|| {
-            anyhow::anyhow!(
-                "인라인 attach 대상이 tasty-attach kind 가 아닙니다 (kind='{}')",
-                p.kind
-            )
-        })?;
-        let identity_file = match &p.passkey_ref {
-            Some(name) => Some(
-                passkeys
-                    .get(name)
-                    .ok_or_else(|| anyhow::anyhow!("passkey '{name}' 을 찾을 수 없습니다"))?
-                    .path
-                    .clone(),
-            ),
-            None => None,
-        };
-        Ok(Self {
-            destination: v.ssh_destination(),
-            ssh_port: v.port(),
-            identity_file,
-            extra_options: v.extra_options(),
-        })
-    }
+/// ssh_ref가 없는 tasty-attach 프로필 자체의 접속 정보와 passkey 경로를 사용한다.
+pub fn target_from_attach_inline(p: &RemoteProfile, passkeys: &Passkeys) -> Result<SshTarget> {
+    let v = p.as_attach().ok_or_else(|| {
+        anyhow::anyhow!(
+            "인라인 attach 대상이 tasty-attach kind 가 아닙니다 (kind='{}')",
+            p.kind
+        )
+    })?;
+    Ok(SshTarget {
+        destination: v.ssh_destination(),
+        ssh_port: v.port(),
+        identity_file: passkey_identity(p, passkeys)?,
+        extra_options: v.extra_options(),
+        memory_keys: Vec::new(),
+    })
 }
 
 /// tasty-attach 프로필에서 `(SshTarget, remote_tasty, port_mode, port_file)`을 구한다.
@@ -150,8 +110,8 @@ pub fn resolve_attach_target(
 ) -> Result<(SshTarget, String, String, Option<String>)> {
     let v = p.as_attach().ok_or_else(|| {
         anyhow::anyhow!(
-            "attach 는 tasty-attach kind 프로필만 지원합니다 (kind='{}')",
-            p.kind
+            "attach 는 tasty-attach kind 프로필만 지원합니다 (kind='{}'). tasty tool remote-profile add-attach --name <name> --ssh-ref {}",
+            p.kind, p.name
         )
     })?;
 
@@ -176,13 +136,13 @@ pub fn resolve_attach_target(
             let disabled = sv.is_disabled();
             let shell = sv.shell().to_string();
             (
-                SshTarget::from_remote_profile(ssh_profile, passkeys)?,
+                target_from_remote_profile(ssh_profile, passkeys)?,
                 disabled,
                 shell,
             )
         }
         None => (
-            SshTarget::from_attach_inline(p, passkeys)?,
+            target_from_attach_inline(p, passkeys)?,
             v.detect_failed(),
             v.shell().to_string(),
         ),
@@ -210,7 +170,7 @@ pub fn resolve_attach_target(
 ///
 /// 프로필의 identity/port/user/extra_options 를 조립해 시스템 ssh 를 그대로 spawn 한다
 /// (stdio 상속 = 대화형). `command` 가 비어있지 않으면 원격에서 그 명령을 1회 실행한다
-/// (`tasty tool ssh gb10 --command hostname`). ssh 종료코드를 그대로 전파한다.
+/// (`tasty tool ssh host --command hostname`). ssh 종료코드를 그대로 전파한다.
 /// **공개 계약 아님** — `tasty-cli` 의 커맨드 구현만 쓴다. 크레이트 밖 소비자가
 /// 하나뿐이라 `pub(crate)` 로 못 내릴 뿐이며, 새 소비자가 이걸 쓰기 시작하면
 /// 그건 계약 확장이므로 `#[doc(hidden)]` 을 떼고 문서화하는 결정을 먼저 한다.
@@ -255,84 +215,8 @@ fn expand_tilde(path: &str) -> String {
     path.to_string()
 }
 
-/// 원격 포트 발견 모드(plan §4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PortMode {
-    /// auto 체인 첫 단계: `ssh <dest> <remote-tasty> port`. git bash·unix 에서 성공.
-    /// Windows GUI release 바이너리(PowerShell/cmd)는 빈 출력으로 실패할 수 있다.
-    Subcommand,
-    /// Unix 원격: `cat ~/<.tasty|.tasty-debug>/tasty.port`.
-    FileUnix,
-    /// Windows 원격: `type %USERPROFILE%\<.tasty|.tasty-debug>\tasty.port`.
-    FileWindows,
-    /// subcommand → file-unix → file-windows 순서로 시도(기본). 원격 SSH
-    /// DefaultShell(PowerShell/cmd/bash/zsh)에 무관하게 4개 셸 전부를 커버한다.
-    Auto,
-}
-
-impl PortMode {
-    pub fn parse(s: &str) -> Result<Self> {
-        Ok(match s {
-            "auto" => Self::Auto,
-            "subcommand" => Self::Subcommand,
-            "file-unix" => Self::FileUnix,
-            "file-windows" => Self::FileWindows,
-            other => bail!(
-                "알 수 없는 --remote-port-mode '{other}' (auto|subcommand|file-unix|file-windows)"
-            ),
-        })
-    }
-
-    /// toml/CLI 직렬화용 문자열(`parse` 의 역). 프로필 `port_mode` 필드에 기록.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Subcommand => "subcommand",
-            Self::FileUnix => "file-unix",
-            Self::FileWindows => "file-windows",
-        }
-    }
-}
-
-/// ssh의 기본 ConnectTimeout. 연결 뒤의 keepalive와는 별개이며
-/// 사용자가 먼저 지정한 -o ConnectTimeout이 있으면 그 값이 우선한다.
-pub const SSH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// 포트 발견 자식 하나의 종료를 폴링하는 시간 제한.
-/// 만료 시 kill과 회수를 시도한다. spawn·회수·출력 수집까지 포함한 절대 기한은 아니다.
-pub const PORT_DISCOVERY_STEP_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// 한 포트 발견 호출의 단계들이 나눠 쓰는 시간 예산.
-/// 각 단계는 단계별 제한과 남은 예산 중 작은 값을 받는다. 소진되면 새 자식을 띄우지 않는다.
-/// 프로세스 생성·회수·출력 수집까지 이 시간 안에 끝난다는 보장은 없다.
-pub const PORT_DISCOVERY_TOTAL_TIMEOUT: Duration = Duration::from_secs(45);
-
-/// 한 번의 포트 발견 호출에 허용된 총 예산의 만료 시각. 체인 각 단계에 남은 예산을
-/// 나눠준다(단계 상한 × 단계 수로 총 대기가 곱해지는 것을 막는다).
-#[derive(Clone, Copy, Debug)]
-struct Deadline {
-    at: Instant,
-}
-
-impl Deadline {
-    fn after(budget: Duration) -> Self {
-        Self {
-            at: Instant::now() + budget,
-        }
-    }
-
-    fn remaining(self) -> Duration {
-        self.at.saturating_duration_since(Instant::now())
-    }
-
-    /// 이번 단계에 줄 상한 — 단계 상한과 전체 잔여 예산 중 작은 쪽.
-    /// `Duration::ZERO` 면 예산 소진(ssh 를 띄우지 않는다).
-    fn step_budget(self) -> Duration {
-        PORT_DISCOVERY_STEP_TIMEOUT.min(self.remaining())
-    }
-}
-
-/// ssh 공통 `-o` 옵션을 인자 벡터에 추가한다.
+/// 대화형 `tasty tool ssh`의 ssh `-o` 옵션을 인자 벡터에 추가한다. 터널·포트 발견의 옵션은
+/// tasty-net-ssh가 만들고, 그 생성 함수는 공개되지 않아 이 한 호출만 tasty가 만든다.
 ///
 /// - `BatchMode=no`: 첫 연결의 host key/passphrase 프롬프트 허용(무암호면 무영향).
 /// - `ServerAliveInterval`/`CountMax`: 네트워크 단절 감지(~45s 내 ssh 자가 종료).
@@ -373,41 +257,23 @@ fn push_common_opts(args: &mut Vec<String>, target: &SshTarget, verify: bool) {
     args.push(format!("ConnectTimeout={}", SSH_CONNECT_TIMEOUT.as_secs()));
 }
 
-/// 포트 발견 실패 분류. anyhow 오류에서 PortDiscoveryError로 downcast해 kind를 읽는다.
-/// 로케일별 stderr 문구 대신 종료 코드와 경과 시간으로 분류하므로 실제 원인을 확정하지는 못한다.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PortDiscoveryFailureKind {
-    /// SSH 연결/인증 자체가 실패했다(exit 255, 시그널 종료, 또는 로컬 spawn 실패).
-    SshConnectionFailed,
-    /// SSH 연결과 원격 명령 실행은 됐으나 포트를 얻지 못했다(원격에 tasty 인스턴스가
-    /// 없는 것으로 추정 — 관례 위치의 포트 파일 부재, `tasty port` 실패 등).
-    RemoteInstanceNotRunning,
-    /// 명령은 성공했으나(exit 0) stdout 에서 포트 숫자를 파싱하지 못했다.
-    PortParseFailed,
-    /// 폴링 예산이 소진됐거나, 연결 실패의 경과 시간이 연결 제한 이상이다.
-    /// 취소로 종료한 경우와 구분한다.
-    TimedOut,
-    /// 호출자가 SshCancel::cancel로 중단했다. 시간 초과와 겹쳐도 취소를 우선한다.
-    Cancelled,
-}
-
-impl PortDiscoveryFailureKind {
-    /// 사용자 노출용 문구 키(`lang/{en,ko,ja}.toml` `[ssh.port_discovery]`). ssh.rs 는
-    /// CLI 전용이 아니라 GUI(remote_attach 팝업)도 공유하므로 `cli.` prefix 를 쓰지
-    /// 않는다(`docs/dev-guide/i18n.md` 일반 네이밍 규칙).
-    fn i18n_key(self) -> &'static str {
-        match self {
-            Self::SshConnectionFailed => "ssh.port_discovery.connection_failed",
-            Self::RemoteInstanceNotRunning => "ssh.port_discovery.instance_not_running",
-            Self::PortParseFailed => "ssh.port_discovery.parse_failed",
-            Self::TimedOut => "ssh.port_discovery.timed_out",
-            Self::Cancelled => "ssh.port_discovery.cancelled",
+/// 사용자 노출용 문구 키(`lang/{en,ko,ja,zh-Hans}.toml` `[ssh.port_discovery]`). CLI 전용이 아니라
+/// GUI(remote_attach 팝업)도 공유하므로 `cli.` prefix 를 쓰지 않는다(`docs/dev-guide/i18n.md` 일반 네이밍 규칙).
+fn i18n_key(kind: PortDiscoveryFailureKind) -> &'static str {
+    match kind {
+        PortDiscoveryFailureKind::SshConnectionFailed => "ssh.port_discovery.connection_failed",
+        PortDiscoveryFailureKind::RemoteInstanceNotRunning => {
+            "ssh.port_discovery.instance_not_running"
         }
+        PortDiscoveryFailureKind::RemoteInstanceExited => "ssh.port_discovery.instance_exited",
+        PortDiscoveryFailureKind::PortParseFailed => "ssh.port_discovery.parse_failed",
+        PortDiscoveryFailureKind::TimedOut => "ssh.port_discovery.timed_out",
+        PortDiscoveryFailureKind::Cancelled => "ssh.port_discovery.cancelled",
     }
 }
 
-/// kind는 사용자 안내와 분기에 쓰고 detail은 진단 원문을 보관한다.
-/// Display는 번역한 kind만 출력하며 원격 stderr나 내부 명령을 노출하지 않는다.
+/// 포트 발견 실패. kind는 사용자 안내와 분기에 쓰고 detail은 tasty-net-ssh가 만든 진단 원문이다
+/// (stdout은 싣지 않고 원격 stderr는 토큰 모양을 가리고 자른다). Display는 번역한 kind만 출력한다.
 #[derive(Debug)]
 pub struct PortDiscoveryError {
     pub kind: PortDiscoveryFailureKind,
@@ -415,506 +281,117 @@ pub struct PortDiscoveryError {
 }
 
 impl PortDiscoveryError {
-    fn new(kind: PortDiscoveryFailureKind, detail: impl Into<String>) -> Self {
-        let detail = detail.into();
-        tracing::debug!(?kind, %detail, "원격 포트 발견 실패");
-        Self { kind, detail }
-    }
-
     /// 진단용 원문(로그 전용) — `Display` 에는 포함하지 않는다.
     pub fn detail(&self) -> &str {
         &self.detail
     }
 }
 
+impl From<tasty_net_ssh::PortDiscoveryError> for PortDiscoveryError {
+    fn from(e: tasty_net_ssh::PortDiscoveryError) -> Self {
+        Self {
+            kind: e.kind(),
+            detail: e.detail().to_string(),
+        }
+    }
+}
+
 impl std::fmt::Display for PortDiscoveryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", tasty_i18n::t(self.kind.i18n_key()))
+        write!(f, "{}", tasty_i18n::t(i18n_key(self.kind)))
     }
 }
 
 impl std::error::Error for PortDiscoveryError {}
 
-/// 종료 코드를 실패 분류로 바꾼다. 255나 시그널 종료는 연결 실패로 분류한다.
-/// 나머지는 원격 인스턴스 미실행으로 추정한다. 원격 명령도 255를 반환할 수 있고
-/// 다른 실패 코드가 실제 인스턴스 부재를 증명하지는 않는다.
-fn classify_by_exit_code(code: Option<i32>) -> PortDiscoveryFailureKind {
-    match code {
-        Some(255) | None => PortDiscoveryFailureKind::SshConnectionFailed,
-        Some(_) => PortDiscoveryFailureKind::RemoteInstanceNotRunning,
-    }
-}
+/// 원격 숫자 포트 파일 이름. 게시하는 쪽은 `tasty_ipc::port_file::port_file_path`다.
+const PORT_FILE_NAME: &str = "tasty.port";
 
-/// 연결 실패의 경과 시간이 기본 연결 제한 이상이면 시간 초과로 분류한다.
-/// 종료 코드와 시간만 쓰는 추정이며, 실제 종료 원인을 확정하지는 않는다.
-fn refine_with_elapsed(
-    kind: PortDiscoveryFailureKind,
-    elapsed: Duration,
-) -> PortDiscoveryFailureKind {
-    if kind == PortDiscoveryFailureKind::SshConnectionFailed && elapsed >= SSH_CONNECT_TIMEOUT {
-        return PortDiscoveryFailureKind::TimedOut;
-    }
-    kind
-}
+/// 원격 연결 레코드 파일 이름(포트 파일 이름 + `.record-v2`). 게시하는 쪽은
+/// `tasty_ipc::connection_record::record_path_for`이고 tasty-cli 시험이 두 값을 맞춘다.
+pub const RECORD_FILE_NAME: &str = "tasty.port.record-v2";
 
-/// 다른 스레드에서 포트 발견 자식을 취소하는 핸들.
-/// scope를 연 워커 스레드의 발견 자식이 등록되며 cancel에서 kill과 회수를 시도한다.
-/// 터널 자체는 SshTunnel이 별도로 소유한다.
-#[derive(Clone, Default)]
-pub struct SshCancel {
-    inner: Arc<CancelInner>,
-}
+/// 레코드를 출력하는 원격 인자(`tasty port --record`). tasty-cli 시험이 선언과 맞춘다.
+pub const RECORD_FLAG: &str = "--record";
 
-#[derive(Default)]
-struct CancelInner {
-    cancelled: AtomicBool,
-    /// 지금 실행 중인 포트 발견 자식(단계마다 교체). kill 하는 쪽이 여기서 take 한다 —
-    /// `Child::kill` 이 `&mut self` 를 요구하므로 소유권 이동으로 배타를 만든다.
-    child: Mutex<Option<Child>>,
-}
-
-thread_local! {
-    /// 현재 스레드에 설치된 취소 핸들([`SshCancel::scope`]).
-    static CURRENT_CANCEL: RefCell<Option<SshCancel>> = const { RefCell::new(None) };
-}
-
-impl SshCancel {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// 이 핸들을 **현재 스레드**의 포트 발견 취소 대상으로 설치한다. 반환된 가드가
-    /// drop 될 때 이전 설치 상태로 되돌린다(중첩 안전).
-    pub fn scope(&self) -> SshCancelScope {
-        let prev = CURRENT_CANCEL.with(|c| c.borrow_mut().replace(self.clone()));
-        SshCancelScope { prev }
-    }
-
-    /// 취소를 요청한다 — 등록된 자식 ssh 를 kill + wait(좀비 방지)하고, 이후의 발견
-    /// 시도도 spawn 되지 않게 플래그를 세운다. 여러 번 불러도 안전하다.
-    /// Mark cancellation without waiting on the child. The owning probe observes this flag
-    /// and performs kill/reap before its worker returns. This is not a completion receipt.
-    pub fn request_cancel(&self) {
-        self.inner.cancelled.store(true, Ordering::SeqCst);
-    }
-
-    pub fn cancel(&self) {
-        self.request_cancel();
-        let child = lock_slot(&self.inner.child).take();
-        if let Some(mut child) = child {
-            kill_and_reap(&mut child);
-        }
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.inner.cancelled.load(Ordering::SeqCst)
-    }
-
-    /// 실행 중 자식을 등록한다. 이미 취소된 뒤라면 등록을 거부하고 자식을 돌려준다
-    /// (호출자가 즉시 kill 한다) — 취소와 spawn 사이의 레이스에서 자식이 새지 않게.
-    fn register(&self, child: Child) -> Result<(), Child> {
-        if self.is_cancelled() {
-            return Err(child);
-        }
-        // 발견 단계는 직렬이라 슬롯이 비어 있어야 정상. 혹시 남아 있으면 이전 단계
-        // 자식이 회수되지 않은 것이므로 여기서 정리한다.
-        if let Some(mut stale) = lock_slot(&self.inner.child).replace(child) {
-            kill_and_reap(&mut stale);
-        }
-        Ok(())
-    }
-
-    /// 자식을 돌려받는다. `None` 이면 [`SshCancel::cancel`] 이 이미 가져가 kill 했다.
-    fn reclaim(&self) -> Option<Child> {
-        lock_slot(&self.inner.child).take()
-    }
-}
-
-/// [`SshCancel::scope`] 의 RAII 가드.
-///
-/// 직접 만들 일은 없지만 `pub` 이어야 한다 — `SshCancel::scope()` 의 반환형이라
-/// 내리면 private-in-public 에 걸린다.
-pub struct SshCancelScope {
-    prev: Option<SshCancel>,
-}
-
-impl Drop for SshCancelScope {
-    fn drop(&mut self) {
-        let prev = self.prev.take();
-        CURRENT_CANCEL.with(|c| *c.borrow_mut() = prev);
-    }
-}
-
-/// 현재 스레드에 설치된 취소 핸들.
-fn current_cancel() -> Option<SshCancel> {
-    CURRENT_CANCEL.with(|c| c.borrow().clone())
-}
-
-/// 현재 스레드의 포트 발견이 취소됐는지(스코프가 없으면 false).
-fn cancel_requested() -> bool {
-    current_cancel().is_some_and(|c| c.is_cancelled())
-}
-/// 자식 회수를 계속할 수 있도록 Option<Child> 슬롯의 poison을 복구하고 처음 한 번 보고한다.
-const CHILD_SLOT_WHAT: &str = "the ssh child slot";
-static CHILD_SLOT_POISON_REPORTED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-fn lock_slot(m: &Mutex<Option<Child>>) -> std::sync::MutexGuard<'_, Option<Child>> {
-    tasty_utils::poison::recover_mutex(m.lock(), CHILD_SLOT_WHAT, &CHILD_SLOT_POISON_REPORTED)
-}
-
-/// 타임아웃으로 끊은 자식을 kill + wait 해 좀비를 남기지 않는다
-/// ([`SshTunnel::drop`] 과 같은 패턴 — kill 은 이미 종료된 자식에서 실패할 수 있다).
-fn kill_and_reap(child: &mut Child) {
-    if let Err(e) = child.kill() {
-        tracing::debug!("ssh child kill failed (the child may already have exited): {e}");
-    }
-    if let Err(e) = child.wait() {
-        tracing::debug!("ssh child reaping failed: {e}");
-    }
-}
-
-/// 취소로 끊긴 시도의 에러. `what` 은 detail(로그 전용) 에만 들어간다.
-fn cancelled_error(what: &str) -> PortDiscoveryError {
-    PortDiscoveryError::new(
-        PortDiscoveryFailureKind::Cancelled,
-        format!("{what}: 사용자 취소로 중단"),
-    )
-}
-
-/// [`run_capture_with_budget`] 자식의 소유권 — 취소 스코프가 설치돼 있으면 그쪽에 맡기고
-/// (다른 스레드가 상한 만료 전에 kill 할 수 있다), 없으면 이 함수가 그대로 들고 있는다.
-///
-/// 어느 쪽이든 상한 감시([`wait_with_timeout`])는 이 타입을 통해 `try_wait` 을 돈다 —
-/// 스코프에 맡긴 자식도 폴링마다 잠깐 잠그고 보므로 감시와 취소가 같은 핸들을 공유한다.
-enum ChildOwner {
-    Local(Child),
-    Scoped(SshCancel),
-}
-
-/// [`ChildOwner::try_exited`] 결과.
-enum ChildPoll {
-    /// 자식이 종료했다(또는 `try_wait` 자체가 실패해 더 볼 수 없다).
-    Exited,
-    /// 아직 실행 중.
-    Running,
-    /// 취소가 자식을 가져갔다 — 더 기다릴 대상이 없다.
-    Taken,
-}
-
-impl ChildOwner {
-    fn adopt(child: Child, what: &str) -> Result<Self, PortDiscoveryError> {
-        match current_cancel() {
-            Some(handle) => match handle.register(child) {
-                Ok(()) => Ok(Self::Scoped(handle)),
-                Err(mut rejected) => {
-                    kill_and_reap(&mut rejected);
-                    Err(cancelled_error(what))
-                }
-            },
-            None => Ok(Self::Local(child)),
-        }
-    }
-
-    /// 취소가 요청됐는지(스코프에 맡기지 않은 자식은 취소 대상이 아니라 항상 false).
-    fn is_cancelled(&self) -> bool {
-        match self {
-            Self::Local(_) => false,
-            Self::Scoped(handle) => handle.is_cancelled(),
-        }
-    }
-
-    fn try_exited(&mut self) -> ChildPoll {
-        fn poll(child: &mut Child) -> ChildPoll {
-            match child.try_wait() {
-                Ok(Some(_)) => ChildPoll::Exited,
-                Ok(None) => ChildPoll::Running,
-                // try_wait 이 실패하면 더 기다려도 상태를 알 수 없다 — 종료로 간주하고
-                // 호출자의 출력 수집이 같은 에러를 다시 만나 분류하게 둔다.
-                Err(e) => {
-                    tracing::debug!("ssh try_wait 실패 — 폴링 중단: {e}");
-                    ChildPoll::Exited
-                }
-            }
-        }
-        match self {
-            Self::Local(child) => poll(child),
-            Self::Scoped(handle) => match lock_slot(&handle.inner.child).as_mut() {
-                Some(child) => poll(child),
-                None => ChildPoll::Taken,
-            },
-        }
-    }
-
-    /// 상한 초과로 끊는다 — kill + wait 로 좀비를 남기지 않는다.
-    fn kill_and_reap_now(self) {
-        let child = match self {
-            Self::Local(child) => Some(child),
-            // 취소가 이미 가져갔으면 그쪽이 kill + wait 을 끝냈다.
-            Self::Scoped(handle) => handle.reclaim(),
-        };
-        if let Some(mut child) = child {
-            kill_and_reap(&mut child);
-        }
-    }
-
-    /// 자식을 회수해 출력 수집에 넘긴다. 취소가 가져갔거나 취소 플래그가 선 뒤라면
-    /// 결과 대신 [`PortDiscoveryFailureKind::Cancelled`] 를 돌려준다 — 취소로 죽은
-    /// 자식의 시그널 종료가 다른 사유(연결 실패/상한)로 분류되지 않게 한다.
-    fn finish(self, what: &str) -> Result<Child, PortDiscoveryError> {
-        match self {
-            Self::Local(child) => Ok(child),
-            Self::Scoped(handle) => match handle.reclaim() {
-                // cancel() 이 자식을 가져가 이미 kill + wait 했다.
-                None => Err(cancelled_error(what)),
-                Some(mut child) if handle.is_cancelled() => {
-                    // 회수와 취소가 겹친 경우 — 여기서 마저 정리한다.
-                    kill_and_reap(&mut child);
-                    Err(cancelled_error(what))
-                }
-                Some(child) => Ok(child),
-            },
-        }
-    }
-}
-
-/// 자식이 `budget` 안에 끝나면 `true`, 상한을 넘겼으면 `false`(kill 은 호출자 책임).
-/// 취소가 자식을 가져간 경우도 `true` — 더 기다릴 대상이 없다는 뜻이고, 그 사유는
-/// [`ChildOwner::finish`] 가 [`PortDiscoveryFailureKind::Cancelled`] 로 확정한다.
-///
-/// 이 크레이트에는 async 런타임이 없으므로 [`SshTunnel::wait_ready`] 와 같은 `try_wait`
-/// 폴링을 쓴다. 폴링 간격은 5ms 에서 시작해 50ms 까지 배로 늘린다 — 정상 경로(수백 ms)의
-/// 지연을 거의 더하지 않으면서 장기 대기의 wakeup 횟수를 억제한다.
-fn wait_with_timeout(owner: &mut ChildOwner, budget: Duration) -> bool {
-    let deadline = Instant::now() + budget;
-    let mut nap = Duration::from_millis(5);
-    loop {
-        if owner.is_cancelled() {
-            return true;
-        }
-        match owner.try_exited() {
-            ChildPoll::Exited | ChildPoll::Taken => return true,
-            ChildPoll::Running => {}
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return false;
-        }
-        std::thread::sleep(nap.min(left));
-        nap = (nap * 2).min(Duration::from_millis(50));
-    }
-}
-
-/// 자식 핸들을 보유하고 종료를 폴링해 취소와 시간 제한을 적용한다.
-/// 출력이 파이프를 채워 자식이 멈춰도 폴링 제한에 걸리지만, spawn·kill 후 회수·
-/// wait_with_output에는 별도 제한이 없다. 함수 전체의 절대 실행 시간은 보장하지 않는다.
-/// 취소와 시간 초과가 겹치면 Cancelled를 반환한다.
-fn run_capture_with_budget(
-    mut cmd: Command,
-    budget: Duration,
-    what: &str,
-) -> Result<String, PortDiscoveryError> {
-    // 예산 소진과 같은 자리의 조기 반환 — 이미 취소된 조회가 새 ssh 를 띄우지 않게 한다.
-    // 취소를 예산보다 **먼저** 본다: 둘 다 해당되면 사용자가 끊었다는 확정 사실이
-    // "시간이 다 됐다" 보다 정확하다.
-    if cancel_requested() {
-        return Err(cancelled_error(what));
-    }
-    if budget.is_zero() {
-        return Err(PortDiscoveryError::new(
-            PortDiscoveryFailureKind::TimedOut,
-            format!("{what}: 포트 발견 전체 예산 소진 — ssh 를 띄우지 않음"),
-        ));
-    }
-    let started = Instant::now();
-    let child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            PortDiscoveryError::new(
-                PortDiscoveryFailureKind::SshConnectionFailed,
-                format!("{what}: spawn 실패: {e}"),
-            )
-        })?;
-    // 자식 핸들을 취소 스코프에 맡긴다 — 상한 감시와 외부 취소가 같은 핸들을 공유해야
-    // 둘 중 먼저 오는 쪽이 자식을 끊을 수 있다.
-    let mut owner = ChildOwner::adopt(child, what)?;
-    if !wait_with_timeout(&mut owner, budget) {
-        // 상한과 취소가 겹쳤다면 취소가 이긴다 — 사용자가 끊은 것을 무응답으로 보고하지
-        // 않는다(반대로 취소가 없었으면 순수 타임아웃이다).
-        let cancelled = owner.is_cancelled();
-        owner.kill_and_reap_now();
-        return Err(if cancelled {
-            cancelled_error(what)
-        } else {
-            PortDiscoveryError::new(
-                PortDiscoveryFailureKind::TimedOut,
-                format!("{what}: {budget:?} 안에 끝나지 않아 강제 종료"),
-            )
-        });
-    }
-    let child = owner.finish(what)?;
-    let output = child.wait_with_output().map_err(|e| {
-        PortDiscoveryError::new(
-            PortDiscoveryFailureKind::SshConnectionFailed,
-            format!("{what}: 출력 수집 실패: {e}"),
-        )
-    })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let code = output.status.code();
-        let elapsed = started.elapsed();
-        return Err(PortDiscoveryError::new(
-            refine_with_elapsed(classify_by_exit_code(code), elapsed),
-            format!("code={code:?} elapsed={elapsed:?}: {}", stderr.trim()),
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-/// 원격에서 한 줄 명령을 실행하고 stdout 을 캡처한다(포트 발견용). 실패 원인은
-/// [`classify_by_exit_code`] 로 분류해 [`PortDiscoveryError`] 에 담는다.
-///
-/// `deadline` 은 호출 1회 전체([`PORT_DISCOVERY_TOTAL_TIMEOUT`])의 예산이다 — 이 단계는
-/// 그중 [`Deadline::step_budget`] 만 쓴다. 상한 감시와 취소(`SshCancel`) 배선은 모두
-/// [`run_capture_with_budget`] 이 담당한다.
-fn run_ssh_capture(
-    ssh: &Path,
-    target: &SshTarget,
-    verify: bool,
-    remote_argv: &[&str],
-    deadline: Deadline,
-) -> Result<String, PortDiscoveryError> {
-    let mut args: Vec<String> = Vec::new();
-    push_common_opts(&mut args, target, verify);
-    args.push(target.destination.clone());
-    for a in remote_argv {
-        args.push((*a).to_string());
-    }
-    let mut cmd = Command::new(ssh);
-    cmd.args(&args);
-    // 호스트 GUI(windows subsystem, 콘솔 없음)가 in-process 로 이 함수를 호출하므로
-    // CREATE_NO_WINDOW 를 걸지 않으면 Windows 가 ssh.exe 용 새 콘솔 창을 띄운다.
-    tasty_utils::process::hide_console(&mut cmd);
-    // `what` 은 detail(로그 전용)에만 들어간다 — Display 계약상 사용자에게는 안 보인다.
-    let what = format!("ssh({})", ssh.display());
-    run_capture_with_budget(cmd, deadline.step_budget(), &what)
-}
-
-/// stdout 텍스트에서 포트 숫자를 파싱한다(trailing newline/CR 허용).
-fn parse_port(stdout: &str) -> Result<u16, PortDiscoveryError> {
-    stdout
-        .trim()
-        .lines()
-        .next_back()
-        .unwrap_or("")
-        .trim()
-        .parse::<u16>()
-        .map_err(|_| {
-            PortDiscoveryError::new(PortDiscoveryFailureKind::PortParseFailed, stdout.trim())
-        })
-}
-
-/// debug/release 빌드에 맞는 원격 루트 디렉터리명.
-///
-/// 데이터 루트 자체가 debug/release 로 갈리므로(`~/.tasty-debug` vs `~/.tasty`),
-/// 디스커버리도 디렉터리로 구분한다. 포트 파일명은 양쪽 모두 `tasty.port` 로 통일.
+/// debug/release 빌드에 맞는 원격 데이터 폴더 이름. 포트 파일 이름은 양쪽 모두 `tasty.port`다.
 fn remote_tasty_dir(debug: bool) -> &'static str {
     if debug { ".tasty-debug" } else { ".tasty" }
 }
 
-/// auto 체인 첫 단계: `ssh <dest> <remote-tasty> port` → stdout 의 포트 숫자.
-fn discover_via_subcommand(
-    ssh: &Path,
-    target: &SshTarget,
+/// 숫자 포트 발견의 tasty 관례: subcommand는 `<remote_tasty> port`, 관례 파일은
+/// `~/<.tasty|.tasty-debug>/tasty.port`, 명시 경로가 있으면 그 경로만 읽는다.
+fn discovery_config(
     remote_tasty: &str,
-    verify: bool,
-    deadline: Deadline,
-) -> Result<u16, PortDiscoveryError> {
-    let out = run_ssh_capture(ssh, target, verify, &[remote_tasty, "port"], deadline)?;
-    parse_port(&out)
-}
-
-/// 명시 port 파일을 읽는 원격 명령 후보(순서대로 시도). `cat`(unix/powershell/git
-/// bash) → `type`(cmd). 순수 함수라 단위 테스트로 명령 형태를 고정한다.
-fn explicit_file_commands(port_file: &str) -> [String; 2] {
-    [format!("cat {port_file}"), format!("type {port_file}")]
-}
-
-/// 명시된 port 파일 경로를 직접 읽어 포트를 얻는다(관례 경로 무시, 최우선).
-///
-/// 원격 셸을 모를 수 있으므로 `cat <path>`(unix/powershell/git bash) → `type <path>`
-/// (cmd) 순으로 시도한다. 명시 경로는 `~` 확장을 원격 셸에 의존하므로 절대경로 권장.
-fn discover_via_explicit_file(
-    ssh: &Path,
-    target: &SshTarget,
-    port_file: &str,
-    verify: bool,
-    deadline: Deadline,
-) -> Result<u16, PortDiscoveryError> {
-    let cmds = explicit_file_commands(port_file);
-    match run_ssh_capture(ssh, target, verify, &[&cmds[0]], deadline).and_then(|o| parse_port(&o)) {
-        Ok(port) => return Ok(port),
-        Err(e) => tracing::debug!("port_file `{}` 실패({e}) — 다음 후보 시도", cmds[0]),
-    }
-    let out = run_ssh_capture(ssh, target, verify, &[&cmds[1]], deadline)?;
-    parse_port(&out)
-}
-
-/// Unix의 cat 또는 Windows의 type으로 관례 경로의 포트 파일을 읽는다.
-fn discover_via_file(
-    ssh: &Path,
-    target: &SshTarget,
-    windows: bool,
-    verify: bool,
     debug: bool,
-    deadline: Deadline,
-) -> Result<u16, PortDiscoveryError> {
-    let dir = remote_tasty_dir(debug);
-    let remote_cmd = if windows {
-        format!("type %USERPROFILE%\\{dir}\\tasty.port")
-    } else {
-        format!("cat ~/{dir}/tasty.port")
-    };
-    let out = run_ssh_capture(ssh, target, verify, &[&remote_cmd], deadline)?;
-    parse_port(&out)
+    port_file: Option<&str>,
+) -> PortDiscoveryConfig {
+    PortDiscoveryConfig {
+        remote_program: remote_tasty.to_string(),
+        remote_args: vec!["port".to_string()],
+        data_dir: remote_tasty_dir(debug).to_string(),
+        port_file: PORT_FILE_NAME.to_string(),
+        explicit_port_file: port_file.map(str::to_string),
+    }
 }
 
-/// Auto는 subcommand → Unix 파일 명령 → Windows 파일 명령 순으로 시도한다.
-/// 셸과 실행 파일 환경에 따라 앞선 방식이 실패할 수 있으므로 여러 방식을 둔다.
-const AUTO_FALLBACK_CHAIN: [PortMode; 3] = [
-    PortMode::Subcommand,
-    PortMode::FileUnix,
-    PortMode::FileWindows,
-];
+/// 연결 레코드 발견의 tasty 관례: subcommand는 `<remote_tasty> port --record`, 관례 파일은
+/// `~/<.tasty|.tasty-debug>/tasty.port.record-v2`. 프로필의 명시 `port_file`은 레코드 경로로 본다.
+fn record_discovery_config(
+    remote_tasty: &str,
+    debug: bool,
+    port_file: Option<&str>,
+) -> PortDiscoveryConfig {
+    PortDiscoveryConfig {
+        remote_args: vec!["port".to_string(), RECORD_FLAG.to_string()],
+        port_file: RECORD_FILE_NAME.to_string(),
+        ..discovery_config(remote_tasty, debug, port_file)
+    }
+}
 
-/// 여러 실패 중 취소 → 시간 초과 → 연결 실패 → 인스턴스 미실행 추정 → 파싱 실패
-/// 순서로 대표 오류를 고른다. 같은 분류에서는 먼저 시도한 단계의 오류를 사용한다.
-fn pick_most_informative(mut errors: Vec<PortDiscoveryError>) -> PortDiscoveryError {
-    const PRIORITY: [PortDiscoveryFailureKind; 5] = [
-        PortDiscoveryFailureKind::Cancelled,
-        PortDiscoveryFailureKind::TimedOut,
-        PortDiscoveryFailureKind::SshConnectionFailed,
-        PortDiscoveryFailureKind::RemoteInstanceNotRunning,
-        PortDiscoveryFailureKind::PortParseFailed,
-    ];
-    for kind in PRIORITY {
-        if let Some(pos) = errors.iter().position(|e| e.kind == kind) {
-            return errors.remove(pos);
+/// 원격 발견이 찾은 대상. `Record`는 연결 레코드(포트·토큰·인스턴스 ID)를 낸 판, `PortOnly`는
+/// 숫자 포트만 낸 판(레코드를 게시하지 않는 옛 판, 또는 명시 경로가 숫자 파일)이다. 토큰은
+/// `Debug`에서 가려진다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteEndpoint {
+    Record(tasty_net_identity::ConnectionRecord),
+    PortOnly(u16),
+}
+
+impl RemoteEndpoint {
+    pub fn port(&self) -> u16 {
+        match self {
+            Self::Record(record) => record.port,
+            Self::PortOnly(port) => *port,
         }
     }
-    errors
-        .pop()
-        .expect("errors 는 AUTO_FALLBACK_CHAIN 시도 횟수만큼 채워져 비어있지 않음")
 }
 
-/// 원격 Tasty의 IPC 포트를 발견한다. Auto는 첫 성공을 반환하고 모두 실패하면
-/// pick_most_informative로 대표 오류를 고른다. 명령이 성공해도 출력에 포트가 없으면 실패다.
-/// 각 단계는 PORT_DISCOVERY_TOTAL_TIMEOUT을 나눠 쓰며 단계별 폴링 제한도 적용한다.
-/// 프로세스 생성·회수·출력 수집에는 별도 시간 제한이 없다.
-pub fn discover_remote_port(
+impl From<tasty_net_identity::ParsedRecord> for RemoteEndpoint {
+    fn from(parsed: tasty_net_identity::ParsedRecord) -> Self {
+        match parsed {
+            tasty_net_identity::ParsedRecord::Record(record) => Self::Record(record),
+            tasty_net_identity::ParsedRecord::LegacyPort(port) => Self::PortOnly(port),
+        }
+    }
+}
+
+/// 레코드 발견이 실패했을 때 숫자 발견을 한 번 더 할지. 원격 명령이 돌았지만 레코드가 없거나
+/// 읽히지 않은 경우만이다(레코드를 게시하지 않는 판). 연결 실패·시간 초과는 같은 대상의 두 번째
+/// 시도도 같게 끝나므로 기다림만 늘고, 취소와 끝난 인스턴스는 원격이 이미 답한 결과다.
+fn falls_back_to_port(kind: PortDiscoveryFailureKind) -> bool {
+    matches!(
+        kind,
+        PortDiscoveryFailureKind::RemoteInstanceNotRunning
+            | PortDiscoveryFailureKind::PortParseFailed
+    )
+}
+
+/// 원격 Tasty의 연결 레코드를 발견한다. 발견 순서·시간 예산·취소·실패 분류는 tasty-net-ssh가 정한다
+/// (Auto는 subcommand → Unix 파일 → Windows 파일, 명시 `port_file`이 있으면 그 경로만). 숫자 포트만
+/// 게시하는 판(handshake v1)은 `ConnectError::PeerTooOld{PortOnlyDiscovery}`로 끝난다(다시 걸지 않는다).
+/// 블로킹한다.
+pub fn discover_remote_record(
     ssh: &Path,
     target: &SshTarget,
     remote_tasty: &str,
@@ -922,96 +399,147 @@ pub fn discover_remote_port(
     verify: bool,
     debug: bool,
     port_file: Option<&str>,
-) -> Result<u16> {
-    let deadline = Deadline::after(PORT_DISCOVERY_TOTAL_TIMEOUT);
-    // 명시 port_file 은 관례 체인보다 최우선 — 비표준 위치의 port 파일도 발견 가능.
-    if let Some(pf) = port_file {
-        return Ok(discover_via_explicit_file(
-            ssh, target, pf, verify, deadline,
-        )?);
+) -> Result<tasty_net_identity::ConnectionRecord> {
+    match discover_remote_endpoint(ssh, target, remote_tasty, mode, verify, debug, port_file)? {
+        RemoteEndpoint::Record(record) => Ok(record),
+        RemoteEndpoint::PortOnly(_) => Err(anyhow::Error::new(
+            tasty_net_transport::ConnectError::PeerTooOld {
+                evidence: tasty_net_transport::TooOldEvidence::PortOnlyDiscovery,
+            },
+        )),
     }
-    if mode != PortMode::Auto {
-        return Ok(discover_single_mode(
-            ssh,
-            target,
-            remote_tasty,
-            mode,
-            verify,
-            debug,
-            deadline,
-        )?);
-    }
-
-    let mut errors = Vec::with_capacity(AUTO_FALLBACK_CHAIN.len());
-    for m in AUTO_FALLBACK_CHAIN {
-        match discover_single_mode(ssh, target, remote_tasty, m, verify, debug, deadline) {
-            Ok(port) => return Ok(port),
-            // 취소는 fallback 대상이 아니다 — 다음 모드를 시도하면 방금 끊은 조회가
-            // 새 ssh 를 띄운다.
-            Err(e) if e.kind == PortDiscoveryFailureKind::Cancelled => return Err(e.into()),
-            Err(e) => {
-                tracing::debug!("{m:?} 포트 발견 실패({e}) — 다음 모드로 fallback");
-                errors.push(e);
-            }
-        }
-    }
-    Err(pick_most_informative(errors).into())
 }
 
-/// 단일(비-Auto) 모드 1회 시도. `Auto` 는 호출 전 체인으로 분해되므로 unreachable.
-fn discover_single_mode(
+/// attach의 SSH 경로 설정. 프로필에서 푼 연결 대상과 원격 발견의 tasty 관례다.
+#[derive(Clone, Debug)]
+pub struct AttachRoute {
+    pub ssh: std::path::PathBuf,
+    pub target: SshTarget,
+    pub remote_tasty: String,
+    pub mode: PortMode,
+    /// `TASTY_SSH_VERIFY` 검증 환경이면 `StrictHostKeyChecking=accept-new`.
+    pub verify: bool,
+    /// 원격 데이터 폴더를 `.tasty-debug`로 본다.
+    pub debug: bool,
+    /// 프로필의 명시 레코드 경로. 있으면 그 경로만 읽는다.
+    pub port_file: Option<String>,
+}
+
+/// attach handshake 중에 SSH 채널이 닫혀 라이브러리가 원격 포트에 리스너가 없다고 판정했으면 그
+/// 원격 포트. 오류 사슬의 [`tasty_net_transport::HandshakeError`]를 본다.
+pub fn listener_absent_port(error: &anyhow::Error) -> Option<u16> {
+    error.chain().find_map(|cause| {
+        match cause.downcast_ref::<tasty_net_transport::HandshakeError>() {
+            Some(tasty_net_transport::HandshakeError::RemoteListenerAbsent(absent)) => {
+                Some(absent.remote_port)
+            }
+            _ => None,
+        }
+    })
+}
+
+/// SSH로 원격 Tasty의 연결 레코드를 찾고, 포트 발견과 터널의 대상이 같은지 본 뒤 터널을 띄우고 첫
+/// 채널을 연다(라이브러리 `SshTransport::connect_with`). 터널은 돌려준 연결의 끝점과 그 위 채널들이
+/// 쥐며, 마지막 것이 놓이면 라이브러리가 회수한다. 블로킹한다.
+///
+/// 실패는 그대로 라이브러리 `ConnectError`다. 다만 포트 발견 실패는 번역 문구의 [`PortDiscoveryError`]로
+/// 바꾸고, 원격 명령이 돌았는데 레코드가 없으면(명시 경로가 없을 때만) 숫자 포트를 한 번 더 찾아 있으면
+/// `ConnectError::PeerTooOld{PortOnlyDiscovery}`로 끝낸다(레코드를 게시하지 않는 옛 판, 다시 걸지 않는다).
+pub fn connect_attach(
+    route: &AttachRoute,
+    cancel: &tasty_net_transport::AttemptCancel,
+) -> Result<tasty_net_transport::Connection> {
+    use tasty_net_transport::{ConnectError, ConnectOptions, SshTransport, Transport};
+    let transport = SshTransport::new(
+        launcher(&route.ssh, route.verify),
+        record_discovery_config(&route.remote_tasty, route.debug, route.port_file.as_deref()),
+        route.mode,
+    );
+    let error = match transport.connect_with(&route.target, cancel, &ConnectOptions::new()) {
+        Ok(connection) => return Ok(connection),
+        Err(error) => error,
+    };
+    let ConnectError::Discovery(discovery) = error else {
+        return Err(error.into());
+    };
+    if route.port_file.is_some() || !falls_back_to_port(discovery.kind()) {
+        return Err(PortDiscoveryError::from(discovery).into());
+    }
+    tracing::debug!(kind = ?discovery.kind(), "no connection record; looking up the bare port");
+    let _scope = cancel.ssh_cancel().scope();
+    match tasty_net_ssh::discover_remote_port(
+        &launcher(&route.ssh, route.verify),
+        &route.target,
+        route.mode,
+        &discovery_config(&route.remote_tasty, route.debug, None),
+        tasty_net_ssh::decode_port,
+    ) {
+        Ok(_) => Err(ConnectError::PeerTooOld {
+            evidence: tasty_net_transport::TooOldEvidence::PortOnlyDiscovery,
+        }
+        .into()),
+        // browse(`discover_remote_endpoint`)와 같이 마지막 조회의 실패를 돌려준다. 숫자 조회가 인스턴스
+        // 종료를 확정했으면 첫 레코드 조회의 미실행·파싱 실패보다 구체적이다.
+        Err(port) => Err(PortDiscoveryError::from(port).into()),
+    }
+}
+
+/// 원격 Tasty의 연결 레코드를 먼저 찾고, 레코드를 게시하지 않는 판이면 숫자 포트를 찾는다.
+///
+/// 명시 `port_file`이 있으면 그 경로 하나를 레코드 경로로 읽고, 숫자만 있으면 `PortOnly`다(다른
+/// 경로로 넘어가지 않는다). 없으면 `tasty port --record`·관례 레코드 파일로 찾고, 원격 명령이 돌았는데
+/// 레코드가 없으면 같은 모드로 `tasty port`·`tasty.port`를 한 번 더 본다. 블로킹한다.
+pub fn discover_remote_endpoint(
     ssh: &Path,
     target: &SshTarget,
     remote_tasty: &str,
     mode: PortMode,
     verify: bool,
     debug: bool,
-    deadline: Deadline,
-) -> Result<u16, PortDiscoveryError> {
-    match mode {
-        PortMode::Subcommand => {
-            discover_via_subcommand(ssh, target, remote_tasty, verify, deadline)
+    port_file: Option<&str>,
+) -> Result<RemoteEndpoint> {
+    let launcher = launcher(ssh, verify);
+    let record = tasty_net_ssh::discover_remote_port(
+        &launcher,
+        target,
+        mode,
+        &record_discovery_config(remote_tasty, debug, port_file),
+        tasty_net_identity::ConnectionRecord::parse,
+    );
+    let error = match record {
+        Ok(parsed) => return Ok(parsed.into()),
+        Err(error) if port_file.is_some() || !falls_back_to_port(error.kind()) => {
+            return Err(PortDiscoveryError::from(error).into());
         }
-        PortMode::FileUnix => discover_via_file(ssh, target, false, verify, debug, deadline),
-        PortMode::FileWindows => discover_via_file(ssh, target, true, verify, debug, deadline),
-        PortMode::Auto => unreachable!("Auto 는 AUTO_FALLBACK_CHAIN 으로 분해됨"),
-    }
+        Err(error) => error,
+    };
+    tracing::debug!(kind = ?error.kind(), "no connection record; looking up the bare port");
+    tasty_net_ssh::discover_remote_port(
+        &launcher,
+        target,
+        mode,
+        &discovery_config(remote_tasty, debug, None),
+        tasty_net_ssh::decode_port,
+    )
+    .map(RemoteEndpoint::PortOnly)
+    .map_err(|e| PortDiscoveryError::from(e).into())
 }
 
-/// 주어진 프로브에서 처음 성공한 포트 발견 방식을 반환한다. 실제 셸 종류를 판별하지는 않는다.
-/// 모두 실패하면 pick_most_informative로 대표 오류를 고른다. 시험에서는 mock을 전달할 수 있다.
-fn detect_first_success<F>(mut try_mode: F) -> Result<PortMode>
-where
-    F: FnMut(PortMode) -> Result<u16, PortDiscoveryError>,
-{
-    let mut errors = Vec::with_capacity(AUTO_FALLBACK_CHAIN.len());
-    for m in AUTO_FALLBACK_CHAIN {
-        match try_mode(m) {
-            Ok(_) => return Ok(m),
-            Err(e) => {
-                tracing::debug!("{m:?} 감지 프로브 실패({e}) — 다음 모드");
-                errors.push(e);
-            }
-        }
-    }
-    if errors.is_empty() {
-        return Err(anyhow::anyhow!("프로브 체인이 비어있음"));
-    }
-    Err(pick_most_informative(errors).into())
-}
 /// 실제 SSH 프로브의 첫 성공 방식을 반환한다. 블로킹하므로 워커에서 호출한다.
-/// discover_remote_port와 같은 전체 예산·단계별 폴링 제한을 사용한다.
-pub(crate) fn detect_port_mode(
+fn detect_port_mode(
     ssh: &Path,
     target: &SshTarget,
     remote_tasty: &str,
     verify: bool,
     debug: bool,
 ) -> Result<PortMode> {
-    let deadline = Deadline::after(PORT_DISCOVERY_TOTAL_TIMEOUT);
-    detect_first_success(|m| {
-        discover_single_mode(ssh, target, remote_tasty, m, verify, debug, deadline)
-    })
+    tasty_net_ssh::detect_port_mode(
+        &launcher(ssh, verify),
+        target,
+        &discovery_config(remote_tasty, debug, None),
+        tasty_net_ssh::decode_port,
+    )
+    .map_err(|e| PortDiscoveryError::from(e).into())
 }
 
 /// CLI에서 ssh 프로필의 detect_failed를 갱신한다.
@@ -1047,7 +575,7 @@ pub fn apply_shell_to_profile(
 /// 프로필 접속 정보로 자동감지를 1회 실행한다(셸 무관 — 항상 프로브 체인).
 pub fn detect_for_profile(profile: &RemoteProfile, passkeys: &Passkeys) -> Result<PortMode> {
     let ssh = resolve_ssh_path();
-    let target = SshTarget::from_remote_profile(profile, passkeys)?;
+    let target = target_from_remote_profile(profile, passkeys)?;
     // 이 ssh 프로필의 remote_tasty가 있으면 사용하고 없으면 tasty를 실행한다.
     let remote_tasty = profile
         .fields
@@ -1086,6 +614,25 @@ pub fn detect_and_persist(name: &str) -> Result<PortMode> {
     result
 }
 
+#[cfg(all(test, unix))]
+pub(crate) fn write_test_script(path: &Path, script: &str) {
+    let status = Command::new("sh")
+        .args([
+            "-c",
+            "printf '%s' \"$1\" > \"$2\" && chmod 700 \"$2\"",
+            "sh",
+        ])
+        .arg(script)
+        .arg(path)
+        .status()
+        .expect("sh");
+    assert!(
+        status.success(),
+        "writing {} failed: {status}",
+        path.display()
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1093,26 +640,27 @@ mod tests {
     #[test]
     fn ssh_target_parse_keeps_destination() {
         assert_eq!(SshTarget::parse("user@host").destination, "user@host");
-        assert_eq!(SshTarget::parse("gx10").destination, "gx10");
+        assert_eq!(SshTarget::parse("host").destination, "host");
+        assert_eq!(SshTarget::parse("devbox").destination, "devbox");
         assert!(SshTarget::parse("user@host").ssh_port.is_none());
         // 1회성 경로는 identity/extra 가 비어 동작 불변.
-        assert!(SshTarget::parse("gx10").identity_file.is_none());
-        assert!(SshTarget::parse("gx10").extra_options.is_empty());
+        assert!(SshTarget::parse("host").identity_file.is_none());
+        assert!(SshTarget::parse("host").extra_options.is_empty());
     }
 
     #[test]
     fn from_remote_profile_threads_user_port_identity_options() {
         // identity_file 은 이제 passkey_ref → Passkey.path 로 resolve.
         let mut pk = Passkeys::default();
-        pk.upsert_path("gx10-key", "~/.ssh/id_ed25519").unwrap();
-        let mut p = RemoteProfile::new("gx10", "ssh")
-            .with_field("host", "gx10")
-            .with_field("user", "zilhak")
+        pk.upsert_path("devbox-key", "~/.ssh/id_ed25519").unwrap();
+        let mut p = RemoteProfile::new("devbox", "ssh")
+            .with_field("host", "devbox")
+            .with_field("user", "maya")
             .with_field("port", "2222")
             .with_field("extra_options", vec!["ServerAliveInterval=30".to_string()]);
-        p.passkey_ref = Some("gx10-key".into());
-        let t = SshTarget::from_remote_profile(&p, &pk).unwrap();
-        assert_eq!(t.destination, "zilhak@gx10");
+        p.passkey_ref = Some("devbox-key".into());
+        let t = target_from_remote_profile(&p, &pk).unwrap();
+        assert_eq!(t.destination, "maya@devbox");
         assert_eq!(t.ssh_port, Some(2222));
         assert_eq!(t.identity_file.as_deref(), Some("~/.ssh/id_ed25519"));
         assert_eq!(t.extra_options, vec!["ServerAliveInterval=30".to_string()]);
@@ -1123,7 +671,7 @@ mod tests {
         let pk = Passkeys::default();
         let mut p = RemoteProfile::new("x", "ssh").with_field("host", "h");
         p.passkey_ref = Some("missing".into());
-        assert!(SshTarget::from_remote_profile(&p, &pk).is_err());
+        assert!(target_from_remote_profile(&p, &pk).is_err());
     }
 
     #[test]
@@ -1131,7 +679,7 @@ mod tests {
         let pk = Passkeys::default();
         let profiles = RemoteProfiles::default();
         // ssh kind 를 attach 대상으로 주면 거부(tasty-attach 만 지원).
-        let ssh = RemoteProfile::new("gb10", "ssh").with_field("host", "h");
+        let ssh = RemoteProfile::new("devbox", "ssh").with_field("host", "h");
         assert!(resolve_attach_target(&ssh, &profiles, &pk).is_err());
     }
 
@@ -1167,12 +715,12 @@ mod tests {
         let pk = Passkeys::default();
         let mut profiles = RemoteProfiles::default();
         profiles.upsert(
-            RemoteProfile::new("gb10", "ssh")
+            RemoteProfile::new("devbox", "ssh")
                 .with_field("host", "gbhost")
                 .with_field("port", "10209"),
         );
-        let attach = RemoteProfile::new("gb10-a", "tasty-attach")
-            .with_field("ssh_ref", "gb10")
+        let attach = RemoteProfile::new("devbox-a", "tasty-attach")
+            .with_field("ssh_ref", "devbox")
             .with_field("port_file", "/data/tasty.port");
         profiles.upsert(attach.clone());
 
@@ -1183,7 +731,7 @@ mod tests {
 
         // 라이브 팔로우: 참조 ssh 프로필 port 를 바꾸면 resolve 도 따라간다.
         profiles.upsert(
-            RemoteProfile::new("gb10", "ssh")
+            RemoteProfile::new("devbox", "ssh")
                 .with_field("host", "gbhost")
                 .with_field("port", "10210"),
         );
@@ -1195,7 +743,8 @@ mod tests {
     fn resolve_attach_ref_dangling_errors() {
         let pk = Passkeys::default();
         let profiles = RemoteProfiles::default(); // 참조 대상 없음
-        let attach = RemoteProfile::new("gb10-a", "tasty-attach").with_field("ssh_ref", "missing");
+        let attach =
+            RemoteProfile::new("devbox-a", "tasty-attach").with_field("ssh_ref", "missing");
         assert!(resolve_attach_target(&attach, &profiles, &pk).is_err());
     }
 
@@ -1204,17 +753,17 @@ mod tests {
         let pk = Passkeys::default();
         let mut profiles = RemoteProfiles::default();
         profiles.upsert(
-            RemoteProfile::new("gb10", "ssh")
+            RemoteProfile::new("devbox", "ssh")
                 .with_field("host", "h")
                 .with_field("detect_failed", "true"),
         );
-        let attach = RemoteProfile::new("gb10-a", "tasty-attach").with_field("ssh_ref", "gb10");
+        let attach = RemoteProfile::new("devbox-a", "tasty-attach").with_field("ssh_ref", "devbox");
         assert!(resolve_attach_target(&attach, &profiles, &pk).is_err());
     }
 
     #[test]
     fn push_common_opts_emits_identity_and_extra_options() {
-        let mut t = SshTarget::parse("gx10");
+        let mut t = SshTarget::parse("host");
         t.ssh_port = Some(2200);
         t.identity_file = Some("/home/me/.ssh/key".into());
         t.extra_options = vec!["ProxyJump=bastion".into()];
@@ -1237,7 +786,7 @@ mod tests {
     fn push_common_opts_appends_default_connect_timeout() {
         // 연결 수립 상한이 없으면 OS SYN 재시도(리눅스 ~127초)에 맡겨진다 — 기본값 회귀 고정.
         let mut args: Vec<String> = Vec::new();
-        push_common_opts(&mut args, &SshTarget::parse("gx10"), false);
+        push_common_opts(&mut args, &SshTarget::parse("host"), false);
         let expected = format!("ConnectTimeout={}", SSH_CONNECT_TIMEOUT.as_secs());
         assert!(args.windows(2).any(|w| w[0] == "-o" && w[1] == expected));
     }
@@ -1246,7 +795,7 @@ mod tests {
     fn user_connect_timeout_wins_over_default() {
         // ssh(1) 은 같은 키의 **먼저 나온 값**을 쓴다 — 사용자 extra_options 가 기본값보다
         // 앞에 와야 프로필 지정이 유효하다(느린 회선/다단 ProxyJump 대응).
-        let mut t = SshTarget::parse("gx10");
+        let mut t = SshTarget::parse("host");
         t.extra_options = vec!["ConnectTimeout=60".into()];
         let mut args: Vec<String> = Vec::new();
         push_common_opts(&mut args, &t, false);
@@ -1264,165 +813,6 @@ mod tests {
         );
     }
 
-    /// 실행을 시도하면 실패하는 명령. TimedOut/Cancelled 조기 반환이 spawn보다 먼저인지 구분한다.
-    fn unspawnable_command() -> Command {
-        Command::new("/tasty-ssh-test/this-path-must-not-exist")
-    }
-
-    fn never_returns_command() -> Command {
-        #[cfg(windows)]
-        {
-            let mut c = Command::new("cmd");
-            c.args(["/c", "ping -n 60 127.0.0.1 > nul"]);
-            c
-        }
-        #[cfg(not(windows))]
-        {
-            let mut c = Command::new("sleep");
-            c.arg("60");
-            c
-        }
-    }
-
-    /// 긴 자식 실행을 폴링 제한으로 중단하는지 확인한다.
-    #[test]
-    fn port_discovery_times_out_instead_of_hanging() {
-        const CEILING: Duration = Duration::from_secs(10);
-        // 프로세스 생성 대조군은 변동이 커서 판정에 쓰지 않는다. 경과 시간만 확인한다.
-        let started = Instant::now();
-        let r = run_capture_with_budget(
-            never_returns_command(),
-            Duration::from_millis(300),
-            "no-hang test",
-        );
-        let err = r.expect_err("상한을 넘긴 자식은 에러여야 한다");
-        assert_eq!(err.kind, PortDiscoveryFailureKind::TimedOut);
-        // 반환까지 걸린 시간에 폴링·프로세스 생성 여유를 허용한다.
-        let elapsed = started.elapsed();
-        assert!(elapsed < CEILING, "상한 안에 반환되지 않음: {elapsed:?}");
-        // 타임아웃 detail 은 로그 전용 — 사용자 문구에 내부 사정이 새지 않는다.
-        assert!(!err.to_string().contains("no-hang test"));
-    }
-
-    #[test]
-    fn exhausted_budget_skips_spawning_ssh() {
-        // 전체 예산이 소진되면 남은 체인 단계는 ssh 를 띄우지도 않고 즉시 타임아웃.
-        // 띄울 수 없는 명령을 준다 — 띄웠다면 spawn 이 실패해 `SshConnectionFailed` 가
-        // 나온다. `TimedOut` 이 나온다는 것이 곧 안 띄웠다는 사건이다.
-        let err = run_capture_with_budget(unspawnable_command(), Duration::ZERO, "exhausted")
-            .expect_err("예산 0 은 에러");
-        assert_eq!(
-            err.kind,
-            PortDiscoveryFailureKind::TimedOut,
-            "spawn 을 시도했으면 SshConnectionFailed 가 나왔을 것이다: {err}"
-        );
-    }
-
-    #[test]
-    fn capture_returns_stdout_within_budget() {
-        // 정상 경로 비회귀: 상한 안에 끝나는 자식의 stdout 은 그대로 캡처된다.
-        #[cfg(windows)]
-        let cmd = {
-            let mut c = Command::new("cmd");
-            c.args(["/c", "echo 45123"]);
-            c
-        };
-        #[cfg(not(windows))]
-        let cmd = {
-            let mut c = Command::new("echo");
-            c.arg("45123");
-            c
-        };
-        let out = run_capture_with_budget(cmd, Duration::from_secs(10), "echo").unwrap();
-        assert_eq!(parse_port(&out).unwrap(), 45123);
-    }
-
-    #[test]
-    fn deadline_step_budget_is_capped_by_remaining_total() {
-        // 남은 예산이 단계 상한보다 크면 단계 상한이 적용된다.
-        let fresh = Deadline::after(PORT_DISCOVERY_TOTAL_TIMEOUT);
-        assert!(fresh.step_budget() <= PORT_DISCOVERY_STEP_TIMEOUT);
-        // 남은 예산이 더 작으면 그쪽이 적용된다(체인 총 대기가 단계 수만큼 곱해지지 않는다).
-        let almost_gone = Deadline::after(Duration::from_millis(50));
-        assert!(almost_gone.step_budget() <= Duration::from_millis(50));
-        // 이미 만료된 데드라인은 0 예산 = ssh 미실행.
-        let expired = Deadline {
-            at: Instant::now() - Duration::from_secs(1),
-        };
-        assert!(expired.step_budget().is_zero());
-    }
-
-    #[test]
-    fn total_timeout_bounds_the_auto_chain() {
-        // auto 체인은 3 단계라 단계 상한만으론 총 대기가 3 배가 된다 — 전체 상한이
-        // 그보다 작아야 곱이 끊긴다(값 선정 회귀 고정).
-        assert!(
-            PORT_DISCOVERY_TOTAL_TIMEOUT
-                < PORT_DISCOVERY_STEP_TIMEOUT * AUTO_FALLBACK_CHAIN.len() as u32
-        );
-        // 단계 상한은 연결 상한보다 커야 ConnectTimeout 실패가 kill 대신 제 분류로 뜬다.
-        assert!(PORT_DISCOVERY_STEP_TIMEOUT > SSH_CONNECT_TIMEOUT);
-    }
-
-    #[test]
-    fn timed_out_display_is_translated_not_raw() {
-        // 타임아웃 경로도 raw detail 비노출 계약(`PortDiscoveryError` doc)을 지킨다.
-        let err = PortDiscoveryError::new(
-            PortDiscoveryFailureKind::TimedOut,
-            "ssh(/usr/bin/ssh): 20s 안에 끝나지 않아 강제 종료",
-        );
-        assert!(!err.to_string().contains("/usr/bin/ssh"));
-        assert!(!err.to_string().contains("강제 종료"));
-        assert!(err.detail().contains("/usr/bin/ssh"));
-    }
-
-    #[test]
-    fn ssh_self_timeout_is_refined_to_timed_out() {
-        // ConnectTimeout 을 다 쓰고 exit 255 로 끝난 건 인증 실패가 아니라 무응답이다 —
-        // 그대로 두면 사용자가 키/호스트키를 뒤지게 되므로 타임아웃으로 좁힌다.
-        assert_eq!(
-            refine_with_elapsed(
-                PortDiscoveryFailureKind::SshConnectionFailed,
-                SSH_CONNECT_TIMEOUT + Duration::from_millis(200),
-            ),
-            PortDiscoveryFailureKind::TimedOut
-        );
-        // 즉답 실패(DNS 실패·연결 거부·인증 거부)는 그대로 연결 실패.
-        assert_eq!(
-            refine_with_elapsed(
-                PortDiscoveryFailureKind::SshConnectionFailed,
-                Duration::from_millis(80),
-            ),
-            PortDiscoveryFailureKind::SshConnectionFailed
-        );
-        // 다른 분류는 시간과 무관하게 불변(원격 명령까지 도달한 확정 신호를 덮지 않는다).
-        for kind in [
-            PortDiscoveryFailureKind::RemoteInstanceNotRunning,
-            PortDiscoveryFailureKind::PortParseFailed,
-        ] {
-            assert_eq!(
-                refine_with_elapsed(kind, SSH_CONNECT_TIMEOUT * 3),
-                kind,
-                "{kind:?} 는 경과 시간으로 재분류하지 않는다"
-            );
-        }
-    }
-
-    #[test]
-    fn pick_most_informative_prefers_timed_out() {
-        // 한 단계가 무응답이면 나머지 단계의 "연결 실패" 는 예산 굶김의 결과일 수 있어
-        // 대표로 삼으면 오도한다 — 타임아웃이 최우선.
-        let errors = vec![
-            PortDiscoveryError::new(PortDiscoveryFailureKind::SshConnectionFailed, "b"),
-            PortDiscoveryError::new(PortDiscoveryFailureKind::TimedOut, "a"),
-            PortDiscoveryError::new(PortDiscoveryFailureKind::RemoteInstanceNotRunning, "c"),
-        ];
-        assert_eq!(
-            pick_most_informative(errors).kind,
-            PortDiscoveryFailureKind::TimedOut
-        );
-    }
-
     #[test]
     fn expand_tilde_only_touches_leading_tilde() {
         // 절대 경로는 불변.
@@ -1431,195 +821,326 @@ mod tests {
         assert_eq!(expand_tilde("/a/~/b"), "/a/~/b");
     }
 
-    #[test]
-    fn port_mode_parse() {
-        assert_eq!(PortMode::parse("auto").unwrap(), PortMode::Auto);
-        assert_eq!(PortMode::parse("subcommand").unwrap(), PortMode::Subcommand);
-        assert_eq!(PortMode::parse("file-unix").unwrap(), PortMode::FileUnix);
-        assert_eq!(
-            PortMode::parse("file-windows").unwrap(),
-            PortMode::FileWindows
-        );
-        assert!(PortMode::parse("nope").is_err());
+    /// 원격 명령별 응답을 정한 가짜 ssh. 받은 명령 줄은 `log`에 한 줄씩 남는다.
+    #[cfg(unix)]
+    struct FakeRemote {
+        ssh: std::path::PathBuf,
+        log: std::path::PathBuf,
+        /// 스크립트와 로그를 담는 폴더. 스크립트를 쓰기 전에 소유해 쓰기가 실패해도 지운다.
+        _dir: OwnedDir,
     }
 
-    #[test]
-    fn parse_port_trims_and_takes_last_line() {
-        assert_eq!(parse_port("45123\n").unwrap(), 45123);
-        assert_eq!(parse_port("  45123  ").unwrap(), 45123);
-        // type 의 CR 포함.
-        assert_eq!(parse_port("45123\r\n").unwrap(), 45123);
-        // 앞에 잡음(쉘 배너 등)이 있어도 마지막 줄을 취함.
-        assert_eq!(parse_port("Last login: ...\n45123\n").unwrap(), 45123);
-        assert!(parse_port("not-a-port").is_err());
-        assert!(parse_port("").is_err());
-    }
+    /// Drop에서 폴더를 지운다(panic 되감기 포함).
+    #[cfg(unix)]
+    struct OwnedDir(std::path::PathBuf);
 
-    #[test]
-    fn parse_port_failure_is_classified_as_parse_failed() {
-        // exit 0 + 빈/비숫자 stdout → 포트 파싱 실패로 분류(완료 확인 방법 절 시나리오).
-        assert_eq!(
-            parse_port("").unwrap_err().kind,
-            PortDiscoveryFailureKind::PortParseFailed
-        );
-        assert_eq!(
-            parse_port("not-a-port").unwrap_err().kind,
-            PortDiscoveryFailureKind::PortParseFailed
-        );
-    }
-
-    #[test]
-    fn classify_exit_255_or_signal_is_ssh_connection_failed() {
-        // ssh(1) 관례: 255 = 연결/인증 자체 실패. 시그널 종료(None) 도 원격 명령까지
-        // 도달 못 했다고 보아 같은 분류(완료 확인 방법 절 시나리오).
-        assert_eq!(
-            classify_by_exit_code(Some(255)),
-            PortDiscoveryFailureKind::SshConnectionFailed
-        );
-        assert_eq!(
-            classify_by_exit_code(None),
-            PortDiscoveryFailureKind::SshConnectionFailed
-        );
-    }
-
-    #[test]
-    fn classify_other_exit_codes_are_remote_instance_not_running() {
-        // exit 1 (원격 명령은 실행됐으나 실패) → 인스턴스 미실행으로 분류. 로케일과
-        // 무관하게 exit code 만으로 판정된다(완료 확인 방법 절 "임의 stderr" 시나리오).
-        assert_eq!(
-            classify_by_exit_code(Some(1)),
-            PortDiscoveryFailureKind::RemoteInstanceNotRunning
-        );
-        assert_eq!(
-            classify_by_exit_code(Some(127)),
-            PortDiscoveryFailureKind::RemoteInstanceNotRunning
-        );
-    }
-
-    #[test]
-    fn port_discovery_error_display_never_contains_raw_detail() {
-        // raw stderr(내부 명령·경로 포함)가 Display 로 새어나가지 않는지 회귀 고정.
-        let raw = "cat: /home/zilhak/.tasty/tasty.port: 그런 파일이나 디렉터리가 없습니다";
-        let err = PortDiscoveryError::new(PortDiscoveryFailureKind::RemoteInstanceNotRunning, raw);
-        assert_eq!(err.detail(), raw);
-        assert!(!err.to_string().contains("tasty.port"));
-        assert!(!err.to_string().contains("cat:"));
-    }
-
-    #[test]
-    fn pick_most_informative_prefers_ssh_connection_failed() {
-        let errors = vec![
-            PortDiscoveryError::new(PortDiscoveryFailureKind::PortParseFailed, "a"),
-            PortDiscoveryError::new(PortDiscoveryFailureKind::SshConnectionFailed, "b"),
-            PortDiscoveryError::new(PortDiscoveryFailureKind::RemoteInstanceNotRunning, "c"),
-        ];
-        assert_eq!(
-            pick_most_informative(errors).kind,
-            PortDiscoveryFailureKind::SshConnectionFailed
-        );
-    }
-
-    #[test]
-    fn pick_most_informative_prefers_instance_not_running_over_parse_failed() {
-        // 실측 시나리오: subcommand 는 빈 출력(parse 실패), file-unix/file-windows 는
-        // 포트 파일 없음(인스턴스 미실행) — 더 확정적인 "미실행" 을 대표로 고른다.
-        let errors = vec![
-            PortDiscoveryError::new(PortDiscoveryFailureKind::PortParseFailed, "empty output"),
-            PortDiscoveryError::new(
-                PortDiscoveryFailureKind::RemoteInstanceNotRunning,
-                "no file",
-            ),
-            PortDiscoveryError::new(
-                PortDiscoveryFailureKind::RemoteInstanceNotRunning,
-                "no file",
-            ),
-        ];
-        assert_eq!(
-            pick_most_informative(errors).kind,
-            PortDiscoveryFailureKind::RemoteInstanceNotRunning
-        );
-    }
-
-    #[test]
-    fn auto_fallback_chain_order_covers_all_shells() {
-        // 회귀 고정: Auto 는 subcommand → file-unix → file-windows 순서여야 한다.
-        // 이 순서가 깨지면 cmd DefaultShell 원격(file-windows 만 성공)에서 attach 불가.
-        assert_eq!(
-            AUTO_FALLBACK_CHAIN,
-            [
-                PortMode::Subcommand,
-                PortMode::FileUnix,
-                PortMode::FileWindows,
-            ]
-        );
-        // file-windows 가 마지막 단계로 반드시 포함되어야 cmd 원격을 커버한다.
-        assert!(AUTO_FALLBACK_CHAIN.contains(&PortMode::FileWindows));
-        // Auto 자기 자신은 체인에 들어가면 안 된다(무한 재귀 방지).
-        assert!(!AUTO_FALLBACK_CHAIN.contains(&PortMode::Auto));
-    }
-
-    #[test]
-    fn port_mode_as_str_roundtrips_parse() {
-        for m in [
-            PortMode::Auto,
-            PortMode::Subcommand,
-            PortMode::FileUnix,
-            PortMode::FileWindows,
-        ] {
-            assert_eq!(PortMode::parse(m.as_str()).unwrap(), m);
+    #[cfg(unix)]
+    impl Drop for OwnedDir {
+        fn drop(&mut self) {
+            if let Err(e) = std::fs::remove_dir_all(&self.0)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!("fake remote cleanup failed: {e}");
+            }
         }
     }
 
-    #[test]
-    fn detect_first_success_records_first_passing_mode() {
-        // subcommand·file-unix 실패, file-windows 성공 → cmd 원격 감지 결과.
-        let order = std::cell::RefCell::new(Vec::new());
-        let mode = detect_first_success(|m| {
-            order.borrow_mut().push(m);
-            if m == PortMode::FileWindows {
-                Ok(45123)
-            } else {
-                Err(PortDiscoveryError::new(
-                    PortDiscoveryFailureKind::RemoteInstanceNotRunning,
-                    format!("probe {m:?} failed"),
-                ))
+    /// 원격 명령 하나의 응답: 종료 코드와 stdout.
+    #[cfg(unix)]
+    #[derive(Clone, Copy)]
+    struct Reply(i32, &'static str);
+
+    #[cfg(unix)]
+    impl FakeRemote {
+        /// 순서: 레코드 subcommand, 숫자 subcommand, 레코드 파일, 숫자 파일, 명시 경로 `/x/explicit`.
+        fn new(name: &str, replies: [Reply; 5]) -> Self {
+            use std::sync::atomic::AtomicUsize;
+            static SEQ: AtomicUsize = AtomicUsize::new(0);
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "tasty-ssh-remote-{}-{seq}-{name}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&root).expect("fake remote folder");
+            let dir = OwnedDir(root);
+            let base = dir.0.join("ssh");
+            let log = base.with_extension("log");
+            let arm = |pattern: &str, Reply(rc, out): Reply| {
+                format!("  {pattern}) printf '%s' '{out}'; exit {rc};;\n")
+            };
+            let [record_cmd, port_cmd, record_file, port_file, explicit] = replies;
+            let script = format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"$*\" in\n{}{}{}{}{}  *) echo 45123;;\nesac\n",
+                arm("*/x/explicit*", explicit),
+                arm("*record-v2*", record_file),
+                arm(
+                    "*'port --record'|*\"port --record\"|*' port --record'",
+                    record_cmd
+                ),
+                arm("*tasty.port*", port_file),
+                arm("*' port'", port_cmd),
+                log = log.display(),
+            );
+            crate::write_test_script(&base, &script);
+            Self {
+                ssh: base,
+                log,
+                _dir: dir,
             }
-        })
-        .unwrap();
-        assert_eq!(mode, PortMode::FileWindows);
-        // 시도 순서가 체인과 동일해야 한다(subcommand → file-unix → file-windows).
+        }
+
+        fn discover(&self, mode: PortMode, port_file: Option<&str>) -> Result<RemoteEndpoint> {
+            discover_remote_endpoint(
+                &self.ssh,
+                &SshTarget::parse("fake-host"),
+                "tasty",
+                mode,
+                false,
+                false,
+                port_file,
+            )
+        }
+
+        fn commands(&self) -> Vec<String> {
+            std::fs::read_to_string(&self.log)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect()
+        }
+    }
+
+    #[cfg(unix)]
+    const RECORD_LINE: &str = r#"{"port":45200,"token":"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e","instance_id":"fake"}"#;
+
+    #[cfg(unix)]
+    const NONE: Reply = Reply(1, "");
+
+    /// 레코드를 내는 판은 레코드로 찾고 숫자 발견을 하지 않는다.
+    #[cfg(unix)]
+    #[test]
+    fn a_remote_with_a_record_is_found_by_its_record() {
+        let remote = FakeRemote::new(
+            "new",
+            [Reply(0, RECORD_LINE), Reply(0, "45123"), NONE, NONE, NONE],
+        );
+        let RemoteEndpoint::Record(record) =
+            remote.discover(PortMode::Subcommand, None).expect("record")
+        else {
+            panic!("expected a record");
+        };
+        assert_eq!(record.port, 45200);
+        assert_eq!(record.instance_id, "fake");
+        assert!(
+            !format!("{record:?}").contains("5e5e5e5e"),
+            "token in the record Debug"
+        );
+        let commands = remote.commands();
+        assert!(commands.iter().any(|c| c.ends_with("port --record")));
+        assert!(
+            !commands.iter().any(|c| c.ends_with(" port")),
+            "{commands:?}"
+        );
+    }
+
+    /// 레코드를 게시하지 않는 옛 판: subcommand는 모르는 인자로 실패하고 레코드 파일도 없어 숫자
+    /// 발견으로 넘어간다. 양성 대조로 숫자 파일만 있는 auto도 같은 포트를 찾는다.
+    #[cfg(unix)]
+    #[test]
+    fn an_old_remote_without_a_record_is_found_by_its_port_only() {
+        let remote = FakeRemote::new("old", [Reply(2, ""), Reply(0, "45124"), NONE, NONE, NONE]);
         assert_eq!(
-            *order.borrow(),
-            vec![
-                PortMode::Subcommand,
-                PortMode::FileUnix,
-                PortMode::FileWindows
-            ]
+            remote.discover(PortMode::Subcommand, None).expect("port"),
+            RemoteEndpoint::PortOnly(45124)
+        );
+        let files = FakeRemote::new(
+            "old-files",
+            [Reply(2, ""), Reply(1, ""), NONE, Reply(0, "45125"), NONE],
+        );
+        assert_eq!(
+            files.discover(PortMode::Auto, None).expect("port"),
+            RemoteEndpoint::PortOnly(45125)
+        );
+    }
+
+    /// 숫자 포트만 내는 판은 레코드 발견에서 비호환(`PeerTooOld`)으로 끝난다. 레코드를 내는 판은
+    /// 같은 함수로 레코드를 받는다(양성 대조).
+    #[cfg(unix)]
+    #[test]
+    fn a_record_lookup_refuses_a_remote_that_publishes_only_a_port() {
+        let old = FakeRemote::new(
+            "old-record",
+            [Reply(2, ""), Reply(0, "45124"), NONE, NONE, NONE],
+        );
+        let error = discover_remote_record(
+            &old.ssh,
+            &SshTarget::parse("fake-host"),
+            "tasty",
+            PortMode::Subcommand,
+            false,
+            false,
+            None,
+        )
+        .expect_err("a port-only remote");
+        assert!(
+            matches!(
+                error.downcast_ref::<tasty_net_transport::ConnectError>(),
+                Some(tasty_net_transport::ConnectError::PeerTooOld {
+                    evidence: tasty_net_transport::TooOldEvidence::PortOnlyDiscovery
+                })
+            ),
+            "{error:#}"
+        );
+        let new = FakeRemote::new(
+            "new-record",
+            [Reply(0, RECORD_LINE), NONE, NONE, NONE, NONE],
+        );
+        let record = discover_remote_record(
+            &new.ssh,
+            &SshTarget::parse("fake-host"),
+            "tasty",
+            PortMode::Subcommand,
+            false,
+            false,
+            None,
+        )
+        .expect("record");
+        assert_eq!(record.port, 45200);
+    }
+
+    /// 원격이 끝난 인스턴스라고 답하면 레코드 단계에서 끝나고 숫자 발견으로 넘어가지 않는다.
+    #[cfg(unix)]
+    #[test]
+    fn an_exited_remote_instance_stops_before_the_port_lookup() {
+        let remote = FakeRemote::new(
+            "exited",
+            [
+                Reply(PORT_COMMAND_EXITED_INSTANCE_CODE, ""),
+                Reply(0, "45123"),
+                Reply(0, RECORD_LINE),
+                Reply(0, "45123"),
+                NONE,
+            ],
+        );
+        let err = remote.discover(PortMode::Auto, None).expect_err("exited");
+        assert_eq!(
+            err.downcast_ref::<PortDiscoveryError>().map(|e| e.kind),
+            Some(PortDiscoveryFailureKind::RemoteInstanceExited)
+        );
+        assert!(!remote.commands().iter().any(|c| c.ends_with(" port")));
+    }
+
+    /// Given 레코드가 없어 숫자 포트를 다시 찾는 attach, When 숫자 조회가 인스턴스 종료를 확정하면,
+    /// Then attach 도 browse 처럼 그 마지막 실패(인스턴스 종료)를 돌려준다.
+    #[cfg(unix)]
+    #[test]
+    fn an_attach_keeps_the_exit_the_port_lookup_confirmed() {
+        let remote = FakeRemote::new(
+            "attach-exited",
+            [
+                Reply(2, ""),
+                Reply(PORT_COMMAND_EXITED_INSTANCE_CODE, ""),
+                NONE,
+                NONE,
+                NONE,
+            ],
+        );
+        let route = AttachRoute {
+            ssh: remote.ssh.clone(),
+            target: SshTarget::parse("fake-host"),
+            remote_tasty: "tasty".to_string(),
+            mode: PortMode::Subcommand,
+            verify: false,
+            debug: false,
+            port_file: None,
+        };
+        let Err(err) = connect_attach(&route, &tasty_net_transport::AttemptCancel::new()) else {
+            panic!("an exited remote instance connected");
+        };
+        assert_eq!(
+            err.downcast_ref::<PortDiscoveryError>().map(|e| e.kind),
+            Some(PortDiscoveryFailureKind::RemoteInstanceExited),
+            "{err:#}"
+        );
+        assert!(
+            remote.commands().iter().any(|c| c.ends_with(" port")),
+            "the port lookup ran"
+        );
+    }
+
+    /// SSH 연결 실패는 같은 대상의 숫자 발견으로 다시 시도하지 않는다.
+    #[cfg(unix)]
+    #[test]
+    fn a_connection_failure_is_not_retried_as_a_port_lookup() {
+        let remote = FakeRemote::new(
+            "down",
+            [Reply(255, ""), Reply(0, "45123"), NONE, NONE, NONE],
+        );
+        let err = remote
+            .discover(PortMode::Subcommand, None)
+            .expect_err("connection failure");
+        assert_eq!(
+            err.downcast_ref::<PortDiscoveryError>().map(|e| e.kind),
+            Some(PortDiscoveryFailureKind::SshConnectionFailed)
+        );
+        assert!(!remote.commands().iter().any(|c| c.ends_with(" port")));
+    }
+
+    /// 명시 경로는 레코드 경로로 읽는다. 숫자면 `PortOnly`, 없으면 다른 경로로 넘어가지 않는다.
+    #[cfg(unix)]
+    #[test]
+    fn an_explicit_path_is_read_as_the_record_and_alone() {
+        let record = FakeRemote::new(
+            "explicit-record",
+            [NONE, NONE, NONE, NONE, Reply(0, RECORD_LINE)],
+        );
+        assert!(matches!(
+            record.discover(PortMode::Auto, Some("/x/explicit")),
+            Ok(RemoteEndpoint::Record(r)) if r.port == 45200
+        ));
+        let numeric = FakeRemote::new("explicit-port", [NONE, NONE, NONE, NONE, Reply(0, "45126")]);
+        assert_eq!(
+            numeric
+                .discover(PortMode::Auto, Some("/x/explicit"))
+                .expect("port"),
+            RemoteEndpoint::PortOnly(45126)
+        );
+        let missing = FakeRemote::new(
+            "explicit-missing",
+            [
+                Reply(0, RECORD_LINE),
+                Reply(0, "45123"),
+                NONE,
+                Reply(0, "45123"),
+                NONE,
+            ],
+        );
+        assert!(
+            missing
+                .discover(PortMode::Auto, Some("/x/explicit"))
+                .is_err()
+        );
+        assert!(
+            missing
+                .commands()
+                .iter()
+                .filter(|c| c.contains("fake-host"))
+                .all(|c| c.contains("/x/explicit")),
+            "{:?}",
+            missing.commands()
         );
     }
 
     #[test]
-    fn detect_first_success_takes_earliest_mode() {
-        // 첫 모드가 성공하면 즉시 멈춘다.
-        let mut calls = 0;
-        let mode = detect_first_success(|_| {
-            calls += 1;
-            Ok(1234)
-        })
-        .unwrap();
-        assert_eq!(mode, PortMode::Subcommand);
-        assert_eq!(calls, 1);
-    }
-
-    #[test]
-    fn detect_first_success_all_fail_is_err() {
-        let r = detect_first_success(|m| {
-            Err(PortDiscoveryError::new(
-                PortDiscoveryFailureKind::RemoteInstanceNotRunning,
-                format!("{m:?} down"),
-            ))
-        });
-        assert!(r.is_err());
+    fn the_record_config_carries_the_record_names() {
+        let config = record_discovery_config("tasty", true, None);
+        assert_eq!(config.remote_args, vec!["port", "--record"]);
+        assert_eq!(config.port_file, "tasty.port.record-v2");
+        assert_eq!(config.data_dir, ".tasty-debug");
+        assert_eq!(
+            record_discovery_config("tasty", false, Some("/p")).explicit_port_file,
+            Some("/p".to_string())
+        );
     }
 
     #[test]
@@ -1680,215 +1201,37 @@ mod tests {
     }
 
     #[test]
-    fn explicit_port_file_prefers_cat_then_type() {
-        // 명시 port_file 은 관례 `~/.tasty/tasty.port` 대신 그 경로를 직접 읽는다.
-        let cmds = explicit_file_commands("/data/x/tasty.port");
-        assert_eq!(cmds[0], "cat /data/x/tasty.port"); // 최우선(unix/powershell/git bash)
-        assert_eq!(cmds[1], "type /data/x/tasty.port"); // fallback(cmd)
-        // 표준 관례 경로 문자열을 포함하지 않는다.
-        assert!(!cmds[0].contains(".tasty/tasty.port"));
+    fn the_launcher_binds_children_to_the_host() {
+        let launcher = launcher(Path::new("ssh"), true);
+        assert!(!launcher.spawn_hook().is_default());
+        assert!(launcher.verifies_host_keys());
+        assert!(!super::launcher(Path::new("ssh"), false).verifies_host_keys());
     }
 
     #[test]
-    fn remote_tasty_dir_branches() {
-        assert_eq!(remote_tasty_dir(true), ".tasty-debug");
-        assert_eq!(remote_tasty_dir(false), ".tasty");
+    fn the_discovery_config_carries_the_tasty_conventions() {
+        let release = discovery_config("/opt/tasty", false, None);
+        assert_eq!(release.remote_program, "/opt/tasty");
+        assert_eq!(release.remote_args, ["port"]);
+        assert_eq!(release.data_dir, ".tasty");
+        assert_eq!(release.port_file, "tasty.port");
+        assert_eq!(release.explicit_port_file, None);
+        let debug = discovery_config("tasty", true, Some("/srv/tasty.port"));
+        assert_eq!(debug.data_dir, ".tasty-debug");
+        assert_eq!(debug.explicit_port_file.as_deref(), Some("/srv/tasty.port"));
     }
 
     #[test]
-    fn resolve_ssh_path_nonempty() {
-        let p = resolve_ssh_path();
-        assert!(!p.as_os_str().is_empty());
-        #[cfg(not(windows))]
-        assert_eq!(p, std::path::PathBuf::from("ssh"));
-    }
-
-    #[test]
-    fn backoff_grows_and_resets() {
-        let mut b = Backoff::new();
-        assert_eq!(b.current(), Duration::from_millis(500));
-        // sleep 은 시간을 쓰므로 non-blocking `advance()`(`docs/dev-guide/attach-behavior.md`
-        // "non-blocking 스케줄링" 절 — GUI 스케줄러 전용)로 증가 로직만 검증한다.
-        b.advance();
-        assert_eq!(b.current(), Duration::from_secs(1));
-        b.cur = b.max; // 상한 확인
-        b.advance();
-        assert_eq!(b.current(), Duration::from_secs(30));
-        b.reset();
-        assert_eq!(b.current(), Duration::from_millis(500));
-    }
-
-    #[test]
-    fn reserve_local_port_holds_a_usable_port() {
-        // 리스너를 잡은 채 검증한다 — 예전 테스트는 확보한 포트를 놓았다가 다시
-        // bind 해서, 그 사이 다른 프로세스/테스트가 같은 포트를 채가면 깨지는 TOCTOU 였다.
-        let (listener, p) = reserve_local_port().unwrap();
-        assert!(p > 0);
-        // 판별력: 잡고 있는 동안 같은 포트 재bind 는 실패해야 한다(리스너가 실제 점유 중).
-        // local_addr 재읽기는 같은 불변 속성의 재읽기라 항진명제였다 — usable 을 재지 못한다.
-        assert!(
-            std::net::TcpListener::bind(("127.0.0.1", p)).is_err(),
-            "reserved port {p} must be held while the listener is alive"
-        );
-        // drop 후 재bind 가능 여부는 OS 정책에 대한 단언이지 `reserve_local_port` 의 계약이
-        // 아니다 — 커널은 방금 푼 포트를 이 프로세스에 예약하지 않으므로, 여러 워크트리가
-        // 병렬로 도는 머신에서는 그 창에 남이 들어와 확률적으로 깨진다(대조군이 창을 옮겼을
-        // 뿐 없애지 못했다). 앞 단언(점유 중 재bind 실패)이 계약을 결정적으로 세운다.
-        drop(listener);
-    }
-
-    /// 등록된 자식은 `cancel()` 로 kill + reaping 된다 — 실제 ssh 없이 오래 사는 더미
-    /// 자식(`sleep`)으로 kill+wait 계약만 고정한다. `cancel()` 이 `wait` 까지 하므로
-    /// 테스트가 60초를 기다리지 않고 끝나는 것 자체가 kill 이 먹혔다는 증거다.
-    #[cfg(unix)]
-    #[test]
-    fn cancel_kills_and_reaps_registered_child() {
-        let handle = SshCancel::new();
-        let child = Command::new("sleep")
-            .arg("60")
-            .stdin(Stdio::null())
-            .spawn()
-            .expect("sleep spawn");
-        handle.register(child).expect("취소 전이므로 등록 성공");
-
-        const CEILING: Duration = Duration::from_secs(10);
-        // 프로세스 생성 대조군은 변동이 커서 판정에 쓰지 않는다.
-        let t0 = Instant::now();
-        handle.cancel();
-        let elapsed = t0.elapsed();
-        assert!(elapsed < CEILING, "kill 후 즉시 reaping: {elapsed:?}");
-        assert!(handle.is_cancelled());
-        // cancel 이 자식을 가져가 정리했으므로 회수할 것이 남지 않는다.
-        assert!(handle.reclaim().is_none());
-    }
-
-    /// 취소된 뒤 도착한 자식 등록은 거부되고 호출자에게 돌려준다(자식이 새지 않게).
-    #[cfg(unix)]
-    #[test]
-    fn register_after_cancel_is_rejected() {
-        let handle = SshCancel::new();
-        handle.cancel();
-        let child = Command::new("sleep")
-            .arg("60")
-            .stdin(Stdio::null())
-            .spawn()
-            .expect("sleep spawn");
-        let mut rejected = handle.register(child).expect_err("취소 후에는 등록 거부");
-        kill_and_reap(&mut rejected);
-    }
-
-    /// 취소된 스코프는 실행 불가능한 명령의 spawn 오류보다 먼저 Cancelled를 반환한다.
-    #[test]
-    fn cancelled_scope_skips_spawn() {
-        let handle = SshCancel::new();
-        let _scope = handle.scope();
-        handle.cancel();
-        // 띄울 수 없는 명령 — 띄웠다면 `SshConnectionFailed` 다. `Cancelled` 가 나오는
-        // 것이 곧 안 띄웠다는 사건이고, 경과 상한 없이 판정된다.
-        let err =
-            run_capture_with_budget(unspawnable_command(), Duration::from_secs(10), "cancelled")
-                .expect_err("취소된 스코프");
+    fn the_failure_display_is_translated_and_hides_the_detail() {
+        let err = PortDiscoveryError {
+            kind: PortDiscoveryFailureKind::TimedOut,
+            detail: "ssh(/usr/bin/ssh): killed after 20 s".into(),
+        };
         assert_eq!(
-            err.kind,
-            PortDiscoveryFailureKind::Cancelled,
-            "spawn 을 시도했으면 SshConnectionFailed 가 나왔을 것이다: {err}"
+            err.to_string(),
+            tasty_i18n::t("ssh.port_discovery.timed_out")
         );
-    }
-
-    /// 상한이 남아 있어도 **외부 취소**가 진행 중인 자식을 끊는다(사용자 의도 경로).
-    #[cfg(unix)]
-    #[test]
-    fn external_cancel_cuts_child_before_budget() {
-        let handle = SshCancel::new();
-        let _scope = handle.scope();
-        let killer = handle.clone();
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
-            killer.cancel();
-        });
-        const CEILING: Duration = Duration::from_secs(5);
-        // 프로세스 생성 대조군은 변동이 커서 판정에 쓰지 않는다.
-        let started = Instant::now();
-        // 예산 10초, 자식은 60초 — 취소가 없으면 10초를 다 쓴다.
-        let err = run_capture_with_budget(
-            never_returns_command(),
-            Duration::from_secs(10),
-            "external cancel",
-        )
-        .expect_err("취소된 조회");
-        t.join().expect("killer 스레드");
-        assert_eq!(err.kind, PortDiscoveryFailureKind::Cancelled);
-        let elapsed = started.elapsed();
-        assert!(elapsed < CEILING, "상한 만료 전에 끊겨야 한다: {elapsed:?}");
-    }
-
-    /// 취소로 죽은 자식은 **타임아웃으로 분류되지 않는다**. 취소 kill 은 시그널 종료라
-    /// exit code 만 보면 상한 초과와 구분되지 않으므로, 소유권 자리에서 확정한다.
-    #[cfg(unix)]
-    #[test]
-    fn cancelled_child_is_not_reported_as_timeout() {
-        let handle = SshCancel::new();
-        let _scope = handle.scope();
-        let child = never_returns_command()
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn");
-        let mut owner = ChildOwner::adopt(child, "cancel vs timeout").expect("adopt");
-
-        handle.cancel(); // 자식을 가져가 kill + wait
-
-        // 기다릴 대상이 사라졌으므로 상한 만료가 아니라 즉시 종료로 본다.
-        assert!(wait_with_timeout(&mut owner, Duration::from_secs(5)));
-        let err = owner.finish("cancel vs timeout").expect_err("취소된 자식");
-        assert_eq!(err.kind, PortDiscoveryFailureKind::Cancelled);
-    }
-
-    /// 예산 소진과 취소가 둘 다 해당되면 취소가 이긴다(예산 0 은 `TimedOut` 의 자리지만,
-    /// 사용자가 끊었다는 확정 사실이 더 정확하다).
-    #[test]
-    fn cancel_wins_over_exhausted_budget() {
-        let handle = SshCancel::new();
-        let _scope = handle.scope();
-        handle.cancel();
-        let err = run_capture_with_budget(never_returns_command(), Duration::ZERO, "both")
-            .expect_err("취소 + 예산 0");
-        assert_eq!(err.kind, PortDiscoveryFailureKind::Cancelled);
-    }
-
-    /// 반대 방향 비회귀: 취소 스코프가 설치돼 있어도 **취소하지 않았으면** 상한 초과는
-    /// 그대로 `TimedOut` 이다(취소 배선이 타임아웃 분류를 가로채지 않는다).
-    #[test]
-    fn uncancelled_scope_still_times_out() {
-        let handle = SshCancel::new();
-        let _scope = handle.scope();
-        let err = run_capture_with_budget(
-            never_returns_command(),
-            Duration::from_millis(300),
-            "still timeout",
-        )
-        .expect_err("상한 초과");
-        assert_eq!(err.kind, PortDiscoveryFailureKind::TimedOut);
-        assert!(!handle.is_cancelled());
-    }
-
-    /// 스코프 가드는 drop 시 이전 설치 상태로 되돌린다(중첩/누수 방지).
-    #[test]
-    fn cancel_scope_restores_previous() {
-        assert!(current_cancel().is_none());
-        let outer = SshCancel::new();
-        {
-            let _g = outer.scope();
-            assert!(current_cancel().is_some());
-            let inner = SshCancel::new();
-            {
-                let _g2 = inner.scope();
-                inner.cancel();
-                assert!(cancel_requested());
-            }
-            assert!(!cancel_requested(), "가드 drop 후 outer 로 복귀");
-        }
-        assert!(current_cancel().is_none());
+        assert!(!err.to_string().contains("/usr/bin/ssh"));
+        assert!(err.detail().contains("/usr/bin/ssh"));
     }
 }

@@ -12,16 +12,27 @@ use tasty_ui_widgets::{hspace, vspace};
 /// 종료 확인 다이얼로그. 사용자에게 종료/최소화를 묻는다.
 pub struct QuitView {
     pub base: ViewBase,
-    shown: bool,
+    pub(crate) deadline: Option<std::time::Instant>,
     pending_action: ViewAction,
+    /// This window's clipboard. A copy from its selectable labels goes through the copy door.
+    clipboard: crate::clipboard::terminal::TerminalClipboard,
+    /// The window's own toast stack, which shows the copy result. App keeps its lifetime on the
+    /// global value (`App::sync_auxiliary_toast_lifetime`).
+    pub(crate) toasts: crate::adapters::ui::ToastManager,
 }
 
 impl QuitView {
-    pub fn new(gpu: GpuState, winit: Arc<winit::window::Window>) -> Self {
+    pub fn new(
+        gpu: GpuState,
+        winit: Arc<winit::window::Window>,
+        clipboard: crate::clipboard::terminal::TerminalClipboard,
+    ) -> Self {
         Self {
             base: ViewBase::new(gpu, winit),
-            shown: false,
+            deadline: None,
             pending_action: ViewAction::None,
+            clipboard,
+            toasts: crate::adapters::ui::ToastManager::new(),
         }
     }
 }
@@ -41,44 +52,12 @@ impl View for QuitView {
     }
 
     fn handle_event(&mut self, event: WindowEvent, _ctx: &mut ViewCtx<'_>) -> ViewAction {
-        // RedrawRequested 를 egui 에 넘기면 항상 repaint=true → mark_dirty →
-        // request_redraw → RedrawRequested 무한 루프(busy-loop)가 된다. 렌더는
-        // 아래 RedrawRequested arm 이 담당하므로 egui input 으로 넘기지 않는다.
-        if !matches!(&event, WindowEvent::RedrawRequested) {
-            let (_, egui_repaint) = self.base.gpu.handle_egui_event(&self.base.winit, &event);
-            if egui_repaint {
-                self.mark_dirty();
-            }
+        if matches!(event, WindowEvent::RedrawRequested)
+            && let Some(action) = crate::view::replay_edit_keys(self, Self::handle_judged_event)
+        {
+            return action;
         }
-
-        match event {
-            WindowEvent::CloseRequested => return ViewAction::Close,
-            WindowEvent::Resized(new_size) => {
-                self.base.gpu.resize(new_size);
-                self.mark_dirty();
-            }
-            WindowEvent::RedrawRequested => {
-                self.render();
-            }
-            WindowEvent::CursorMoved { .. } => {
-                self.mark_dirty();
-            }
-            WindowEvent::KeyboardInput { ref event, .. } => {
-                use winit::event::ElementState;
-                use winit::keyboard::{Key, NamedKey};
-                if event.state == ElementState::Pressed
-                    && let Key::Named(NamedKey::Escape) = &event.logical_key
-                {
-                    return self.on_escape();
-                }
-            }
-            _ => {}
-        }
-
-        match &self.pending_action {
-            ViewAction::None => ViewAction::None,
-            _ => std::mem::replace(&mut self.pending_action, ViewAction::None),
-        }
+        self.handle_judged_event(event, None)
     }
 
     fn render(&mut self) {
@@ -89,6 +68,7 @@ impl View for QuitView {
 
         let raw_input = self.base.gpu.take_egui_input(&self.base.winit);
         let pending = &mut self.pending_action;
+        let toasts = &mut self.toasts;
         let th = crate::theme::theme();
 
         let full_output = self.base.gpu.run_egui(raw_input, |ctx| {
@@ -136,11 +116,22 @@ impl View for QuitView {
                     );
                 });
             });
+
+            toasts.draw(
+                ctx,
+                &crate::adapters::ui::LayoutContext::window_only(),
+                false,
+            );
         });
 
-        self.base
-            .gpu
-            .finish_egui_frame(&self.base.winit, full_output);
+        self.base.finish_egui_frame(full_output);
+        if crate::clipboard::copy::copy_egui_text(
+            &mut self.base.gpu,
+            &mut self.clipboard,
+            &mut self.toasts,
+        ) {
+            self.mark_dirty();
+        }
 
         self.reveal_after_first_render();
 
@@ -152,11 +143,72 @@ impl View for QuitView {
 
 impl ModalView for QuitView {
     fn shown(&self) -> bool {
-        self.shown
+        self.deadline.is_some()
     }
     fn set_shown(&mut self, v: bool) {
-        self.shown = v;
+        if v {
+            self.deadline.get_or_insert_with(|| {
+                std::time::Instant::now() + std::time::Duration::from_secs(30)
+            });
+        } else {
+            self.deadline = None;
+        }
     }
 }
 
 impl sealed::Sealed for QuitView {}
+
+impl QuitView {
+    /// 창 이벤트 하나. 편집 키 판정이 가져간 이벤트는 egui와 창 자체 처리 모두 건너뛰고, 보류가 풀리면
+    /// `replay_edit_keys`로 다시 온다. `judged`는 그때 원래 키가 판정받은 편집이다.
+    fn handle_judged_event(
+        &mut self,
+        event: WindowEvent,
+        judged: Option<crate::adapters::ui::input::edit_key::EditKey>,
+    ) -> ViewAction {
+        // RedrawRequested 를 egui 에 넘기면 항상 repaint=true → mark_dirty →
+        // request_redraw → RedrawRequested 무한 루프(busy-loop)가 된다. 렌더는
+        // 아래 RedrawRequested arm 이 담당하므로 egui input 으로 넘기지 않는다.
+        let to_egui = !matches!(&event, WindowEvent::RedrawRequested);
+        crate::view::judged_window_event(
+            self,
+            event,
+            judged,
+            to_egui,
+            crate::view::judged_event::WindowOwn::plain(Self::own_event),
+            |_| None,
+        )
+    }
+
+    /// 편집 키 판정과 egui를 지난 이벤트의 창 자체 처리.
+    fn own_event(&mut self, event: WindowEvent) -> ViewAction {
+        match event {
+            WindowEvent::CloseRequested => return ViewAction::Close,
+            WindowEvent::Resized(new_size) => {
+                self.base.gpu.resize(new_size);
+                self.mark_dirty();
+            }
+            WindowEvent::RedrawRequested => {
+                self.render();
+            }
+            WindowEvent::CursorMoved { .. } => {
+                self.mark_dirty();
+            }
+            WindowEvent::KeyboardInput { ref event, .. } => {
+                use winit::event::ElementState;
+                use winit::keyboard::{Key, NamedKey};
+                if event.state == ElementState::Pressed
+                    && let Key::Named(NamedKey::Escape) = &event.logical_key
+                {
+                    return self.on_escape();
+                }
+            }
+            _ => {}
+        }
+
+        match &self.pending_action {
+            ViewAction::None => ViewAction::None,
+            _ => std::mem::replace(&mut self.pending_action, ViewAction::None),
+        }
+    }
+}

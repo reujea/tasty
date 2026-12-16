@@ -28,7 +28,19 @@ impl PluginManager {
         plugin_id: &str,
         buffer_id: SharedBufferId,
     ) -> Option<&SharedMemory> {
-        self.plugin_buffers.get(plugin_id)?.get(&buffer_id)
+        self.plugin_buffers
+            .get(plugin_id)?
+            .get(&buffer_id)
+            .map(AsRef::as_ref)
+    }
+
+    /// Retain this specific mapping while a native window draws an admitted frame.
+    pub fn retain_plugin_buffer(
+        &self,
+        plugin_id: &str,
+        buffer_id: SharedBufferId,
+    ) -> Option<std::sync::Arc<SharedMemory>> {
+        self.plugin_buffers.get(plugin_id)?.get(&buffer_id).cloned()
     }
 
     /// 닫은 surface·popup·banner의 호스트 공유 매핑을 해제한다.
@@ -77,8 +89,8 @@ impl PluginManager {
         call_id: u64,
         size: u64,
     ) -> Result<SharedBufferCreateResult, String> {
-        // TODO(권한모델): manifest 권한 도입 후 plugin별 permissions.max_shared_buffer_bytes 로 대체.
-        const MAX_BYTES: u64 = 1 << 30; // 1 GiB. manifest 권한 도입 전 임시 상한.
+        // TODO(버퍼 상한): plugin별 상한이 필요해지면 매니페스트 선언으로 받는다.
+        const MAX_BYTES: u64 = 1 << 30; // 1 GiB. 모든 plugin 공통 상한.
         if size == 0 {
             return Err("shared_buffer.create: size must be > 0".into());
         }
@@ -133,7 +145,7 @@ impl PluginManager {
         self.plugin_buffers
             .entry(plugin_id.to_string())
             .or_default()
-            .insert(id, mem);
+            .insert(id, std::sync::Arc::new(mem));
         drop(payload);
         Ok(SharedBufferCreateResult {
             id,
@@ -154,8 +166,8 @@ impl PluginManager {
         call_id: u64,
         size: u64,
     ) -> Result<SharedBufferCreateResult, String> {
-        // TODO(권한모델): manifest 권한 도입 후 plugin별 permissions.max_shared_buffer_bytes 로 대체.
-        const MAX_BYTES: u64 = 1 << 30; // 1 GiB. manifest 권한 도입 전 임시 상한.
+        // TODO(버퍼 상한): plugin별 상한이 필요해지면 매니페스트 선언으로 받는다.
+        const MAX_BYTES: u64 = 1 << 30; // 1 GiB. 모든 plugin 공통 상한.
         if size == 0 {
             return Err("shared_buffer.create: size must be > 0".into());
         }
@@ -209,7 +221,7 @@ impl PluginManager {
         self.plugin_buffers
             .entry(plugin_id.to_string())
             .or_default()
-            .insert(id, mem);
+            .insert(id, std::sync::Arc::new(mem));
         drop(payload);
         Ok(SharedBufferCreateResult {
             id,

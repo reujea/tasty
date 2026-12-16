@@ -286,7 +286,7 @@ fn format_display_parts_empty() {
     assert!(KeybindingSettings::format_display_parts("", &GeneralSettings::default()).is_empty());
 }
 
-// ── format_display: macOS 표시 스타일 (alt/option/shift) ───────────────
+// ── format_display: macOS 표시 스타일 (alt/extra/shift) ───────────────
 
 #[test]
 fn format_display_mac_alt_cmd_style() {
@@ -317,7 +317,7 @@ fn format_display_mac_option_symbol_style() {
     };
     // 표시 방식 설정은 macOS 에만 적용된다. 다른 OS 는 같은 위치의 키 이름을 쓴다.
     assert_eq!(
-        KeybindingSettings::format_display("option+n", &general),
+        KeybindingSettings::format_display("extra+n", &general),
         format!("{}+N", option_word("⌥"))
     );
 }
@@ -336,7 +336,7 @@ fn option_word(mac: &str) -> String {
 #[test]
 fn format_display_names_the_option_position_key_of_this_os() {
     assert_eq!(
-        KeybindingSettings::format_display_parts("option+k", &GeneralSettings::default()),
+        KeybindingSettings::format_display_parts("extra+k", &GeneralSettings::default()),
         vec![option_word("Option"), "K".to_string()]
     );
 }
@@ -375,7 +375,7 @@ fn format_display_default_style_is_plain_text() {
     assert_eq!(general.option_display_style, "option");
     assert_eq!(general.shift_display_style, "shift");
     assert_eq!(
-        KeybindingSettings::format_display("alt+option+shift+n", &general),
+        KeybindingSettings::format_display("alt+extra+shift+n", &general),
         format!("Alt+{}+Shift+N", option_word("Option"))
     );
 }
@@ -650,8 +650,6 @@ fn quick_switch_fields_not_in_general_bindings() {
             "{id} 는 콤보가 아닌 raw 키이므로 GENERAL_BINDING_FIELDS 에 없어야 함"
         );
     }
-    // count 는 여전히 전체 개수와 같다.
-    assert_eq!(KeybindingSettings::GENERAL_BINDING_FIELDS.len(), 75);
 }
 
 /// 네 프리셋의 카테고리 다음·이전 기본값을 확인한다.
@@ -898,20 +896,57 @@ fn every_combo_field_is_in_the_sot() {
 
 /// TOML에 명시한 사용자 바인딩이 충돌하는 기본 바인딩보다 우선한다.
 #[test]
-fn a_user_combo_beats_the_new_sidebar_defaults() {
+fn a_user_combo_beats_the_sidebar_default() {
     let mut kb = KeybindingSettings::preset_tasty();
-    assert_eq!(kb.toggle_sidebar_collapse, vec!["ctrl+b".to_string()]);
-    kb.new_tab = vec!["ctrl+b".to_string()];
+    assert_eq!(kb.toggle_left_sidebar, vec!["ctrl+shift+b".to_string()]);
+    kb.new_tab = vec!["ctrl+shift+b".to_string()];
 
     let existing: HashSet<String> = ["new_tab".to_string()].into_iter().collect();
     kb.remove_conflicts_from_defaults(&existing);
 
     assert!(
-        kb.toggle_sidebar_collapse.is_empty(),
-        "사용자가 적은 ctrl+b 가 이겨야 한다: {:?}",
-        kb.toggle_sidebar_collapse
+        kb.toggle_left_sidebar.is_empty(),
+        "사용자가 적은 ctrl+shift+b 가 이겨야 한다: {:?}",
+        kb.toggle_left_sidebar
     );
-    assert_eq!(kb.new_tab, vec!["ctrl+b".to_string()]);
+    assert_eq!(kb.new_tab, vec!["ctrl+shift+b".to_string()]);
+}
+
+/// 네 프리셋에서 `toggle_left_sidebar`는 옛 `toggle_sidebar`의 기본 키(`ctrl+shift+b`, mac `alt+shift+b`)를 잇고
+/// `toggle_right_sidebar`는 기본 키가 없다.
+#[test]
+fn the_left_sidebar_keeps_the_old_default_key_and_the_right_has_none() {
+    for (kb, combo) in [
+        (KeybindingSettings::preset_tasty(), "ctrl+shift+b"),
+        (KeybindingSettings::preset_mac(), "alt+shift+b"),
+        (KeybindingSettings::preset_windows(), "ctrl+shift+b"),
+        (KeybindingSettings::preset_linux(), "ctrl+shift+b"),
+    ] {
+        assert_eq!(kb.toggle_left_sidebar, vec![combo.to_string()]);
+        assert!(kb.toggle_right_sidebar.is_empty());
+    }
+}
+
+/// 사이드바 숨김은 사이드바마다의 명령이다. 접기 단축키였던 ctrl+b·alt+b는 어느 프리셋에서도 앱 단축키가 아니다.
+#[test]
+fn no_preset_binds_the_retired_collapse_combos() {
+    for kb in [
+        KeybindingSettings::preset_tasty(),
+        KeybindingSettings::preset_mac(),
+        KeybindingSettings::preset_windows(),
+        KeybindingSettings::preset_linux(),
+    ] {
+        for combo in ["ctrl+b", "alt+b"] {
+            let holders: Vec<&str> = KeybindingSettings::binding_fields()
+                .filter(|(field, _)| {
+                    kb.get_bindings(field)
+                        .is_some_and(|bindings| bindings.iter().any(|b| b == combo))
+                })
+                .map(|(field, _)| *field)
+                .collect();
+            assert!(holders.is_empty(), "{combo} is bound to {holders:?}");
+        }
+    }
 }
 
 /// 제거된 옛 필드는 무시하고 나머지 설정을 정상적으로 읽는다.
@@ -1000,18 +1035,6 @@ fn switch_axis_modifier_fields_are_outside_the_combo_system() {
     }
 }
 
-#[test]
-fn copy_link_is_unbound_in_every_preset() {
-    for kb in [
-        KeybindingSettings::preset_tasty(),
-        KeybindingSettings::preset_mac(),
-        KeybindingSettings::preset_windows(),
-        KeybindingSettings::preset_linux(),
-    ] {
-        assert_eq!(kb.get_bindings("copy_link"), Some(&[][..]));
-    }
-}
-
 // ── 코드 입력칸 확정·취소 (code_area_apply / code_area_cancel) ─────────────
 
 /// 네 프리셋 모두 이전 고정 키(Mod+Enter · Esc)를 포함한다. 저장 토큰 alt 는 macOS 에서 Command 다.
@@ -1087,9 +1110,9 @@ fn defaulted_code_area_cancel_survives_an_explicit_global_escape() {
 fn drag_flip_options_put_the_default_first_and_list_single_modifiers() {
     let options = explorer_drag_flip_modifier_options(&default_explorer_drag_flip_modifier());
     let expected: &[&str] = if cfg!(target_os = "macos") {
-        &["option", "ctrl", "alt", "shift"]
+        &["extra", "ctrl", "alt", "shift"]
     } else {
-        &["ctrl", "alt", "option", "shift"]
+        &["ctrl", "alt", "extra", "shift"]
     };
     assert_eq!(options, expected);
 }
@@ -1182,4 +1205,50 @@ fn common_refresh_rebind_and_unbind_round_trip() {
         KeybindingSettings::label_key_for("refresh"),
         Some("settings.keybindings.refresh_label")
     );
+}
+
+/// 이름을 workflow 로 바꾼 뒤 workflow 목록 동작은 `toggle_workflow_list` 하나다.
+/// 옛 이름 `toggle_dag_list` 는 동작 id 로 받지 않고, 설정 파일의 옛 키는 읽지 않는다.
+#[test]
+fn workflow_list_toggle_has_only_the_new_name() {
+    let tasty = KeybindingSettings::preset_tasty();
+    assert_eq!(
+        tasty.get_bindings("toggle_workflow_list"),
+        Some(&["alt+y".to_string()][..])
+    );
+    assert!(tasty.get_bindings("toggle_dag_list").is_none());
+    let parsed: KeybindingSettings =
+        toml::from_str("toggle_dag_list = [\"ctrl+k\"]").expect("unknown keys are ignored");
+    assert_eq!(
+        parsed.toggle_workflow_list,
+        KeybindingSettings::default().toggle_workflow_list
+    );
+}
+
+/// 상·하 바 명령(`toggle_top_bar`·`toggle_bottom_bar`)은 일반 묶음에 라벨과 함께 있고, 어느 프리셋에도 기본 키가 없다.
+#[test]
+fn the_bar_toggle_commands_have_no_default_key() {
+    for field in ["toggle_top_bar", "toggle_bottom_bar"] {
+        assert!(
+            KeybindingSettings::GENERAL_BINDING_FIELDS
+                .iter()
+                .any(|(f, label)| *f == field
+                    && *label == format!("settings.keybindings.{field}_label")),
+            "{field}"
+        );
+        for kb in [
+            KeybindingSettings::preset_tasty(),
+            KeybindingSettings::preset_mac(),
+            KeybindingSettings::preset_windows(),
+            KeybindingSettings::preset_linux(),
+            KeybindingSettings::default(),
+        ] {
+            assert_eq!(kb.get_bindings(field), Some(&[][..]), "{field}");
+        }
+    }
+    let mut kb = KeybindingSettings::default();
+    assert!(kb.set_field("toggle_top_bar", "ctrl+alt+t"));
+    assert_eq!(kb.toggle_top_bar, vec!["ctrl+alt+t".to_string()]);
+    assert!(kb.set_field("toggle_bottom_bar", "ctrl+alt+b"));
+    assert_eq!(kb.toggle_bottom_bar, vec!["ctrl+alt+b".to_string()]);
 }

@@ -8,11 +8,15 @@
 mod accessor;
 mod calc;
 mod duration_accessor;
+mod ink_grounds;
 mod tracking_accessor;
 
 /// 토큰 경로와 SIZING 필드의 대응표. 접근자 생성과 치수 대조 시험에서 공유한다.
 pub use accessor::SEMANTIC_DIM_TO_THEME_FIELD;
-use accessor::{generate_component_accessors, generate_semantic_color_accessors};
+use accessor::{
+    generate_component_accessors, generate_semantic_color_accessors, generated_color_accessor_names,
+};
+pub use ink_grounds::{INK_ALIASES, INK_FIT_NON_TARGETS, INK_FIT_TARGETS};
 use tracking_accessor::generate_tracking_accessors;
 
 use std::collections::BTreeMap;
@@ -258,6 +262,8 @@ pub struct Generated {
     pub files: Vec<(&'static str, String)>,
     pub type_appearance_files: Vec<(&'static str, String)>,
     pub skips: Vec<String>,
+    /// 생성을 멈춰야 하는 오류(대응 없는 바탕·잉크 토큰 등). 비어 있어야 생성물이 맞다.
+    pub errors: Vec<String>,
 }
 
 /// 색을 제외한 토큰의 Rust 표현. 테마에 따라 달라지지 않는 값만 상수로 만든다.
@@ -353,12 +359,29 @@ fn component_split(name: &str) -> (String, String) {
             best = Some(p);
         }
     }
-    match best {
+    let (module, rest) = match best {
         Some(p) => (p.replace('-', "_"), name[p.len() + 1..].to_string()),
         None => match name.split_once('-') {
             Some((head, rest)) => (head.replace('-', "_"), rest.to_string()),
             None => (name.replace('-', "_"), name.to_string()),
         },
+    };
+    (module_ident(module), rest)
+}
+
+/// 모듈명이 Rust 키워드(예: `mod-hint-*`의 `mod`)면 raw identifier로 쓴다.
+fn module_ident(module: String) -> String {
+    const KEYWORDS: &[&str] = &[
+        "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "do",
+        "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl", "in",
+        "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref",
+        "return", "static", "struct", "trait", "true", "try", "type", "typeof", "unsafe",
+        "unsized", "use", "virtual", "where", "while", "yield",
+    ];
+    if KEYWORDS.contains(&module.as_str()) {
+        format!("r#{module}")
+    } else {
+        module
     }
 }
 
@@ -625,6 +648,17 @@ pub fn generate(set: &TokenSet) -> Generated {
     let (component_accessors, accessor_skips) = generate_component_accessors(set);
     skips.extend(accessor_skips);
 
+    let mut errors = Vec::new();
+    let ink_grounds = ink_grounds::generate_ink_grounds(
+        set,
+        crate::GROUND_INK_JSON,
+        &generated_color_accessor_names(set),
+    )
+    .unwrap_or_else(|e| {
+        errors.push(e);
+        String::new()
+    });
+
     Generated {
         files: vec![
             ("mod.rs", module_root),
@@ -636,7 +670,9 @@ pub fn generate(set: &TokenSet) -> Generated {
             ("semantic_color_generated.rs", semantic_color_accessors),
             ("generated_component.rs", component_accessors),
             ("generated_tracking.rs", generate_tracking_accessors(set)),
+            ("generated_ink_grounds.rs", ink_grounds),
         ],
         skips,
+        errors,
     }
 }

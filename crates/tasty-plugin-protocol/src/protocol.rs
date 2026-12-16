@@ -57,6 +57,8 @@ pub const METHOD_POPUP_CLOSED: &str = "popup.closed";
 /// tessellate 한 mesh 를 [`PluginEvent::PopupPaintFrame`] 로 비동기 회신한다.
 /// fire-and-forget. params 에 [`PopupSetContextParams`].
 pub const METHOD_POPUP_SET_CONTEXT: &str = "popup.set_context";
+/// Plugin → host. Declarations live only for this process.
+pub const METHOD_BANNER_DECLARE: &str = "banner.declare";
 /// host → plugin: plugin이 contribute한 banner의 인스턴스가 열림(A3). banner 는
 /// popup 과 달리 scrim/포커스 없는 non-modal 공지라, plugin 은 mesh 콘텐츠만 그리고
 /// 셸/스택/위치/dismiss 타이밍은 host 소유([`BannerSetContextParams`] 참고). plugin 은
@@ -141,6 +143,19 @@ pub struct RawInputWire {
     pub events: Vec<RawInputEventWire>,
 }
 
+impl RawInputWire {
+    /// A press starts an interaction. Hover, wheel and standalone releases do not.
+    pub fn is_user_activation(&self) -> bool {
+        self.events.iter().any(|ev| {
+            matches!(
+                ev,
+                RawInputEventWire::PointerButton { pressed: true, .. }
+                    | RawInputEventWire::Key { pressed: true, .. }
+            )
+        })
+    }
+}
+
 /// egui `Modifiers` 미러.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ModifiersWire {
@@ -202,10 +217,26 @@ pub enum RawInputEventWire {
     /// 호스트 단축키 설정에서 해석한 복사 요청. SDK는 egui::Event::Copy로
     /// 변환하고 egui가 선택 내용에 따라 CopyText 출력을 만든다.
     Copy,
-    /// 호스트 단축키 설정에서 해석한 붙여넣기 요청. `egui_paste` kind 에만 보낸다.
-    /// 클립보드 내용은 싣지 않는다 — plugin 이 필요한 형식(이미지 등)을 직접 읽는다.
-    /// SDK 는 빈 문자열의 `egui::Event::Paste` 로 변환한다.
+    /// 형식 붙여넣기 신호. 호스트 단축키 설정에서 해석한 붙여넣기 요청이며 `egui_paste`
+    /// kind 에만 보낸다. 클립보드 내용은 싣지 않는다 — plugin 이 필요한 형식(이미지 등)을
+    /// 직접 읽는다. SDK 는 빈 문자열의 `egui::Event::Paste` 로 변환하므로 `TextEdit` 에는
+    /// 효과가 없다. 텍스트 붙여넣기는 [`RawInputEventWire::PasteText`] 가 나른다.
     Paste,
+    /// 호스트가 OS 클립보드에서 읽은 붙여넣기 텍스트. SDK 는 `egui::Event::Paste(text)` 로
+    /// 변환해 포커스된 `TextEdit` 에 넣는다. 키 입력 문자인 [`RawInputEventWire::Text`] 와
+    /// 달리 붙여넣기 의미를 유지한다.
+    PasteText { text: String },
+    /// 호스트 단축키 설정에서 해석한 잘라내기 요청. SDK 는 `egui::Event::Cut` 으로
+    /// 변환하고, egui 가 선택을 지우며 `CopyText` 출력을 만든다.
+    Cut,
+    /// 결과 회신을 기다리는 편집 요청. 호스트는 `Hello.capabilities`에
+    /// [`CAPABILITY_EDIT_OUTCOME`](crate::edit::CAPABILITY_EDIT_OUTCOME)을 보낸 플러그인에만 보낸다.
+    /// 플러그인은 `edit_id`마다 [`PluginEvent::EditOutcome`]을 정확히 한 번 보낸다. 입력을 이어 붙이는
+    /// 경로가 이벤트 목록만 합치므로 id는 이벤트에 싣는다.
+    EditRequest {
+        edit_id: u64,
+        edit: crate::edit::EditRequestWire,
+    },
     /// 미래 variant 의 forward-compat fallback — 이 변형을 아는 SDK 로 빌드한 plugin 은
     /// 모르는 입력 이벤트를 받아도 `surface.set_context` 전체를 실패하지 않고 그 이벤트만
     /// 버린다([`PluginEvent::Unknown`] 과 같은 정책: 새 variant 는 fallback 가능한 형태로만).
@@ -433,7 +464,15 @@ pub struct PluginResponse {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginEvent {
     /// 매니페스트 검증 후 호스트가 받는 첫 메시지.
-    Hello { plugin_id: String, version: String },
+    Hello {
+        plugin_id: String,
+        version: String,
+        /// 플러그인이 지원하는 선택 기능. 모르는 값은 무시한다. 예:
+        /// [`CAPABILITY_EDIT_OUTCOME`](crate::edit::CAPABILITY_EDIT_OUTCOME),
+        /// [`CAPABILITY_START_FINISHED`](crate::start::CAPABILITY_START_FINISHED).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        capabilities: Vec<String>,
+    },
     /// 호스트에 surface의 다시 그리기를 요청한다.
     SurfaceInvalidated { surface_id: u32 },
     /// 호스트에 popup의 입력 없는 렌더링 갱신을 요청한다.
@@ -515,7 +554,7 @@ pub enum PluginEvent {
     },
     /// plugin 측 로그 (호스트 로그에 합쳐짐).
     Log { level: String, message: String },
-    /// plugin → 호스트 IPC 호출. 호스트가 권한을 검사하고 라우터에 보낸 뒤,
+    /// plugin → 호스트 IPC 호출. 호스트가 플러그인이 부를 수 있는 메서드인지 확인하고 라우터에 보낸 뒤,
     /// 결과를 `ipc.result` 요청으로 회신한다 (`call_id`로 매칭).
     IpcCall {
         call_id: u64,
@@ -523,12 +562,12 @@ pub enum PluginEvent {
         params: serde_json::Value,
     },
     /// plugin → 호스트: Event Bus에 이벤트 publish.
-    /// 호스트가 권한(매니페스트 `event_publish` 패턴)을 검증하고 hop을 증가시킨 뒤
+    /// 호스트가 매니페스트 `event_publish` 선언이 키를 덮는지 검사하고 hop을 증가시킨 뒤
     /// 구독자에게 fan-out한다. fire-and-forget.
     EventPublish { envelope: EventEnvelope },
     /// plugin → 호스트: 이벤트 키 패턴 구독.
     /// `pattern`은 정확한 키 또는 `<namespace>.*` 와일드카드.
-    /// 호스트는 매니페스트 `event_subscribe`로 허용된 패턴 안에 들어가는지 검증한다.
+    /// 호스트는 매니페스트 `event_subscribe` 선언이 이 패턴을 덮는지 검사한다.
     EventSubscribe { sub_id: u64, pattern: String },
     /// plugin → 호스트: 이전 [`PluginEvent::EventSubscribe`]의 구독 해제.
     EventUnsubscribe { sub_id: u64 },
@@ -539,9 +578,43 @@ pub enum PluginEvent {
     /// surface/popup/banner *닫힘* 경로는 host 가 frame 메타 기반으로 자체 해제
     /// 하므로, 이 이벤트는 인스턴스 생존 중 교체 시점용이다. fire-and-forget.
     SharedBufferReleased { id: SharedBufferId },
+    /// plugin 의 egui 가 복사·잘라내기로 만든 텍스트를 호스트에 알린다. 호스트는 대상과
+    /// plugin id 와 함께 받아 두며, 이 텍스트를 클립보드에 쓰는 일은 호스트 구현이 맡는다.
+    /// 화면이 바뀌지 않는 복사는 프레임 알림이 생략되므로 프레임과 별개로 보낸다.
+    /// fire-and-forget.
+    CopyText {
+        target: CopyTargetWire,
+        text: String,
+    },
+    /// [`RawInputEventWire::EditRequest`] 하나의 결과. Copy·Cut 이 복사한 글자는 `copied`에 함께
+    /// 실어 결과와 복사가 따로 유실되지 않게 한다. 이 요청의 복사는 [`PluginEvent::CopyText`]로 따로
+    /// 보내지 않는다. fire-and-forget.
+    EditOutcome {
+        target: CopyTargetWire,
+        edit_id: u64,
+        result: crate::edit::EditResultWire,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copied: Option<String>,
+    },
+    /// 플러그인의 `on_start`가 돌아왔다. 첫 요청을 처리하기 전에 한 번 보낸다.
+    /// [`CAPABILITY_START_FINISHED`](crate::start::CAPABILITY_START_FINISHED)를 알린 플러그인만 보낸다.
+    StartFinished,
     /// 미래 variant 의 forward-compat fallback — 구버전 host 가 모르는 kind 를
     /// 받아도 메시지 단위 파싱 실패 없이 무시할 수 있게 한다 (CHANGELOG 정책:
     /// 새 variant 는 fallback 가능한 형태로만). host 는 debug 로그 후 버린다.
+    #[serde(other)]
+    Unknown,
+}
+
+/// [`PluginEvent::CopyText`]·[`PluginEvent::EditOutcome`] 의 대상. surface 와 popup 중 정확히 하나를 가리킨다.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum CopyTargetWire {
+    /// egui-mesh surface.
+    Surface { surface_id: u32 },
+    /// egui-mesh popup 인스턴스.
+    Popup { instance_id: u64 },
+    /// 미래 대상의 forward-compat fallback. 호스트는 이 대상의 복사 결과를 버린다.
     #[serde(other)]
     Unknown,
 }
@@ -704,18 +777,94 @@ pub enum PopupCloseReason {
     Escape,
     /// plugin이 host IPC `popup.close`로 닫기 요청.
     PluginRequest,
-    /// 호스트 측에서 강제 닫힘 (plugin disable / unload 등).
+    /// 호스트 측에서 강제 닫힘 (plugin disable / unload, 결속한 창이 닫힘 등).
     HostShutdown,
+    /// 사용자가 제목줄의 닫기 버튼을 눌렀음. host 팝업에서만 나온다.
+    CloseButton,
+    /// 팝업 콘텐츠가 스스로 닫았음(확인·취소 버튼 등). host 팝업에서만 나온다.
+    Content,
+    /// 단축키·명령·IPC 같은 팝업 밖 요청으로 닫혔음. host 팝업에서만 나온다.
+    Command,
+    /// 범위 대상이나 작용 대상이 사라졌음. host 팝업에서만 나온다.
+    TargetGone,
+    /// 부모 팝업이 닫혀 함께 닫혔음. host 팝업에서만 나온다.
+    ParentClosed,
 }
 
 // ── Banner wire types (A3) ──
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BannerScopeKind {
+    Workspace,
+    Pane,
+    Tab,
+    Surface,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    content = "id",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum BannerTarget {
+    Workspace(u32),
+    Pane(u32),
+    Tab(u32),
+    Surface(u32),
+}
+
+impl BannerTarget {
+    pub fn scope_kind(self) -> BannerScopeKind {
+        match self {
+            Self::Workspace(_) => BannerScopeKind::Workspace,
+            Self::Pane(_) => BannerScopeKind::Pane,
+            Self::Tab(_) => BannerScopeKind::Tab,
+            Self::Surface(_) => BannerScopeKind::Surface,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BannerSizeHint {
+    pub height: std::num::NonZeroU32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BannerDecl {
+    pub scope_kind: BannerScopeKind,
+    pub ttl_seconds: Option<std::num::NonZeroU32>,
+    pub size_hint: Option<BannerSizeHint>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BannerDeclareParams {
+    pub banner_id: String,
+    pub decl: BannerDecl,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BannerShowParams {
+    /// Host request currently being handled by the plugin worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_request_id: Option<u64>,
+    pub banner_id: String,
+    pub target: BannerTarget,
+}
+
 /// `banner.open` params — 호스트가 plugin 에게 banner 인스턴스를 열도록 요청.
 ///
 /// [`PopupOpenParams`] 의 banner 대응. `instance_id` 는 호스트가 발급한 인스턴스
-/// 식별자로, 같은 (plugin_id, banner_id) 의 중복 인스턴스를 host 가 dedup 한다.
+/// 식별자로, 같은 (plugin_id, banner_id, target) 의 중복 인스턴스를 host 가 dedup 한다.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BannerOpenParams {
+    pub target: BannerTarget,
     pub banner_id: String,
     pub instance_id: u64,
     /// 호스트가 trigger 시점에 알 수 있던 컨텍스트. 없으면 Null.
@@ -774,6 +923,8 @@ pub struct BannerSetContextParams {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BannerCloseReason {
+    /// The layout node no longer belongs to the opening window.
+    ScopeGone,
     /// TTL 카운트다운이 0 에 도달해 자동 소멸.
     Ttl,
     /// 사용자가 셸 우상단 close X 를 눌렀음.

@@ -169,6 +169,24 @@ fn assert_child_side(locale: &str) {
     let entries = tasty_cli::dynamic::discover_plugin_clis(&home.join("plugins"));
     assert_eq!(entries.len(), 1);
     let mut cmd = tasty_cli::dynamic::build_augmented_cli(&entries);
+    let surface = cmd.find_subcommand_mut("surface").unwrap();
+    for name in ["script-gate-allow", "html-remote-allow"] {
+        let help = surface
+            .find_subcommand_mut(name)
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        let text = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("[file://]"), "{name} {text}");
+        assert!(
+            text.contains("HTTP(S) (fingerprint = null) --url <URL>"),
+            "{name} {text}"
+        );
+        assert!(
+            text.contains("HTTP(S) + --fingerprint <HEX> -> document_changed"),
+            "{name} {text}"
+        );
+    }
     let root = cmd.render_long_help().to_string();
     // 그룹 정보가 없는 외부 plugin 명령은 plugin 그룹에 표시된다.
     let plugins = tasty_i18n::t("cli.help_group.plugins");
@@ -224,6 +242,8 @@ fn assert_english_matches_clap() {
     for path in [
         &["new"][..],
         &["surface", "completion"],
+        &["surface", "script-gate-allow"],
+        &["surface", "html-remote-allow"],
         &["read", "since-mark"],
     ] {
         let mut l = &mut localized;

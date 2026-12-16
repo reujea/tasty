@@ -4,7 +4,7 @@
 
 pub mod file_config;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -24,14 +24,12 @@ use crate::protocol::PluginResponse;
 use crate::registry_state::PluginsConfig;
 use tasty_ipc::ipc_namespace::IpcNamespaceRegistry;
 use tasty_ipc::protocol::JsonRpcResponse;
-use tasty_plugin_manifest::{HookMode, IpcHookDecl, Permission, PluginPackage};
+use tasty_plugin_manifest::{HookMode, IpcHookDecl, PluginPackage};
 
-/// host와 plugin 팝업이 함께 사용하는 z-order 순번.
-/// 열기·클릭·포커스 시 발급해 두 종류의 팝업 순서를 비교한다.
+/// 열기·전면 이동을 창 사이에서 비교하는 debug IPC 순번.
 static NEXT_POPUP_Z_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// 다음 z-order 순번을 발급한다. host popup 오픈/포커스와 plugin popup 오픈/클릭 양쪽에서
-/// 호출된다 — 값 자체의 의미는 없고, 오직 다른 값과의 대소 비교(더 큰 쪽이 위)에만 쓰인다.
+/// `debug.popup.list`와 `debug.host_popup.list`가 공유하는 관측값을 발급한다.
 pub fn next_popup_z_seq() -> u64 {
     NEXT_POPUP_Z_SEQ.fetch_add(1, Ordering::Relaxed)
 }
@@ -49,6 +47,10 @@ pub(super) const DEBUG_HOOK_INVOKE_TIMEOUT: Duration =
 /// namespace 연속 만료가 이 수에 도달하면 다음 ping tick에서 재시작 대상으로 삼는다.
 /// hook은 우회할 수 있지만 namespace 호출은 대체 실행이 없어 재시작을 사용한다.
 pub(super) const NAMESPACE_EXPIRY_RESTART_LIMIT: u32 = 3;
+/// pump 사이 간격이 이만큼 벌어지면 메인 루프가 그동안 돌지 않은 것으로 본다.
+/// Ping 타이머는 Strict라 정상 루프는 `PING_INTERVAL`마다 pump를 부른다. 두 주기를 건너뛴
+/// 간격은 무응답 기한의 절반이라, 정지가 기한을 다 먹기 전에 기한을 다시 잡는다.
+pub(super) const MAIN_LOOP_STALL_GAP: Duration = Duration::from_secs(2 * PING_INTERVAL.as_secs());
 pub(super) const RESTART_FAILURE_WINDOW: Duration = Duration::from_secs(10);
 pub(super) const RESTART_FAILURE_LIMIT: usize = 3;
 /// 정상 종료를 기다릴 기간. shutdown_all에서는 같은 deadline을 공유하며 병렬로 기다린다.
@@ -73,6 +75,9 @@ pub(super) enum PluginTick {
     /// 회수 중인 plugin 이 있을 때만 등록된다 — 끝난 회수를 거두고 미뤄 둔 기동을 한다
     /// (`manager::retire`). 마지막 회수가 끝나면 내려간다.
     Retire,
+    /// 자동 재시작의 기동이 실패해 재시도를 기다리는 plugin 이 있을 때만 등록된다
+    /// (`manager::respawn`). 가장 이른 재시도 시각에 한 번 발화한다.
+    Respawn,
 }
 
 /// IPC 응답을 최종적으로 어디로 회신해야 하는지를 식별. 호스트 외부 caller(CLI/사용자)는
@@ -343,7 +348,7 @@ pub struct EguiMeshFrame {
 
 pub struct PluginManager {
     packages: Vec<PluginPackage>,
-    /// trust gate 에서 거부된 plugin 들 (서명 미신뢰/검증 실패/권한 변경).
+    /// trust gate 에서 거부된 plugin 들 (서명 미신뢰/검증 실패).
     /// `refresh_packages` 가 `packages` 와 함께 갱신한다. UI "확인 필요" 탭 +
     /// 사이드바 경고 배지가 소비. debug 빌드는 trust gate 우회라 항상 비어 있다.
     pub rejected: Vec<crate::discovery::RejectedPlugin>,
@@ -362,12 +367,19 @@ pub struct PluginManager {
     /// plugin 주기 작업 스케줄. `pump(now)` 가 `drain_due` 로 실행하고, 호스트는
     /// [`PluginManager::next_deadline`] 로 자기 대기 계산에 합성한다.
     pub(super) timers: tasty_timer::TimerHub<PluginTick>,
+    /// 직전 pump 시각. 간격이 [`MAIN_LOOP_STALL_GAP`] 이상이면 메인 루프 정지로 보고
+    /// 미응답 ping 기한을 다시 잡는다(`manager::pump::healthcheck`).
+    pub(super) last_pump_at: Option<Instant>,
     /// plugin id → 최근 spawn 실패 timestamps. 짧은 시간 내 반복 실패하면 자동 disable.
     pub(super) spawn_failures: HashMap<String, Vec<Instant>>,
     /// 자동 disable되어 사용자가 수동 enable하기 전까지 더 이상 spawn 시도 안 함.
     pub(super) auto_disabled: std::collections::HashSet<String>,
+    /// plugin id → 자동 재시작으로 시작한 기동의 연속 실패와 다음 재시도 시각(`manager::respawn`).
+    pub(super) respawn_streaks: HashMap<String, respawn::RespawnStreak>,
     /// 기동 요청별 결과와 마지막 실패, 호스트 알림으로 넘길 실패 보고.
     pub(super) start_tracker: start_status::StartTracker,
+    /// 띄운 기동의 기록. 호스트가 저장값을 그 기동의 선언에 맞출 때 꺼낸다(`manager::start_records`).
+    pub(super) start_records: start_records::StartRecords,
     /// H — auto-reload: plugin id → 마지막 관측한 entry binary mtime.
     pub(super) plugin_binary_mtimes: HashMap<String, SystemTime>,
     /// H — auto-reload: plugin id → 마지막 관측한 manifest version.
@@ -394,9 +406,6 @@ pub struct PluginManager {
     slow_requests: Option<Arc<tasty_telemetry::SlowRequestLog>>,
     /// 프로세스 전체의 plugin 채널 바이트 계측. 모든 매니저가 같은 ChannelLedger를 사용한다.
     pub(super) channel_ledger: Arc<crate::process::channel_bytes::ChannelLedger>,
-    /// 각 plugin에 grant된 권한. 매니페스트 + plugins.toml의 granted를 교집합한 결과.
-    /// `Arc`로 공유하여 CallerContext가 동시 호출 시 안전.
-    plugin_permissions: HashMap<String, Arc<HashSet<Permission>>>,
     /// plugin이 보낸 IpcCall을 호스트의 main loop에서 라우팅 처리하기 위해 모으는 큐.
     /// `App::process_plugin_ipc_calls()`가 매 tick에 비운다.
     pub(super) pending_plugin_calls: Vec<PendingPluginCall>,
@@ -412,7 +421,8 @@ pub struct PluginManager {
     /// 발급한 영역의 매핑 유지(=OS region keep-alive)와 dirty 수신 시 lookup용.
     /// plugin process가 종료/재시작되면 해당 plugin 슬롯이 통째로 drop되어
     /// 매핑이 해제된다.
-    pub(super) plugin_buffers: HashMap<String, HashMap<SharedBufferId, SharedMemory>>,
+    pub(super) plugin_buffers:
+        HashMap<String, HashMap<SharedBufferId, std::sync::Arc<SharedMemory>>>,
     /// 이 매니저가 다음에 발급할 공유 버퍼 ID.
     pub(super) next_buffer_id: AtomicU64,
     /// surface별 최근 mesh 메타데이터. plugin 종료·재시작 시 제거한다.
@@ -425,7 +435,7 @@ pub struct PluginManager {
     extensions: super::extension_registry::ExtensionRegistry,
     /// 설치·활성 플러그인의 상속 환경변수 제거 규칙. `recompute_extensions`가 함께 갱신한다.
     inherited_env: std::collections::BTreeMap<String, tasty_utils::process::InheritedEnvRules>,
-    /// 설치된 플러그인의 namespace 별 소유 상태(활성·허가 권한). agent provider 자격 판정이 읽는다.
+    /// 설치된 플러그인의 namespace 별 소유 상태(활성 여부). agent provider 자격 판정이 읽는다.
     namespace_owners:
         std::collections::BTreeMap<String, tasty_utils::plugin_namespaces::NamespaceOwner>,
     /// 부팅 매니저만 켠다. 켜져 있으면 위 규칙과 소유 상태를 다른 스레드가 읽는 공용 표에 반영한다.
@@ -446,13 +456,18 @@ pub struct PluginManager {
     pub(super) popup_instances: HashMap<u64, PopupInstance>,
     /// 다음 popup `instance_id`. 1부터 시작해 단조 증가.
     pub(super) next_popup_instance_id: u64,
-    /// surface 범위 이벤트 팝업 중 대상 surface 의 소유 확인을 기다리는 요청.
-    /// 매니저는 surface 트리를 모르므로 호스트가 꺼내 확인한 뒤 연다.
-    pub(super) pending_surface_popups: Vec<PendingSurfacePopup>,
-    /// 현재 열려 있는 banner 인스턴스(A3). host가 발급한 `instance_id`를 키로 사용.
-    pub(super) banner_instances: HashMap<u64, BannerInstance>,
-    /// 다음 banner `instance_id`. popup 과 별도 카운터, 1부터 단조 증가.
-    pub(super) next_banner_instance_id: u64,
+    /// 열기 요청이 오류로 끝나 지운 popup 인스턴스와 그 옛 노드 키. 호스트가
+    /// `take_failed_popup_opens`·`take_failed_popup_open_records` 로 꺼낸다.
+    pub(super) failed_popup_opens: Vec<FailedPopupOpen>,
+    /// popup 인스턴스의 노드 키와 앱 전역 선언 색인 `(plugin_id, popup_id)` → 인스턴스.
+    pub(super) popup_keys: popup_keys::PopupKeys,
+    /// plugin이 실행 중에 `popup.declare`로 등록한 팝업 선언. 키는 (plugin id, popup id).
+    /// 프로세스가 끝나면 지운다.
+    pub(super) popup_decls: HashMap<(String, String), tasty_plugin_protocol::popup_decl::PopupDecl>,
+    banner_inputs: std::cell::RefCell<banner::BannerInputs>,
+    pub(super) banner_decls: HashMap<(String, String), tasty_plugin_protocol::BannerDecl>,
+    /// IPC 전달 주소만 유지한다. 선언 스냅샷과 범위·표시 수명은 창의 배너 관리자가 소유한다.
+    banner_routes: HashMap<u64, BannerRoute>,
     /// egui-mesh banner instance_id → 최근 paint_frame 메타(A3). plugin 의
     /// `BannerPaintFrame` 알림마다 갱신되고, 호스트 banner 합성기가 instance_id 로
     /// lookup 한다. banner 가 닫히거나 plugin 이 종료되면 해당 엔트리를 정리한다.
@@ -462,10 +477,17 @@ pub struct PluginManager {
     /// 새 PaintFrame을 받은 surface. 이 frame은 창이 그린 뒤에 도착할 수 있어 호스트가 다시
     /// 그려야 화면에 나온다. pump가 넣고 take_fresh_frame_surfaces가 가져간다.
     pub(super) fresh_frame_surfaces: std::collections::HashSet<u32>,
+    /// 도착한 팝업 본문을 합성할 창을 한 번 깨운다. 새 컨텍스트 요청과 분리한다.
+    pub(super) fresh_frame_popups: std::collections::HashSet<u64>,
     /// 입력 없이도 재그리기가 필요한 popup의 요청. pump가 넣고 take_invalidated_popups가 가져간다.
     pub(super) invalidated_popups: Vec<u64>,
     /// 입력 없이도 재그리기가 필요한 banner의 요청. pump가 넣고 take_invalidated_banners가 가져간다.
+    pub(super) retired_banners: Vec<(u64, u64)>,
     pub(super) invalidated_banners: Vec<u64>,
+    /// 플러그인 egui의 복사 결과. pump가 넣고 take_copied_texts가 꺼낸다. 덮어쓰지 않는 일회성 큐다.
+    pub(super) copied_texts: VecDeque<PluginCopiedText>,
+    /// 플러그인에 보낸 편집 요청과 그 결과. 회신을 약속한 플러그인 목록도 담는다.
+    pub(super) edit_outcomes: edit_outcome::EditOutcomes,
     /// sysinfo 측정 핸들 — tick 마다 새로 만들지 않고 재사용(할당 비용 절감).
     pub(super) sys: sysinfo::System,
     /// 이번 tick의 plugin별 RSS. App이 가져가 이상 탐지·저장·알림을 처리한다.
@@ -492,6 +514,8 @@ pub struct PluginManager {
     /// 무응답 재시작 · disable 로 내려가는 중인 plugin. 회수 대기는 스레드가 하고
     /// 메인 스레드는 [`PluginTick::Retire`] 에서 끝난 것만 거둔다(`manager::retire`).
     pub(super) retiring: HashMap<String, retire::Retiring>,
+    #[cfg(any(windows, test))]
+    terminal_swaps: HashMap<String, u64>,
     /// 회수를 마친 프로세스의 응답 바인딩. 그 프로세스가 만든 surface 를 나중에 닫을 때
     /// 소멸 증거로 쓴다. 프로세스 교체 한 번에 한 항목씩만 늘어난다.
     pub(super) reaped_generations: Vec<std::sync::Weak<()>>,
@@ -508,39 +532,23 @@ pub struct PopupInstance {
     pub plugin_id: String,
     pub popup_id: String,
     pub contribute: tasty_plugin_manifest::PopupContribute,
-    /// host↔plugin popup 통합 z-order 순번(`next_popup_z_seq`). open 시 발급되고, 콘텐츠
+    /// debug IPC에서 창 간에 비교하는 순번. open 시 발급되고, 콘텐츠
     /// 영역 클릭 시(host 쪽 `touch_popup_instance_z`) 갱신된다.
     pub z_seq: u64,
-    /// `contribute.scope = "surface"` popup 이 속한 host surface id. popup 을 여는 host
-    /// 진입점이 [`PluginManager::bind_popup_instance_surface`] 로 채운다. `None` 이면
-    /// 렌더는 선언과 무관하게 window 범위로 다룬다(plugin 이 스스로 연 popup 등).
-    pub scope_surface: Option<u32>,
 }
 
-/// surface 범위로 선언한 이벤트 팝업을 대상 surface 와 함께 연다는 요청.
-/// 호스트는 대상이 `plugin_id` 소유의 플러그인 surface 이고, 플러그인이 발행한 이벤트라면
-/// 발행자가 `plugin_id` 일 때만 연다. 그 밖에는 거절한다(docs/design/systems/popup.md).
-#[derive(Debug, Clone)]
-pub struct PendingSurfacePopup {
-    pub plugin_id: String,
-    pub popup_id: String,
-    pub context: serde_json::Value,
-    /// 이벤트를 발행한 플러그인. 호스트가 발행했으면 `None`.
-    pub publisher: Option<String>,
-    pub surface_id: u32,
+struct BannerRoute {
+    plugin_id: String,
+    window: u64,
 }
 
-/// 호스트가 추적 중인 banner 인스턴스 한 건(A3). plugin process가 죽으면 함께 제거된다.
-///
-/// popup 과 달리 초기 tree 가 없다 — egui-mesh 채널로만 콘텐츠를 그린다. `surface_id`
-/// 는 banner 가 도킹된 스코프 surface(D1: plugin 이 소유한 surface 로만 host 가 허용).
-#[derive(Debug, Clone)]
-pub struct BannerInstance {
-    pub plugin_id: String,
-    pub banner_id: String,
-    pub contribute: tasty_plugin_manifest::BannerContribute,
-    /// banner 가 도킹된 surface scope 의 host surface id.
-    pub surface_id: u32,
+/// 회신을 송신 큐에 넣지 못한 이유.
+#[derive(Debug)]
+pub enum PluginReplyError {
+    /// 처리하는 사이에 호출한 process가 바뀌었거나 없어졌다.
+    BindingChanged,
+    /// 송신 큐가 거절했다(개수·바이트 상한, writer 끊김).
+    Send(crate::process::RequestSendError),
 }
 
 /// plugin → host IPC 호출 한 건. 라우팅 후 결과를 plugin에 회신해야 함.
@@ -552,29 +560,34 @@ pub struct PendingPluginCall {
     pub call_id: u64,
     pub method: String,
     pub params: serde_json::Value,
-    pub permissions: Arc<HashSet<Permission>>,
-}
-
-/// `[[contributes.popup]]` 한 항목 + 소유 plugin id. 호스트의 popup 라우터가
-/// trigger 매칭에 사용하기 위한 평탄 뷰.
-#[derive(Debug, Clone)]
-pub struct PluginPopupEntry {
-    pub plugin_id: String,
-    pub contribute: tasty_plugin_manifest::PopupContribute,
+    /// 호출을 분류한 순간 그 프로세스의 초기화 단계. 이후 대기·재개로 바뀌지 않는다.
+    pub start_phase: crate::start_phase::PluginStartPhase,
 }
 
 mod banner;
 mod buffer;
 mod connect;
+mod copied_text;
+pub use copied_text::{PluginCopiedText, PluginCopyTarget};
+mod edit_outcome;
+pub use edit_outcome::{PluginEditOutcome, PluginEditRequest, PluginEditResult};
 mod events;
+pub use events::HostEventDelivery;
 mod ipc_dispatch;
 mod lifecycle;
 mod popup;
+mod popup_decls;
+mod popup_keys;
+pub use popup_keys::FailedPopupOpen;
 mod pump;
 mod queries;
 mod reattach;
+mod respawn;
+pub use respawn::{FileSwap, TakenRetry};
 mod response;
 mod retire;
+mod start_records;
+pub use start_records::PluginStartRecord;
 mod start_status;
 pub use start_status::{FailureKind, FailureReport, PluginFailure, StartState, StartStatus};
 #[cfg(any(test, feature = "test-support"))]
@@ -594,9 +607,13 @@ mod tests_inherited_env;
 #[cfg(test)]
 mod tests_auto_reload;
 
-// surface 범위 이벤트 팝업의 대기열 진입 검사.
+// 실행 중 팝업 선언의 등록·조회·정리 검사.
 #[cfg(test)]
-mod tests_surface_popup;
+mod tests_popup_decls;
+
+// popup 인스턴스 노드 키·선언 색인의 할당·조회·정리 검사.
+#[cfg(test)]
+mod tests_popup_keys;
 
 // 원 프로세스 회수 뒤 surface 닫기의 소멸 증거 검사.
 #[cfg(test)]
@@ -613,6 +630,17 @@ mod tests_namespace_table;
 // plugin 주기 작업(PluginTick) 스케줄 — pump(now) 시간 주입 검증.
 #[cfg(test)]
 mod tests_timers;
+
+// 메인 루프 정지 시간을 ping 무응답으로 세지 않는가(docs/dev-guide/timer-hub.md).
+#[cfg(test)]
+mod tests_healthcheck;
+
+#[cfg(test)]
+mod tests_respawn;
+
+// 부팅 기동의 실패를 다시 띄우고, 사용자가 켠 기동의 실패는 바로 알리는가.
+#[cfg(test)]
+mod tests_boot_retry;
 
 #[cfg(test)]
 mod tests_lifecycle_toggle;
@@ -636,6 +664,14 @@ mod tests_retire;
 
 #[cfg(test)]
 mod tests_connect;
+
+// 프로세스를 띄울 때마다 기동 기록을 한 건 쌓고 지금 프로세스의 기록만 꺼내는가.
+#[cfg(test)]
+mod tests_start_records;
+
+// 호스트 unicast 이벤트가 plugin 송신 큐에 들어갔는지 호출자가 아는가.
+#[cfg(test)]
+mod tests_host_event_delivery;
 
 #[cfg(test)]
 mod tests {
@@ -747,35 +783,13 @@ prefix = "{prefix}"
     }
 
     #[test]
-    fn validate_namespace_call_plugin_caller_without_grant_denied() {
+    fn validate_namespace_call_plugin_caller_of_another_namespace_allowed() {
         let mut mgr = mgr_with_namespace_owner("com.example.codex", "codex");
         mgr.processes
             .insert("com.example.codex".into(), stub_process());
-        // caller plugin은 ipc.invoke:codex 권한 없음
-        mgr.set_plugin_permissions(
-            "com.example.helper",
-            HashSet::from([Permission::SurfaceRead]),
-        );
-        let err = mgr
-            .validate_namespace_call("codex.spawn", Some("com.example.helper"))
-            .unwrap_err();
-        assert_eq!(err.0, -32001);
-        assert!(err.1.contains("permission_denied"));
-        assert!(err.1.contains("ipc.invoke:codex"));
-    }
-
-    #[test]
-    fn validate_namespace_call_plugin_caller_with_grant_allowed() {
-        let mut mgr = mgr_with_namespace_owner("com.example.codex", "codex");
-        mgr.processes
-            .insert("com.example.codex".into(), stub_process());
-        mgr.set_plugin_permissions(
-            "com.example.helper",
-            HashSet::from([Permission::IpcInvoke("codex".into())]),
-        );
         let id = mgr
             .validate_namespace_call("codex.spawn", Some("com.example.helper"))
-            .expect("granted caller should pass");
+            .expect("another plugin's namespace call should pass");
         assert_eq!(id, "com.example.codex");
     }
 
@@ -902,7 +916,7 @@ prefix = "{prefix}"
                 kind: PendingRequestKind::Other,
                 // 실제로 기다린 것이 아니라 **보낸 시각을 뒤로 밀어** 잰다 — 시험이
                 // 자기 벽시계를 쓰면 부하에 따라 값이 흔들린다.
-                sent_at: Instant::now() - Duration::from_millis(50),
+                sent_at: tasty_utils::test_wait::ago(Duration::from_millis(50)),
                 to: "com.example.x".into(),
                 origin: None,
             },
@@ -995,7 +1009,7 @@ prefix = "{prefix}"
                         plugin_id: plugin_id.into(),
                         response_tx: tx,
                         original_id: serde_json::json!(id),
-                        deadline: Instant::now() - Duration::from_secs(1),
+                        deadline: tasty_utils::test_wait::ago(Duration::from_secs(1)),
                     },
                 ),
             );
@@ -1015,14 +1029,14 @@ prefix = "{prefix}"
             "com.example.silent",
             NAMESPACE_EXPIRY_RESTART_LIMIT - 1,
         );
-        mgr.restart_unresponsive_plugins();
+        mgr.restart_unresponsive_plugins(Instant::now());
         assert!(
             mgr.processes.contains_key("com.example.silent"),
             "상한 전인데 거둬졌다"
         );
 
         expire_namespace_calls(&mut mgr, "com.example.silent", 1);
-        mgr.restart_unresponsive_plugins();
+        mgr.restart_unresponsive_plugins(Instant::now());
         assert!(
             !mgr.processes.contains_key("com.example.silent"),
             "연속 만료가 상한에 닿았는데 재시작이 안 걸렸다"
@@ -1042,7 +1056,7 @@ prefix = "{prefix}"
             "com.example.silent",
             NAMESPACE_EXPIRY_RESTART_LIMIT,
         );
-        mgr.restart_unresponsive_plugins();
+        mgr.restart_unresponsive_plugins(Instant::now());
 
         assert!(!mgr.processes.contains_key("com.example.silent"));
         assert!(
@@ -1063,7 +1077,7 @@ prefix = "{prefix}"
             "com.example.silent",
             NAMESPACE_EXPIRY_RESTART_LIMIT,
         );
-        mgr.restart_unresponsive_plugins();
+        mgr.restart_unresponsive_plugins(Instant::now());
         assert!(
             !mgr.processes.contains_key("com.example.silent"),
             "연속 만료가 상한에 닿았는데 재시작이 안 걸렸다"
@@ -1072,7 +1086,7 @@ prefix = "{prefix}"
         // 새 프로세스가 떴다 — 재시작 경로가 스스로 띄우지 않으므로 시험이 대신 둔다.
         mgr.processes
             .insert("com.example.silent".into(), stub_process());
-        mgr.restart_unresponsive_plugins();
+        mgr.restart_unresponsive_plugins(Instant::now());
         assert!(
             mgr.processes.contains_key("com.example.silent"),
             "재시작된 새 프로세스가 옛 계수로 또 재시작됐다 — 중복 소비"
@@ -1116,7 +1130,7 @@ prefix = "{prefix}"
             "com.example.silent",
             NAMESPACE_EXPIRY_RESTART_LIMIT,
         );
-        mgr.restart_unresponsive_plugins();
+        mgr.restart_unresponsive_plugins(Instant::now());
 
         assert!(
             !mgr.has_pending_surface_restores(),
@@ -1175,7 +1189,7 @@ prefix = "{prefix}"
         );
 
         expire_namespace_calls(&mut mgr, "com.example.slow", 1);
-        mgr.restart_unresponsive_plugins();
+        mgr.restart_unresponsive_plugins(Instant::now());
         assert!(
             mgr.processes.contains_key("com.example.slow"),
             "계수가 리셋됐는데 재시작이 걸렸다"
@@ -1213,7 +1227,7 @@ prefix = "{prefix}"
             "늦은 namespace 응답이 계수를 안 지웠다"
         );
 
-        mgr.restart_unresponsive_plugins();
+        mgr.restart_unresponsive_plugins(Instant::now());
         assert!(
             mgr.processes.contains_key("com.example.slow"),
             "답한 plugin 이 재시작됐다"
@@ -1268,7 +1282,7 @@ prefix = "{prefix}"
             "한 id 를 소비하면서 다른 거둬진 id 까지 지웠다"
         );
 
-        mgr.restart_unresponsive_plugins();
+        mgr.restart_unresponsive_plugins(Instant::now());
         assert!(
             mgr.processes.contains_key("com.example.echo"),
             "답한 plugin 이 재시작됐다"
@@ -1323,7 +1337,7 @@ prefix = "{prefix}"
             "namespace 만료로 기억된 적 없는 id 가 계수를 지웠다"
         );
 
-        mgr.restart_unresponsive_plugins();
+        mgr.restart_unresponsive_plugins(Instant::now());
         assert!(
             !mgr.processes.contains_key("com.example.silent"),
             "계수가 상한인데 재시작이 안 걸렸다"
@@ -1399,8 +1413,10 @@ prefix = "{prefix}"
 
     #[test]
     fn expired_namespace_invoke_answers_its_caller_and_leaves_pending() {
-        let (still_pending, resp) =
-            sweep_one_namespace_invoke(Instant::now(), Instant::now() - Duration::from_secs(1));
+        let (still_pending, resp) = sweep_one_namespace_invoke(
+            Instant::now(),
+            tasty_utils::test_wait::ago(Duration::from_secs(1)),
+        );
         assert!(!still_pending, "만료된 pending 이 남았다");
         let resp = resp.expect("만료 시 caller 에 회신이 가야 한다");
         assert_eq!(resp.id, serde_json::json!(42));

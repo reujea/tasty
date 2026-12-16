@@ -1,13 +1,17 @@
 //! 페인 탭바의 활성 표시 정적 예제. 응답 대기·완료 제목 색은 Layouts › Attention kinds 에서 보인다.
 
 mod kit_strip;
+#[cfg(test)]
+mod move_glyph_tests;
+#[cfg(test)]
+mod strip_height_tests;
 
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
 
 use tasty_ui_widgets::{TabScrollArrowInk, TabScrollArrowSide, paint_tab_scroll_arrow};
 
-use crate::catalog::icons::{PLUS, SEARCH, SPLIT};
+use crate::catalog::icons::PLUS;
 use crate::catalog::spec::{self, StageVariant, TokenChip};
 
 pub(crate) use kit_strip::{CellCfg, caption, tab_cell, themed};
@@ -20,10 +24,13 @@ fn strip(ui: &mut egui::Ui, theme: &Theme) {
     let tab_w = theme.tab_width.value(); // 150
     let w = ui.available_width().min(theme.measure_xl.value());
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, bar_h), egui::Sense::hover());
-    let p = ui.painter_at(rect);
+    let strip_painter = ui.painter_at(rect);
+    // 탭과 +는 오른쪽 끝 두 칸(bar_h 씩)을 뺀 영역에만 그린다. 그 두 칸은 비워 둔다.
+    let content = rect.with_max_x((rect.max.x - bar_h * 2.0).max(rect.min.x));
+    let p = ui.painter_at(content);
 
-    p.rect_filled(rect, 0.0, egui::Color32::from(theme.bg_sidebar()));
-    p.hline(
+    strip_painter.rect_filled(rect, 0.0, egui::Color32::from(theme.bg_sidebar()));
+    strip_painter.hline(
         rect.x_range(),
         rect.max.y - theme.border_width.value() * 0.5,
         egui::Stroke::new(
@@ -71,6 +78,9 @@ fn strip(ui: &mut egui::Ui, theme: &Theme) {
 
     let icon = theme.icon_glyph_size_md.value();
     let plus_rect = egui::Rect::from_min_size(egui::pos2(x, rect.min.y), egui::vec2(bar_h, bar_h));
+    // 클립만 잠시 좁혀 + 를 그리고 되돌린다. 자식 Ui 를 만들면 부모에 항목이 하나 더 할당돼 예제 아래 간격이 는다.
+    let clip = ui.clip_rect();
+    ui.set_clip_rect(content.intersect(clip));
     paint_icon(
         ui,
         PLUS,
@@ -78,26 +88,7 @@ fn strip(ui: &mut egui::Ui, theme: &Theme) {
         icon,
         egui::Color32::from(theme.text_secondary()),
     );
-
-    let search_rect = egui::Rect::from_min_size(
-        egui::pos2(rect.max.x - bar_h, rect.min.y),
-        egui::vec2(bar_h, bar_h),
-    );
-    let split_rect = search_rect.translate(egui::vec2(-bar_h, 0.0));
-    paint_icon(
-        ui,
-        SPLIT,
-        split_rect,
-        icon,
-        egui::Color32::from(theme.text_secondary()),
-    );
-    paint_icon(
-        ui,
-        SEARCH,
-        search_rect,
-        icon,
-        egui::Color32::from(theme.text_secondary()),
-    );
+    ui.set_clip_rect(clip);
 }
 
 fn paint_icon(
@@ -124,7 +115,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             ("tab-width", "150"),
             ("strip", "bg-sidebar + bottom border"),
             ("active", "bg-panel + accent top bar"),
-            ("controls", "+ · Split · Search"),
+            ("controls", "+"),
             (
                 "title color order",
                 "needs-input → completion → active → rest (Attention kinds › priority ladder)",

@@ -82,7 +82,10 @@ cat <<EOF
   Private (gitignored, chmod 600): $PRIV_PATH
   Public  (local, untracked):      $PUB_PATH
 
-다음 단계:
-  ./scripts/sign-bundle.sh --key "$PRIV_PATH" --all-builtins
-  cargo build -p tasty-host-plugin    # 새 dev-pubkey.bin 이 컴파일타임 임베드됨
+다음 단계: 따로 실행할 명령은 없다.
+  다음 release·dist 빌드(just build --release, just build-all, dist 스크립트)가
+  번들에 넣을 플러그인 매니페스트 사본을 서명하고, 본체를 빌드하며 새 공개키를 임베드한다.
+  SIGN_KEY_PATH와 ~/.tasty-keys/release.pem이 없으면 이 키로 서명한다.
+  just build-plugins만 실행했다면 본체도 다시 빌드해야 새 공개키가 들어간다.
+  debug 빌드는 서명하지 않는다.
 EOF

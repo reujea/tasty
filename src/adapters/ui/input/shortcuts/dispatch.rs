@@ -1,13 +1,15 @@
 //! 단축키와 명령 팔레트의 액션 실행.
 
+use super::captured::NodeCommands;
+use crate::adapters::ui::input::key_level::KeyLevel;
 use crate::runtime::engine_read::EngineRead;
-use winit::keyboard::{Key, ModifiersState};
 
-use crate::intent::{Intent, OpenPopupMode, UiIntent};
+use crate::intent::RefreshTrigger;
 use crate::view::main::MainView;
 
 use super::copy_paste::ExplorerAction;
 use super::keybinding::PresetApplyScope;
+use super::surface_actions;
 use super::zoom::ZoomAction;
 
 /// `&mut self` 가 필요해 match 뒤로 미루는 팔레트 액션.
@@ -19,9 +21,22 @@ enum DeferredPaletteAction {
     Explorer(ExplorerAction),
 }
 
+impl DeferredPaletteAction {
+    /// 플러그인 입력칸에 보낼 수 있는 편집 명령이면 그 편집.
+    fn edit(self) -> Option<crate::adapters::ui::input::edit_key::EditKey> {
+        use crate::adapters::ui::input::edit_key::EditKey;
+        match self {
+            Self::Copy => Some(EditKey::Copy),
+            Self::Cut => Some(EditKey::Cut),
+            Self::Paste => Some(EditKey::Paste),
+            Self::Explorer(_) => None,
+        }
+    }
+}
+
 use super::keybinding::CellGeometry;
-use super::matches_any_binding;
-use super::{focused_explorer_surface_id, focused_workspace_category, send_app_event};
+use super::{send_app_event, target_explorer_surface_id};
+use crate::state::command_target::CommandTarget;
 
 impl MainView {
     /// KeybindingSettings의 field_id로 액션을 실행한다. 알 수 없는 ID는 false다.
@@ -31,13 +46,16 @@ impl MainView {
         &mut self,
         engine: &EngineRead<'_>,
         action_id: &str,
+        target: &CommandTarget,
     ) -> bool {
-        use crate::adapters::ui::popup::PopupScope;
         use crate::model::SplitDirection;
 
-        // WebView가 포커스면 편집 액션은 그 페이지의 포커스 대상에만 실행한다.
+        // 대상 surface가 WebView면 편집 액션은 그 페이지의 포커스 대상에만 실행한다.
         if let Some(action) = crate::webview::WebViewEditAction::from_field_id(action_id) {
-            if self.run_webview_edit(engine, action) {
+            if target
+                .surface_id()
+                .is_some_and(|sid| self.run_webview_edit_on(engine, sid, action))
+            {
                 return true;
             }
             // 페이지 실행 취소·다시 실행은 WebView 밖에 대상이 없다. 알 수 없는 ID 경고로 남기지 않는다.
@@ -45,6 +63,11 @@ impl MainView {
             if matches!(action, Undo | Redo) {
                 return false;
             }
+        }
+
+        // 입력 때 정한 대상이 그 사이 사라졌으면 다른 대상으로 넘기지 않는다.
+        if super::command_target_gone(&self.state, engine, action_id, target) {
+            return true;
         }
 
         let terminal_rect = self.compute_terminal_rect();
@@ -61,66 +84,50 @@ impl MainView {
 
         match action_id {
             "new_workspace" => {
-                let category = focused_workspace_category(state, engine);
-                state.dispatch_intent(
-                    Intent::NewWorkspace {
-                        kind: None,
-                        params: serde_json::Value::Null,
-                        category,
-                    }
-                    .from_user_shortcut("new_workspace"),
-                );
+                super::new_workspace_action(state, engine, target);
                 state.resize_all(engine, terminal_rect, cell_w, cell_h, scale_factor);
             }
             "new_tab" => {
-                let pane_id = state.focused_pane_id(engine);
-                let cwd = state.resolve_inherit_cwd(engine);
-                state.dispatch_intent(
-                    crate::app::command::DomainIntent::CreateTab {
-                        pane_id,
-                        cwd,
-                        kind: "terminal".into(),
-                        name: None,
-                        surface_params: serde_json::json!({}),
-                        activate: true,
-                    }
-                    .from_user_shortcut("new_tab"),
-                );
+                super::structure::new_terminal_tab(state, engine, target, "new_tab");
                 state.resize_all(engine, terminal_rect, cell_w, cell_h, scale_factor);
             }
             "split_pane_vertical" => {
-                state.dispatch_intent(
-                    Intent::SplitPane {
-                        direction: SplitDirection::Vertical,
-                    }
-                    .from_user_shortcut("split_pane_vertical"),
+                super::structure::split_pane(
+                    state,
+                    engine,
+                    target,
+                    SplitDirection::Vertical,
+                    "split_pane_vertical",
                 );
                 state.resize_all(engine, terminal_rect, cell_w, cell_h, scale_factor);
             }
             "split_pane_horizontal" => {
-                state.dispatch_intent(
-                    Intent::SplitPane {
-                        direction: SplitDirection::Horizontal,
-                    }
-                    .from_user_shortcut("split_pane_horizontal"),
+                super::structure::split_pane(
+                    state,
+                    engine,
+                    target,
+                    SplitDirection::Horizontal,
+                    "split_pane_horizontal",
                 );
                 state.resize_all(engine, terminal_rect, cell_w, cell_h, scale_factor);
             }
             "split_surface_vertical" => {
-                state.dispatch_intent(
-                    Intent::SplitSurface {
-                        direction: SplitDirection::Vertical,
-                    }
-                    .from_user_shortcut("split_surface_vertical"),
+                super::structure::split_surface(
+                    state,
+                    engine,
+                    target,
+                    SplitDirection::Vertical,
+                    "split_surface_vertical",
                 );
                 state.resize_all(engine, terminal_rect, cell_w, cell_h, scale_factor);
             }
             "split_surface_horizontal" => {
-                state.dispatch_intent(
-                    Intent::SplitSurface {
-                        direction: SplitDirection::Horizontal,
-                    }
-                    .from_user_shortcut("split_surface_horizontal"),
+                super::structure::split_surface(
+                    state,
+                    engine,
+                    target,
+                    SplitDirection::Horizontal,
+                    "split_surface_horizontal",
                 );
                 state.resize_all(engine, terminal_rect, cell_w, cell_h, scale_factor);
             }
@@ -128,23 +135,26 @@ impl MainView {
                 send_app_event(proxy, crate::AppEvent::OpenSettings);
             }
             "toggle_notifications" => {
-                state.dispatch_intent(
-                    UiIntent::TogglePopup {
-                        id: "notifications",
-                        mode: OpenPopupMode::Default,
-                    }
-                    .from_user_shortcut("toggle_notifications"),
+                crate::adapters::ui::notification::toggle_from_shortcut(
+                    state,
+                    "toggle_notifications",
                 );
             }
             "fullscreen_stage_exit" => {
                 // 키 경로는 앞단에서 닫지만 팔레트도 같은 액션 ID로 종료할 수 있어야 한다.
                 state.close_fullscreen_stage();
             }
-            "toggle_sidebar" => {
-                state.sidebar_visible = !state.sidebar_visible;
+            "toggle_left_sidebar" => {
+                state.toggle_bar(engine.settings, tasty_bay_layout::BaySide::Left);
             }
-            "toggle_sidebar_collapse" => {
-                state.sidebar_collapsed = !state.sidebar_collapsed;
+            "toggle_right_sidebar" => {
+                state.toggle_bar(engine.settings, tasty_bay_layout::BaySide::Right);
+            }
+            "toggle_top_bar" => {
+                state.toggle_bar(engine.settings, tasty_bay_layout::BaySide::Top);
+            }
+            "toggle_bottom_bar" => {
+                state.toggle_bar(engine.settings, tasty_bay_layout::BaySide::Bottom);
             }
             "toggle_categories_collapsed" => {
                 if engine.settings.general.workspace_categories_enabled {
@@ -155,7 +165,7 @@ impl MainView {
                 }
             }
             "close_workspace" => {
-                state.close_active_workspace(engine);
+                super::close_target_workspace(state, engine, target);
                 if engine.workspaces().is_empty() {
                     self.request_close();
                 } else {
@@ -165,9 +175,7 @@ impl MainView {
                 return true;
             }
             "close_pane" => {
-                if !state.close_active_pane(engine) {
-                    state.close_active_workspace(engine);
-                }
+                super::close_pane_action(state, engine, target);
                 if engine.workspaces().is_empty() {
                     self.request_close();
                 } else {
@@ -177,10 +185,7 @@ impl MainView {
                 return true;
             }
             "close_surface" => {
-                let closed = state.close_active_surface(engine);
-                if !closed && !state.close_active_pane(engine) {
-                    state.close_active_workspace(engine);
-                }
+                super::close_surface_action(state, engine, target);
                 if engine.workspaces().is_empty() {
                     self.request_close();
                 } else {
@@ -190,9 +195,7 @@ impl MainView {
                 return true;
             }
             "close_active" => {
-                if !state.close_active_tab(engine) && !state.close_active_pane(engine) {
-                    state.close_active_workspace(engine);
-                }
+                super::close_active_action(state, engine, target);
                 if engine.workspaces().is_empty() {
                     self.request_close();
                 } else {
@@ -201,16 +204,14 @@ impl MainView {
                 }
                 return true;
             }
-            "focus_pane_next" => state.move_pane_focus_forward(engine),
-            "focus_pane_prev" => state.move_pane_focus_backward(engine),
-            "focus_surface_next" => state.move_surface_focus_forward(engine),
-            "focus_surface_prev" => state.move_surface_focus_backward(engine),
-            "next_tab" => state.next_tab_in_pane(engine),
-            "prev_tab" => state.prev_tab_in_pane(engine),
+            "focus_pane_next" => return state.move_pane_focus_in(engine, target, true),
+            "focus_pane_prev" => return state.move_pane_focus_in(engine, target, false),
+            "focus_surface_next" => return state.move_surface_focus_in(engine, target, false),
+            "focus_surface_prev" => return state.move_surface_focus_in(engine, target, true),
+            "next_tab" => return state.step_visible_tab_in(engine, target, true),
+            "prev_tab" => return state.step_visible_tab_in(engine, target, false),
             "restore_closed" => {
-                state.dispatch_intent(
-                    crate::intent::Intent::RestoreClosedItem.from_user_shortcut("restore_closed"),
-                );
+                super::structure::restore_closed(state, engine, target, "restore_closed");
                 state.resize_all(engine, terminal_rect, cell_w, cell_h, scale_factor);
             }
             "quit" => send_app_event(proxy, crate::AppEvent::QuitRequested),
@@ -223,114 +224,52 @@ impl MainView {
             "find" => {
                 // 터미널 검색만 처리한다. 다른 종류의 자체 검색을 빈 터미널 검색창으로 가리지 않는다.
                 // 탐색기는 자기 Find 바를 연다.
-                if let Some(sid) = super::focused_explorer_surface_id(state, engine) {
-                    state.open_explorer_find(sid);
-                } else if matches!(
-                    state.focused_surface_type(engine),
-                    crate::state::FocusedSurfaceType::Terminal
-                ) {
-                    let focused = state.focused_surface_id(engine);
-                    crate::adapters::ui::search_bar::open_or_focus_for(state, focused, "find");
+                if let Some(sid) = target.surface_id() {
+                    surface_actions::find_on(state, engine, sid, "find");
                 }
             }
-            "open_markdown" => {
-                state.enqueue_convert_input_popup(&engine.as_ref(), "markdown", None);
-            }
-            "open_explorer" => Self::open_explorer_tab(state),
+            "open_explorer" => Self::open_explorer_tab(state, engine, target),
             "convert_surface" => {
-                if let Some(sid) = state.focused_surface_id(engine) {
-                    state.dialogs.convert_popup = Some(sid);
-                    state.dialogs.convert_popup_selected = None;
-                    state.dispatch_intent(
-                        UiIntent::OpenPopup {
-                            id: "convert_surface",
-                            mode: OpenPopupMode::WithScope(PopupScope::Surface(sid)),
-                        }
-                        .from_user_shortcut("convert_surface"),
-                    );
-                }
-            }
-            "convert_to_markdown" => {
-                if let Some(sid) = state.focused_surface_id(engine) {
-                    state.enqueue_convert_input_popup(&engine.as_ref(), "markdown", Some(sid));
+                if let Some(sid) = target.surface_id() {
+                    surface_actions::open_convert_popup(state, sid, "convert_surface");
                 }
             }
             "convert_to_explorer" => {
-                if let Some(sid) = state.focused_surface_id(engine) {
-                    state.dispatch_intent(
-                        crate::intent::Intent::ConvertSurface {
-                            surface_id: sid,
-                            target: crate::intent::ConvertTarget::Kind {
-                                cwd: None,
-                                kind: "explorer".to_string(),
-                                params: serde_json::json!({}),
-                            },
-                        }
-                        .from_user_shortcut("convert_to_explorer"),
-                    );
+                if let Some(sid) = target.surface_id() {
+                    surface_actions::convert_to_explorer(state, sid, "convert_to_explorer");
                 }
             }
-            "rename_tab" => {
-                let pane_id = state.focused_pane_id(engine);
-                if let Some(pane) = state
-                    .active_workspace(engine)
-                    .pane_layout()
-                    .find_pane(pane_id)
-                {
-                    let tab_index = state.navigation.tab_index(pane);
-                    if let Some(tab) = pane.tabs.get(tab_index) {
-                        let current_name =
-                            engine.tab_display_name(tab, state.navigation.surface_id(tab));
-                        let target = crate::state::RenameTarget::TabName { tab_id: tab.id };
-                        let scope = target.popup_scope(engine);
-                        state.dialogs.rename = Some((target, current_name));
-                        state.dispatch_intent(
-                            UiIntent::OpenPopup {
-                                id: "rename",
-                                mode: OpenPopupMode::WithScope(scope),
-                            }
-                            .from_user_shortcut("rename_tab"),
-                        );
-                    }
-                }
-            }
+            "rename_tab" => super::open_tab_rename(state, engine, target),
             "rename_workspace" => {
-                let ws_idx = state.active_workspace_index(engine);
-                if let Some(ws) = engine.workspace_at(ws_idx) {
-                    let target = crate::state::RenameTarget::WorkspaceName {
+                if let Some(ws) = target.find_workspace(engine) {
+                    let rename = crate::state::RenameTarget::WorkspaceName {
                         workspace_id: ws.id,
                     };
-                    let scope = target.popup_scope(engine);
-                    state.dialogs.rename = Some((target, ws.name.clone()));
-                    state.dispatch_intent(
-                        UiIntent::OpenPopup {
-                            id: "rename",
-                            mode: OpenPopupMode::WithScope(scope),
-                        }
-                        .from_user_shortcut("rename_workspace"),
+                    crate::adapters::ui::rename_popup::open(
+                        state,
+                        engine,
+                        rename,
+                        ws.name.clone(),
+                        |intent| intent.from_user_shortcut("rename_workspace"),
                     );
                 }
             }
             "rename_workspace_subtitle" => {
-                let ws_idx = state.active_workspace_index(engine);
-                if let Some(ws) = engine.workspace_at(ws_idx) {
-                    let target = crate::state::RenameTarget::WorkspaceSubtitle {
+                if let Some(ws) = target.find_workspace(engine) {
+                    let rename = crate::state::RenameTarget::WorkspaceSubtitle {
                         workspace_id: ws.id,
                     };
-                    let scope = target.popup_scope(engine);
-                    state.dialogs.rename = Some((target, ws.subtitle.clone()));
-                    state.dispatch_intent(
-                        UiIntent::OpenPopup {
-                            id: "rename",
-                            mode: OpenPopupMode::WithScope(scope),
-                        }
-                        .from_user_shortcut("rename_workspace_subtitle"),
+                    crate::adapters::ui::rename_popup::open(
+                        state,
+                        engine,
+                        rename,
+                        ws.subtitle.clone(),
+                        |intent| intent.from_user_shortcut("rename_workspace_subtitle"),
                     );
                 }
             }
             "select_all" => {
-                if state.focused_surface_type(engine).is_kind("explorer")
-                    && let Some(sid) = focused_explorer_surface_id(state, engine)
+                if let Some(sid) = target_explorer_surface_id(engine, target)
                     && let Some(view) = state.explorer_views.get_mut(sid)
                 {
                     view.select_all();
@@ -340,9 +279,7 @@ impl MainView {
                 state.dialogs.pending_enter_copy_mode = true;
             }
             "copy_path" => {
-                if state.focused_surface_type(engine).is_kind("explorer")
-                    && let Some(sid) = focused_explorer_surface_id(state, engine)
-                {
+                if let Some(sid) = target_explorer_surface_id(engine, target) {
                     pending_copy_text = state
                         .explorer_views
                         .get(sid)
@@ -353,16 +290,15 @@ impl MainView {
                 }
             }
             "refresh" => {
-                super::request_focused_surface_refresh(
+                super::request_target_surface_refresh(
                     state,
                     engine,
+                    target,
                     crate::intent::RefreshTrigger::Palette,
                 );
             }
             "explorer_refresh" => {
-                if state.focused_surface_type(engine).is_kind("explorer")
-                    && let Some(sid) = focused_explorer_surface_id(state, engine)
-                {
+                if let Some(sid) = target_explorer_surface_id(engine, target) {
                     crate::adapters::ui::egui_panels::apply_explorer_action(
                         state,
                         engine,
@@ -372,9 +308,7 @@ impl MainView {
                 }
             }
             "explorer_go_up" => {
-                if state.focused_surface_type(engine).is_kind("explorer")
-                    && let Some(sid) = focused_explorer_surface_id(state, engine)
-                {
+                if let Some(sid) = target_explorer_surface_id(engine, target) {
                     crate::adapters::ui::egui_panels::apply_explorer_action(
                         state,
                         engine,
@@ -385,15 +319,13 @@ impl MainView {
             }
             "explorer_back" | "explorer_forward" | "explorer_focus_address" => {
                 let html = action_id == "explorer_focus_address"
-                    && super::html_focus_address_shortcut(state, engine);
-                if !html && state.focused_surface_type(engine).is_kind("explorer") {
-                    super::explorer_nav_shortcut(state, engine, action_id);
+                    && super::html_focus_address_shortcut(state, engine, target);
+                if !html {
+                    super::explorer_nav_shortcut(state, engine, target, action_id);
                 }
             }
             "explorer_toggle_preview" | "explorer_toggle_hidden" | "explorer_properties" => {
-                if state.focused_surface_type(engine).is_kind("explorer") {
-                    super::explorer_view_shortcut(state, engine, action_id);
-                }
+                super::explorer_view_shortcut(state, engine, target, action_id);
             }
             "explorer_rename" => {
                 deferred = Some(DeferredPaletteAction::Explorer(ExplorerAction::Rename))
@@ -402,9 +334,7 @@ impl MainView {
                 deferred = Some(DeferredPaletteAction::Explorer(ExplorerAction::Trash))
             }
             "explorer_new_folder" | "explorer_new_file" => {
-                if state.focused_surface_type(engine).is_kind("explorer")
-                    && let Some(sid) = focused_explorer_surface_id(state, engine)
-                {
+                if let Some(sid) = target_explorer_surface_id(engine, target) {
                     state.start_explorer_create(
                         engine,
                         sid,
@@ -414,11 +344,10 @@ impl MainView {
                 }
             }
             "explorer_undo" | "explorer_redo" => {
-                if state.focused_surface_type(engine).is_kind("explorer") {
-                    super::explorer_history_shortcut(state, engine, action_id);
-                }
+                super::explorer_history_shortcut(state, engine, target, action_id);
             }
-            "toggle_dag_list" => Self::toggle_dag_list_popup(state, engine),
+            "toggle_child_graph" => Self::toggle_child_graph_popup(state, engine, target),
+            "toggle_workflow_list" => Self::toggle_workflow_list_popup(state, target),
             "open_port_scanner" => Self::open_tool_popup(
                 state,
                 crate::adapters::ui::popup::port_scanner::PORT_SCANNER_POPUP_ID,
@@ -435,21 +364,43 @@ impl MainView {
                 "open_tutorial",
             ),
             "open_preset_window" => Self::open_preset_window(state),
-            "open_file_picker" => Self::open_file_picker_tool(state, engine),
-            "screenshot_to_clipboard" => Self::queue_screenshot_to_clipboard(state, engine),
+            "open_file_picker" => Self::open_file_picker_tool(state, engine, target),
+            "screenshot_to_clipboard" => Self::queue_screenshot_to_clipboard(state, engine, target),
             "apply_workspace_preset" => {
-                Self::open_preset_apply_popup(state, PresetApplyScope::Workspace);
+                Self::open_preset_apply_popup(state, engine, PresetApplyScope::Workspace, target);
             }
-            "apply_tab_preset" => Self::open_preset_apply_popup(state, PresetApplyScope::Tab),
-            "apply_pane_preset" => Self::open_preset_apply_popup(state, PresetApplyScope::Pane),
+            "apply_tab_preset" => {
+                Self::open_preset_apply_popup(state, engine, PresetApplyScope::Tab, target)
+            }
+            "apply_pane_preset" => {
+                Self::open_preset_apply_popup(state, engine, PresetApplyScope::Pane, target)
+            }
             "zoom_in" => {
-                Self::apply_zoom(state, engine, ZoomAction::In);
+                Self::apply_zoom(
+                    state,
+                    engine,
+                    ZoomAction::In,
+                    target,
+                    RefreshTrigger::Palette,
+                );
             }
             "zoom_out" => {
-                Self::apply_zoom(state, engine, ZoomAction::Out);
+                Self::apply_zoom(
+                    state,
+                    engine,
+                    ZoomAction::Out,
+                    target,
+                    RefreshTrigger::Palette,
+                );
             }
             "zoom_reset" => {
-                Self::apply_zoom(state, engine, ZoomAction::Reset);
+                Self::apply_zoom(
+                    state,
+                    engine,
+                    ZoomAction::Reset,
+                    target,
+                    RefreshTrigger::Palette,
+                );
             }
             "copy" => deferred = Some(DeferredPaletteAction::Copy),
             "cut" => deferred = Some(DeferredPaletteAction::Cut),
@@ -469,24 +420,32 @@ impl MainView {
                 return false;
             }
         }
+        // 편집 대상은 입력 때 정한 surface 다. 실행할 때 포커스를 다시 읽지 않는다.
+        let sid = target.surface_id();
+        // 회신을 약속한 플러그인 surface 의 편집은 그 플러그인에 요청으로 보내고 아래 경로를 타지 않는다.
+        let deferred = deferred.filter(|action| {
+            !action
+                .edit()
+                .is_some_and(|edit| self.ask_plugin_surface_palette_edit(engine, edit, sid))
+        });
         // 키 경로와 같은 순서: 복사는 선택 텍스트→탐색기 파일, 붙여넣기는 탐색기→터미널이다.
         match deferred {
             Some(DeferredPaletteAction::Copy) => {
-                if !self.run_copy(engine) {
-                    self.run_explorer_action(engine, ExplorerAction::CopyFiles);
+                if !self.run_copy_on(engine, sid) {
+                    self.run_explorer_action_on(engine, ExplorerAction::CopyFiles, sid);
                 }
             }
             Some(DeferredPaletteAction::Cut) => {
-                self.run_explorer_action(engine, ExplorerAction::CutFiles);
+                self.run_explorer_action_on(engine, ExplorerAction::CutFiles, sid);
             }
             Some(DeferredPaletteAction::Paste) => {
-                let pasted = self.run_explorer_action(engine, ExplorerAction::PasteFiles);
+                let pasted = self.run_explorer_action_on(engine, ExplorerAction::PasteFiles, sid);
                 if !pasted {
-                    self.run_paste(engine);
+                    self.run_paste_on(engine, sid);
                 }
             }
             Some(DeferredPaletteAction::Explorer(action)) => {
-                self.run_explorer_action(engine, action);
+                self.run_explorer_action_on(engine, action, sid);
             }
             None => {}
         }
@@ -496,62 +455,41 @@ impl MainView {
             let scope = pending_copy_scope
                 .map(crate::adapters::ui::ToastScope::Surface)
                 .unwrap_or(crate::adapters::ui::ToastScope::Window);
-            self.copy_text(&text, false, "toast.copied_path", Vec::new(), scope);
+            self.copy_text(
+                &text,
+                false,
+                crate::clipboard::copy::CopyToast::CopiedPath,
+                Vec::new(),
+                scope,
+            );
         }
         self.base.state.dirty = true;
         true
     }
 
-    /// 창 제어는 공용 액션으로 실행한다. macOS의 첫 조합은 Window 메뉴가 실행한다.
-    fn handle_window_control_shortcuts(
-        &mut self,
-        engine: &EngineRead<'_>,
-        key: &Key,
-        mods: ModifiersState,
-        kb: &crate::settings::KeybindingSettings,
-    ) -> bool {
-        super::window_control::window_control_action(
-            kb,
-            key,
-            mods,
-            super::window_control::OS_MENU_OWNS_FIRST,
-        )
-        .is_some_and(|action_id| self.dispatch_action_by_id(engine, action_id))
-    }
-
     /// 사용자 스크립트를 읽어 App의 Lua 워커에 실행을 요청한다.
     /// 등록이 없거나 파일을 못 읽어도 매칭된 키는 소비해 다른 액션으로 넘어가지 않게 한다.
-    fn try_dispatch_script_shortcut(
+    fn dispatch_script_shortcut(
         &mut self,
         engine: &crate::runtime::engine_read::EngineRead<'_>,
-        key: &Key,
-        mods: ModifiersState,
-    ) -> bool {
-        let kb = &engine.settings.keybindings;
-        let Some(script_id) = kb
-            .script_bindings
-            .iter()
-            .find(|b| matches_any_binding(std::slice::from_ref(&b.combo), key, mods))
-            .map(|b| b.script_id.clone())
-        else {
-            return false;
-        };
-        let Some(entry) = engine.settings.scripts.get(&script_id) else {
+        script_id: &str,
+    ) {
+        let Some(entry) = engine.settings.scripts.get(script_id) else {
             tracing::warn!(
                 target: "tasty_lua",
                 "script shortcut matched but script '{script_id}' not registered — ignoring"
             );
             self.toast_script_failure(
-                &script_id,
+                script_id,
                 &crate::hooks::lua_runs::ShortcutFailure::NotRegistered,
             );
-            return true;
+            return;
         };
         let path = entry.path.clone();
         let name = if entry.name.is_empty() {
             path.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| script_id.clone())
+                .unwrap_or_else(|| script_id.to_owned())
         } else {
             entry.name.clone()
         };
@@ -560,7 +498,7 @@ impl MainView {
             self.state
                 .script_reads
                 .push_back(crate::app::local_reads::PendingScript {
-                    script_id,
+                    script_id: script_id.to_owned(),
                     name,
                     stored_hash,
                     query: crate::app::local_reads::script(path),
@@ -572,7 +510,6 @@ impl MainView {
                 &crate::hooks::lua_runs::ShortcutFailure::ReadQueueFull,
             );
         }
-        true
     }
 
     fn toast_script_failure(
@@ -588,100 +525,132 @@ impl MainView {
         self.base.state.dirty = true;
     }
 
-    pub(crate) fn handle_shortcut(
+    /// 전역 단축키(`handle_keybinding_shortcuts`)만 `target` 에 처리한다. 마지막 workspace 를 닫았으면 창
+    /// 닫기를 요청한다.
+    pub(crate) fn run_keybinding_shortcuts(
         &mut self,
         engine: &EngineRead<'_>,
-        key: &Key,
-        mods: ModifiersState,
+        commands: NodeCommands<'_>,
+        target: &CommandTarget,
     ) -> bool {
-        let ctrl = mods.control_key();
-        let shift = mods.shift_key();
-        // alt는 macOS의 Command, 다른 OS의 Alt다. option은 macOS의 Option, 다른 OS의 Win·Super다.
-        let (alt, option) = tasty_key_match::token_axes(mods);
-
-        let terminal_rect = self.compute_terminal_rect();
-        let cell_w = self.base.gpu.cell_width();
-        let cell_h = self.base.gpu.cell_height();
-
-        if self.handle_webview_edit_shortcut(engine, key, mods) {
-            return true;
-        }
-
-        if self.handle_copy_shortcut(engine, key, mods) {
-            return true;
-        }
-
-        if matches_any_binding(&engine.settings.keybindings.copy_link, key, mods)
-            && self.run_copy_link(engine)
-        {
-            return true;
-        }
-
-        if self.handle_explorer_shortcut(engine, key, mods) {
-            self.base.state.dirty = true;
-            return true;
-        }
-
-        let kb = engine.settings.keybindings.clone();
-
-        if self.handle_window_control_shortcuts(engine, key, mods, &kb) {
-            return true;
-        }
-
         let cells = CellGeometry {
-            w: crate::model::PhysicalPx(cell_w),
-            h: crate::model::PhysicalPx(cell_h),
+            w: crate::model::PhysicalPx(self.base.gpu.cell_width()),
+            h: crate::model::PhysicalPx(self.base.gpu.cell_height()),
             scale_factor: self.base.gpu.scale_factor(),
         };
-        if Self::handle_keybinding_shortcuts(
+        let terminal_rect = self.compute_terminal_rect();
+        if !Self::handle_keybinding_shortcuts(
             &mut self.state,
             engine,
-            &kb,
-            key,
-            mods,
+            commands,
+            target,
             terminal_rect,
             cells,
             &self.proxy,
         ) {
+            return false;
+        }
+        if engine.workspaces().is_empty() {
+            self.request_close();
+        }
+        self.base.state.dirty = true;
+        true
+    }
+
+    /// `edit_judged`이면 이 키의 편집(복사·잘라내기·붙여넣기) 판정이 이미 끝나 넘긴 키다. 편집 바인딩은
+    /// 다시 고르지 않고 그 밖의 바인딩만 판정한다. 복사를 고른 키도 같다: 복사가 아무것도 하지 않았으면 같은 키의
+    /// 붙여넣기로 넘어가지 않고 원래 키를 넘긴다.
+    pub(crate) fn run_node_host_binding(
+        &mut self,
+        engine: &EngineRead<'_>,
+        commands: NodeCommands<'_>,
+        edit_judged: bool,
+        target: &CommandTarget,
+    ) -> bool {
+        let picks_copy =
+            !edit_judged && commands.level == KeyLevel::Surface && commands.has("copy");
+        // 최소화한 surface 의 본문 갈래(복사·탐색기 키)는 건너뛰고 창 단위 단축키 판정으로 내려간다.
+        let body = !super::copy_paste::body_hidden(engine, target.surface_id());
+        if commands.level == KeyLevel::Surface {
+            if !edit_judged
+                && let Some(sid) = target.surface_id()
+                && let Some(action) = super::webview_edit::webview_edit_order()
+                    .find(|action| commands.has(action.field_id()))
+                && self.run_webview_edit_on(engine, sid, action)
+            {
+                return true;
+            }
+            if body
+                && !edit_judged
+                && commands.has("copy")
+                && self.run_copy_on(engine, target.surface_id())
+            {
+                return true;
+            }
+            if body && self.handle_explorer_shortcut(engine, commands, edit_judged, target) {
+                self.base.state.dirty = true;
+                return true;
+            }
+        }
+        self.run_target_shortcuts(engine, commands, target, !edit_judged && !picks_copy)
+    }
+
+    pub(crate) fn handle_received_shortcut(
+        &mut self,
+        engine: &EngineRead<'_>,
+        ev: &crate::webview::WebViewKeyEvent,
+        target: &CommandTarget,
+        level: KeyLevel,
+    ) -> bool {
+        self.run_target_shortcuts(engine, ev.commands.actions.at(level), target, false)
+    }
+
+    fn run_target_shortcuts(
+        &mut self,
+        engine: &EngineRead<'_>,
+        commands: NodeCommands<'_>,
+        target: &CommandTarget,
+        paste: bool,
+    ) -> bool {
+        if let Some(action) = commands.window_control()
+            && self.dispatch_action_by_id(engine, action, target)
+        {
+            return true;
+        }
+        if self.run_keybinding_shortcuts(engine, commands, target) {
+            return true;
+        }
+        if let Some(id) = commands.script_id() {
+            self.dispatch_script_shortcut(engine, id);
+            self.base.state.dirty = true;
+            return true;
+        }
+        if let Some(numeric) = commands.numeric() {
+            if !numeric.apply(&mut self.state, engine, target) {
+                return false;
+            }
             if engine.workspaces().is_empty() {
                 self.request_close();
             }
             self.base.state.dirty = true;
             return true;
         }
-
-        if self.try_dispatch_script_shortcut(engine, key, mods) {
+        if paste && commands.has("paste") && self.run_paste_on(engine, target.surface_id()) {
+            return true;
+        }
+        if commands.level == KeyLevel::Surface
+            && let Some(action) = super::zoom::ZoomAction::from_commands(commands)
+            && Self::apply_zoom(
+                &mut self.state,
+                engine,
+                action,
+                target,
+                crate::intent::RefreshTrigger::Shortcut,
+            )
+        {
             self.base.state.dirty = true;
             return true;
         }
-
-        if Self::handle_numeric_switch_shortcuts(
-            &mut self.state,
-            engine,
-            &kb,
-            key,
-            mods,
-            ctrl,
-            shift,
-            alt,
-            option,
-        ) {
-            if engine.workspaces().is_empty() {
-                self.request_close();
-            }
-            self.base.state.dirty = true;
-            return true;
-        }
-
-        if self.handle_paste_shortcut(engine, key, mods) {
-            return true;
-        }
-
-        if Self::handle_zoom_shortcut(&mut self.state, engine, key, mods) {
-            self.base.state.dirty = true;
-            return true;
-        }
-
         false
     }
 }

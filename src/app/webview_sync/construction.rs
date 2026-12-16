@@ -11,7 +11,10 @@ pub(super) fn create_missing_webviews(
     // Create new webviews for Html panels that don't have one yet
     for &sid in all_html_ids {
         if !view.webviews.contains_key(&sid) {
-            let source = webview_surface_kind(view, engine, sid)
+            super::explicit_rebuild::discard_rebuild_request(find_remote_surface(
+                view, engine, sid,
+            ));
+            let source = webview_surface_kind(engine, sid)
                 .and_then(crate::runtime::surface_registry::webview_kind::webview_settings_source);
             let lazy_owner = source.filter(|s| s.lazy).map(|s| s.plugin_id);
             if defers_creation(lazy_owner.is_some(), active_html.contains_key(&sid)) {
@@ -25,7 +28,7 @@ pub(super) fn create_missing_webviews(
             // Find the URL for this surface
             let url = find_webview_url(view, engine, sid);
             // 생성 시 적용할 plugin 설정(부재 시 default) 을 미리 해석한다.
-            let settings = resolve_webview_settings(view, engine, sid);
+            let settings = resolve_webview_settings(engine, sid);
             let result = construct(view, engine, sid, active_html, scale_factor);
             match result {
                 Ok(None) => continue,
@@ -43,6 +46,15 @@ pub(super) fn create_missing_webviews(
                         describe_webview_url(url.as_ref())
                     );
                     attach_script_gate(view, engine, sid, &wv, &settings);
+                    // 주소 띠·스크립트 게이트가 없는 plugin 문서만 상한을 넘는 HTML을 host 전용 주소로 싣는다.
+                    #[cfg(windows)]
+                    wv.set_host_document_allowed(
+                        find_remote_surface(view, engine, sid).is_some_and(|rs| {
+                            !rs.capabilities.script_gate && !rs.capabilities.address_band
+                        }),
+                    );
+                    // 첫 문서를 싣기 전에 둬야 그 문서의 첫 렌더가 이 값이다.
+                    super::bed_focus::apply_initial(view, engine, sid, &wv);
                     load_initial_url(view, engine, sid, &wv, url.as_ref());
                     // 생성 직후 HTML viewer 설정(zoom/JS/scheme/remote) 적용 + 기록.
                     tracing::debug!("WebView surface {sid}: requesting settings {settings:?}");

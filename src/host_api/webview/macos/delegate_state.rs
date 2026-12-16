@@ -40,6 +40,13 @@ pub(super) fn navigation_key(navigation: Option<&WKNavigation>) -> Option<u64> {
 }
 
 impl NavDelegateIvars {
+    pub(super) fn end_current_top_level(&self, navigation: Option<&WKNavigation>) {
+        let current = navigation_key(self.chrome_navigation.borrow().as_deref());
+        if !self.gate_load_pending.get() && is_current_load(current, navigation_key(navigation)) {
+            self.remote.end();
+        }
+    }
+
     /// 신호가 게이트가 시작한 마지막 로드의 것인지. 어느 쪽이든 WKNavigation을 알 수 없으면
     /// 현재 로드로 본다(Windows와 같은 규칙).
     pub(super) fn is_current_navigation(&self, navigation: Option<&WKNavigation>) -> bool {
@@ -136,6 +143,7 @@ impl NavDelegateIvars {
     /// 로드 종료를 chrome 상태에 반영한다. 마지막에 시작한 navigation의 종료일 때만 바꾸고,
     /// 앞 로드의 늦은 종료는 새 로드의 Loading을 덮지 않는다.
     pub(super) fn chrome_navigation_ended(&self, navigation: Option<&WKNavigation>, success: bool) {
+        self.end_current_top_level(navigation);
         let started = navigation_key(self.chrome_navigation.borrow().as_deref());
         match nav_state_after_end(started, navigation_key(navigation), success) {
             Some(state) => self.nav_state.set(state),

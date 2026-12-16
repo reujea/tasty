@@ -6,10 +6,6 @@ use crate::i18n::t;
 use crate::theme;
 use tasty_type_geometry::length::LogicalPx;
 
-/// 헤더 아이콘의 기존 크기. Theme 토큰과 별도로 지정하며 ui_scale을 적용하지 않는다.
-/// 값 변경은 디자인 검토가 필요하다(docs/design/systems/theme.md).
-const PLUG_HEADER_GLYPH: LogicalPx = LogicalPx(17.0);
-
 /// semantic 역할을 지정하지 않은 탭 라벨의 primitive 폰트 크기(docs/design/systems/theme.md).
 const SEGMENT_TAB_LABEL_PRIMITIVE_12: LogicalPx = LogicalPx(12.0);
 
@@ -38,7 +34,6 @@ pub struct PluginEntry {
     pub health_error: bool,
     pub builtin: bool,
     pub surface_kinds: Vec<String>,
-    pub manifest_permissions: Vec<String>,
     /// plugin 이 contribute 한 command 목록 (`[[contributes.commands]]`).
     pub commands: Vec<PluginCommandEntry>,
     pub log_path: String,
@@ -63,8 +58,7 @@ pub enum AttentionKind {
     UnknownKey,
     /// 서명 누락/손상/검증 실패 → 등록 거부.
     SignatureInvalid,
-    /// 매니페스트 권한 변경 → 재승인 필요.
-    PermissionsChanged,
+    ApprovalRequired(tasty_host_plugin::install_approval::record::Problem),
     /// enable 됐으나 런타임 반복 실패로 자동 비활성화.
     HealthError,
     /// 공식 목록에 없는 `com.tasty.*` id 라 등록하지 않은 폴더. 제거만 할 수 있다.
@@ -72,11 +66,14 @@ pub enum AttentionKind {
 }
 
 impl AttentionKind {
-    /// danger(등록 거부) 면 true, warning(재검토) 면 false.
+    /// danger(등록 거부) 면 true, warning(실행 오류) 면 false.
     pub fn is_danger(self) -> bool {
         matches!(
             self,
-            Self::UnknownKey | Self::SignatureInvalid | Self::ReservedId
+            Self::UnknownKey
+                | Self::SignatureInvalid
+                | Self::ReservedId
+                | Self::ApprovalRequired(_)
         )
     }
 
@@ -109,11 +106,8 @@ pub struct AttentionEntry {
     pub homepage: String,
     pub builtin: bool,
     pub kind: AttentionKind,
-    /// 서명 키 지문 (UnknownKey/PermissionsChanged). 표시용.
+    /// 서명 키 지문 (UnknownKey). 표시용.
     pub fingerprint: Option<String>,
-    /// PermissionsChanged 일 때 새로 요구된 / 더 이상 안 쓰는 권한.
-    pub permissions_added: Vec<String>,
-    pub permissions_removed: Vec<String>,
     /// HealthError 일 때 표시할 사유 (로그 경로 등). 없으면 일반 문구.
     pub health_detail: Option<String>,
     /// SignatureInvalid 일 때 서명 검증이 실패한 원인. 표시용.
@@ -148,12 +142,6 @@ pub enum PluginsAction {
     },
     /// 이 모달을 닫고 설정의 Plugins 탭을 연다.
     OpenSettings,
-    /// "확인 필요" 탭의 `Re-approve` — 권한 변경으로 거부된 plugin 을 현재
-    /// 매니페스트 권한으로 재신뢰한다. 호스트가 known-plugins.toml 의 권한 스냅샷을
-    /// 갱신 + 재grant + discover 재호출.
-    Reapprove {
-        id: String,
-    },
     /// 확인 필요 탭의 예약 id 폴더를 지운다. 경로는 호스트가 실행 시점에 다시 확인한다.
     RemoveReserved {
         dir: std::path::PathBuf,
@@ -180,6 +168,13 @@ pub enum PluginsAction {
         manifest_sha256: String,
     },
     /// 확인 필요 탭의 "그래도 등록". 플러그인 폴더에 있는 미인증 플러그인을 등록한다.
+    Reinstall {
+        id: String,
+        previous: String,
+        src_path: String,
+        manifest_sha256: String,
+        unverified: bool,
+    },
     RegisterUnverified {
         id: String,
         /// 확인 필요 탭이 보인 매니페스트의 SHA-256.
@@ -215,7 +210,6 @@ pub struct AddPreview {
     pub authors: Vec<String>,
     pub homepage: String,
     pub surface_kinds: Vec<String>,
-    pub permissions: Vec<String>,
     /// 같은 id의 플러그인이 이미 설치됐다. 추가 버튼을 끄고 액션 바에 이유를 적는다.
     pub already_installed: bool,
     /// 매니페스트 sig 검증으로 결정된 trust 상태. 신뢰 상자의 종류를 정한다.
@@ -230,12 +224,6 @@ pub struct AddPreview {
 pub enum AddTrustState {
     /// 임베드 키 또는 known-plugins.toml 통과. 바로 install 가능.
     Trusted,
-    /// 신뢰한 키지만 권한이 늘었다. 그 키를 새 권한과 함께 다시 신뢰하며 추가한다.
-    PermissionsChanged {
-        fingerprint: String,
-        /// 신뢰 DB에 있는 키(base64) — TrustAndInstall action 으로 전달.
-        pubkey_b64: String,
-    },
     /// 미인증 — 신뢰 목록에 없는 키. 공개 키 파일의 키로 서명이 검증되며, 추가하면 그 키를 신뢰한다.
     UnknownKey {
         /// 공개 키의 SHA-256 지문.
@@ -247,17 +235,20 @@ pub enum AddTrustState {
     MissingPubkey { fingerprint: String },
     /// 미인증 — 서명 파일이 없다.
     Unsigned,
-    /// 미인증 — 서명을 검증하지 못했다(공개 키 불일치 포함). 원인은 검증 시점에 로그로 남긴다.
-    SignatureError,
+    /// 서명 또는 산출물 증명 불일치. 원인을 표시하고 설치를 거절한다.
+    SignatureError(String),
 }
 
 impl AddTrustState {
-    /// 경고를 보고 명시적으로 골라야 추가하는 미인증 판정인지.
+    /// 서명 검토 화면에서 취소를 기본 동작으로 쓸지 판정한다.
     pub fn is_unverified(&self) -> bool {
-        !matches!(
-            self,
-            AddTrustState::Trusted | AddTrustState::PermissionsChanged { .. }
-        )
+        !matches!(self, AddTrustState::Trusted)
+    }
+}
+
+impl crate::view::window_input::WindowPopups for PluginsUiState {
+    fn window_popups(&mut self) -> &mut crate::adapters::ui::popup::PopupManager {
+        self.folder_chooser.window_popups()
     }
 }
 
@@ -269,6 +260,8 @@ pub struct PluginsUiState {
     pub selected_id: Option<String>,
     /// `Attention` 탭의 선택 항목 — `selected_id`(Installed) 와 독립.
     pub attention_selected: Option<AttentionKey>,
+    pub approve_current: Option<(String, String)>,
+    pub reinstall: Option<(String, String)>,
     /// 제거 확인 중인 예약 id 폴더. 선택이 바뀌거나 Esc·Cancel 이면 지운다.
     pub confirm_remove_folder: Option<std::path::PathBuf>,
     /// 제거 확인이 막 열렸다. 다음 프레임에 Cancel 로 포커스를 옮기고 지운다.
@@ -297,7 +290,9 @@ impl PluginsUiState {
     /// Add 탭의 추가가 끝났다. 성공하면 입력 화면으로 되돌리고, 실패하면 판정을 남긴다.
     pub fn finish_add(&mut self, installed: bool) {
         self.add_in_flight = false;
+        self.approve_current = None;
         if installed {
+            self.reinstall = None;
             self.add_preview = None;
             self.add_error = None;
             self.add_path_input.clear();
@@ -365,108 +360,132 @@ pub fn draw_plugins_panel(
     // 예약 id 폴더를 지우는 중에는 취소 경로가 없으므로 그 확인으로는 Esc 를 소비하지 않는다.
     let remove_cancellable =
         ui_state.confirm_remove_folder.is_some() && ui_state.removing_folder.is_none();
-    if !ui_state.folder_chooser.is_open()
-        && (ui_state.confirm_uninstall_id.is_some() || remove_cancellable)
+    // 폴더 선택 창이 이 패스 키 주인이면 Esc 는 그 창 것이다.
+    let widget_keys =
+        crate::view::window_input::WindowPopups::window_popups(&mut ui_state.folder_chooser)
+            .window_widget_takes_keys(ctx);
+    if widget_keys
+        && (ui_state.confirm_uninstall_id.is_some()
+            || remove_cancellable
+            || (ui_state.approve_current.is_some() && !ui_state.add_in_flight))
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
         ui_state.cancel_uninstall_confirm();
         ui_state.cancel_remove_confirm();
+        if !ui_state.add_in_flight {
+            ui_state.approve_current = None;
+        }
     }
 
-    egui::TopBottomPanel::top("plugins_header")
-        .exact_height(th.plugins_header_height().value())
-        .show(ctx, |ui| {
-            ui.horizontal_centered(|ui| {
-                hspace(ui, th.spacing_md);
-                // 디자인 헤더: plug 아이콘 + 타이틀.
-                // 헤더 장식 accent — `plugins-header-glyph` → `accent-decorative`(peach).
-                ui.add(icons::PLUG.image(
-                    PLUG_HEADER_GLYPH.value(),
-                    egui::Color32::from(th.plugins_header_glyph()),
-                ));
-                hspace(ui, th.spacing_xs);
-                ui.label(
-                    egui::RichText::new(t("plugins.title"))
-                        .size(th.font_size_max.value())
-                        .strong()
-                        .color(egui::Color32::from(th.text_primary())),
-                );
-                hspace(ui, th.spacing_sm);
-                draw_header_divider(ui, &th);
-                hspace(ui, th.spacing_sm);
-
-                // 세그먼트 탭 (Installed N / Attention N / Add plugin).
-                let installed_count = snapshot.plugins.len();
-                if segment_tab(
-                    ui,
-                    &th,
-                    t("plugins.tab_list"),
-                    Some(installed_count),
-                    false,
-                    ui_state.active_tab == PluginsTab::List,
-                ) {
-                    ui_state.active_tab = PluginsTab::List;
-                }
-                hspace(ui, STRUCT_GAP_2);
-                // Attention 탭 — 확인 필요 plugin 개수를 danger 배지로 노출.
-                let attention_count = snapshot.attention.len();
-                if segment_tab(
-                    ui,
-                    &th,
-                    t("plugins.tab_attention"),
-                    Some(attention_count),
-                    true,
-                    ui_state.active_tab == PluginsTab::Attention,
-                ) {
-                    ui_state.active_tab = PluginsTab::Attention;
-                }
-                hspace(ui, STRUCT_GAP_2);
-                if segment_tab(
-                    ui,
-                    &th,
-                    t("plugins.tab_add"),
-                    None,
-                    false,
-                    ui_state.active_tab == PluginsTab::Add,
-                ) {
-                    ui_state.active_tab = PluginsTab::Add;
-                }
-
-                // 우측 클러스터 (오른쪽→왼쪽): X 닫기 → 검색 입력.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    // 폴더 선택 창이 키 주인이면 앞에 그리는 창 위젯은 그 키를 보지 않는다. 키는 그 창을 그리기 전에 돌려놓는다.
+    crate::adapters::ui::popup::body_keys::with_body_keys(ctx, widget_keys, || {
+        egui::TopBottomPanel::top("plugins_header")
+            .exact_height(th.plugins_header_height().value())
+            .frame(header_frame(ctx, &th))
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    // 디자인 헤더: plug 아이콘 + 타이틀.
+                    // 헤더 장식 accent — `plugins-header-glyph` → `accent-decorative`(peach).
+                    // 크기는 정본 `icon-size-md` 다.
+                    ui.add(icons::PLUG.image(
+                        th.icon_glyph_size_md.value(),
+                        egui::Color32::from(th.plugins_header_glyph()),
+                    ));
+                    hspace(ui, th.spacing_xs);
+                    ui.label(
+                        egui::RichText::new(t("plugins.title"))
+                            .size(th.font_size_max.value())
+                            .strong()
+                            .color(egui::Color32::from(th.text_primary())),
+                    );
                     hspace(ui, th.spacing_sm);
-                    if close_icon_button(ui, &th) {
-                        actions.push(PluginsAction::Close);
+                    draw_header_divider(ui, &th);
+                    hspace(ui, th.spacing_sm);
+
+                    // 세그먼트 탭 (Installed N / Attention N / Add plugin). 탭 사이는 정본 `plugins-tab-gap` 이다.
+                    // 가로 item_spacing 이 이미 들어가므로 그 나머지만 더한다.
+                    let tab_gap = th.plugins_tab_gap() - LogicalPx(ui.spacing().item_spacing.x);
+                    let installed_count = snapshot.plugins.len();
+                    if segment_tab(
+                        ui,
+                        &th,
+                        t("plugins.tab_list"),
+                        Some(installed_count),
+                        false,
+                        ui_state.active_tab == PluginsTab::List,
+                    ) {
+                        ui_state.active_tab = PluginsTab::List;
                     }
-                    // 검색/필터는 목록이 있는 Installed 탭에서만 동작 (Add 탭은
-                    // 로컬 경로 설치 폼이라 필터 대상 목록이 없다).
-                    if ui_state.active_tab == PluginsTab::List {
-                        hspace(ui, th.spacing_sm);
-                        let edit = egui::TextEdit::singleline(&mut ui_state.filter)
-                            .hint_text(tasty_egui_theme::hint_text(
-                                &th,
-                                t("plugins.filter_placeholder"),
-                            ))
-                            .desired_width(th.field_width_lg.value());
-                        ui.add(edit);
+                    hspace(ui, tab_gap);
+                    // Attention 탭 — 확인 필요 plugin 개수를 danger 배지로 노출.
+                    let attention_count = snapshot.attention.len();
+                    if segment_tab(
+                        ui,
+                        &th,
+                        t("plugins.tab_attention"),
+                        Some(attention_count),
+                        true,
+                        ui_state.active_tab == PluginsTab::Attention,
+                    ) {
+                        ui_state.active_tab = PluginsTab::Attention;
                     }
+                    hspace(ui, tab_gap);
+                    if segment_tab(
+                        ui,
+                        &th,
+                        t("plugins.tab_add"),
+                        None,
+                        false,
+                        ui_state.active_tab == PluginsTab::Add,
+                    ) {
+                        ui_state.active_tab = PluginsTab::Add;
+                    }
+
+                    // 우측 클러스터 (오른쪽→왼쪽): X 닫기 → 검색 입력.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if close_icon_button(ui, &th) {
+                            actions.push(PluginsAction::Close);
+                        }
+                        // 검색/필터는 목록이 있는 Installed 탭에서만 동작 (Add 탭은
+                        // 로컬 경로 설치 폼이라 필터 대상 목록이 없다).
+                        if ui_state.active_tab == PluginsTab::List {
+                            hspace(ui, th.spacing_sm);
+                            let edit = egui::TextEdit::singleline(&mut ui_state.filter)
+                                .hint_text(tasty_egui_theme::hint_text(
+                                    &th,
+                                    t("plugins.filter_placeholder"),
+                                ))
+                                .desired_width(th.field_width_lg.value());
+                            ui.add(edit);
+                        }
+                    });
                 });
             });
-        });
 
-    match ui_state.active_tab {
-        PluginsTab::List => draw_list_tab(ctx, snapshot, ui_state, actions),
-        PluginsTab::Attention => draw_attention_tab(ctx, snapshot, ui_state, actions),
-        PluginsTab::Add => draw_add_tab(ctx, snapshot, ui_state, actions),
-    }
+        match ui_state.active_tab {
+            PluginsTab::List => draw_list_tab(ctx, snapshot, ui_state, actions),
+            PluginsTab::Attention => draw_attention_tab(ctx, snapshot, ui_state, actions),
+            PluginsTab::Add => draw_add_tab(ctx, snapshot, ui_state, actions),
+        }
+    });
     ui_state.folder_chooser.draw(ctx);
     add::apply_folder_result(ui_state, snapshot);
 }
 
-/// 헤더의 타이틀 ↔ 세그먼트 사이 세로 구분선 (1px × 20px).
+/// 헤더 밴드 틀. 정본 헤더 padding `plugins-header-pad-left`·`-right` 는 창 1px 보더 안쪽 값이라 보더가 없는
+/// 앱 창 기준으로는 `border_width` 를 더한다. 위아래는 패널 기본 틀 그대로다.
+fn header_frame(ctx: &egui::Context, th: &theme::Theme) -> egui::Frame {
+    let mut frame = egui::Frame::side_top_panel(&ctx.style());
+    frame.inner_margin.left = (th.plugins_header_pad_left() + th.border_width).value() as i8;
+    frame.inner_margin.right = (th.plugins_header_pad_right() + th.border_width).value() as i8;
+    frame
+}
+
+/// 헤더의 타이틀 ↔ 세그먼트 사이 세로 구분선 (보더 폭 × `plugins-header-divider-height`).
 fn draw_header_divider(ui: &mut egui::Ui, th: &theme::Theme) {
     let w = th.border_width.value();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::hover());
+    let h = th.plugins_header_divider_height().value();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
     ui.painter()
         .rect_filled(rect, 0.0, th.separator.to_egui_premultiplied());
 }
@@ -551,8 +570,9 @@ fn segment_tab(
     };
 
     let pad_x = 12.0;
-    let gap = 7.0;
-    let height = 26.0;
+    // 라벨과 개수(또는 배지) 사이는 정본 `space-sm` 이다.
+    let gap = th.spacing_sm.value();
+    let height = th.plugins_tab_height().value();
     let badge_h = 15.0;
     let badge_pad = 4.0;
     let mut width = label_galley.size().x + pad_x * 2.0;
@@ -572,7 +592,7 @@ fn segment_tab(
             egui::Color32::from(th.surface_raised()),
             egui::Stroke::new(
                 th.border_width.value(),
-                egui::Color32::from(th.border_default()),
+                egui::Color32::from(th.border_strong()),
             ),
             egui::StrokeKind::Inside,
         );
@@ -610,6 +630,17 @@ fn segment_tab(
         ui.painter()
             .galley(gp, g, egui::Color32::from(th.text_on_accent()));
     }
+    // 탭 사이(plugins_tab_gap)가 링 폭보다 넓어 탭 안에서 그려도 이웃 탭에 덮이지 않는다.
+    if resp.has_focus() {
+        tasty_ui_widgets::paint_control_ring(
+            ui.painter(),
+            th,
+            rect,
+            radius,
+            tasty_ui_widgets::control_ring_gap(th),
+            th.border_focus().to_egui(),
+        );
+    }
     resp.clicked()
 }
 
@@ -625,4 +656,3 @@ use add::draw_add_tab;
 use attention::draw_attention_tab;
 use list::draw_list_tab;
 use tasty_ui_widgets::hspace;
-use tasty_ui_widgets::tokens::STRUCT_GAP_2;

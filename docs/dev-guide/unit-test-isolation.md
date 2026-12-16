@@ -14,11 +14,14 @@ e2e 테스트의 격리 단위(프로세스 vs workspace)는 다른 축이다 �
 
 | 생성자 | 설정 출처 | 용도 |
 |---|---|---|
-| `EngineSession::new(cols, rows, waker)` | `Settings::default()` | 테스트 / non-host 진입점 |
-| `EngineSession::new_with_ids(...)` | `Settings::load()` (`$TASTY_HOME/config.toml`) | host 부팅 경로 |
+| `EngineSession::new(cols, rows, waker)` | `Settings::default()` | 테스트(`cfg(test)`) |
+| `EngineSession::new_with_ids_and_settings(spec, settings)` | 호출자가 넘긴 설정 | 테스트(`cfg(test)`) |
+| `EngineSession::new_with_ids(spec, settings, registries)` | 호출자가 넘긴 설정. 앱 경로는 이번 실행의 최신 적용 설정을, 없으면 `config.toml`을 읽어 넘긴다 | host GUI 창 경로(첫 부팅·추가 창) |
+| `EngineSession::for_journal(spec, settings, registries)` | 호출자가 넘긴 설정 | 헤드리스 부팅, `new_with_ids`가 부르는 함수 |
 
-둘 다 내부 `new_with_ids_and_settings(..., settings)` 로 합류한다 — 설정 주입 지점이
-여기 하나뿐이라, 새 진입점을 만들 때도 "파일을 읽을 것인가" 를 명시적으로 고르게 된다.
+`new`는 `new_with_ids_and_settings`를 부르고, 이 함수는 `cfg(test)` 전용으로 조립 함수
+`assemble`을 바로 부른다. `new_with_ids`는 `for_journal`을 거쳐 같은 `assemble`에 닿는다.
+어느 생성자도 설정 파일을 읽지 않는다. 파일을 읽을지는 호출자가 정한다.
 
 **테스트에서 특정 설정이 필요하면 엔진을 만든 뒤 그 필드만 바꾼다** — 사용자 홈에 그 값이
 있기를 기대하지 않는다:
@@ -70,7 +73,7 @@ assert!(path.starts_with(home.path().join("screenshots")));
 | `tasty-host-plugin` | `test_support::HomeEnvGuard` (`bundle_sig` · `manager::pump` 공용) | `HOME` + `TASTY_HOME` | `HOME_ENV_LOCK` |
 | `tasty-telemetry` | `agent_id::tests::AgentIdEnvGuard` | `TASTY_AGENT_ID` | `ENV_LOCK` |
 | `tasty-cli` | `request::tests::SurfaceIdEnvGuard` | `TASTY_SURFACE_ID` | 단일 `#[test]` 안에 모아 대체 |
-| `tasty-cli` | `cwd_resolve::tests::CwdGuard` | 프로세스 cwd | `CWD_LOCK` |
+| `tasty-cli` | `cwd_test::CwdGuard` (`enter` 는 cwd 변경, `hold` 는 읽기 전용) | 프로세스 cwd | `CWD_LOCK` |
 | `tasty-settings` | `general::tests::RelativeHomeGuard` | `TASTY_HOME` | `SERIAL` |
 
 `tasty-settings` 의 `TmpHome` 은 이 표에 없다 — 그것은 **env 를 안 만진다**(홈 경로를
@@ -145,6 +148,18 @@ final-zero와 timeout 두 실제 App 시나리오의 단언이 모두 끝난 뒤
 `output()`이 출력을 캡처하고 자식을 기다려 회수한다. DISPLAY와 격리된 홈 환경은
 검증 실행기가 제공하며, 자식의 시험 결과 줄은 부모의 통과 건수에 중복 합산하지 않는다.
 
+X11 EventLoop는 `src/x11_test_loop.rs`의 `x11_event_loop()`로만 만든다. winit은 X 연결을
+`XOpenDisplay(NULL)` 한 번으로 열고 실패도 프로세스 전역에 보관하므로 같은 프로세스에서는 다시 시도할 수
+없다. 이 도우미도 재시도하지 않는다. 연결에 실패하면 `DISPLAY`·`XAUTHORITY`와 인증 파일 상태(쿠키 제외),
+디스플레이 소켓·lock과 lock pid의 생존, 열린 fd 수, `RLIMIT_NOFILE`, 실패 시각을 panic 메시지에 싣는다.
+간헐적인 `XOpenDisplayFailed`가 다른 서버·인증 파일·서버 소멸·fd 고갈 중 무엇인지 이 메시지로 가르고,
+서버 쪽 사정(리셋·클라이언트 상한)은 CI의 Xvfb 로그와 함께 읽는다([CI 가이드](ci-gates.md#gui-단위-단계의-xvfb)).
+`crates/tasty-doc-guards/src/source_guards/x11_test_loop_has_one_door.rs`는 `src`·`crates`에서 주석·리터럴을 가린 뒤 도우미 밖의
+`with_x11` 호출을 실패로 보고한다. 이름 뒤에 공백·줄바꿈·주석이 있어도 `(`가 오면 호출로 본다. 예외는 제품
+부팅 경로(`src/boot/display_backend.rs`)의 시험 항목 밖 호출 1개뿐이고, 같은 파일의 `#[cfg(test)]` 항목 안
+호출은 위반이다. `unwrap`이 아니라 builder 호출 자체를 보므로 `expect`로 바꿔도 검출한다. 다른 이름으로 다시
+내보낸 trait 메서드나 매크로 안의 조립은 추적하지 않는다.
+
 ### 락은 **키 단위**로 하나 — 모듈마다 따로 두지 않는다
 
 같은 crate 안에서 같은 키(또는 서로를 덮는 키 쌍)를 건드리는 테스트가 **서로 다른 락**을
@@ -188,10 +203,33 @@ assert_eq!(result, Some(tmp.path().join("notes")));
 않는다. 금지 범위와 범위 밖 항목은
 [Tasty 문서 모델 (Documentation Model)](../documentation-model.md) 가 정본이다.
 
-의존이 없는 작은 fixture에서 직접 이름을 짓는 경우에는 PID로 프로세스를 가르고,
-함수 호출 사이에 유지되는 `static` 단조 counter로 같은 프로세스의 재호출을 가른다.
-Codex 셸 실행 시험·유효 폰트 시험·파일 선택기 테스트 helper는 이 두 축을 함께 쓴다. 셸 시험의 production
+`tempfile`을 쓸 수 없는 작은 fixture에서 직접 이름을 짓는 경우에는 PID로 프로세스를 가르고,
+함수 호출 사이에 유지되는 `static` 단조 counter로 같은 프로세스의 재호출을 가른다. 그렇게 지은 경로도
+아래 절처럼 만든 즉시 Drop에서 지우는 값에 묶는다. 셸 시험의 production
 prompt cleanup은 처음 받은 temp root를 재사용해 생성과 회수의 경로 규칙을 유지한다.
+
+### 임시 폴더와 파일은 만든 즉시 소유한다
+
+시험이 끝나거나 단언이 실패해 panic해도 임시 폴더에 아무것도 남지 않아야 한다. 성공 경로 끝에서 손으로
+`remove_dir_all`하는 정리는 panic하면 돌지 않는다.
+
+- **만든 즉시 Drop에 맡긴다.** `tempfile::tempdir()`·`tempfile::Builder::new().prefix(..).tempdir()`가 돌려준
+  `TempDir`을 시험이 끝날 때까지 쥔다. helper가 경로를 돌려줄 때는 `TempDir`도 함께 돌려준다(`(TempDir, PathBuf)`).
+  doc-guards 시험은 `tasty_doc_guards::temp_scratch::Scratch`를 쓴다. 자식 프로세스를 띄우는 하네스는 자식을
+  회수한 뒤 홈이 지워지도록 소유 값을 구조체의 마지막 필드로 두고, drop되지 않는 정적 공유 인스턴스는 atexit
+  정리에서 기록한 PID로 회수를 확인한 뒤에만 지운다(`tests/spawn_diag/owned_root.rs`).
+- **자동 삭제를 끄지 않는다.** `keep()`·`into_path()`·`disable_cleanup(..)`은 이유가 있을 때만 쓰고, 호출 줄이나
+  그 문장 바로 위 주석에 `이유:`로 남기는 까닭과 누가 언제 지우는지를 적는다.
+  `crates/tasty-doc-guards/tests/temp_keep_states_a_reason.rs`가 이유 없는 호출을 보고한다.
+- **권한을 줄인 폴더는 되돌린다.** 쓰기·탐색 권한을 뺀 폴더는 그 안을 지울 수 없어 `TempDir`의 Drop이 남긴다.
+  `tasty_test_support::DirModeRestore`에 그 폴더(시험 도중 생기는 사본이면 만들기 전에)를 등록하고 `TempDir`보다
+  뒤에 선언해 먼저 drop되게 한다.
+- **자식이 만드는 옆 파일도 시험 폴더 안에 둔다.** 띄운 인스턴스는 포트 파일 옆에 연결 레코드·잠금 파일을 만든다.
+  포트 파일은 임시 폴더 바로 아래가 아니라 시험이 소유한 루트 안에 둔다.
+
+확인은 `TMPDIR`을 빈 전용 폴더(유닉스 소켓 경로 한도 때문에 짧은 경로)로 두고 시험을 돌린 뒤 그 폴더 바로
+아래에 남은 항목을 센다. 고정 이름을 여러 시험이 공유하는 항목(예: `tasty-test-device-key`)은 이름마다 하나까지
+남을 수 있다.
 
 
 이미지 worker 시험(`src/app/image_jobs/tests.rs`)의 완료 통지는 `mpsc::Sender<()>`를
@@ -294,7 +332,26 @@ CI 는 `.github/workflows/crossplatform-check.yml` 의 `check-headless` 잡이 �
 바꾼다. 처방은 **그 상태를 만지는 모든 테스트를 하나의 락으로 직렬화**하는 것이다.
 
 - cwd: `set_current_dir` 는 프로세스에 하나뿐이라 자원을 테스트-로컬로 만들 수 없다 —
-  직렬화가 유일하다(`tasty-cli` 의 `cwd_resolve` 테스트가 `CWD_LOCK` 을 함수 끝까지 잡는다).
+  직렬화가 유일하다(`tasty-cli` 의 `cwd_test::CwdGuard::enter` 가 `CWD_LOCK` 을 함수 끝까지 잡는다).
+  cwd를 **읽는** 시험도 같은 락을 잡는다. 상대 경로를 해석한 값과 `current_dir()` 를 따로 읽어
+  비교하면 두 읽기 사이에 다른 시험이 cwd를 바꿀 수 있다. 그런 시험은 함수 첫 줄에서
+  `cwd_test::hold()` 로 cwd를 바꾸지 않고 락만 잡는다. `cwd_test` 의
+  `every_test_that_reads_the_cwd_holds_the_cwd_lock` 이 `tasty-cli` lib 의 `#[test]` 함수 가운데
+  본문(주석·문자열 제외)에 `current_dir(` 호출이 있는데 `hold()`·`CwdGuard::enter(` 가 없는 것을
+  찾는다. 같은 함수 본문 안에 호출 문자열이 있는지만 보는 제한된 텍스트 검사라 아래 한계가 있다.
+  - 찾지 못한다: `current_dir(` 를 직접 부르지 않고 상대 경로를 해석해 고정값과 비교하는 시험,
+    도우미 함수 안에서 cwd를 읽는 시험.
+  - 찾지 못한다: 함수 이름과 여는 괄호 사이(`current_dir /* */ ()`)나 `#[test]` 속성 안
+    (`#[test /* */]`)에 공백·주석이 낀 형태.
+  - 잘못 귀속한다: `fn` 뒤에 공백 대신 줄바꿈이 오면 그 `#[test]` 본문 대신 다음에 나오는
+    `fn ` 함수의 본문을 읽는다. 그 시험은 빠지고, 다음 함수가 도우미면 거짓 위반이 나고,
+    다음 함수가 시험이면 두 번 센다.
+  - 찾지 못한다: `#[tokio::test]` 같은 다른 시험 속성은 수집하지 않는다.
+  - 수집 하한(200)은 전체 수만 보며 개별 함수의 누락·오귀속은 보지 않는다.
+  - 잠금으로 인정한다: `hold()`·`CwdGuard::enter(` 호출이 실행되는지, 그 시험에 귀속되는지 보지
+    않는다. 이름이 `hold` 인 다른 호출, `stringify!` 같은 매크로 토큰, 중첩 함수 안의 호출도 인정한다.
+  - 과하게 잡는다: `set_current_dir(`·`stringify!(current_dir())` 처럼 cwd를 읽지 않는 것도
+    읽기로 셀 수 있다.
 - `static` 전역: 그 전역을 reset/read 하는 테스트는 락을 함수 끝까지, register 만 하는
   헬퍼는 그 호출을 감싼다(`runtime::surface_registry::webview_kind` 의 `WEBVIEW_KIND_TEST_LOCK`).
 - env: §2 의 RAII 가드가 같은 처방의 특수형이다(획득 시 락, Drop 시 복원).
@@ -323,6 +380,12 @@ CI 는 `.github/workflows/crossplatform-check.yml` 의 `check-headless` 잡이 �
 `--test-threads=4`로 1000회 실행하면 182회 실패했다. 격리한 뒤 같은 실행에서 0회다. 경고 줄을 지우는 변이에서는
 자식의 단정이 실패하고 부모가 그 출력을 싣고 실패한다.
 
+빈 로그를 단정하는 시험에는 이 경합이 실패가 아니라 놓침으로 나타난다. 관심이 `never`면 경고가 나도 로그가 비어
+통과하기 때문이다. `tasty-memory`의 `captured_log`는 경고 시험과 빈 로그 시험이 함께 쓰므로 `is_rerun_alone`이
+아니면 거부하고, 호출하는 시험 셋은 모두 `rerun_alone`으로 돈다. 구독자 없이 같은 경고를 치는
+`a_read_only_database_reports_itself_degraded`와 경고 시험만 `--test-threads=2`로 1000회 실행하면 격리 전 코드는
+474회 실패했고 격리 뒤에는 0회다.
+
 같은 시험 바이너리 안에서 그 콜사이트를 구독자 없이 치는 시험이나 worker가 있는지 먼저 확인한다. 전체 lib에서
 단정하는 콜사이트 앞에 구독자 유무와 스레드 이름을 남기는 임시 계측을 넣어 2회 실행해 찾는다. 파일 로드 경고는
 다른 모듈의 시험 세 개가 구독자 없이 친다(`load_diagnostics_tests`). 그 시험들과 함께 8스레드로 600회 실행하면 69회
@@ -336,9 +399,15 @@ CI 는 `.github/workflows/crossplatform-check.yml` 의 `check-headless` 잡이 �
 파일을 공유하는 사이 다른 프로세스·테스트가 끼어든다. 처방은 **자원을 놓지 않거나**(리스너를
 잡은 채 검증), 놓아야 하면 **lease + 재시도**, 고정 경로면 **유니크 이름**이다.
 
-- 포트: `tasty-ssh` 의 `reserve_local_port` 는 포트를 점유하는 리스너를 함께 반환한다 —
-  리스너를 잡고 있는 한 그 포트는 이 프로세스 소유라 rebind 레이스가 없다. 프로덕션에서
-  ssh 가 rebind 해야 하는 경우만 명시적으로 drop 하고, 그 창은 ready-probe 재시도가 흡수한다.
+- 포트: 포트를 점유하는 리스너를 함께 반환하는 함수를 쓰고 리스너를 잡은 채 검증한다 —
+  리스너를 잡고 있는 한 그 포트는 이 프로세스 소유라 rebind 레이스가 없다. SSH 터널은 포트를
+  놓은 뒤 ssh 가 다시 bind 하는데, `tasty-net-ssh` 는 ssh 가 그 포트를 연다고 알린 뒤에만 준비로 본다.
+- 제품이 포트를 놓는 경우: HTTP 프록시 endpoint 의 Reload 후계는 선행 endpoint 가 join 으로
+  놓은 포트를 다시 bind 한다. `successor_rebinds_the_joined_address_with_fresh_credentials` 는
+  후계 bind 가 `EndpointError::Bind { kind: AddrInUse, .. }` 로 실패한 경우에만 처음부터
+  다시 해 최초 포함 최대 3회 시도(재시도 최대 2회)하고, 다른 오류는 바로 실패하며 시도별
+  오류를 메시지에 남긴다. 포트를 쥔 주체는 관측하지 않으므로, 선행 endpoint 가 포트를 가끔만
+  놓지 않는 회귀는 다음 시도가 새 포트로 성공하면 가려진다.
 
 ### 형태 C — 부하 의존 벽시계 마감(deadline)
 
@@ -351,13 +420,21 @@ CI 는 `.github/workflows/crossplatform-check.yml` 의 `check-headless` 잡이 �
 - 같은 프로세스 안: `process_exited_eventually_emitted` 는 `recv_timeout` 상한을 제품의
   alive-check 주기(`ALIVE_CHECK_INTERVAL`)로 잘라, waker 가 안 와도 그 주기마다 `process()` 가
   `try_wait` 폴백을 돈다. 자식 사망은 확정이므로 다음 주기에서 잡힌다.
-- 별도 프로세스(자식 셸): `spawn_shell` 이 `JoinHandle` 을 반환하게 하고 테스트가 `join` 한다 —
-  벽시계 없이 자식 `output()` 완료를 기다린다. 프로덕션은 그 핸들을 `let _` 로 drop 해
-  fire-and-forget 을 유지한다(핸들을 버려도 스레드는 detach 되어 계속 돈다).
+- 별도 프로세스(자식 셸): 테스트가 시험 전용 셸 실행기(`hook_runtime::shell_pool::ShellPool`)에 작업을 넣고
+  보고 콜백의 `Exited`를 채널로 받는다 — 벽시계 없이 자식 종료를 기다린다. 프로덕션은 같은 작업을
+  공유 실행기에 넣고 기다리지 않는다.
 - 조용한 구간을 "끝" 으로 읽지 않는다: `admissions_beyond_the_disk_credit_wait_for_a_released_credit_instead_of_failing`
   은 완료를 `recv_timeout(1초)` 가 실패할 때까지 모아 "남은 것은 credit 대기 중" 으로 판정했다.
   worker 처리가 부하로 1초 넘게 늦으면 루프가 일찍 끝나고, 늦게 온 완료를 다음 단정이 받는다.
   지금은 요청을 순서대로 처리하는 worker 에 읽기 요청(barrier)을 하나 더 넣고 그 완료까지 모은다.
+- 폴링해야 하는 대기는 기한에서 조건을 한 번 더 읽는다: `while !cond() { assert!(Instant::now() < deadline); sleep }`
+  는 조건을 거짓으로 읽은 뒤 검사 스레드가 밀려 시각을 기한 뒤에 읽으면, 그 사이 조건이 참이 됐어도 실패한다.
+  기한 뒤에 조건을 한 번 더 읽는 도우미가 `crates/tasty-utils/src/test_wait.rs` 에 있다(`test-support` 기능).
+  `holds_by` 는 순수 읽기 루프에 쓴다. 진행 작업(재전송, 새 시도, 러너 전진)이 붙은 루프는 `holds_by_every` 를 써서
+  기한 뒤 마지막 읽기에서 진행을 뺀다. 정확한 계약은 두 함수의 문서 주석과 같은 파일의 시험이 정본이다.
+  기한 뒤 관측만으로 완료가 보이지 않는 루프는 원래 루프를 두고 사유를 주석에 적는다.
+  `tasty-utils` 를 의존하지 않는 크레이트는 같은 계약을 제자리 루프로 쓴다.
+  `tokio::time::timeout` 으로 감싼 폴링도 만료 때 내부를 다시 읽지 않으므로 같은 방식으로 바꾼다.
 - 기한은 그 계약이 말하는 구간만 잰다: `disable_returns_before_a_stalled_child_exits` 의 500 ms 상한은
   "메인 루프가 회수(최대 2초)를 기다리지 않는다"를 가른다. 제품에서 설정 파일 확정은 writer worker 가 하고
   메인 루프는 `apply_config_change` 만 부르므로, 시험도 `prepare_config_change`·`execute` 로 확정한 뒤
@@ -431,6 +508,32 @@ CI 는 `.github/workflows/crossplatform-check.yml` 의 `check-headless` 잡이 �
   남는다. 시간으로 단정하던 나머지도 구조로 바꿨다. Drop 시간을 재던 100 ms는 job을 붙잡아 둔 채 Drop이
   돌아오는지로, 경합 중 permit 유지는 worker를 경합 안의 `current` 호출에 세워 두고 확인한다. 1초 admission
   만료는 제품 계약 검증이라 남긴다. 잠금을 쥔 자식이 release 전에는 끝나지 않으므로 결과가 시간에 좌우되지 않는다.
+- 깨우기 자체를 계약으로 보는 시험은 깨우기를 따로 관측한다: `http_context::preparation` 시험은 worker의 깨우기를
+  벽시계 2초 안에 기다렸고, 그 2초에 잠금 파일과 `owner.json`의 fsync가 들어 있었다. fsync마다 2.5초를 쉬게 하면
+  이 필터의 시험 8건이 실패했다. 지금은 `woken`이 worker의 끝을 먼저 읽고 깨우기를 읽는다. worker는 끝나기 전에
+  깨우므로 끝났는데 깨우기가 없으면 시간과 무관하게 바로 `lost`로 실패한다. `joined`와 `HeldAdmission::event`도
+  같은 원칙이고 끝나지 않는 worker만 `HANG_LIMIT`에 `hung`으로 실패한다. 같은 값으로 쓰이던 claim과 admission
+  예산은 검사 대상이 아닌 시험에서 제품 상한 `MAX_CLAIM_WAIT`을 준다. 정상 경로는 취소로 끝나 그 시간을 기다리지 않는다.
+  claim 만료를 검사하는 `abandoned_native_claim_...`의 20 ms는 admission 예산이기도 하다. 답이 `AdmissionTimeout`이면
+  claim에 닿지 못한 시도라 새 home으로 다시 하고, 그 밖의 값은 그대로 판정한다. 시계를 주입하지 않았으므로 이
+  시험에는 잠금 경합에 쓰는 시간 의존이 남고, `HANG_LIMIT`을 넘도록 claim에 닿지 못하면 실패한다.
+- 자식 프로세스의 준비도 끝과 보고를 나누어 읽는다: `http_context::profile` 시험의 `OwnedChild::start`는 시험
+  바이너리를 자식으로 띄워 profile을 준비시키고 receipt 파일이 채워지기를 벽시계 5초 동안 기다렸다. 이 5초에
+  잠금 파일과 기록 파일·디렉터리의 fsync 3회가 들어 있어, fsync마다 1초나 2.5초를 쉬게 하면 이 보조 함수를 쓰는
+  시험 26건(자식 프로세스에서 도는 6건 포함)이 준비 시간 초과로 실패했다. 지금은 자식이 준비를 마친 뒤 root를
+  줄바꿈으로 끝나는 한 줄로 stdout에 쓰고, 부모는 stdout과 stderr를 각각 별도 스레드에서 끝까지 읽는다. 줄바꿈까지
+  읽은 줄만 root로 받으므로 쓰는 중인 값을 읽지 않고, 파이프가 차서 자식이 멈추지도 않는다. 자식이 그 줄 없이
+  출력을 닫으면 시간과 무관하게 바로 실패하고 메시지에 자식 stderr가 들어간다. 보고하지 않고 살아 있는 자식만
+  `HANG_LIMIT`에 실패한다. 실패한 `start`는 패닉 전에 자식을 회수하고, `Drop`은 이미 실패 중인 시험에서 자식의
+  종료 상태를 다시 단정하지 않으므로 이중 패닉으로 시험 바이너리가 중단되지 않는다.
+- 대기의 상대가 일하는지가 아니라 자기가 멈췄는지를 재는 대기도 있다: `a_held_relationship_receipt_...`는 파일
+  잠금을 쥔 동안 자식이 게시되는지 본다. 게시가 그 잠금을 동기로 기다리지 않음을 벽시계 5초로 확인했는데, 게시
+  한 번에 저널 fsync가 8회 정도 들어 fsync가 1000 ms면 3회 모두 실패했다. 지금은 잠금 보유 스레드가 시험 스레드의
+  펌프 횟수를 읽어 그 수가 멈춘 시간만 `StallBudget::IDLE_LIMIT`(10초)까지 센다. fsync가 느려도 펌프는 계속되므로
+  이 값에 닿지 않는다. 펌프 간격은 부하 30과 fsync 2.5초에서 최대 20 ms였다. 10초보다 짧은 동기 대기는 잡지 못한다.
+  이 시험은 잠금을 쥔 채 펌프한 뒤 본문이 아직 보류 중인지도 단정한다. 본문 전송 전에도 `waiting_input`이 참이고 CR은
+  본문 뒤 20 ms에 가므로, 이 단정이 없을 때는 영수증 관문을 지운 변이가 10회 모두 통과했다. 만료 판정은 잠금 해제
+  결과와 함께 `join` 뒤에 읽어 앞의 단정이 잠금을 쥔 동안 돌았음을 보장한다.
 - 순서대로 처리하는 worker의 결과는 fence로 받고 시간으로 판정하지 않는다: 원격 파일 시험
   (`remote_file_tests`)은 `poll_file_writer`와 `try_recv`를 벽시계 5초 동안 돌았다. Windows에서 CPU 바쁜
   프로세스 48개를 띄우면 `held_inline_add_and_remove_answer_original_callers_once_with_actual_operations`가
@@ -482,10 +585,13 @@ CI 는 `.github/workflows/crossplatform-check.yml` 의 `check-headless` 잡이 �
 처방은 직렬화가 아니라 **자원의 테스트-로컬화**다 — `tasty_utils::path::push_home_override`
 (스레드 로컬, env 미조작, 테스트 전용 홈 경로 주입)로 그 시험 전용 임시 홈을 세운다.
 
-- 본체는 `EngineSession` 이 `IsolatedHome` 을 **마지막 필드**로 들고, 조립 지점
-  `new_with_ids_and_settings` 가 그것을 첫 줄에서 세운다. 그래서 생성자를 무엇으로 부르든
-  — 픽스처를 거치든 그 함수를 직접 부르든 — 같은 격리를 받고, 생성 이후의 `save()` 까지
-  엔진 수명 내내 덮인다(마지막 필드인 것이 그 계약이다: drop 순서가 선언 순서다).
+- 본체는 `EngineSession` 이 `IsolatedHome` 을 **실행 자원 필드보다 뒤에** 들고, 조립 지점
+  `assemble`(모든 생성자가 지나는 함수)이 그것을 첫 줄에서 세운다. 그래서 생성자를 무엇으로 부르든
+  — 픽스처를 거치든 `new`·`new_with_ids_and_settings`·`new_with_ids`·`for_journal`을 직접 부르든 — 같은 격리를 받고, 생성 이후의 `save()` 까지
+  엔진 수명 내내 덮인다. 필드는 선언 순서대로 drop되므로, 계약은 drop 때 홈 아래 파일을 쓸 수 있는
+  필드(`runtime` 등 실행 자원)가 모두 `_isolated_home` 보다 앞에 선언되는 것이다. 그 뒤에 오는
+  gui 시험 빌드 전용 `test_host_commands` 는 `HostCmd` 수신자라 drop 때 메모리만 정리하고 파일을
+  쓰지 않는다. 그 뒤에 필드를 더할 때는 drop이 홈을 건드리지 않는지 확인한다.
 - 엔진 없이 홈을 읽는 것을 만드는 시험은 그 헬퍼가 직접 가드를 쥔다 —
   `plugin_bridge::key_dispatch` 의 `mgr()` 이 그 형태다(`PluginManager::with_registries` 가
   생성 중에 `plugins-logs` 를 만든다).
@@ -516,6 +622,11 @@ namespace 잠금의 WouldBlock은 실제 용량 부족과 별개인 Busy로 분�
 production `ProfileWork`가 기존 worker permit을 보유한 채 제한된 admission 기한 안에서만
 Busy를 기다리므로, runtime 양성 fixture는 terminal Capacity를 재시도하지 않는다.
 root 상한 8개와 readiness 이후 claim 기한은 그대로다.
+
+취소된 준비의 정리도 같은 잠금을 잡는다. 같은 바이너리의 자식 생성 시험이 fork~exec 창에 그 잠금을 물려받으면
+Busy가 나므로, `ProfileWork`의 정리는 Busy만 다시 시도하고 그동안 receipt 상태 잠금을 쥐지 않는다. 시험은 worker가
+첫 Busy를 받은 뒤에 잠금을 풀어야 한다. 그 전에 풀면 재시도가 없어도 통과한다. `preparation::discard_tests`가 이
+순서를 지키고, Busy와 그 밖의 거절을 나누어 세는 시험 전용 계측으로 판정한다.
 
 `runtime::tests::profile_fixture`는 CLOEXEC fd를 실제 fork 자식에 남겨 admission 만료를
 확인한 뒤 그 정확한 자식을 해제·회수하고 실제 profile/lease를 받는다.
@@ -555,6 +666,7 @@ webhooks.toml 섹션 API가 반환 전에 잠금을 풀었는지 `try_lock`으�
 | 로그 단정만 병렬 실행에서 수가 모자람 | 형태 A의 tracing 콜사이트 관심 캐시: 그 콜사이트를 구독자 없이 치는 다른 시험 |
 | 고정 포트·경로에서 실패 | 자원 소유, 재바인딩 사이의 경쟁, OS 파일 처리 차이 |
 | 시험이 쓴 스크립트 실행이 종료코드 126 | 형태 E: 쓰기 fd 를 물려받은 다른 스레드의 자식 |
+| `os error 24`(`Too many open files`), 같은 회차에 원래 오류를 버린 `runtime setup`·연결 실패 | 프로세스 soft 상한과 시험 프로세스의 최고 fd. 루트 lib 시험은 CPU 부하에서 최고 fd 표본이 무부하보다 컸다(측정값과 해석: [CI 가이드](ci-gates.md#macos-유닛-검사-비용과-fd-한도), 재는 법: [프로세스 수와 fd 사용량을 측정한다](#프로세스-수와-fd-사용량을-측정한다)) |
 | 전체 실행은 통과하지만 단독 실행은 실패 | 다른 시험이 만든 선행 상태, 사용자 홈 기준값 |
 
 한 패턴이 한 원인을 확정하지는 않는다. 성공·실패 실행의 자식 생존 상태, 이벤트,
@@ -696,6 +808,15 @@ socket·pipe·dup으로 만든 fd를 모두 재구성할 수는 없다. 사용�
 재시도, 동시 실행 제한, 타임아웃 증가는 실패 빈도를 줄일 수 있다.
 그 조치를 썼다면 조치 없이 재현한 조건과 부하를 남기고, 근본 수정 작업을 별도로 추적한다.
 로컬에서만 적용한 완화가 CI에서도 적용된다고 가정하지 않는다.
+
+`target/*/deps/<name>-<hash>`의 해시는 metadata에서 나오므로 소스를 고쳐도 바뀌지 않는다. 해시가 같다는
+사실은 같은 프로그램이라는 근거가 아니며, 이것으로 흔들리는 실패를 어느 변경에 귀속하지 않는다.
+귀속 근거는 강한 것부터 다음 순서로 쓴다.
+
+1. 변경이 그 실행 경로에 구조적으로 닿을 수 없다.
+2. 실패 원문이 환경(자원 부족, 시간 초과, 외부 프로세스)을 말한다.
+3. 단독 재실행 결과와 벽시계 대조.
+4. 측정 시점의 load.
 
 가드가 GUI와 headless 양쪽에서 실행된다고 보고하려면 두 빌드 조합의 `--list`에서
 테스트 이름을 확인한다. 이름이 있는 것과 같은 파일들을 검사하는 것은 별개다.

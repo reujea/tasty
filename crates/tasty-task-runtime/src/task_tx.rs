@@ -11,17 +11,18 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 use tasty_agent::task::report::{AppendOutcome, ReportAddress, project_task};
+use tasty_agent::task::workflow::run::{WorkflowSpec, job_of};
 use tasty_agent::task::{
-    Completion, CompletionReceipt, GraphDurability, TaskCreateOpts, TaskDeleteOpts,
-    TaskDeleteReport, TaskGraphSpec, TaskPurgeFilter, TaskSweepPlan,
+    AnswerOutcome, AnswerRefusal, AnswerRequest, Completion, CompletionReceipt, DeclareOutcome,
+    DeclareRequest, GraphDurability, RunView, TaskCreateOpts, TaskDeleteOpts, TaskDeleteReport,
+    TaskGraphSpec, TaskPurgeFilter, TaskSweepPlan, WorkflowDeleteReport, WorkflowPlan,
 };
-use tasty_agent::{
-    AgentError, DagSummary, ReducerInput, Task, TaskId, TaskState, TaskStore, group_tasks_into_dags,
-};
+use tasty_agent::{AgentError, ReducerInput, Task, TaskId, TaskState, TaskStore, WorkflowSummary};
 use tasty_memory::{HOST_OWNER, MemoryStorage};
 
 use crate::TerminalRecovery;
 use crate::agent_task::Submitter;
+use crate::report::ReportSelection;
 use crate::runner_thread::RunnerStatus;
 use crate::task::GraphSubmitOutcome;
 use crate::task_waker::TaskWakerHub;
@@ -36,6 +37,14 @@ enum TaskEffect {
     Recover {
         recovery: TerminalRecovery,
         access: tasty_memory::writer::MemoryAccess,
+    },
+    /// 접수한 workflow 실행을 판정해 `needs` 가 없는 job 을 연다. 접수 단위 밖에서 하므로 판정이
+    /// 실패해도 접수는 남고 runner tick 이 다시 판정한다.
+    JudgeRun {
+        access: tasty_memory::writer::MemoryAccess,
+        recovery: TerminalRecovery,
+        workspace_id: u32,
+        run_id: String,
     },
     /// 삭제된 task의 handle·실행 결과·점유 경고를 지운다. 기다리지 않는 writer 요청이며 실패는
     /// 로그만 남긴다(삭제 자체를 되돌리지 않는다).
@@ -56,6 +65,29 @@ impl TaskEffects {
         for effect in self.0 {
             match effect {
                 TaskEffect::Recover { recovery, access } => recovery.schedule(&access),
+                TaskEffect::JudgeRun {
+                    access,
+                    recovery,
+                    workspace_id,
+                    run_id,
+                } => {
+                    let follow = access.clone();
+                    access.submit_detached(
+                        tasty_memory::writer::MemoryRequest::unit(0, move |mem| {
+                            Ok(crate::workflow_run::judge_before_ack(
+                                mem,
+                                workspace_id,
+                                &run_id,
+                            ))
+                        }),
+                        "workflow judgment after submission",
+                        Some(Box::new(move |out| {
+                            if let Some(Some(true)) = out.into_value::<Option<bool>>() {
+                                recovery.schedule(&follow);
+                            }
+                        })),
+                    )
+                }
                 TaskEffect::EvictSideKeys {
                     access,
                     workspace_id,
@@ -217,6 +249,64 @@ impl<'a> TaskTx<'a> {
         Ok(outcome)
     }
 
+    /// workflow 실행을 전체 검증하고, `dry_run` 이 아니면 원자 묶음 하나로 접수한다. 검증이나
+    /// 접수가 실패하면 아무것도 남지 않는다. job 열기는 commit 뒤의 판정이 한다.
+    pub fn workflow_submit(
+        &mut self,
+        scope: &TaskScope,
+        workspace_id: u32,
+        spec: WorkflowSpec,
+        dry_run: bool,
+        now_ms: u64,
+    ) -> Result<WorkflowPlan, AgentError> {
+        self.workflow_admit(scope, workspace_id, spec, dry_run, now_ms)?
+            .ok_or_else(|| AgentError::InvalidArgument("node busy".into()))
+    }
+
+    /// A placement refusal is distinguishable from a submitted workflow.
+    pub fn workflow_admit(
+        &mut self,
+        scope: &TaskScope,
+        workspace_id: u32,
+        spec: WorkflowSpec,
+        dry_run: bool,
+        now_ms: u64,
+    ) -> Result<Option<WorkflowPlan>, AgentError> {
+        if let Some(cause) = self.svc.store_fallback()
+            && spec.durability == GraphDurability::Required
+        {
+            return Err(AgentError::StoreNotDurable {
+                cause: cause.to_string(),
+            });
+        }
+        let runtime = self.svc.budget().clone();
+        let seq = scope.agent_seq().clone();
+        let mut store = self.store(&seq);
+        let plan = store.plan_workflow(workspace_id, spec, now_ms)?;
+        for (i, t) in plan.tasks().enumerate() {
+            crate::task::reject_output_placeholders(i, t)?;
+            crate::runner_host::check_holding_ttls(&t.id, &t.metadata, &t.on_failure)
+                .map_err(AgentError::InvalidArgument)?;
+        }
+        if dry_run {
+            return Ok(Some(plan));
+        }
+        if !store.submit_workflow_if(&plan, |mem| {
+            crate::budget::admit_remote(mem, &plan, &runtime, now_ms)
+        })? {
+            return Ok(None);
+        }
+        let recovery = TerminalRecovery::default();
+        recovery.track(scope.waker_hub(), workspace_id, None);
+        self.effects.0.push(TaskEffect::JudgeRun {
+            access: self.svc.memory_access().clone(),
+            recovery,
+            workspace_id,
+            run_id: plan.run_id.clone(),
+        });
+        Ok(Some(plan))
+    }
+
     pub fn task_list(
         &mut self,
         scope: &TaskScope,
@@ -225,37 +315,111 @@ impl<'a> TaskTx<'a> {
         crate::task::task_list_in(&mut *self.mem, scope.agent_seq(), workspace_id)
     }
 
-    /// 받은 workspace만 순회한다. 화면의 DAG 목록과 같은 구현을 쓴다.
-    pub fn dag_list(
+    /// 받은 workspace만 순회한다. 화면의 workflow 목록과 같은 구현을 쓴다.
+    pub fn workflow_list(
         &mut self,
         scope: &TaskScope,
         workspace_ids: &[u32],
-    ) -> Result<Vec<DagSummary>, AgentError> {
-        crate::task::dag_list_in(&mut *self.mem, scope.agent_seq(), workspace_ids)
+    ) -> Result<Vec<WorkflowSummary>, AgentError> {
+        crate::task::workflow_list_in(&mut *self.mem, scope.agent_seq(), workspace_ids)
     }
 
-    /// 받은 순서의 첫 일치를 반환한다.
-    pub fn dag_get(
+    /// 받은 순서의 첫 일치를 반환한다. 세 kind 의 id(`w:`·`m:`·`c:`)를 모두 받는다.
+    pub fn workflow_get(
         &mut self,
         scope: &TaskScope,
         workspace_ids: &[u32],
-        dag_id: &str,
-    ) -> Result<Option<(DagSummary, Vec<Task>)>, AgentError> {
+        workflow_id: &str,
+    ) -> Result<Option<(WorkflowSummary, Vec<Task>)>, AgentError> {
+        let seq = scope.agent_seq().clone();
         for wid in workspace_ids.iter().copied() {
-            let tasks = self.task_list(scope, wid)?;
-            let Some(dag) = group_tasks_into_dags(&tasks)
-                .into_iter()
-                .find(|d| d.id == dag_id)
-            else {
+            let (tasks, groups) = self.store(&seq).workflow_groups(wid)?;
+            let Some(workflow) = groups.into_iter().find(|d| d.id == workflow_id) else {
                 continue;
             };
             let subset = tasks
                 .into_iter()
-                .filter(|t| dag.task_ids.contains(&t.id))
+                .filter(|t| workflow.task_ids.contains(&t.id))
                 .collect();
-            return Ok(Some((dag, subset)));
+            return Ok(Some((workflow, subset)));
         }
         Ok(None)
+    }
+
+    /// 저장된 workflow 실행 하나. 받은 순서의 첫 일치를 반환한다. 판정 대기 표시는 판정을 메모리에서만
+    /// 돌려 계산하고 쓰지 않는다.
+    pub fn workflow_run_get(
+        &mut self,
+        scope: &TaskScope,
+        workspace_ids: &[u32],
+        run_id: &str,
+        now_ms: u64,
+    ) -> Result<Option<(WorkflowSummary, Vec<Task>, RunView)>, AgentError> {
+        let seq = scope.agent_seq().clone();
+        for wid in workspace_ids.iter().copied() {
+            if let Some(found) = self.store(&seq).workflow_run_view(wid, run_id, now_ms)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+
+    /// 실행에 속한 task 의 소속(실행·job id)과 그 job 상태. 목록·단건 조회가 함께 싣는다.
+    pub fn task_run_memberships(
+        &mut self,
+        scope: &TaskScope,
+        workspace_id: u32,
+        tasks: &[Task],
+    ) -> Result<std::collections::HashMap<TaskId, tasty_agent::task::RunMembership>, AgentError>
+    {
+        let seq = scope.agent_seq().clone();
+        self.store(&seq).run_memberships(workspace_id, tasks)
+    }
+
+    /// `request_key` 로 접수한 실행의 요약. workspace 순, 그 안에서 오래된 것부터. job 기록을 읽지
+    /// 않으므로 job 기록 하나를 읽지 못해도 그 실행이 남는다.
+    pub fn workflow_run_summaries_by_request_key(
+        &mut self,
+        scope: &TaskScope,
+        workspace_ids: &[u32],
+        key: &str,
+    ) -> Result<Vec<WorkflowSummary>, AgentError> {
+        let seq = scope.agent_seq().clone();
+        let mut out = Vec::new();
+        for wid in workspace_ids.iter().copied() {
+            out.extend(
+                self.store(&seq)
+                    .workflow_run_summaries_by_request_key(wid, key)?,
+            );
+        }
+        Ok(out)
+    }
+
+    /// 종결된 실행을 통째로 지운다. 정리 중 handle 이 있는 task 가 있으면 개별 삭제와 같은 이유로
+    /// 거절한다. 지운 task 의 실행 결과도 commit 뒤 정리한다.
+    pub fn workflow_delete(
+        &mut self,
+        scope: &TaskScope,
+        workspace_id: u32,
+        run_id: &str,
+        dry_run: bool,
+    ) -> Result<WorkflowDeleteReport, AgentError> {
+        let seq = scope.agent_seq().clone();
+        let settling = crate::runner_thread::stored_handle_ids(&*self.mem, workspace_id);
+        let preview = self
+            .store(&seq)
+            .delete_workflow_run(workspace_id, run_id, true)?;
+        if let Some(t) = preview.deleted.iter().find(|t| settling.contains(*t)) {
+            return Err(crate::task::settling_refusal(t));
+        }
+        if dry_run {
+            return Ok(preview);
+        }
+        let report = self
+            .store(&seq)
+            .delete_workflow_run(workspace_id, run_id, false)?;
+        self.evict_side_keys(workspace_id, report.deleted.clone());
+        Ok(report)
     }
 
     pub fn task_get(
@@ -309,12 +473,77 @@ impl<'a> TaskTx<'a> {
         self.track(scope, workspace_id, true);
         let seq = scope.agent_seq().clone();
         let (task, downstream) = self.store(&seq).cancel(workspace_id, task_id, now_ms)?;
+        if task.metadata["workflow_admission"] == "queue" {
+            // Waiting entries have no process. A grant remains owned by the
+            // runner until it has verified that execution actually stopped.
+            let ctx = self.svc.budget().snapshot(now_ms).context();
+            if let Err(e) = crate::budget::transact(self.mem, |ledger| {
+                use tasty_agent::budget::{EntryOrigin, EntryState, runner_release};
+                let waiting=ledger.entries.iter().any(|e|e.state==EntryState::Waiting &&
+                    matches!(&e.origin,EntryOrigin::Runner{workspace_id:w,task_id:id,..} if *w==workspace_id && id==task_id));
+                if waiting {
+                    runner_release(ledger, workspace_id, task_id, &ctx);
+                }
+            }) {
+                tracing::warn!("pending placement cleanup deferred to runner: {e}");
+            }
+        }
         self.fire_all(
             scope,
             workspace_id,
             std::iter::once(&task).chain(&downstream),
         );
         Ok((task, downstream))
+    }
+
+    /// 입력 대기에 답한다. 받은 답이 task 를 끝냈거나 기한 초과를 확정했으면 그 종결을 알린다.
+    pub fn task_answer(
+        &mut self,
+        scope: &TaskScope,
+        workspace_id: u32,
+        task_id: &TaskId,
+        request: AnswerRequest,
+        now_ms: u64,
+    ) -> Result<AnswerOutcome, AgentError> {
+        self.track(scope, workspace_id, false);
+        let seq = scope.agent_seq().clone();
+        let outcome = self
+            .store(&seq)
+            .answer_input(workspace_id, task_id, request, now_ms)?;
+        match &outcome {
+            AnswerOutcome::Accepted {
+                task, transitioned, ..
+            } => self.fire_all(
+                scope,
+                workspace_id,
+                std::iter::once(task.as_ref()).chain(transitioned),
+            ),
+            AnswerOutcome::Refused(AnswerRefusal::WaitClosed {
+                settled: Some((task, transitioned)),
+                ..
+            }) => self.fire_all(
+                scope,
+                workspace_id,
+                std::iter::once(task.as_ref()).chain(transitioned),
+            ),
+            AnswerOutcome::Refused(_) => {}
+        }
+        Ok(outcome)
+    }
+
+    /// 실행 중인 task 의 지금 회차에 입력 대기를 연다.
+    pub fn task_declare_input(
+        &mut self,
+        scope: &TaskScope,
+        workspace_id: u32,
+        task_id: &TaskId,
+        request: DeclareRequest,
+        now_ms: u64,
+    ) -> Result<DeclareOutcome, AgentError> {
+        self.track(scope, workspace_id, false);
+        let seq = scope.agent_seq().clone();
+        self.store(&seq)
+            .declare_input(workspace_id, task_id, request, now_ms)
     }
 
     pub fn task_retry(
@@ -439,6 +668,8 @@ impl<'a> TaskTx<'a> {
         let seq = scope.agent_seq().clone();
         let settling = crate::runner_thread::stored_handle_ids(&*self.mem, workspace_id);
         let mut store = self.store(&seq);
+        // 실행 소유 거절(workflow_owned, 실행·job id)이 종료 대기 거절보다 먼저다.
+        store.refuse_owned_delete(workspace_id, task_id, opts.cascade)?;
         crate::task::reject_settling_targets(
             &store,
             workspace_id,
@@ -541,53 +772,81 @@ impl<'a> TaskTx<'a> {
         .map(|(outcome, _)| outcome)
     }
 
-    /// DAG 하나의 report. `task` 를 주면 그 task 만, `attempt` 는 그 task 의 회차 하나만 싣는다.
-    pub fn dag_report(
+    /// workflow 하나의 report. 범위는 [`ReportSelection`] 이 고른다(task 하나, 그 task 의 회차 하나).
+    /// 세 kind 를 모두 받는다. `run` 이면 job 층(`run`)을 더 싣고 task 마다 그 job id(`job`)를 붙인다.
+    /// 실행 머리를 읽지 못하면 그 오류를 그대로 낸다.
+    pub fn workflow_report(
         &mut self,
         scope: &TaskScope,
         workspace_ids: &[u32],
-        dag_id: &str,
-        task: Option<&str>,
-        attempt: Option<u32>,
-        include_raw: bool,
+        workflow_id: &str,
+        selection: &ReportSelection,
+        now_ms: u64,
     ) -> Result<Option<serde_json::Value>, AgentError> {
-        let Some((dag, tasks)) = self.dag_get(scope, workspace_ids, dag_id)? else {
+        let ReportSelection {
+            task,
+            attempt,
+            include_raw,
+        } = selection;
+        let (task, attempt, include_raw) = (task.as_deref(), *attempt, *include_raw);
+        let Some((workflow, tasks)) = self.workflow_get(scope, workspace_ids, workflow_id)? else {
             return Ok(None);
         };
         let selected: Vec<_> = match task {
-            None => dag
+            None => workflow
                 .task_ids
                 .iter()
                 .filter_map(|id| tasks.iter().find(|t| &t.id == id))
                 .collect(),
             Some(id) => {
                 let t = tasks.iter().find(|t| t.id == id).ok_or_else(|| {
-                    AgentError::InvalidArgument(format!("task {id} is not in dag {dag_id}"))
+                    AgentError::InvalidArgument(format!(
+                        "task {id} is not in workflow {workflow_id}"
+                    ))
                 })?;
                 vec![t]
             }
         };
         let seq = scope.agent_seq().clone();
-        let store = self.store(&seq);
+        let mut store = self.store(&seq);
         let entries = selected
             .iter()
             .map(|t| {
-                Ok(project_task(
+                let mut entry = project_task(
                     t,
                     &store.report_blocks(t)?,
                     &store.sealed_autos(t)?,
                     attempt,
                     include_raw,
-                ))
+                );
+                if let (Some(job), Some(obj)) = (job_of(t), entry.as_object_mut()) {
+                    obj.insert("job".to_string(), serde_json::json!(job));
+                }
+                Ok(entry)
             })
             .collect::<Result<Vec<_>, AgentError>>()?;
-        Ok(Some(serde_json::json!({
-            "dag": dag.id,
-            "workspace_id": dag.workspace_id,
-            "name": dag.name,
+        let mut report = serde_json::json!({
+            "workflow": workflow.id,
+            "workspace_id": workflow.workspace_id,
+            "name": workflow.name,
+            "kind": workflow.kind,
             "tasks": entries,
-        })))
+        });
+        if let Some(run_id) = selected_run(&workflow) {
+            let run = store
+                .workflow_run_view(workflow.workspace_id, run_id, now_ms)?
+                .map(|(_, _, run)| run);
+            report["run"] = serde_json::to_value(run)?;
+        }
+        Ok(Some(report))
     }
+}
+
+/// `run` kind 요약의 실행 id.
+fn selected_run(workflow: &WorkflowSummary) -> Option<&str> {
+    (workflow.kind == tasty_agent::task::workflow::KIND_RUN)
+        .then(|| workflow.id.strip_prefix("w:"))
+        .flatten()
 }
 
 impl TaskService {

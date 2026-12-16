@@ -1,5 +1,5 @@
 //! 커밋에 포함되지 않는 로컬 작업 문서·계획 번호·디자인 변경 기록의 인용을 찾는다.
-//! 다른 개발자가 읽을 수 없는 참조 대신 이유를 직접 쓰거나 ADR·기능 문서를 연결한다(docs/documentation-model.md).
+//! 다른 개발자가 읽을 수 없는 참조 대신 이유를 직접 쓰거나 기능·설계 문서를 연결한다(docs/documentation-model.md).
 //!
 //! P1~P6은 번호·경로·디자인 slug·앵커·로컬 폴더, P7은 산문의 TODO 언급,
 //! P8~P10은 작업 분할 번호·계획 좌표·회차 번호를 찾는다. 세부 형식은 각 find 함수에 있다.
@@ -19,12 +19,11 @@
 use std::path::{Path, PathBuf};
 
 /// (저장소 상대 경로, 허용할 패턴 ID). 파일 전체가 아니라 필요한 패턴만 면제한다.
-/// CLAUDE.md는 규칙의 번호·디자인 slug 예시, .gitignore는 제외 경로 자체가 필요하다.
+/// .gitignore는 제외 경로 자체가 필요하다.
 /// 이 검사는 패턴 설명과 합성 입력, check-allow-reason은 빈 사유 금지 규칙을 설명한다.
 /// vendor 사본의 상류 할 일 표시는 외부 원문을 유지하기 위해 예외로 둔다.
 /// 면제되지 않은 패턴의 합성 입력은 fx!로 조립한다.
 const ALLOWLIST: &[(&str, &[&str])] = &[
-    ("CLAUDE.md", &["P1", "P4"]),
     (".gitignore", &["P6"]),
     (
         "crates/tasty-doc-guards/tests/no_todo_file_citation.rs",
@@ -32,7 +31,6 @@ const ALLOWLIST: &[(&str, &[&str])] = &[
     ),
     ("scripts/check-allow-reason.sh", &["P7"]),
     ("vendor/tiny_http/src/response.rs", &["P7"]),
-    ("vendor/epaint/src/stats.rs", &["P7"]),
 ];
 
 /// 탐지 패턴 표 — (id, 설명, 판정 함수). 한 줄에 대해 **전부** 돌린다.
@@ -67,15 +65,6 @@ const PRUNE_DIRS: &[&str] = &[
     "AGENTS.md",
 ];
 
-/// 외부 minified 번들만 파일별로 제외한다. 큰 번들의 패턴 우연 일치와 스캔 비용을 피한다.
-/// 디렉터리 전체를 제외하면 직접 작성한 assets도 빠질 수 있다.
-const VENDORED_FILES: &[&str] = &[
-    "crates/tasty-plugin-markdown/assets/highlight.min.js",
-    "crates/tasty-plugin-markdown/assets/katex.min.css",
-    "crates/tasty-plugin-markdown/assets/katex.min.js",
-    "crates/tasty-plugin-markdown/assets/mermaid.min.js",
-];
-
 /// gitignored 로컬 폴더 이름의 조각. 이 파일 자신이 P6 에 걸리지 않도록 나눠 둔다.
 const LOCAL_HEAD: &str = "claude";
 const LOCAL_TAIL: &str = "-workspace";
@@ -100,8 +89,11 @@ fn is_pruned(name: &str) -> bool {
 }
 
 /// 이름이 다른 CARGO_TARGET_DIR도 캐시 표식으로 제외한다.
+/// 공식 플러그인 픽스처는 공식 플러그인 레포의 원문이라 그 레포의 검사 몫이다.
 fn is_pruned_dir(path: &Path, name: &str) -> bool {
-    is_pruned(name) || tasty_doc_guards::is_build_cache_dir(path)
+    is_pruned(name)
+        || tasty_doc_guards::is_build_cache_dir(path)
+        || tasty_doc_guards::is_official_plugin_fixtures_dir(path)
 }
 
 /// 금지되는 하위 디렉토리 — 이 넷 뒤에 오는 경로만 P3 가 잡는다.
@@ -505,11 +497,8 @@ fn out_of_scope(id: &str, rel: &str) -> bool {
     id == "P7" && rel.to_ascii_lowercase().ends_with(".md")
 }
 
-/// 등록 외부 번들과 바이너리 확장자 외에는 확장자 없는 파일도 검사한다.
+/// 바이너리 확장자 외에는 확장자 없는 파일도 검사한다.
 fn is_scan_target(rel: &str) -> bool {
-    if VENDORED_FILES.contains(&rel) {
-        return false;
-    }
     let name = rel.rsplit('/').next().unwrap_or("");
     // 선행 `.` 은 확장자 구분자가 아니다 — dotfile 은 확장자 없음으로 본다.
     let ext = name
@@ -601,7 +590,7 @@ fn no_todo_file_citation() {
 
     assert!(
         violations.is_empty(),
-        "저장소에 없는 로컬 문서·계획 번호·디자인 변경 기록을 인용했다(docs/documentation-model.md). 이유를 직접 쓰거나 커밋된 ADR·기능 문서로 연결한다. 앵커를 고치면 제목을 가리키는 링크도 함께 고친다. 로컬 지침은 위치 대신 로컬 지침이 정한다는 설명만 남긴다. 할 일 표시 TODO:는 허용한다. 해당 형태 자체가 필요한 파일만 ALLOWLIST에 경로와 패턴을 등록한다:\n{}",
+        "저장소에 없는 로컬 문서·계획 번호·디자인 변경 기록을 인용했다(docs/documentation-model.md). 이유를 직접 쓰거나 커밋된 기능·설계 문서로 연결한다. 앵커를 고치면 제목을 가리키는 링크도 함께 고친다. 로컬 지침은 위치 대신 로컬 지침이 정한다는 설명만 남긴다. 할 일 표시 TODO:는 허용한다. 해당 형태 자체가 필요한 파일만 ALLOWLIST에 경로와 패턴을 등록한다:\n{}",
         violations.join("\n")
     );
 }
@@ -852,11 +841,11 @@ fn p6_allows_identifiers_and_build_outputs() {
     assert_eq!(find_p6("id = \"com.tasty.claude\""), None);
     assert_eq!(find_p6("com.tasty.claude-design 은 제거됐다"), None);
     assert_eq!(
-        find_p6("crates/tasty-plugin-claude/tasty-plugin.toml.sig"),
+        find_p6("crates/tasty-plugin-sample/tasty-plugin.toml.sig"),
         None
     );
     assert_eq!(find_p6("site/release.json 을 읽는다"), None);
-    assert_eq!(find_p6("target/release/tasty-plugin-claude"), None);
+    assert_eq!(find_p6("target/release/tasty-plugin-sample"), None);
 }
 
 #[test]
@@ -959,7 +948,7 @@ fn p7_is_out_of_scope_in_markdown_only() {
         "CLAUDE.md",
         "docs/dev-guide/ci-gates.md",
         "site/content/help/troubleshooting.md",
-        "crates/tasty-plugin-markdown/assets/NOTICE.md",
+        "crates/tasty-design-tokens/README.md",
     ] {
         assert!(
             violations_in_line(rel, prose).is_empty(),
@@ -984,16 +973,15 @@ fn scan_target_covers_scripts_ci_and_root_docs() {
     assert!(is_scan_target("site/content/help/troubleshooting.md"));
     assert!(!is_scan_target("assets/icon.png"));
     assert!(!is_scan_target(
-        "crates/tasty-plugin-claude/tasty-plugin.toml.sig"
+        "crates/tasty-plugin-sample/tasty-plugin.toml.sig"
     ));
 }
 
 /// worktree와 일반 checkout의 .git 형태가 다르므로 합성 파일로 이름 제외를 검사한다.
 #[test]
 fn pruning_is_by_name_not_by_kind() {
-    let dir = std::env::temp_dir().join(format!("tasty-prune-kind-{}", std::process::id()));
-    // 이전 실행의 임시 파일을 정리한다. 없어도 정상이다.
-    let _ = std::fs::remove_dir_all(&dir);
+    let scratch = tasty_doc_guards::temp_scratch::Scratch::new("todo-prune");
+    let dir = scratch.path().to_path_buf();
     std::fs::create_dir_all(&dir).expect("임시 디렉토리");
     std::fs::write(dir.join(".git"), "gitdir: elsewhere\n").expect("쓰기");
     std::fs::write(dir.join(".worktree"), "x\n").expect("쓰기");
@@ -1003,8 +991,6 @@ fn pruning_is_by_name_not_by_kind() {
     gather(&dir, &dir, &mut files);
     let mut seen: Vec<String> = files.iter().map(|f| rel_of(f, &dir)).collect();
     seen.sort();
-    // 임시 파일 정리 실패가 검사 결과를 가리지 않게 한다.
-    let _ = std::fs::remove_dir_all(&dir);
 
     assert_eq!(
         seen,
@@ -1015,9 +1001,8 @@ fn pruning_is_by_name_not_by_kind() {
 
 #[test]
 fn a_build_dir_under_another_name_is_still_pruned() {
-    let dir = std::env::temp_dir().join(format!("tasty-prune-{}", std::process::id()));
-    // 임시 파일 정리 실패가 검사 결과를 가리지 않게 한다.
-    let _ = std::fs::remove_dir_all(&dir);
+    let scratch = tasty_doc_guards::temp_scratch::Scratch::new("todo-prune-build");
+    let dir = scratch.path().to_path_buf();
     std::fs::create_dir_all(&dir).expect("임시 디렉토리");
 
     assert!(
@@ -1034,50 +1019,11 @@ fn a_build_dir_under_another_name_is_still_pruned() {
         is_pruned_dir(&dir, "target-e2e-headless"),
         "표식이 있으면 이름과 무관하게 가지치기한다"
     );
-
-    // 임시 파일 정리 실패가 검사 결과를 가리지 않게 한다.
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// 등록된 번들의 존재와 같은 디렉터리의 미등록 minified 번들을 함께 확인한다.
-#[test]
-fn the_vendored_list_matches_what_is_there() {
-    let root = &tasty_doc_guards::repo_root();
-    for rel in VENDORED_FILES {
-        assert!(
-            root.join(rel).is_file(),
-            "vendored 목록이 없는 파일을 가리킨다: {rel} — 번들이 옮겨졌으면 목록도 옮겨라"
-        );
-    }
-
-    let dir = root.join("crates/tasty-plugin-markdown/assets");
-    let mut unlisted = Vec::new();
-    for entry in std::fs::read_dir(&dir).expect("vendored 디렉토리를 읽지 못했다") {
-        let path = entry.expect("디렉토리 항목").path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !(name.ends_with(".min.js") || name.ends_with(".min.css")) {
-            continue;
-        }
-        let rel = format!("crates/tasty-plugin-markdown/assets/{name}");
-        if !VENDORED_FILES.contains(&rel.as_str()) {
-            unlisted.push(rel);
-        }
-    }
-    assert!(
-        unlisted.is_empty(),
-        "목록에 없는 minified 번들이 있다 — 열거를 갱신해라: {unlisted:?}"
-    );
 }
 
 #[test]
 fn our_own_files_under_assets_are_scanned() {
-    for rel in [
-        "assets/linux/tasty.desktop",
-        "assets/icons/tasty-melon.svg",
-        "crates/tasty-plugin-markdown/assets/NOTICE.md",
-    ] {
+    for rel in ["assets/linux/tasty.desktop", "assets/icons/tasty-melon.svg"] {
         assert!(
             is_scan_target(rel),
             "우리가 쓴 파일이 스캔 대상에서 빠졌다: {rel}"
@@ -1089,9 +1035,6 @@ fn our_own_files_under_assets_are_scanned() {
             "그 파일이 든 디렉토리가 이름으로 가지치기된다: {dir}"
         );
     }
-    assert!(!is_scan_target(
-        "crates/tasty-plugin-markdown/assets/katex.min.js"
-    ));
 }
 
 #[test]
@@ -1108,17 +1051,18 @@ fn prunes_build_outputs_and_local_dirs_but_not_assets() {
 #[test]
 fn allowlist_exempts_only_the_named_pattern_not_the_whole_file() {
     let planted = fx!("claude", "-workspace/todo", "/3.md");
-    let found = violations_in_line("CLAUDE.md", planted);
+    let found = violations_in_line(".gitignore", planted);
     assert!(
         found.iter().any(|v| v.starts_with("P3")),
         "면제 파일에 심은 비면제 패턴이 통과했다: {found:?}"
     );
 
-    assert!(violations_in_line("CLAUDE.md", fx!("see TODO", " 40")).is_empty());
+    let local_dir = fx!(".", "claude", "-workspace");
+    assert!(violations_in_line(".gitignore", local_dir).is_empty());
     assert!(
-        violations_in_line("src/main.rs", fx!("see TODO", " 40"))
+        violations_in_line("src/main.rs", local_dir)
             .iter()
-            .any(|v| v.starts_with("P1"))
+            .any(|v| v.starts_with("P6"))
     );
 
     let script = "scripts/check-allow-reason.sh";
@@ -1131,13 +1075,13 @@ fn allowlist_exempts_only_the_named_pattern_not_the_whole_file() {
 
 #[test]
 fn allowlist_paths_match_exactly_not_by_prefix_or_suffix() {
-    assert!(allowed_patterns("CLAUDE.md").contains(&"P1"));
-    assert!(allowed_patterns("docs/CLAUDE.md").is_empty());
-    assert!(allowed_patterns("CLAUDE.md.bak").is_empty());
-    assert!(allowed_patterns("crates/x/CLAUDE.md").is_empty());
+    assert!(allowed_patterns(".gitignore").contains(&"P6"));
+    assert!(allowed_patterns("docs/.gitignore").is_empty());
+    assert!(allowed_patterns(".gitignore.bak").is_empty());
+    assert!(allowed_patterns("crates/x/.gitignore").is_empty());
     assert!(allowed_patterns("").is_empty());
-    assert!(!allowed_patterns("CLAUDE.md").contains(&"P3"));
-    assert!(!allowed_patterns("CLAUDE.md").contains(&"P6"));
+    assert!(!allowed_patterns(".gitignore").contains(&"P1"));
+    assert!(!allowed_patterns(".gitignore").contains(&"P3"));
 }
 
 /// 예외의 파일·패턴 ID 존재만 확인한다. 예외가 아직 필요한지는 별도 검토해야 한다.
@@ -1180,7 +1124,27 @@ fn the_scan_reaches_every_major_branch_of_the_tree() {
         .collect();
     assert!(
         missing.is_empty(),
-        "다음 경로에서 한 파일도 수집하지 못했다: {missing:?} (전체 {}개). is_pruned/is_scan_target/VENDORED_FILES와 순회 경로를 확인한다. 실제 검사 범위가 바뀐 근거 없이 경로를 목록에서 제거하지 않는다.",
+        "다음 경로에서 한 파일도 수집하지 못했다: {missing:?} (전체 {}개). is_pruned/is_scan_target와 순회 경로를 확인한다. 실제 검사 범위가 바뀐 근거 없이 경로를 목록에서 제거하지 않는다.",
         rels.len()
+    );
+}
+
+#[test]
+fn official_plugin_fixtures_are_not_scanned() {
+    let dir = tasty_doc_guards::temp_scratch::Scratch::new("no-todo-fixtures");
+    let root = dir.path();
+    let kept = tasty_doc_guards::seed_official_plugin_fixture_probe(
+        root,
+        "tasty-plugin.toml",
+        "crates/tasty-plugin-probe",
+        "id = \"com.tasty.probe\"\n",
+    );
+    let mut out = Vec::new();
+    gather(root, root, &mut out);
+    let rels: Vec<String> = out.iter().map(|p| rel_of(p, root)).collect();
+    assert_eq!(
+        rels,
+        vec![kept],
+        "픽스처나 갱신 후보를 수집했거나 일반 매니페스트를 놓쳤다"
     );
 }

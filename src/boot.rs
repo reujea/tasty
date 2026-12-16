@@ -7,6 +7,8 @@ pub(crate) mod debug_background;
 #[cfg(all(feature = "gui", debug_assertions))]
 pub(crate) mod debug_boot_fault;
 #[cfg(feature = "gui")]
+pub(crate) mod display_backend;
+#[cfg(feature = "gui")]
 pub(crate) mod event_loop;
 #[cfg(not(feature = "gui"))]
 mod file_drain;
@@ -22,11 +24,14 @@ mod headless_settings_tests;
 pub(crate) mod headless_stream;
 #[cfg(feature = "gui")]
 pub(crate) mod home_in_use;
+mod home_lock;
 pub(crate) mod locale;
 pub(crate) mod locale_font;
 #[cfg(not(feature = "gui"))]
 mod observer_drain;
 pub(crate) mod os;
+#[cfg(not(feature = "gui"))]
+mod plugin_terminal;
 #[cfg(feature = "gui")]
 pub(crate) mod single_instance;
 #[cfg(feature = "gui")]
@@ -91,45 +96,90 @@ fn maintain_memory_at_boot(arc: &std::sync::Arc<std::sync::Mutex<tasty_memory::M
     truncate_wal(&mut store);
 }
 
+/// 플러그인이 더 높은 Tasty를 요구할 때의 처리. release(`debug_build == false`)는 거절한다.
+/// debug(develop 개발 빌드)는 경고만 한다. develop의 루트 버전은 마지막 릴리스 값에 머물지만
+/// 잠금된 공식 플러그인은 다음 판의 계약을 요구하기 때문이다.
+fn version_shortfall(debug_build: bool) -> tasty_plugin_manifest::VersionShortfall {
+    if debug_build {
+        tasty_plugin_manifest::VersionShortfall::Warn
+    } else {
+        tasty_plugin_manifest::VersionShortfall::Refuse
+    }
+}
+
+/// 플러그인 최소 버전 비교에 쓸 본체 버전과 이 빌드의 부족 처리.
+fn plugin_host_version() -> (&'static str, tasty_plugin_manifest::VersionShortfall) {
+    (
+        env!("CARGO_PKG_VERSION"),
+        version_shortfall(cfg!(debug_assertions)),
+    )
+}
+
 /// main에서 호출하는 프로세스 진입점.
 pub fn run() -> anyhow::Result<std::process::ExitCode> {
+    // 상대 경로의 기준(실행 폴더)과 `~`의 홈을 다른 초기화보다 먼저 한 번 읽어 고정한다.
+    tasty_utils::path_resolve::init_from_process();
     // 자식 셸에 활성화 토큰이 새지 않도록 다른 초기화·스레드보다 먼저 읽어 두고 환경에서 지운다.
     #[cfg(feature = "gui")]
     single_instance::evidence::capture_and_clear_env();
     os::attach_windows_console_if_needed();
     os::init_crash_report();
+    // 플러그인 매니페스트의 min_tasty_version을 비교할 본체 버전. CLI 라우팅이 매니페스트를 읽기 전에 정한다.
+    // 실패해도 시작은 막지 않는다(비교만 빠진다). Cargo 패키지 버전은 늘 semver라 실제로는 성공한다.
+    let (version, shortfall) = plugin_host_version();
+    if let Err(e) = tasty_plugin_manifest::set_host_tasty_version(version, shortfall) {
+        tracing::warn!("plugin minimum Tasty version check disabled: {e}");
+    }
 
     match cli_routing::parse_or_route()? {
         cli_routing::Routed::AlreadyHandled => Ok(()),
         cli_routing::Routed::Subcommand(cmd, port_file, envelope) => {
-            run_subcommand(cmd, port_file, envelope)
+            locale::init();
+            #[cfg(not(feature = "gui"))]
+            if !cfg!(debug_assertions)
+                && let cli::Commands::Plugin { command } = &cmd
+                && plugin_terminal::handles(command)
+            {
+                envelope.refuse_if_set();
+                return plugin_terminal::run(command, port_file.as_deref())
+                    .map(|_| std::process::ExitCode::SUCCESS);
+            }
+            cli::run_client_with(cmd, port_file.as_deref(), envelope)
         }
         cli_routing::Routed::AugmentedHelp => run_augmented_help(),
         cli_routing::Routed::Gui(cli) => {
             // 로그 파일·memory.db·설정·플러그인·저널을 건드리기 전에 이 홈의 저널 writer 잠금을 선점한다.
             // 잡혀 있으면 저널 worker와 같은 구간 동안 다시 시도한다. 창을 만들기 전이라 멈춘 화면이 없다.
-            // 그래도 다른 Tasty가 쥐고 있으면 그 인스턴스의 홈에 부작용을 내지 않는다. release는 실행 중인
-            // Tasty에 요청을 넘기고 끝나며(단일 실행), debug는 "홈 사용 중" 오류 화면을 띄운다.
-            #[cfg(feature = "gui")]
-            let writer_lock = match preempt_home_writer_lock() {
-                HomeWriterLock::Acquired(lock, home) => {
+            // 그래도 다른 Tasty가 쥐고 있으면 release GUI는 실행 중인 Tasty에 요청을 넘기고 끝나며(단일 실행,
+            // 같은 홈의 launch.log를 쓴다), debug GUI는 "홈 사용 중" 오류 화면을 띄우고, 헤드리스는 그 홈에
+            // 부작용을 내지 않은 채 stderr에 같은 문구를 쓰고 종료 코드 1로 끝난다.
+            let writer_lock = match home_lock::preempt_home_writer_lock() {
+                #[cfg(feature = "gui")]
+                home_lock::HomeWriterLock::Acquired { lock, home } => {
                     single_instance::instance_file::publish_started(&home);
                     Some(lock)
                 }
-                HomeWriterLock::Held(home) if cfg!(debug_assertions) => {
+                #[cfg(not(feature = "gui"))]
+                home_lock::HomeWriterLock::Acquired { lock } => Some(lock),
+                #[cfg(feature = "gui")]
+                home_lock::HomeWriterLock::Held(home) if cfg!(debug_assertions) => {
                     return home_in_use::run(&home);
                 }
-                HomeWriterLock::Held(home) => match single_instance::second::handle_held(&home, cli.webhook_port) {
+                #[cfg(feature = "gui")]
+                home_lock::HomeWriterLock::Held(home) => match single_instance::second::handle_held(&home, cli.webhook_port) {
                     single_instance::second::HeldOutcome::Exit(code) => return Ok(code),
                     single_instance::second::HeldOutcome::BootNormally(lock) => {
                         single_instance::instance_file::publish_started(&home);
                         Some(lock)
                     }
                 },
-                HomeWriterLock::Unchecked => None,
+                #[cfg(not(feature = "gui"))]
+                home_lock::HomeWriterLock::Held(home) => return Ok(home_lock::refuse_headless(&home)),
+                home_lock::HomeWriterLock::Unchecked => None,
             };
             // CLI도 같은 바이너리라 호스트로 결정한 뒤 열어야 실행 중 호스트의 로그를 자르지 않는다.
             os::enable_host_file_log();
+            tasty_utils::path_resolve::log_launch_dir();
             // Windows 호스트 종료 시 자식 셸도 정리하도록 job을 만든다. CLI에는 만들지 않는다.
             tasty_reaper::init_host_reaper();
             #[cfg(feature = "gui")]
@@ -144,19 +194,10 @@ pub fn run() -> anyhow::Result<std::process::ExitCode> {
             }
             #[cfg(not(feature = "gui"))]
             {
-                return run_headless(cli);
+                return run_headless(cli, writer_lock);
             }
         }
     }.map(|()| std::process::ExitCode::SUCCESS)
-}
-
-fn run_subcommand(
-    cmd: cli::Commands,
-    port_file: Option<String>,
-    envelope: cli::Envelope,
-) -> anyhow::Result<()> {
-    locale::init();
-    cli::run_client_with(cmd, port_file.as_deref(), envelope)
 }
 
 fn run_augmented_help() -> anyhow::Result<()> {
@@ -165,50 +206,11 @@ fn run_augmented_help() -> anyhow::Result<()> {
 }
 
 #[cfg(feature = "gui")]
-enum HomeWriterLock {
-    Acquired(tasty_event_store::WriterLock, std::path::PathBuf),
-    /// 다른 프로세스가 이 홈의 저널 writer 잠금을 쥐고 있다.
-    Held(std::path::PathBuf),
-    /// 홈을 알 수 없거나 잠금을 쓸 수 없다. 저널 worker가 다시 시도하고 그 결과로 판정한다.
-    Unchecked,
-}
-
-#[cfg(feature = "gui")]
-fn preempt_home_writer_lock() -> HomeWriterLock {
-    let Some(home) = tasty_utils::path::tasty_home() else {
-        return HomeWriterLock::Unchecked;
-    };
-    // release 단일 실행: PID·시작 시각이 살아 있고 포트가 있는 인스턴스 기록이면 잠금 재시도
-    // (`WRITER_LOCK_WAIT`)를 기다리지 않고 바로 넘긴다. 낡은 기록이나 포트 없는 기록은 재시도 경로로 간다.
-    if !cfg!(debug_assertions)
-        && matches!(
-            single_instance::instance_file::read_state(&home),
-            single_instance::instance_file::InstanceState::Live(_)
-        )
-    {
-        return HomeWriterLock::Held(home);
-    }
-    let database = crate::runtime::journal_product::journal_database_path(&home);
-    match tasty_event_store::preempt_writer_lock(&database) {
-        Ok(tasty_event_store::WriterPreempt::Acquired(lock)) => {
-            HomeWriterLock::Acquired(lock, home)
-        }
-        Ok(tasty_event_store::WriterPreempt::Held) => HomeWriterLock::Held(home),
-        Err(e) => {
-            tracing::warn!(
-                "journal writer lock preempt failed for {}: {e}; the journal worker will retry",
-                database.display()
-            );
-            HomeWriterLock::Unchecked
-        }
-    }
-}
-
-#[cfg(feature = "gui")]
 fn run_gui(
     cli: cli::Cli,
     writer_lock: Option<tasty_event_store::WriterLock>,
 ) -> anyhow::Result<std::process::ExitCode> {
+    let probe = crate::app::first_run::probe::FirstRunProbe::detect();
     locale::init();
 
     let boot_settings = crate::settings::Settings::load();
@@ -279,9 +281,10 @@ fn run_gui(
             return code;
         }
     };
+    app.setup_probe = Some(probe);
     app.hub.webhook = Some(webhook);
     hooks::lua::fire(
-        app.lua_engine.as_ref(),
+        crate::app::dispatch::lua_commands::lua_send!(app).as_ref(),
         hooks::lua::AutofireCtx {
             scripts: &boot_settings.scripts,
             guard: &mut app.lua_autofire,
@@ -291,7 +294,7 @@ fn run_gui(
         &serde_json::Value::Null,
     );
     crate::stall_watchdog::spawn();
-    event_loop.run_app(&mut app)?;
+    app.run_window_loop(event_loop)?;
     let code = app
         .state
         .shutdown
@@ -397,6 +400,7 @@ fn run_due_timers(
                 engine.forward_busy_activity(&app.stream_hub);
                 engine.forward_attention(&app.stream_hub);
                 engine.forward_surface_cwd(&app.stream_hub);
+                engine.forward_surface_foreground(&app.stream_hub);
                 crate::remote::agent_children::tick(&app.stream_hub, &[engine.as_ref()]);
                 engine.poll_global_hooks();
                 let exec = app.services.hook_executor();
@@ -591,6 +595,7 @@ fn bootstrap_engine(
         }
     }
     crate::app::task_report::apply(&app.services, boot_settings);
+    crate::app::budget_settings::apply_at_boot(&app.services, boot_settings, &engine.core_state);
     crate::app::anomaly_settings::apply(&app.services, boot_settings);
     // 이전 실행의 agent 상태를 정리하되 작업을 자동 재시작하지는 않는다.
     app.services.tasks.purge_stale_agent_state_on_boot(
@@ -704,29 +709,20 @@ fn dispatch_headless_event(
     std::ops::ControlFlow::Continue(())
 }
 
-/// 복원·저장 알림을 엔진의 첫 workspace에 넣는다. workspace가 생기기 전이면 다음 차례로 미룬다.
+/// 복원·저장 알림을 엔진에 호스트 출처로 남긴다.
 #[cfg(not(feature = "gui"))]
 fn deliver_headless_recovery_notices(
     app: &mut crate::app::App,
     session: &mut crate::runtime::engine_session::EngineSession,
 ) {
     let notices = app.journal.take_notices();
-    let Some(workspace) = session
-        .core_state
-        .local_workspaces()
-        .first()
-        .map(|ws| ws.id)
-    else {
-        app.journal.defer_notices(notices);
-        return;
-    };
     for notice in crate::app::journal::notices::merge_same_level(notices) {
         tracing::warn!("{}: {}", notice.title, notice.body);
-        session.live.notifications.add_separate(
-            workspace,
-            0,
+        session.live.notifications.add_separate_with_ipc_body(
+            crate::notification::NotificationSource::Host,
             notice.title,
             notice.body,
+            None,
             notice.level,
         );
     }
@@ -740,8 +736,13 @@ fn handle_headless_journal_ready(
     session: &mut crate::runtime::engine_session::EngineSession,
     waker: &crate::adapters::production::headless_waker::HeadlessWaker,
 ) -> std::ops::ControlFlow<()> {
-    app.journal
-        .update_completion_view(session.id, &session.core_state, &state.navigation);
+    app.journal.update_completion_view(
+        session.id,
+        crate::runtime::journal_product::CompletionView::capture(
+            &session.core_state,
+            &state.navigation,
+        ),
+    );
     if let Err(error) = app
         .journal
         .poll_bootstrap(&mut [session], app.plugin_manager.as_mut())
@@ -863,7 +864,10 @@ fn load_headless_settings() -> crate::settings::Settings {
 
 /// gui feature 없는 빌드의 호스트 루프. IPC·PTY·플러그인 이벤트와 타이머를 처리한다.
 #[cfg(not(feature = "gui"))]
-fn run_headless(cli: cli::Cli) -> anyhow::Result<std::process::ExitCode> {
+fn run_headless(
+    cli: cli::Cli,
+    writer_lock: Option<tasty_event_store::WriterLock>,
+) -> anyhow::Result<std::process::ExitCode> {
     use std::sync::mpsc;
 
     use crate::adapters::production::headless_waker::HeadlessWaker;
@@ -882,7 +886,12 @@ fn run_headless(cli: cli::Cli) -> anyhow::Result<std::process::ExitCode> {
     // 비정상 종료한 프로세스가 남긴 디스크 스크롤백을 설정과 관계없이 백그라운드에서 회수한다.
     tasty_terminal::disk_scrollback::spawn_orphan_reclaim();
 
-    let mut app = App::new_headless(waker.journal_waker(), cli.port_file, memory_arc)?;
+    let mut app = App::new_headless(
+        waker.journal_waker(),
+        cli.port_file,
+        memory_arc,
+        writer_lock,
+    )?;
     app.hub.webhook = Some(webhook);
     // 서버가 받는 첫 연결부터 설정값을 쓰도록 IPC를 열기 전에 반영한다.
     crate::app::attach_heartbeat::apply(&app.services, &boot_settings);
@@ -914,7 +923,10 @@ fn run_headless(cli: cli::Cli) -> anyhow::Result<std::process::ExitCode> {
     state.engine_id = Some(engine_id);
 
     hooks::lua::fire(
-        app.lua_engine.as_ref(),
+        app.lua_engine
+            .as_ref()
+            .map(hooks::lua::LuaSend::without_snapshot)
+            .as_ref(),
         hooks::lua::AutofireCtx {
             scripts: &boot_settings.scripts,
             guard: &mut app.lua_autofire,
@@ -936,6 +948,10 @@ fn run_headless(cli: cli::Cli) -> anyhow::Result<std::process::ExitCode> {
         app.services
             .poll_memory_replies(app.plugin_manager.as_mut());
         crate::intent::headless::settle_settings_saves(&mut app.services);
+        crate::app::settings_change::plugin_changes::announce_written_plugin_settings(
+            app.services.settings_saves_mut(),
+            app.plugin_manager.as_mut(),
+        );
         if !app.journal.pauses_observation() && !app.gate_queue.is_empty() {
             // 게이트 결과를 기다리던 요청을 이어 간다. 정지된 journal은 진입 경로가 거절한다.
             let flow = headless_dispatch::advance_request_gates(&mut app, &mut state, &mut session);
@@ -1068,6 +1084,7 @@ fn finish_headless_shutdown(
     session: &mut crate::runtime::engine_session::EngineSession,
 ) {
     app.services.webhooks.begin_shutdown();
+    app.services.queue_notices.begin_shutdown();
     let file_drain = file_drain::begin(app, session);
     // 게이트 결과를 기다리던 요청은 실행하지 않고 종료 오류로 답한다.
     app.gate_queue.reject_all(app.plugin_manager.as_mut());
@@ -1110,26 +1127,10 @@ fn finish_headless_shutdown(
     drain_headless_memory_writer(app);
 }
 
-/// memory.db에 쓰는 producer를 멈춘 뒤 writer의 접수를 막고 마지막 flush와 join을 기다린다.
-/// 마지막 묶음의 결과를 기다리던 IPC 요청에도 응답한다.
 #[cfg(not(feature = "gui"))]
-fn drain_headless_memory_writer(app: &mut crate::app::App) {
-    let mut drain = crate::app::writer_drain::WriterDrain::default();
-    loop {
-        let remaining = app.services.poll_memory_writer_shutdown();
-        app.collect_plugin_file_shutdown();
-        if !drain.observe_writer(
-            remaining,
-            app.services.memory_writer_shutdown_report(),
-            "memory",
-            std::time::Instant::now(),
-            "headless memory writer shutdown timed out; requests it has not committed may be lost",
-        ) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-}
+mod memory_shutdown;
+#[cfg(not(feature = "gui"))]
+use memory_shutdown::drain_headless_memory_writer;
 
 #[cfg(all(test, not(feature = "gui")))]
 mod tests {
@@ -1178,7 +1179,7 @@ mod journal_event_tests {
             tasty_memory::MemoryStore::open_in_memory().unwrap(),
         ));
         let mut app =
-            crate::app::App::new_headless(waker.journal_waker(), None, Some(memory)).unwrap();
+            crate::app::App::new_headless(waker.journal_waker(), None, Some(memory), None).unwrap();
         let mut settings = crate::settings::Settings::default();
         settings.general.shell = "/bin/sh".into();
         settings.general.startup_command = "exec sleep 60".into();
@@ -1267,5 +1268,32 @@ mod journal_event_tests {
         assert_eq!(session.core_state.local_workspaces().len(), 2);
         assert!(!app.journal.pauses_observation());
         assert!(!app.journal.is_halted());
+    }
+}
+
+#[cfg(test)]
+mod plugin_host_version_tests {
+    use tasty_plugin_manifest::VersionShortfall;
+
+    #[test]
+    fn the_plugin_host_version_is_the_tasty_package_version() {
+        // 이 시험은 루트 패키지에서 돈다. 라이브러리 크레이트의 버전이 아니다.
+        assert_eq!(super::plugin_host_version().0, env!("CARGO_PKG_VERSION"));
+    }
+
+    /// 두 빌드의 처리를 일반(debug) 시험에서 함께 잰다.
+    #[test]
+    fn a_release_build_refuses_and_a_debug_build_only_warns() {
+        assert_eq!(super::version_shortfall(false), VersionShortfall::Refuse);
+        assert_eq!(super::version_shortfall(true), VersionShortfall::Warn);
+    }
+
+    /// 이 빌드가 넘기는 값이 빌드 종류와 맞는지 본다.
+    #[test]
+    fn this_build_passes_its_own_build_kind() {
+        assert_eq!(
+            super::plugin_host_version().1,
+            super::version_shortfall(cfg!(debug_assertions))
+        );
     }
 }

@@ -17,19 +17,38 @@ use tasty_telemetry::ConnectionStats;
 use crate::ipc::port_file;
 use crate::ipc::protocol::{JsonRpcRequest, JsonRpcResponse};
 use crate::ipc::server::{IpcCommand, IpcWaker};
-use crate::ipc::stream::{self, StreamAck, StreamFrame, StreamTag};
+use crate::ipc::stream;
 use crate::ports::ipc_server::IpcServerPort;
 use tasty_ipc::admission::{
     CommandAdmission, INJECTED_DEPTH_LIMIT, Origin, QUEUED_BYTES_LIMIT, QueueLimits,
 };
-use tasty_ipc::stream_hub::{StreamClientId, StreamContext, StreamInbound};
+use tasty_ipc::connection_record::{self, InstanceIdentity, PublishedRecord, RecordAside};
+use tasty_ipc::remote_link;
+use tasty_ipc::stream_hub::{StreamClientId, StreamContext};
 
 mod accept_clock;
 mod closing_drain;
 #[cfg(test)]
 mod closing_drain_tests;
 mod first_line;
+mod first_request;
+#[cfg(test)]
+mod first_request_tests;
+#[cfg(all(test, windows))]
+mod inherit_seam;
+#[cfg(all(test, windows))]
+mod inherit_tests;
+
+/// 시험 이음새(`tasty_utils::socket_inherit::seam`)의 listener 자리 이름.
+#[cfg(all(test, windows))]
+const SEAM_LISTENER: &str = "ipc-server.listener";
+mod request_channel;
+#[cfg(test)]
+mod request_channel_tests;
 mod response_wait;
+mod stream_accept;
+mod stream_connection;
+mod stream_writer;
 
 use tasty_ipc::protocol::MAX_REQUEST_LINE_BYTES;
 
@@ -171,13 +190,46 @@ impl Drop for ConnectionSlot {
     }
 }
 
-/// 스트리밍 핸드셰이크 params 에서 추출한 attach 대상(surface/workspace 중 하나).
-struct StreamHandshake {
-    /// client 가 선언한 스트림 프로토콜 버전. `STREAM_PROTO` 와 다르면 attach 를
-    /// **dispatch 하지 않는다** — 상세는 `validate_stream_proto`.
-    proto: u32,
-    attach_target: Option<u32>,
-    attach_workspace: Option<u32>,
+/// 연결 스레드가 stream.open 연결에 쓰는 것: StreamHub 문맥과 원격 attach 수락 설정.
+struct StreamSide {
+    ctx: StreamContext,
+    /// 원격 attach 신원이 없으면(기기 키를 쓸 수 없음) 없다. 그때 stream.open 연결은 닫는다.
+    remote: Option<stream_accept::RemoteAccept>,
+}
+
+/// 스트림 읽기 루프가 끝난 원인을 남길 때 필요한 연결 정보.
+struct StreamReadEnd {
+    client_id: StreamClientId,
+    peer: Option<std::net::SocketAddr>,
+    /// 이 소켓에 실제로 건 read timeout.
+    read_timeout: Duration,
+    /// 서버가 연결을 끝내는 프레임(Detach, `force_detached`)을 보내기 시작했다.
+    /// 그 뒤의 EOF는 client가 응답으로 닫은 것이다.
+    server_ending: Arc<AtomicBool>,
+}
+
+impl StreamReadEnd {
+    /// 경고로 남길지와 문구. 서버가 끝내기 시작한 연결의 오류는 정상 종료의 뒷정리다.
+    fn read_error_report(
+        &self,
+        cause: stream::ReadFailure,
+        error: &dyn std::fmt::Display,
+    ) -> (bool, String) {
+        let message = format!(
+            "stream client {} from {:?}: 읽기 루프가 끝났다. 원인 {} ({cause:?}): {error}",
+            self.client_id,
+            self.peer,
+            cause.describe(self.read_timeout)
+        );
+        (!self.server_ending.load(Ordering::Acquire), message)
+    }
+
+    fn log_read_error(&self, error: &remote_link::ReadError) {
+        match self.read_error_report(error.failure(), error) {
+            (true, message) => tracing::warn!("{message}"),
+            (false, message) => tracing::debug!("{message} (서버가 끝낸 연결)"),
+        }
+    }
 }
 
 /// loopback의 동적 포트에서 수신하고 포트 파일로 주소를 알리는 IPC 서버.
@@ -190,6 +242,9 @@ pub struct TcpIpcServer {
     shutdown: Arc<AtomicBool>,
     /// Completed publication owned by this listener, used for guarded teardown.
     publication: Option<port_file::PortFilePublication>,
+    /// 원격 dialer용 연결 레코드(포트 파일 경로 + `.record-v2`). 게시하지 못했으면 없다.
+    /// 종료 때 숫자 포트 파일보다 먼저 자기 게시분만 지운다.
+    record: Option<PublishedRecord>,
     /// 명령 큐의 입장 장부. 소켓 경로와 호스트 주입기(`HostIpcInjector`)가 같은 것을 든다.
     admission: Arc<CommandAdmission>,
 }
@@ -203,17 +258,42 @@ impl TcpIpcServer {
         connections: Arc<ConnectionStats>,
     ) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
+        #[cfg(all(test, windows))]
+        tasty_utils::socket_inherit::seam::created(SEAM_LISTENER, &listener, None);
+        // 이 뒤에 std `Command` 로 뜨는 자식이 IPC listener 를 쥐지 않게 한다. 끄지 못해도 서버는 그대로 열고
+        // 경고만 남긴다.
+        if let Err(e) = tasty_utils::socket_inherit::disable_inherit(&listener) {
+            tracing::warn!("IPC server: keeping the listener out of child processes failed: {e}");
+        }
+        #[cfg(all(test, windows))]
+        tasty_utils::socket_inherit::seam::cleared(SEAM_LISTENER, &listener, None);
         let port = listener.local_addr()?.port();
 
         tracing::info!("IPC server listening on 127.0.0.1:{}", port);
 
-        let custom_port_file = port_file_override.map(std::path::PathBuf::from);
+        let custom_port_file = port_file_override
+            .as_deref()
+            .map(|path| port_file::resolve_port_file_path(Some(path)))
+            .transpose()?;
 
         listener.set_nonblocking(true)?;
-        let publication = Self::clear_notify_then_publish_port(
-            Self::notify_dir_to_clear(tasty_utils::path::tasty_home(), custom_port_file.as_deref()),
+        let home = tasty_utils::path::tasty_home();
+        let identity = remote_identity(home.as_deref());
+        let remote = identity.as_ref().map(|(identity, key)| {
+            stream_accept::RemoteAccept::new(
+                key.clone(),
+                identity.token().clone(),
+                stream_ctx.hub.clone(),
+            )
+        });
+        let Addresses {
+            port: publication,
+            record,
+        } = Self::clear_notify_then_publish_port(
+            Self::notify_dir_to_clear(home, custom_port_file.as_deref()),
             port,
             custom_port_file.as_deref(),
+            identity.map(|(identity, _)| identity),
         )?;
 
         // 채널 자체는 무제한이다. 앞단에서 바이트·개수 제한을 검사해 대기 대신 거절한다.
@@ -239,23 +319,38 @@ impl TcpIpcServer {
                     match listener.accept() {
                         Ok((stream, _)) => {
                             connections.record_accept_wait(clock.bound(std::time::Instant::now()));
+                            // 거절 응답을 쓰는 연결도 이 뒤에 뜨는 자식에게 넘어가지 않게 분기 전에 끈다.
+                            // accept가 돌아온 뒤 끄기 전에 다른 스레드가 띄운 자식은 여전히 물려받을 수
+                            // 있다. 끄지 못한 연결은 자리를 받은 뒤 닫아 accept 대기 = 받음 + 거절 집계를
+                            // 지킨다.
+                            #[cfg(all(test, windows))]
+                            inherit_seam::after_accept(&stream);
+                            let kept_out = Self::keep_out_of_children(&stream);
                             let Some(slot) = ConnectionSlot::try_acquire(&connections, &saturated)
                             else {
                                 Self::refuse_saturated_connection(stream);
                                 continue;
                             };
+                            if !kept_out {
+                                drop(slot);
+                                continue;
+                            }
                             let queue = CommandQueue {
                                 tx: accept_tx.clone(),
                                 admission: accept_admission.clone(),
                             };
                             let waker = waker.clone();
                             let stream_ctx = stream_ctx.clone();
+                            let remote = remote.clone();
                             thread::spawn(move || {
                                 Self::handle_connection(
                                     stream,
                                     queue,
                                     waker,
-                                    stream_ctx,
+                                    StreamSide {
+                                        ctx: stream_ctx,
+                                        remote,
+                                    },
                                     slot,
                                     first_line_idle,
                                 );
@@ -274,6 +369,7 @@ impl TcpIpcServer {
             });
 
         if let Err(error) = accept {
+            retire_record(record);
             if let Err(cleanup) = publication.cleanup_if_owned() {
                 tracing::warn!(%cleanup, "failed to clean up port after accept spawn failure");
             }
@@ -286,6 +382,7 @@ impl TcpIpcServer {
             port,
             shutdown,
             publication: Some(publication),
+            record,
             admission,
         })
     }
@@ -294,16 +391,73 @@ impl TcpIpcServer {
         self.admission.clone()
     }
 
-    /// 이전 완료 로그를 정리한 뒤 포트 파일을 쓴다. 먼저 주소를 공개하면
+    /// 이전 완료 로그를 정리한 뒤 연결 레코드와 포트 파일을 쓴다. 먼저 주소를 공개하면
     /// 새로 기록된 완료 로그를 부팅 정리가 지울 수 있다.
     /// 홈을 모르거나 포트 파일이 데이터 루트 밖이면 로그 정리는 건너뛴다.
+    ///
+    /// 레코드와 숫자 포트 파일은 숫자 포트 파일의 게시 잠금 하나 아래서 차례로 쓴다.
+    /// 먼저 그 경로의 이전 레코드를 옆에 옮겨 두고, 레코드를 숫자 포트 파일보다 먼저 쓴다. 그래서 새 숫자는
+    /// 새 레코드보다 먼저 보이지 않는다. 다만 이전 레코드를 옮겨 둔 뒤 새 레코드를 쓰기 전까지는 레코드 없이
+    /// 이전 숫자만 보인다. 레코드를 쓰지 못하거나 신원이 없으면 경고만 남기고 숫자 포트로 계속 뜨며, 이전
+    /// 레코드는 되돌리지 않아 새 숫자와 짝을 이루지 않는다. 숫자 포트 파일을 쓰지 못하면 시작이 실패하므로
+    /// 같은 잠금 안에서 이미 쓴 레코드를 지우고 이전 레코드를 되돌린 뒤 쓰기 오류를 돌려준다. 이 되돌림이
+    /// 실패하면 경고 로그만 남기므로 새 레코드나 숨은 이름의 이전 레코드가 남을 수 있다. 이전 레코드를 옮기지
+    /// 못하면 숫자를 쓰지 않고 시작이 실패한다.
     fn clear_notify_then_publish_port(
         notify_dir: Option<std::path::PathBuf>,
         port: u16,
         custom_port_file: Option<&std::path::Path>,
-    ) -> Result<port_file::PortFilePublication> {
+        identity: Option<InstanceIdentity>,
+    ) -> Result<Addresses> {
         Self::clear_notify_then_publish(notify_dir, || {
-            port_file::publish_port_file_to(port, custom_port_file)
+            // 레코드는 숫자 포트 파일의 게시 잠금 안에서 쓴다. 같은 포트 파일 경로를 쓰는 두 인스턴스가
+            // 레코드와 숫자를 엇갈려 게시해 두 파일이 다른 인스턴스를 가리키지 않게 한다.
+            let record_path = record_path(custom_port_file);
+            let published = port_file::publish_port_file_with(
+                port,
+                custom_port_file,
+                || {
+                    let publish = record_path.as_deref().is_some_and(|path| {
+                        custom_port_file.is_none() || custom_parent_stays(path)
+                    });
+                    let aside = match &record_path {
+                        Some(path) => match RecordAside::take(path) {
+                            Ok(aside) => Some(aside),
+                            // 게시하지 않을 레코드는 옮겨 둘 이전 레코드가 없으면(끊어진 링크 등 레코드로
+                            // 다루지 않는 자리 포함) 그 잠금을 열지 못해도 숫자 포트만으로 뜬다(사용자 지정
+                            // 폴더의 경고 + 숫자 포트).
+                            Err(_) if !publish && no_record_to_set_aside(path) => None,
+                            Err(error) => {
+                                return Err(anyhow::anyhow!(
+                                    "the previous connection record at {} could not be set aside: {error}",
+                                    path.display()
+                                ));
+                            }
+                        },
+                        None => None,
+                    };
+                    let record = match (identity, &record_path) {
+                        (Some(identity), Some(path)) if publish => {
+                            publish_record(identity, port, path)
+                        }
+                        _ => None,
+                    };
+                    Ok((aside, record))
+                },
+                // 숫자 게시 잠금을 쥔 채 되돌린다. 잠금을 놓은 뒤라면 그사이 게시한 다른 인스턴스의
+                // 레코드 위에 이전 레코드를 되돌릴 수 있다.
+                |(aside, record)| undo_record_step(aside, record),
+            );
+            let (publication, (aside, record)) = published?;
+            if let Some(aside) = aside
+                && let Err(error) = aside.discard()
+            {
+                tracing::warn!(%error, "the previous connection record was not removed");
+            }
+            Ok(Addresses {
+                port: publication,
+                record,
+            })
         })
     }
 
@@ -372,13 +526,15 @@ impl TcpIpcServer {
         stream: std::net::TcpStream,
         queue: CommandQueue,
         waker: Option<IpcWaker>,
-        stream_ctx: StreamContext,
+        side: StreamSide,
         _slot: ConnectionSlot,
         first_line_idle: Duration,
     ) {
         let Some((mut reader, mut writer, peer)) = Self::prepare_stream(stream) else {
             return;
         };
+        #[cfg(all(test, windows))]
+        inherit_seam::served(reader.get_ref(), &writer);
 
         // Read the first line manually so the BufReader retains any bytes
         // buffered after it. On a streaming-channel upgrade those buffered bytes
@@ -399,20 +555,60 @@ impl TcpIpcServer {
             LineRead::Eof | LineRead::Failed => return,
         }
 
+        // 첫 줄이 JSON-RPC 요청이 아닌 연결은 뒤따르는 줄을 읽지 않고 닫는다(first_request).
+        let first_request::FirstRequest {
+            request: req,
+            wire_bytes,
+        } = match first_request::classify(&line) {
+            first_request::FirstLine::Request(first) => first,
+            first_request::FirstLine::HttpRequestLine => {
+                Self::refuse_http_first_line(peer);
+                return;
+            }
+            first_request::FirstLine::NotARequest(error) => {
+                Self::refuse_non_request_first_line(&mut writer, peer, &error);
+                return;
+            }
+        };
+
         // Streaming upgrade: first line is `{"method":"stream.open",...}`. The
         // connection leaves the request-response model and becomes a framed
         // bidirectional pipe.
-        if let Ok(req) = serde_json::from_str::<JsonRpcRequest>(line.trim())
-            && req.method == stream::STREAM_OPEN_METHOD
-        {
-            Self::handle_stream_connection(reader, writer, req, stream_ctx, peer);
+        if req.method == remote_link::STREAM_OPEN_METHOD {
+            Self::handle_stream_connection(reader, writer, &line, side, (&queue, &waker), peer);
             return;
         }
 
         Self::arm_response_write_timeout(&writer);
-        Self::run_request_response_loop(&mut reader, &mut writer, &mut line, &queue, &waker, peer);
+        Self::run_request_response_loop(
+            &mut reader,
+            &mut writer,
+            &mut line,
+            first_request::FirstRequest {
+                request: req,
+                wire_bytes,
+            },
+            &queue,
+            &waker,
+            peer,
+        );
 
         tracing::debug!("IPC client disconnected from {:?}", peer);
+    }
+
+    /// accept한 소켓을 이 뒤에 std `Command`로 뜨는 자식(플러그인·ssh 등)이 물려받지 않게 한다(Windows).
+    /// 끄지 못하면 경고를 남기고 false를 돌려준다. 호출자는 그 연결만 닫고 다음 accept로 간다.
+    fn keep_out_of_children(stream: &std::net::TcpStream) -> bool {
+        let cleared = tasty_utils::socket_inherit::disable_inherit(stream);
+        #[cfg(all(test, windows))]
+        let cleared = cleared.and(inherit_seam::injected_failure(stream));
+        match cleared {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(%error, "IPC connection closed: its socket could not be kept out of child processes");
+                false
+            }
+        }
     }
 
     /// blocking 모드로 바꾸고 reader/writer 소켓 사본을 만든다. 실패하면 로그 후 종료한다.
@@ -429,11 +625,16 @@ impl TcpIpcServer {
         if !Self::configure_socket(&stream) {
             return None;
         }
-
-        let reader = BufReader::new(match stream.try_clone() {
-            Ok(s) => s,
-            Err(_) => return None,
-        });
+        // reader 복제도 이 뒤에 뜨는 자식 프로세스가 물려받지 않게 한다(Windows). 원본은 accept 루프가 끈다.
+        let reader = BufReader::new(
+            match tasty_utils::socket_inherit::try_clone_uninherited(&stream) {
+                Ok(s) => s,
+                Err(error) => {
+                    tracing::warn!(%error, "IPC connection closed: its reader socket could not be cloned");
+                    return None;
+                }
+            },
+        );
         let writer = stream;
         Some((reader, writer, peer))
     }
@@ -451,9 +652,11 @@ impl TcpIpcServer {
         true
     }
 
-    /// 일반 RPC 응답에만 쓰기 timeout을 설정한다. 스트림 업그레이드의 전용 writer에는 적용하지 않는다.
-    /// 업그레이드하면 전용 writer가 이 핸들을 그대로 넘겨받으므로 업그레이드 여부를 정한 뒤 설정한다.
-    /// 설정 실패는 기록하고 timeout 없이 계속한다.
+    /// request-response 연결의 응답 쓰기에 timeout을 설정한다. 호출자는 일반 RPC 응답 루프(스트림
+    /// 업그레이드가 아니라고 정한 뒤)와, 업그레이드 판정 전에 응답을 쓰는 거절(-32060 줄 크기, -32066
+    /// 첫 줄 기한, 첫 줄 -32700)이다. 스트림 업그레이드의 전용 writer에는 적용하지 않는다. 업그레이드하면
+    /// 전용 writer가 이 핸들을 그대로 넘겨받으므로 일반 루프는 업그레이드 여부를 정한 뒤 설정하고, 거절은
+    /// 응답 뒤 연결을 닫으므로 넘겨받을 writer가 없다. 설정 실패는 기록하고 timeout 없이 계속한다.
     fn arm_response_write_timeout(writer: &std::net::TcpStream) {
         if let Err(e) = writer.set_write_timeout(Some(RESPONSE_WRITE_TIMEOUT)) {
             tracing::warn!("Failed to set IPC response write timeout: {e}");
@@ -510,15 +713,32 @@ impl TcpIpcServer {
         outcome
     }
 
+    /// 첫 줄에서 읽은 요청을 처리한 뒤 같은 연결의 다음 줄들을 처리한다.
     fn run_request_response_loop(
         reader: &mut BufReader<std::net::TcpStream>,
         writer: &mut std::net::TcpStream,
         line: &mut String,
+        first: first_request::FirstRequest,
         queue: &CommandQueue,
         waker: &Option<IpcWaker>,
         peer: Option<std::net::SocketAddr>,
     ) {
-        let mut served = Self::process_request_line(line, queue, waker, writer, peer);
+        let served =
+            Self::dispatch_and_await(first.request, first.wire_bytes, queue, waker, writer, peer);
+        Self::serve_following_lines(reader, writer, line, served, queue, waker, peer);
+    }
+
+    /// 앞 요청의 처리 결과가 연결 유지면 다음 줄을 읽어 처리한다. 응답을 기다리는 동안 상대가 떠났으면
+    /// 이미 받아 둔 나머지 요청을 응답 없이 큐에 넣는다.
+    fn serve_following_lines(
+        reader: &mut BufReader<std::net::TcpStream>,
+        writer: &mut std::net::TcpStream,
+        line: &mut String,
+        mut served: Served,
+        queue: &CommandQueue,
+        waker: &Option<IpcWaker>,
+        peer: Option<std::net::SocketAddr>,
+    ) {
         while served == Served::Keep {
             line.clear();
             match Self::read_line_capped(reader, line, peer) {
@@ -536,240 +756,8 @@ impl TcpIpcServer {
         }
     }
 
-    /// 스트림 writer는 push를 보내고 현재 스레드는 수신 프레임을 메인 루프로 넘긴다.
-    /// SSH와 loopback 접근을 신뢰하며 핸드셰이크 session_token은 검사하지 않는다(docs/design/systems/memory.md).
-    fn handle_stream_connection(
-        mut reader: BufReader<std::net::TcpStream>,
-        writer: std::net::TcpStream,
-        req: JsonRpcRequest,
-        ctx: StreamContext,
-        peer: Option<std::net::SocketAddr>,
-    ) {
-        Self::arm_stream_read_timeout(&reader, ctx.heartbeat_timeout.get());
-
-        let client_id = ctx.hub.alloc_id();
-        let sink_rx = ctx.hub.register(client_id);
-        tracing::debug!("stream client {} upgraded from {:?}", client_id, peer);
-
-        let handshake = Self::parse_stream_handshake(&ctx, client_id, req);
-        if !Self::validate_stream_proto(&ctx, client_id, &handshake, peer) {
-            // No async writer or attach exists yet. Flush this final ACK while its
-            // original registration is live; unregister must not authorize old queues.
-            Self::write_stream_rejection(writer, sink_rx);
-            Self::finish_stream_connection(&ctx, client_id, None, peer);
-            return;
-        }
-        let write_handle = Self::spawn_stream_write_thread(writer, sink_rx);
-        Self::push_stream_ack(&ctx, client_id);
-        Self::dispatch_stream_attach(&ctx, client_id, &handshake);
-        Self::run_stream_read_loop(&ctx, client_id, &mut reader);
-        Self::finish_stream_connection(&ctx, client_id, Some(write_handle), peer);
-    }
-
-    /// FIN/RST 없는 단절을 읽기 timeout으로 감지한다. 유휴 연결도 주기 Ping으로 유지한다.
-    fn arm_stream_read_timeout(reader: &BufReader<std::net::TcpStream>, timeout: Duration) {
-        if let Err(e) = reader.get_ref().set_read_timeout(Some(timeout)) {
-            tracing::warn!("stream client: failed to set read timeout: {e}");
-        }
-    }
-
-    /// 프로토콜이 다르면 ok:false ack를 보내고 attach 전에 거절한다.
-    /// 사용할 수 없는 클라이언트가 점유를 먼저 잡아 정상 접속을 막지 않게 하기 위해서다(docs/dev-guide/attach-behavior.md).
-    fn validate_stream_proto(
-        ctx: &StreamContext,
-        client_id: StreamClientId,
-        handshake: &StreamHandshake,
-        peer: Option<std::net::SocketAddr>,
-    ) -> bool {
-        if handshake.proto == stream::STREAM_PROTO {
-            return true;
-        }
-        tracing::warn!(
-            "stream client {client_id} from {peer:?}: proto {} != server {} — attach 를 dispatch 하지 않고 거절합니다(점유 미획득).",
-            handshake.proto,
-            stream::STREAM_PROTO,
-        );
-        let ack = StreamAck {
-            ok: false,
-            client_id: Some(client_id),
-            proto: stream::STREAM_PROTO,
-            error: Some(format!(
-                "unsupported stream proto {} (server speaks {})",
-                handshake.proto,
-                stream::STREAM_PROTO
-            )),
-        };
-        let ack_bytes = serde_json::to_vec(&ack).unwrap_or_default();
-        let _ = ctx // best-effort 거절 ack — client 가 이미 끊겼으면 무해(연결은 바로 정리된다).
-            .hub
-            .push(client_id, StreamFrame::new(StreamTag::Control, ack_bytes));
-        false
-    }
-
-    /// Only the rejecting connection thread writes here, before any async writer exists.
-    /// The held frame retains its byte lease and must still belong to the live registration.
-    fn write_stream_rejection(
-        mut writer: std::net::TcpStream,
-        sink_rx: tasty_ipc::stream_hub::SinkReceiver,
-    ) {
-        if let Err(error) = writer.set_write_timeout(Some(RESPONSE_WRITE_TIMEOUT)) {
-            tracing::warn!(%error, "failed to bound stream rejection write");
-            return;
-        }
-        if let Ok(frame) = sink_rx.recv_held_timeout(Duration::ZERO)
-            && frame.tag == StreamTag::Control
-            && frame.is_current()
-            && let Err(error) = stream::write_frame(&mut writer, frame.tag, &frame.payload)
-        {
-            tracing::debug!(%error, "stream rejection peer disconnected before ACK");
-        }
-    }
-
-    /// Successful handshake ack uses the single asynchronous socket writer.
-    fn push_stream_ack(ctx: &StreamContext, client_id: StreamClientId) {
-        let ack = StreamAck {
-            ok: true,
-            client_id: Some(client_id),
-            proto: stream::STREAM_PROTO,
-            error: None,
-        };
-        let ack_bytes = serde_json::to_vec(&ack).unwrap_or_default();
-        let _ = ctx // best-effort ack push — PushResult(Result 아님) 무시: client 끊겼으면 무해.
-            .hub
-            .push(client_id, StreamFrame::new(StreamTag::Control, ack_bytes));
-    }
-
-    /// sink 등록을 해제하고 writer 종료를 기다린 뒤 메인 루프에 연결 종료를 알린다.
-    fn finish_stream_connection(
-        ctx: &StreamContext,
-        client_id: StreamClientId,
-        write_handle: Option<thread::JoinHandle<()>>,
-        peer: Option<std::net::SocketAddr>,
-    ) {
-        ctx.hub.unregister(client_id); // drops the sink sender → write thread exits
-        if write_handle.is_some_and(|handle| handle.join().is_err()) {
-            tracing::warn!("IPC writer thread panicked during connection cleanup");
-        }
-        // 메인 루프가 남아 있으면 이 연결의 점유를 해제한다. 이미 종료됐으면 통지 실패를 무시한다.
-        if ctx
-            .inbound_tx
-            .send(StreamInbound::Disconnected { client_id })
-            .is_ok()
-        {
-            (ctx.waker)();
-        }
-        tracing::debug!("stream client {} disconnected from {:?}", client_id, peer);
-    }
-
-    /// surface/workspace attach 대상 또는 bulk 전용 연결을 구분한다.
-    /// bulk는 점유하지 않고 파일 청크를 나르며 첫 프레임 전에 hub에 종류를 등록한다.
-    fn parse_stream_handshake(
-        ctx: &StreamContext,
-        client_id: StreamClientId,
-        req: JsonRpcRequest,
-    ) -> StreamHandshake {
-        let open_params = serde_json::from_value::<stream::StreamOpenParams>(req.params).ok();
-        let attach_target = open_params.as_ref().and_then(|p| p.target);
-        let attach_workspace = open_params.as_ref().and_then(|p| p.target_workspace);
-        let bulk_workspace = open_params.as_ref().and_then(|p| p.bulk_workspace);
-        if let Some(ws) = bulk_workspace {
-            ctx.hub.register_bulk(client_id, ws);
-        }
-        StreamHandshake {
-            proto: open_params.as_ref().map(|p| p.proto).unwrap_or_default(),
-            attach_target,
-            attach_workspace,
-        }
-    }
-
-    /// 실제 데이터가 없을 때 주기 Ping을 보내 상대의 읽기 timeout을 갱신한다.
-    fn spawn_stream_write_thread(
-        writer: std::net::TcpStream,
-        sink_rx: tasty_ipc::stream_hub::SinkReceiver,
-    ) -> thread::JoinHandle<()> {
-        let mut w = writer;
-        thread::spawn(move || {
-            loop {
-                match sink_rx.recv_held_timeout(stream::HEARTBEAT_INTERVAL) {
-                    Ok(frame) => {
-                        if !frame.is_current() {
-                            continue;
-                        }
-                        if stream::write_frame(&mut w, frame.tag, &frame.payload).is_err() {
-                            break;
-                        }
-                        if frame.tag == StreamTag::Detach {
-                            break;
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if stream::write_frame(&mut w, StreamTag::Ping, &[]).is_err() {
-                            break;
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break, // unregister 됨
-                }
-            }
-        })
-    }
-
-    /// 점유·스냅샷·출력 tap은 엔진을 소유한 메인 루프에 맡긴다. 결과는 별도 Control로 보낸다.
-    /// surface와 workspace가 모두 지정되면 workspace가 우선이다.
-    fn dispatch_stream_attach(
-        ctx: &StreamContext,
-        client_id: StreamClientId,
-        handshake: &StreamHandshake,
-    ) {
-        if let Some(target_workspace_id) = handshake.attach_workspace {
-            if ctx
-                .inbound_tx
-                .send(StreamInbound::AttachWorkspaceRequest {
-                    client_id,
-                    target_workspace_id,
-                })
-                .is_ok()
-            {
-                (ctx.waker)();
-            }
-        } else if let Some(target_surface_id) = handshake.attach_target
-            && ctx
-                .inbound_tx
-                .send(StreamInbound::AttachRequest {
-                    client_id,
-                    target_surface_id,
-                })
-                .is_ok()
-        {
-            (ctx.waker)();
-        }
-    }
-
-    /// 수신 프레임을 메인 루프로 넘겨 입력·크기 변경 등을 처리한다.
-    fn run_stream_read_loop(
-        ctx: &StreamContext,
-        client_id: StreamClientId,
-        reader: &mut BufReader<std::net::TcpStream>,
-    ) {
-        loop {
-            match stream::read_frame(reader) {
-                Ok(frame) if frame.tag == StreamTag::Detach => break,
-                Ok(frame) => {
-                    if ctx
-                        .inbound_tx
-                        .send(StreamInbound::Frame { client_id, frame })
-                        .is_err()
-                    {
-                        break; // main loop gone
-                    }
-                    (ctx.waker)();
-                }
-                Err(_) => break, // EOF / oversize / unknown tag
-            }
-        }
-    }
-
-    /// Handle one request line of a request-response connection. Empty and
-    /// unparseable lines keep the connection; send/recv/write failures close it.
+    /// Handle a request line after the first one of a request-response connection.
+    /// Empty and unparseable lines keep the connection; send/recv/write failures close it.
     fn process_request_line(
         line: &str,
         queue: &CommandQueue,
@@ -829,6 +817,8 @@ impl TcpIpcServer {
     /// 업그레이드 판별 전이므로 스트림 클라이언트는 이 JSON을 프레임 오류로 읽을 수 있다(docs/architecture/ipc-server.md).
     /// 포화 진입의 warn은 슬롯 검사에서 이미 남기므로 여기서는 debug로 기록한다.
     fn refuse_saturated_connection(stream: std::net::TcpStream) {
+        #[cfg(all(test, windows))]
+        inherit_seam::refused(&stream);
         if let Err(e) = stream.set_nonblocking(true) {
             tracing::debug!("IPC saturation refusal could not go non-blocking: {e}");
             return;
@@ -880,10 +870,7 @@ impl TcpIpcServer {
         if let Err(e) = flush_result {
             tracing::debug!("IPC oversize refusal flush failed for {peer:?}: {e}");
         }
-        #[cfg(not(target_os = "linux"))]
-        closing_drain::drain_before_close(writer);
-        #[cfg(target_os = "linux")]
-        closing_drain::half_close_and_discard_arrived(writer);
+        closing_drain::close_after_refusal(writer, "oversize");
     }
 
     /// 첫 줄 기한 만료를 알리고 연결을 끝낸다. 미완성 줄이므로 id는 null이다.
@@ -1192,8 +1179,7 @@ mod admission_tests {
         );
     }
 
-    // 명령을 시작한 상태로 응답 채널을 유지해 실행 후 timeout을 재현한다.
-    // 시작 전 만료는 다른 오류여야 한다.
+    // 큐와 입장 장부만 만든다.
     fn test_queue(tx: mpsc::Sender<IpcCommand>, limits: QueueLimits) -> CommandQueue {
         CommandQueue {
             tx,
@@ -1201,6 +1187,7 @@ mod admission_tests {
         }
     }
 
+    // 시작한 명령의 응답 대기가 상한을 넘기면 결과 불명으로 답한다. 시작 전 만료는 다른 오류다.
     #[test]
     fn a_wait_past_the_callers_bound_answers_unknown_outcome() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -1210,6 +1197,9 @@ mod admission_tests {
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<IpcCommand>();
         let queue = test_queue(cmd_tx, QueueLimits::DEFAULT);
+        // 요청에는 기한을 싣지 않는다. 실으면 claim 도 큐 기한을 재므로 enqueue 와 claim 사이의
+        // 선점 시간이 결과를 바꾼다. 대기 기한은 dispatch_and_await 가 넘기는 것과 같은 자리에
+        // 직접 넘긴다.
         let request = JsonRpcRequest {
             caller_agent_id: None,
             jsonrpc: "2.0".to_string(),
@@ -1217,46 +1207,50 @@ mod admission_tests {
             params: serde_json::Value::Null,
             id: Some(serde_json::json!(7)),
             session_token: None,
-            response_timeout_ms: Some(50),
+            response_timeout_ms: None,
             idempotency_key: None,
         };
-        let (held_tx, held_rx) = mpsc::channel();
-        let taker = std::thread::spawn(move || {
-            let cmd = cmd_rx
-                .recv_timeout(Duration::from_secs(5))
-                .expect("the request reaches the queue");
-            let stats = Arc::new(tasty_ipc::dispatch::DispatchStats::default());
-            assert_eq!(cmd.claim(&stats), tasty_ipc::server::Claim::Run);
-            let cell = cmd.outcome_cell();
-            // 받는 쪽이 이미 실패해 사라졌을 수 있다 — 그때는 시험이 다른 실패문으로 끝난다.
-            let _ = held_tx.send(cmd);
-            cell
-        });
+        let rpc_id = request.id.clone().unwrap_or(serde_json::Value::Null);
+        let Ok((resp_rx, lifecycle)) = TcpIpcServer::enqueue_request(request, 0, &queue, &None)
+        else {
+            panic!("the request must be admitted to the queue");
+        };
+        let cmd = cmd_rx.try_recv().expect("the request reaches the queue");
+        let stats = Arc::new(tasty_ipc::dispatch::DispatchStats::default());
+        // 대기 기한은 claim 이 끝난 뒤에 시작하므로 만료 순간 명령은 반드시 시작된 상태다.
+        assert_eq!(cmd.claim(&stats), tasty_ipc::server::Claim::Run);
 
-        // 회귀가 무한 대기로 남지 않도록 시험 자체에도 완료 기한을 둔다.
+        // 명령을 쥔 채 기다려 응답 송신자가 살아 있게 한다. 회귀가 무한 대기로 남지 않도록
+        // 시험 자체에도 완료 기한을 둔다.
         let (done_tx, done_rx) = mpsc::channel();
         let waiter = std::thread::spawn(move || {
-            let kept =
-                TcpIpcServer::dispatch_and_await(request, 0, &queue, &None, &mut server_side, None)
-                    .keeps_connection();
+            let kept = TcpIpcServer::await_dispatch_response(
+                &resp_rx,
+                Some(Duration::from_millis(50)),
+                &lifecycle,
+                rpc_id,
+                &mut server_side,
+                None,
+            )
+            .keeps_connection();
             // 받는 쪽이 이미 실패해 사라졌을 수 있다 — 그때는 시험이 다른 실패문으로
             // 끝나므로 이 전송의 실패에 대해 할 일이 없다.
             let _ = done_tx.send(kept);
         });
+        // 50ms 는 응답 대기 상한이고 5초는 이 시험이 완료 신호를 기다리는 상한이다.
         let kept = done_rx
             .recv_timeout(Duration::from_secs(5))
-            .expect("호출자가 실은 상한이 안 걸렸다 — 기다림이 안 끝났다");
+            .unwrap_or_else(|e| panic!("완료 채널에서 5초 안에 신호를 받지 못했다: {e:?}"));
         assert!(kept, "만료는 연결을 끊는 사건이 아니다");
         waiter.join().expect("waiter");
-        let cell = taker.join().expect("taker");
-        drop(held_rx);
         assert_eq!(
-            cell.get(),
+            cmd.outcome_cell().get(),
             Some(tasty_telemetry::slow_requests::HostOutcome::Error {
                 code: crate::ipc::protocol::ERR_RESPONSE_TIMEOUT_OUTCOME_UNKNOWN
             }),
             "the slow-request row reads the answer the waiter sent (docs/architecture/ipc-server.md)"
         );
+        drop(cmd);
 
         let mut got = String::new();
         BufReader::new(client)
@@ -1274,6 +1268,11 @@ mod admission_tests {
         assert!(
             err.message.contains("unknown"),
             "문구가 결과 불명을 말하지 않는다: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("response timeout of 50 ms expired"),
+            "문구가 넘긴 대기 기한을 싣지 않는다: {}",
             err.message
         );
     }
@@ -1342,6 +1341,7 @@ mod admission_tests {
             shutdown: Arc::new(AtomicBool::new(false)),
             // This fabricated server owns no port publication.
             publication: None,
+            record: None,
             admission: admission.clone(),
         };
         let (resp_tx, _resp_rx) = mpsc::sync_channel(1);
@@ -1479,7 +1479,7 @@ mod admission_tests {
         waiter.join().expect("waiter");
     }
 
-    // 실제 요청 루프에서 크기 초과 응답을 확인한다. 첫 빈 줄은 dispatch 없이 다음 줄로 넘어가게 한다.
+    // 실제 요청 루프에서 크기 초과 응답을 확인한다. 첫 요청 뒤의 줄 처리에서 시작한다.
     #[test]
     fn an_oversized_line_is_refused_with_a_code_not_a_bare_close() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -1501,11 +1501,12 @@ mod admission_tests {
         let mut writer = server_side;
         let (cmd_tx, _cmd_rx) = mpsc::channel();
         let queue = test_queue(cmd_tx, QueueLimits::DEFAULT);
-        let mut first = String::new();
-        TcpIpcServer::run_request_response_loop(
+        let mut line = String::new();
+        TcpIpcServer::serve_following_lines(
             &mut reader,
             &mut writer,
-            &mut first,
+            &mut line,
+            Served::Keep,
             &queue,
             &None,
             None,
@@ -1606,7 +1607,9 @@ mod admission_tests {
         };
         let (done_tx, done_rx) = mpsc::channel();
         std::thread::spawn(move || {
-            TcpIpcServer::handle_connection(server_side, queue, None, ctx, slot, first_line_idle);
+            // 이 시험은 stream.open을 보내지 않는다. 원격 attach 수락 설정은 필요 없다.
+            let side = StreamSide { ctx, remote: None };
+            TcpIpcServer::handle_connection(server_side, queue, None, side, slot, first_line_idle);
             // 받는 쪽이 이미 실패해 사라졌을 수 있다 — 그때 시험은 다른 실패문으로 끝난다.
             let _ = done_tx.send(());
         });
@@ -1719,10 +1722,32 @@ mod admission_tests {
         assert!(err.message.contains("nothing ran"), "{}", err.message);
     }
 
+    /// 하네스 쪽에서 요청 하나를 받아 답하고, 클라이언트가 그 응답 한 줄을 읽는다.
+    fn answer_one(
+        cmd_rx: &mpsc::Receiver<IpcCommand>,
+        reader: &mut BufReader<std::net::TcpStream>,
+        result: serde_json::Value,
+    ) -> JsonRpcResponse {
+        let cmd = cmd_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the request reached the queue");
+        tasty_ipc::server::send_response(
+            &cmd.response_tx,
+            JsonRpcResponse::success(serde_json::json!(1), result),
+        );
+        let mut got = String::new();
+        reader.read_line(&mut got).expect("read");
+        serde_json::from_str(got.trim()).expect("json")
+    }
+
+    // 첫 요청 뒤의 쉼과 해석할 수 없는 줄은 연결을 닫지 않는다. 그 뒤의 요청도 처리된다.
     #[test]
     fn a_pause_after_the_first_line_does_not_close_the_connection() {
-        let (mut client, stats, done, _cmd_rx) = serve_one(Duration::from_millis(100));
-        client.write_all(b"\n").expect("first line");
+        let (mut client, stats, done, cmd_rx) = serve_one(Duration::from_millis(100));
+        let mut reader = BufReader::new(client.try_clone().expect("clone"));
+        client.write_all(WAITING_REQUEST).expect("first line");
+        let first = answer_one(&cmd_rx, &mut reader, serde_json::json!("first"));
+        assert_eq!(first.result, Some(serde_json::json!("first")));
         std::thread::sleep(Duration::from_millis(400));
         assert!(
             done.try_recv().is_err(),
@@ -1732,11 +1757,14 @@ mod admission_tests {
 
         client.write_all(b"{not json\n").expect("second line");
         let mut got = String::new();
-        BufReader::new(client.try_clone().expect("clone"))
-            .read_line(&mut got)
-            .expect("read");
+        reader.read_line(&mut got).expect("read");
         let resp: JsonRpcResponse = serde_json::from_str(got.trim()).expect("json");
         assert_eq!(resp.error.expect("error").code, -32700);
+
+        client.write_all(WAITING_REQUEST).expect("third line");
+        let third = answer_one(&cmd_rx, &mut reader, serde_json::json!("third"));
+        assert_eq!(third.result, Some(serde_json::json!("third")));
+        drop(reader);
         drop(client);
         done.recv_timeout(Duration::from_secs(5))
             .expect("ends on EOF");
@@ -1838,6 +1866,9 @@ mod admission_tests {
 }
 
 #[cfg(test)]
+mod record_tests;
+
+#[cfg(test)]
 mod notify_cleanup_tests {
     use super::*;
 
@@ -1877,8 +1908,13 @@ mod notify_cleanup_tests {
             "데이터 루트 밖의 포트 파일인데 청소 대상이 나왔다"
         );
 
-        TcpIpcServer::clear_notify_then_publish_port(target, 4244, Some(&port_file))
-            .expect("port file write");
+        TcpIpcServer::clear_notify_then_publish_port(
+            target,
+            4244,
+            Some(&port_file),
+            InstanceIdentity::issue().ok(),
+        )
+        .expect("port file write");
         assert!(port_file.exists(), "포트 파일은 그래도 써야 한다");
         assert!(
             live.exists(),
@@ -1932,8 +1968,13 @@ mod notify_cleanup_tests {
         }
         let port_file = tmp.path().join("tasty.port");
 
-        TcpIpcServer::clear_notify_then_publish_port(Some(notify.clone()), 4242, Some(&port_file))
-            .expect("port file write");
+        TcpIpcServer::clear_notify_then_publish_port(
+            Some(notify.clone()),
+            4242,
+            Some(&port_file),
+            InstanceIdentity::issue().ok(),
+        )
+        .expect("port file write");
 
         assert!(port_file.exists(), "포트 파일이 쓰여야 한다");
         assert!(
@@ -1975,11 +2016,274 @@ mod notify_cleanup_tests {
         let path = tmp.path().join("tasty.port");
         std::fs::create_dir(&path).unwrap();
         assert!(
-            TcpIpcServer::clear_notify_then_publish_port(Some(notify.clone()), 4242, Some(&path))
-                .is_err()
+            TcpIpcServer::clear_notify_then_publish_port(
+                Some(notify.clone()),
+                4242,
+                Some(&path),
+                InstanceIdentity::issue().ok()
+            )
+            .is_err()
         );
         assert!(!notify.exists());
         assert!(path.is_dir());
+        // 숫자 포트를 쓰지 못한 시작은 먼저 쓴 레코드를 남기지 않는다.
+        assert!(!tasty_ipc::connection_record::record_path_for(&path).exists());
+    }
+
+    /// 같은 포트 파일을 쓰는 앞 호스트가 살아 있을 때 뒤 호스트의 시작이 어느 단계에서 끝나도, 레코드는
+    /// 없거나 숫자 포트 파일과 같은 인스턴스다. 신원 없이 뜬 뒤 호스트는 앞 호스트의 레코드를 남기지
+    /// 않고, 숫자를 쓰지 못한 뒤 호스트는 앞 호스트의 레코드를 되돌려 앞 호스트의 정리가 그것을 지운다.
+    #[test]
+    fn no_startup_path_pairs_the_record_with_another_instance_s_port() {
+        use tasty_ipc::connection_record::{RecordReadError, read_record};
+        let tmp = tempfile::tempdir().unwrap();
+        // 남에게 열린 사용자 지정 폴더에는 레코드를 게시하지 않으므로 소유자 전용으로 둔다.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = tmp.path().join("tasty.port");
+        let record_path = tasty_ipc::connection_record::record_path_for(&path);
+        let paired = || {
+            let numeric = std::fs::read_to_string(&path).unwrap();
+            match read_record(&record_path) {
+                Ok(record) => Some((record.port.to_string() == numeric.trim(), record)),
+                Err(RecordReadError::NotFound { .. }) => None,
+                Err(error) => panic!("unreadable record: {error}"),
+            }
+        };
+        let publish = |port, identity| {
+            TcpIpcServer::clear_notify_then_publish_port(None, port, Some(&path), identity)
+        };
+
+        // 숫자 포트 파일을 쓰지 못한 뒤 호스트: 앞 호스트의 레코드와 숫자가 그대로다.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let first = publish(4242, InstanceIdentity::issue().ok()).expect("first host");
+            let first_id = first
+                .record
+                .as_ref()
+                .expect("first record")
+                .identity()
+                .instance_id()
+                .to_string();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+            assert!(publish(4243, InstanceIdentity::issue().ok()).is_err());
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let (same, record) = paired().expect("the first host's record is back");
+            assert!(same, "record port {} against the numeric file", record.port);
+            assert_eq!(record.instance_id, first_id);
+            assert_eq!(
+                first.record.unwrap().retire().unwrap(),
+                connection_record::RetireOutcome::Removed,
+                "the first host retires the record it published"
+            );
+            assert!(paired().is_none());
+        }
+
+        // 신원 없이 뜬 뒤 호스트: 숫자는 뒤 호스트이고 앞 호스트의 레코드는 남지 않는다.
+        let _first = publish(4244, InstanceIdentity::issue().ok()).expect("first host");
+        assert_eq!(paired().map(|(same, _)| same), Some(true));
+        let second = publish(4245, None).expect("second host without an identity");
+        assert!(second.record.is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "4245");
+        assert!(
+            paired().is_none(),
+            "the first host's record outlived its port"
+        );
+        // 옮겨 둔 이전 레코드도 남지 않는다.
+        let left: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".aside"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// 사용자가 고른 포트 파일의 폴더가 다른 사용자에게 열려 있거나(0755·0775·0757) 소유자 rwx가
+    /// 모두 있지 않으면(0300) 그 권한을 바꾸지 않고, 레코드 없이 숫자 포트 파일로만 뜨며 경고를 남긴다
+    /// (경고는 판정이 `Open`일 때 나간다). 대조: 0700 폴더에는 레코드를 쓴다.
+    #[cfg(unix)]
+    #[test]
+    fn a_custom_port_file_folder_keeps_its_mode_and_an_open_one_gets_no_record() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        // 소유자 읽기가 없는 폴더(0300)도 단언이 실패한 뒤 임시 폴더 정리가 지울 수 있게 한다.
+        let mut restore = tasty_test_support::DirModeRestore::new();
+        for (mode, recorded) in [
+            (0o755, false),
+            (0o775, false),
+            (0o757, false),
+            (0o300, false),
+            (0o700, true),
+        ] {
+            let dir = tmp.path().join(format!("p{mode:o}"));
+            std::fs::create_dir(&dir).unwrap();
+            restore.add(&dir);
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            let path = dir.join("tasty.port");
+            let published = TcpIpcServer::clear_notify_then_publish_port(
+                None,
+                4242,
+                Some(&path),
+                InstanceIdentity::issue().ok(),
+            )
+            .expect("the numeric port is published");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "4242", "{mode:o}");
+            assert_eq!(
+                std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777,
+                mode,
+                "the folder mode changed"
+            );
+            let record_path = tasty_ipc::connection_record::record_path_for(&path);
+            assert_eq!(published.record.is_some(), recorded, "{mode:o}");
+            assert_eq!(record_path.exists(), recorded, "{mode:o}");
+            let expected = if recorded {
+                CustomParent::Stays
+            } else {
+                CustomParent::Open
+            };
+            assert_eq!(custom_parent_verdict(&record_path), expected, "{mode:o}");
+            if let Some(record) = published.record {
+                record.retire().unwrap();
+            }
+        }
+    }
+
+    /// Given 남에게 열린(0755) 사용자 지정 폴더에 레코드 게시 잠금 경로가 폴더로 남아 있고 이전 레코드는
+    /// 없을 때, When 시작하면, Then 그 잠금을 열지 못해도 레코드 없이 숫자 포트로 뜬다(경고 + 숫자 포트).
+    /// 대조: 옮겨 둘 이전 레코드가 남아 있으면 잠금 없이 옮기지 못하므로 시작이 실패하고 둘 다 그대로다.
+    #[cfg(unix)]
+    #[test]
+    fn an_open_custom_folder_whose_record_lock_cannot_open_still_publishes_the_port() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("open");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.join("tasty.port");
+        let record = tasty_ipc::connection_record::record_path_for(&path);
+        let mut lock = dir
+            .canonicalize()
+            .unwrap()
+            .join(record.file_name().unwrap())
+            .into_os_string();
+        lock.push(".lock");
+        std::fs::create_dir(&lock).unwrap();
+        let published = TcpIpcServer::clear_notify_then_publish_port(
+            None,
+            4242,
+            Some(&path),
+            InstanceIdentity::issue().ok(),
+        )
+        .expect("the numeric port is published");
+        assert!(published.record.is_none());
+        assert!(!record.exists());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "4242");
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777,
+            0o755
+        );
+
+        std::fs::write(&record, b"previous").unwrap();
+        assert!(
+            TcpIpcServer::clear_notify_then_publish_port(
+                None,
+                4243,
+                Some(&path),
+                InstanceIdentity::issue().ok(),
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&record).unwrap(), b"previous");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "4242");
+    }
+
+    /// Given 남에게 열린(0755) 사용자 지정 폴더의 레코드 자리가 끊어진 링크일 때, When 시작하면, Then 레코드
+    /// 게시 잠금을 열지 못해도(링크 대상의 폴더가 없다) 레코드로 다루지 않는 자리라 숫자 포트로 뜨고 링크는
+    /// 그대로다(경고 + 숫자 포트).
+    #[cfg(unix)]
+    #[test]
+    fn an_open_custom_folder_whose_record_is_a_broken_link_still_publishes_the_port() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("open");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.join("tasty.port");
+        let record = tasty_ipc::connection_record::record_path_for(&path);
+        let gone = tmp.path().join("gone").join("record");
+        std::os::unix::fs::symlink(&gone, &record).unwrap();
+        let published = TcpIpcServer::clear_notify_then_publish_port(
+            None,
+            4242,
+            Some(&path),
+            InstanceIdentity::issue().ok(),
+        )
+        .expect("the numeric port is published");
+        assert!(published.record.is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "4242");
+        assert_eq!(std::fs::read_link(&record).unwrap(), gone);
+    }
+
+    /// Given 남에게 열린(0755) 사용자 지정 폴더의 레코드 자리가 자기 자신을 가리키는 링크일 때, When 시작하면,
+    /// Then 같은 위치 판정이 그 고리 때문에 시작을 막지 않고, 레코드로 다루지 않는 자리라 숫자 포트로 뜨며
+    /// 링크는 그대로다(경고 + 숫자 포트).
+    #[cfg(unix)]
+    #[test]
+    fn an_open_custom_folder_whose_record_links_to_itself_still_publishes_the_port() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("open");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.join("tasty.port");
+        let record = tasty_ipc::connection_record::record_path_for(&path);
+        std::os::unix::fs::symlink(&record, &record).unwrap();
+        let published = TcpIpcServer::clear_notify_then_publish_port(
+            None,
+            4242,
+            Some(&path),
+            InstanceIdentity::issue().ok(),
+        )
+        .expect("the numeric port is published");
+        assert!(published.record.is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "4242");
+        assert_eq!(std::fs::read_link(&record).unwrap(), record);
+    }
+
+    /// 기본(Tasty 관리) 경로는 지금처럼 게시가 부모 폴더를 0700으로 둔다.
+    #[cfg(unix)]
+    #[test]
+    fn the_default_port_file_folder_is_still_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = crate::test_support::TastyHomeGuard::new();
+        let root = port_file::port_file_path()
+            .expect("the default port file")
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let published = TcpIpcServer::clear_notify_then_publish_port(
+            None,
+            4242,
+            None,
+            InstanceIdentity::issue().ok(),
+        )
+        .expect("published");
+        assert!(
+            published.record.is_some(),
+            "the default path publishes the record"
+        );
+        assert_eq!(
+            std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        published.record.unwrap().retire().unwrap();
+        drop(home);
     }
 
     #[test]
@@ -1987,10 +2291,185 @@ mod notify_cleanup_tests {
         let tmp = tempfile::tempdir().unwrap();
         let port_file = tmp.path().join("tasty.port");
 
-        TcpIpcServer::clear_notify_then_publish_port(None, 4243, Some(&port_file))
-            .expect("port file write");
+        TcpIpcServer::clear_notify_then_publish_port(
+            None,
+            4243,
+            Some(&port_file),
+            InstanceIdentity::issue().ok(),
+        )
+        .expect("port file write");
 
         assert!(port_file.exists());
+    }
+}
+
+/// 시작 때 공개한 두 주소. 숫자 포트 파일은 반드시 있고 레코드는 게시에 실패하면 없다.
+struct Addresses {
+    port: port_file::PortFilePublication,
+    record: Option<PublishedRecord>,
+}
+
+/// 포트 파일 경로 옆의 연결 레코드 경로. 데이터 루트를 모르면 경고를 남기고 없음이다(그때는 숫자
+/// 포트 파일도 쓰지 못한다).
+fn record_path(custom_port_file: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let Some(port_path) = custom_port_file
+        .map(std::path::Path::to_path_buf)
+        .or_else(port_file::port_file_path)
+    else {
+        tracing::warn!("connection record not published: the data root is unknown");
+        return None;
+    };
+    Some(connection_record::record_path_for(&port_path))
+}
+
+/// 사용자가 고른 포트 파일 옆에 레코드를 써도 그 폴더 권한이 그대로인지. 게시가 폴더를 좁혀야 하면
+/// (다른 사용자에게 열려 있거나 소유자 비트가 빠짐) 경고만 남기고 거짓이다. 그때 호스트는 레코드 없이
+/// 숫자 포트 파일로만 뜬다. 기본(Tasty 관리) 경로는 이 검사 없이 게시해 부모를 0700으로 둔다.
+fn custom_parent_stays(record: &std::path::Path) -> bool {
+    match custom_parent_verdict(record) {
+        CustomParent::Stays => true,
+        CustomParent::Open => {
+            tracing::warn!(
+                path = %record.display(),
+                "connection record not published: the folder of the custom port file is open to other users or not fully owned, and its permissions are kept; local IPC uses the numeric port and remote attach through this port file is not available"
+            );
+            false
+        }
+        CustomParent::Unchecked(error) => {
+            tracing::warn!(path = %record.display(), %error, "connection record not published: the folder of the custom port file could not be checked");
+            false
+        }
+    }
+}
+
+/// `path`에 옮겨 둘 이전 레코드가 없는지. 일반 파일이 아닌 자리(링크·끊어진 링크·폴더)는
+/// `RecordAside::take`와 레코드 읽기가 레코드로 다루지 않으므로 없는 것으로 본다.
+fn no_record_to_set_aside(path: &std::path::Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => !meta.file_type().is_file(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// 사용자 지정 포트 파일 폴더의 판정. `Stays`가 아니면 레코드를 게시하지 않고 경고한다.
+#[derive(Debug, PartialEq, Eq)]
+enum CustomParent {
+    /// 게시해도 폴더 권한이 그대로다.
+    Stays,
+    /// 다른 사용자에게 열려 있거나 현재 사용자 소유의 소유자 rwx 폴더가 아니다.
+    Open,
+    /// 폴더를 볼 수 없었다(오류 글).
+    Unchecked(String),
+}
+
+fn custom_parent_verdict(record: &std::path::Path) -> CustomParent {
+    match connection_record::publish_keeps_parent_mode(record) {
+        Ok(true) => CustomParent::Stays,
+        Ok(false) => CustomParent::Open,
+        Err(error) => CustomParent::Unchecked(error.to_string()),
+    }
+}
+
+/// `path`에 이 인스턴스의 연결 레코드를 게시한다. 실패는 경고로 남기고 없음으로 돌려준다.
+/// 오류 글에는 토큰이 없다(`IdentityError`는 비밀 원문을 담지 않는다).
+fn publish_record(
+    identity: InstanceIdentity,
+    port: u16,
+    path: &std::path::Path,
+) -> Option<PublishedRecord> {
+    match PublishedRecord::publish(identity, port, path) {
+        Ok(record) => {
+            tracing::info!(path = %path.display(), "published connection record");
+            Some(record)
+        }
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "connection record not published");
+            None
+        }
+    }
+}
+
+/// 원격 attach 신원: 레코드 토큰과 기기 키. 둘 중 하나라도 없으면 원격 attach를 받지 않고 레코드도
+/// 게시하지 않는다. 로컬 IPC는 그대로 뜬다(로컬 기능을 원격 신원 오류에 묶지 않는다). 기기 키는
+/// 데이터 루트(`home`)에 있다.
+fn remote_identity(
+    home: Option<&std::path::Path>,
+) -> Option<(InstanceIdentity, remote_link::DeviceKey)> {
+    let Some(home) = home else {
+        tracing::warn!("remote attach is off: the data root is unknown");
+        return None;
+    };
+    let key = match remote_link::device_key_in(home) {
+        Ok(key) => key,
+        Err(error) => {
+            tracing::warn!(%error, "remote attach is off and no connection record is published");
+            return None;
+        }
+    };
+    match InstanceIdentity::issue() {
+        Ok(identity) => Some((identity, key)),
+        Err(error) => {
+            tracing::warn!(%error, "remote attach is off: no connection token");
+            None
+        }
+    }
+}
+
+/// 숫자 포트 파일을 쓰지 못한 시작의 레코드 단계를 되돌린다: 새 레코드를 지우고 옮겨 둔 이전 레코드를
+/// 되돌린다. 숫자 게시 잠금을 쥔 채(`publish_port_file_with`의 `undo`) 부른다.
+fn undo_record_step(aside: Option<RecordAside>, record: Option<PublishedRecord>) {
+    #[cfg(test)]
+    undo_probe::observe();
+    retire_record(record);
+    if let Some(aside) = aside
+        && let Err(error) = aside.restore()
+    {
+        tracing::warn!(%error, "the previous connection record was not restored");
+    }
+}
+
+/// 시험이 레코드 되돌림 시점의 상태(숫자 게시 잠금이 잡혀 있는지)를 보는 자리. 이 스레드에만 걸린다.
+#[cfg(test)]
+mod undo_probe {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static PROBE: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
+    }
+
+    // 거는 시험(record_tests의 읽기 전용 폴더 시험)이 unix 전용이라 거는 쪽도 unix에만 둔다.
+    #[cfg(unix)]
+    pub(crate) fn set(probe: impl FnMut() + 'static) {
+        PROBE.with(|slot| *slot.borrow_mut() = Some(Box::new(probe)));
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn clear() {
+        PROBE.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    pub(super) fn observe() {
+        PROBE.with(|slot| {
+            if let Some(probe) = slot.borrow_mut().as_mut() {
+                probe();
+            }
+        });
+    }
+}
+
+/// 자기 게시분일 때만 레코드를 지운다. 새 인스턴스가 바꾼 레코드는 그대로 둔다.
+fn retire_record(record: Option<PublishedRecord>) {
+    let Some(record) = record else {
+        return;
+    };
+    let path = record.path().to_path_buf();
+    match record.retire() {
+        Ok(outcome) => {
+            tracing::debug!(path = %path.display(), ?outcome, "connection record retired");
+        }
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "connection record retire failed");
+        }
     }
 }
 
@@ -1999,6 +2478,7 @@ impl Drop for TcpIpcServer {
         // 포트 파일이 남는 시간을 확인하기 위해 Drop 종료 시간을 기록한다.
         let t_drop = std::time::Instant::now();
         self.shutdown.store(true, Ordering::Relaxed);
+        retire_record(self.record.take());
         if let Some(publication) = &self.publication
             && let Err(error) = publication.cleanup_if_owned()
         {
@@ -2013,172 +2493,44 @@ impl Drop for TcpIpcServer {
 }
 
 #[cfg(test)]
-mod handshake_tests {
-    use std::sync::Arc;
-    use std::sync::mpsc;
+mod handshake_tests;
 
+#[cfg(test)]
+mod read_end_tests {
     use super::*;
-    use tasty_ipc::stream_hub::StreamHub;
 
-    fn ctx() -> (StreamContext, mpsc::Receiver<StreamInbound>) {
-        let (inbound_tx, inbound_rx) = mpsc::channel();
-        let ctx = StreamContext {
-            hub: StreamHub::new(),
-            inbound_tx,
-            waker: Arc::new(|| {}),
-            heartbeat_timeout: Default::default(),
-        };
-        (ctx, inbound_rx)
-    }
-
-    /// 연결 스레드가 서버 쪽 소켓을 소유한다. 시험은 client 쪽에서 연결이 끊기는지로 읽기 기한을 본다.
-    /// 소켓 사본으로 기한을 읽는 방법은 쓰지 않는다. Windows 에서는 사본이 원래 핸들에 건 기한을
-    /// 돌려주지 않는다(CI 에서 None 을 받았다).
-    fn accept_stream(listener: &std::net::TcpListener, ctx: &StreamContext) -> std::net::TcpStream {
-        let client =
-            std::net::TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
-        let (server, peer) = listener.accept().expect("accept");
-        let reader = BufReader::new(server.try_clone().expect("clone"));
-        let req = serde_json::from_value(serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "stream.open",
-            "params": {"proto": stream::STREAM_PROTO},
-            "id": 1,
-        }))
-        .expect("request");
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            TcpIpcServer::handle_stream_connection(reader, server, req, ctx, Some(peer));
-        });
-        client
-    }
-
-    /// ack 는 읽기 기한을 건 뒤에 나가므로, ack 를 받았으면 그 연결의 기한은 정해졌다.
-    fn read_ack(client: &mut std::net::TcpStream) {
-        client
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .expect("client timeout");
-        let frame = stream::read_frame(client).expect("ack");
-        assert_eq!(frame.tag, StreamTag::Control);
-    }
-
-    /// 서버가 `within` 안에 연결을 닫는지 본다. 그 사이에 오는 Ping 등 프레임은 건너뛴다.
-    fn closed_within(client: &mut std::net::TcpStream, within: Duration) -> bool {
-        let deadline = std::time::Instant::now() + within;
-        loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
-                return false;
-            }
-            client.set_read_timeout(Some(left)).expect("client timeout");
-            match stream::read_frame(client) {
-                Ok(_) => {}
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    return false;
-                }
-                Err(_) => return true,
-            }
+    fn end(server_ending: bool) -> StreamReadEnd {
+        StreamReadEnd {
+            client_id: 42,
+            peer: Some(std::net::SocketAddr::from(([127, 0, 0, 1], 5555))),
+            read_timeout: Duration::from_secs(45),
+            server_ending: Arc::new(AtomicBool::new(server_ending)),
         }
     }
 
-    // client 는 handshake 뒤 아무것도 보내지 않는다. 서버는 그 연결에 건 읽기 기한이 지나면 연결을 닫는다.
-    // 기본값(30초)이 아니라 설정값(1초)이 걸려야 먼저 연 연결이 10초 안에 닫힌다.
     #[test]
-    fn a_settings_change_reaches_only_connections_opened_after_it() {
-        let (ctx, _rx) = ctx();
-        ctx.heartbeat_timeout.set(Duration::from_secs(1));
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-
-        let mut first = accept_stream(&listener, &ctx);
-        read_ack(&mut first);
-
-        ctx.heartbeat_timeout.set(Duration::from_secs(60));
-        let mut second = accept_stream(&listener, &ctx);
-        read_ack(&mut second);
-
-        assert!(
-            closed_within(&mut first, Duration::from_secs(10)),
-            "먼저 연 연결이 열 때의 설정(1초)으로 끊기지 않았다 — 이미 열린 연결의 제한은 설정 변경으로 바뀌지 않는다"
-        );
-        // 두 연결은 거의 같은 때 열렸다. 뒤 연결도 1초를 받았다면 앞 연결이 닫힌 뒤 2초 안에 닫힌다.
-        assert!(
-            !closed_within(&mut second, Duration::from_secs(2)),
-            "설정 변경 뒤에 연 연결이 바뀐 설정(60초)을 받지 않았다"
-        );
+    fn a_read_timeout_is_warned_with_the_client_peer_and_armed_seconds() {
+        let timeout = std::io::Error::from(std::io::ErrorKind::WouldBlock);
+        let (warn, message) =
+            end(false).read_error_report(stream::ReadFailure::of_io(&timeout), &timeout);
+        assert!(warn);
+        for part in [
+            "stream client 42",
+            "127.0.0.1:5555",
+            "45 s read timeout",
+            "HeartbeatTimeout",
+        ] {
+            assert!(message.contains(part), "{part} in {message}");
+        }
     }
 
     #[test]
-    fn matching_proto_passes_without_pushing_a_rejection() {
-        let (ctx, _rx) = ctx();
-        let client_id = ctx.hub.alloc_id();
-        let sink = ctx.hub.register(client_id);
-        let hs = StreamHandshake {
-            proto: stream::STREAM_PROTO,
-            attach_target: None,
-            attach_workspace: Some(7),
-        };
-
-        assert!(TcpIpcServer::validate_stream_proto(
-            &ctx, client_id, &hs, None
-        ));
-        assert!(
-            sink.try_recv().is_err(),
-            "정상 proto 에는 거절 ack 가 나가면 안 된다"
-        );
-    }
-
-    #[test]
-    fn mismatched_proto_is_rejected_with_an_error_ack() {
-        let (ctx, _rx) = ctx();
-        let client_id = ctx.hub.alloc_id();
-        let sink = ctx.hub.register(client_id);
-        let hs = StreamHandshake {
-            proto: stream::STREAM_PROTO + 41,
-            attach_target: None,
-            attach_workspace: Some(7),
-        };
-
-        assert!(!TcpIpcServer::validate_stream_proto(
-            &ctx, client_id, &hs, None
-        ));
-
-        let frame = sink.try_recv().expect("거절 ack 가 sink 에 실려야 한다");
-        assert_eq!(frame.tag, StreamTag::Control);
-        let ack: StreamAck = serde_json::from_slice(&frame.payload).expect("ack 역직렬화");
-        assert!(!ack.ok, "거절은 ok:false 로 표현된다: {ack:?}");
-        assert_eq!(
-            ack.proto,
-            stream::STREAM_PROTO,
-            "client 가 서버 버전을 알 수 있어야 한다"
-        );
-        let err = ack.error.expect("거절 사유가 실려야 한다");
-        assert!(
-            err.contains(&(stream::STREAM_PROTO + 41).to_string()),
-            "사유에 client 가 보낸 값이 있어야 한다: {err}"
-        );
-    }
-
-    #[test]
-    fn missing_proto_field_defaults_to_zero_and_is_rejected() {
-        let params = serde_json::json!({ "target_workspace": 7 });
-        let parsed: stream::StreamOpenParams = serde_json::from_value(params).expect("parse");
-        assert_eq!(parsed.proto, 0, "생략된 proto 는 0 이다");
-
-        let (ctx, _rx) = ctx();
-        let client_id = ctx.hub.alloc_id();
-        let _sink = ctx.hub.register(client_id);
-        let hs = StreamHandshake {
-            proto: parsed.proto,
-            attach_target: None,
-            attach_workspace: parsed.target_workspace,
-        };
-        assert!(!TcpIpcServer::validate_stream_proto(
-            &ctx, client_id, &hs, None
-        ));
+    fn an_eof_after_the_server_sent_detach_is_not_a_warning() {
+        let eof = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+        let cause = stream::ReadFailure::of_io(&eof);
+        let (warn, message) = end(true).read_error_report(cause, &eof);
+        assert!(!warn);
+        assert!(message.contains("PeerClosed"), "{message}");
+        assert!(end(false).read_error_report(cause, &eof).0);
     }
 }

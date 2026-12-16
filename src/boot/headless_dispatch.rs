@@ -4,7 +4,7 @@
 #![cfg(not(feature = "gui"))]
 
 use crate::app::App;
-use crate::ipc::handler::gate::{self, GateProgress, Step};
+use crate::ipc::handler::gate::GateProgress;
 use crate::ipc::server::send_response;
 use crate::runtime::engine_access::EngineMut;
 use crate::state::RequestContext;
@@ -96,74 +96,47 @@ fn dispatch_command(
     app: &mut App,
     state: &mut RequestContext,
     session: &mut crate::runtime::engine_session::EngineSession,
-    mut cmd: crate::ipc::server::IpcCommand,
+    cmd: crate::ipc::server::IpcCommand,
     mut progress: GateProgress,
     resumed: bool,
 ) -> std::ops::ControlFlow<()> {
-    // 큐 대기는 이미 계측했다. 실행 기한이 지났으면 권한·rate limit을 소비하기 전에 응답한다.
-    if progress.claim_once()
-        && !crate::app::ipc_round::claim_or_answer(&cmd, app.services.dispatch())
-    {
-        return std::ops::ControlFlow::Continue(());
-    }
-    let caller = match gate::resolve_caller(&app.services, &cmd.request, &mut progress) {
-        Step::Ready(Ok(c)) => c,
-        Step::Ready(Err(resp)) => {
-            send_response(&cmd.response_tx, resp);
-            return std::ops::ControlFlow::Continue(());
-        }
-        Step::Pending => return park(app, cmd, progress, resumed),
-    };
-    if let Some(response) = app.journal.reject_halted_request(&cmd.request) {
-        send_response(&cmd.response_tx, response);
-        return std::ops::ControlFlow::Continue(());
-    }
-    if let Step::Pending = gate::prepare(&app.services, &mut cmd.request, &caller, &mut progress) {
-        return park(app, cmd, progress, resumed);
-    }
-    // plugin을 내리는 요청이면 바쁜지 먼저 묻는다 — GUI와 같은 단계(`plugin_busy`).
-    if let Step::Pending = progress.ask_busy(app.plugin_manager.as_mut(), &cmd.request) {
-        return park(app, cmd, progress, resumed);
-    }
-    // App 전용 응답도 공용 검사 뒤에 처리한다. checked 요청은 다시 검사하지 않는다.
-    let checked = match gate::decide(
+    use crate::ipc::handler::IpcAdmission;
+    let mut scope = crate::ipc::request_scope::GateScope::capture(state, &session.core_state);
+    let decision = crate::app::request_gate::admit_on_session(
         &mut app.services,
-        state,
-        &mut session.borrow_mut(),
-        &cmd.request,
-        &caller,
+        &app.journal,
+        app.plugin_manager.as_mut(),
+        session,
+        &mut scope,
+        cmd,
         &mut progress,
-    ) {
-        Step::Ready(Ok(checked)) => checked,
-        Step::Ready(Err(response)) => {
-            send_response(&cmd.response_tx, response);
-            return std::ops::ControlFlow::Continue(());
-        }
-        Step::Pending => return park(app, cmd, progress, resumed),
+    );
+    scope.finish().apply(state, &session.core_state);
+    let admitted = match decision {
+        IpcAdmission::Admitted(admitted) => admitted,
+        IpcAdmission::Pending(cmd) => return park(app, cmd, progress, resumed),
+        IpcAdmission::Answered => return std::ops::ControlFlow::Continue(()),
     };
-    if let Some(response) =
-        progress.busy_refusal(cmd.request.id.clone().unwrap_or(serde_json::Value::Null))
-    {
-        send_response(&cmd.response_tx, response);
-        return std::ops::ControlFlow::Continue(());
-    }
-    if app.preset_capture_on_session(&cmd, &checked, session, &state.navigation) {
+    let cmd = admitted.command();
+    let checked = admitted.checked();
+    let caller = checked.caller();
+    if app.preset_capture_on_session(cmd, &checked, session, &state.navigation) {
         return std::ops::ControlFlow::Continue(());
     }
     let mut owner = session.borrow_mut();
     let engine = &mut owner;
-    if app.journal.admit_ipc(&cmd, &caller) {
+    if app.journal.admit_ipc(cmd, caller) {
         return std::ops::ControlFlow::Continue(());
     }
     if let Some(id) = state.engine_id
         && app
             .journal
-            .defer_live_ipc(&cmd, &checked, id, &engine.as_ref())
+            .defer_live_ipc(cmd, &checked, id, &engine.as_ref())
     {
         return std::ops::ControlFlow::Continue(());
     }
     let mut scope = crate::ipc::request_scope::RequestScope::capture(state, engine.core);
-    let intercepted = intercept_app_layer(app, &mut scope, engine, &caller, &cmd);
+    let intercepted = intercept_app_layer(app, &mut scope, engine, caller, cmd);
     scope.finish().apply(state, engine.core);
     match intercepted {
         Some(Intercepted::Answered) => return std::ops::ControlFlow::Continue(()),
@@ -189,7 +162,7 @@ fn dispatch_command(
         return std::ops::ControlFlow::Continue(());
     }
     // engine 응답 오류를 라우팅 신호로 사용하지 않고 namespace 소유자로 먼저 결정한다.
-    if forward_to_plugin_namespace(app, &engine.as_ref(), &caller, &cmd) {
+    if forward_to_plugin_namespace(app, &engine.as_ref(), caller, cmd) {
         return std::ops::ControlFlow::Continue(());
     }
     // kind 소유자만 준비한다. namespace 전달과 달리 IPC hook extension은 여기서 시작하지 않는다.
@@ -210,6 +183,10 @@ fn dispatch_command(
             deferred,
             crate::ipc::handler::ReplyTo::Ipc(cmd.response_tx.clone()),
         ),
+        // 플러그인 호출자만 접수 결과를 받는다.
+        crate::ipc::handler::Handled::Accepted(accepted) => {
+            send_response(&cmd.response_tx, accepted.outside_plugin_call());
+        }
     }
     std::ops::ControlFlow::Continue(())
 }
@@ -252,6 +229,22 @@ fn intercept_app_layer(
     ) {
         return hit;
     }
+    if cmd.request.method == "plugin.rescan" {
+        use crate::ipc::protocol::JsonRpcResponse;
+        let rpc_id = cmd.request.id.clone().unwrap_or_default();
+        super::headless_plugins::ensure_plugin_manager_metadata(app, &engine.as_ref());
+        let response = match super::plugin_terminal::rescan(
+            app.plugin_manager.as_mut(),
+            &cmd.request.params,
+        ) {
+            Ok(restarting) => {
+                JsonRpcResponse::success(rpc_id, serde_json::json!({"restarting": restarting}))
+            }
+            Err(e) => JsonRpcResponse::error(rpc_id, -32000, e.to_string()),
+        };
+        send_response(&cmd.response_tx, response);
+        return Some(Intercepted::Answered);
+    }
     if cmd.request.method == "timer.list" {
         let resp = crate::ipc::protocol::JsonRpcResponse::success(
             cmd.request.id.clone().unwrap_or(serde_json::Value::Null),
@@ -260,7 +253,7 @@ fn intercept_app_layer(
         send_response(&cmd.response_tx, resp);
         return Some(Intercepted::Answered);
     }
-    // 조회에는 매니저 메타데이터만 필요하다. 플러그인 설치·권한 부여·실행을 하지 않는다.
+    // 조회에는 매니저 메타데이터만 필요하다. 플러그인 설치·실행을 하지 않는다.
     if crate::ipc::handler::plugin::is_readonly_method(&cmd.request.method) {
         super::headless_plugins::ensure_plugin_manager_metadata(app, &engine.as_ref());
         let surface_registry = engine.runtime.surface_registry.clone();
@@ -428,8 +421,11 @@ fn intercept_debug_app_layer(
 ) -> Option<Intercepted> {
     let rpc_id = cmd.request.id.clone().unwrap_or(serde_json::Value::Null);
     if cmd.request.method == "debug.lua.eval" {
-        let resp =
-            crate::app::services::lua_eval(app.lua_engine.as_ref(), rpc_id, &cmd.request.params);
+        let lua = app
+            .lua_engine
+            .as_ref()
+            .map(crate::hooks::lua::LuaSend::without_snapshot);
+        let resp = crate::app::services::lua_eval(lua.as_ref(), rpc_id, &cmd.request.params);
         send_response(&cmd.response_tx, resp);
         return Some(Intercepted::Answered);
     }
@@ -448,7 +444,8 @@ fn intercept_debug_app_layer(
     // popup은 조회만 제공한다. 헤드리스에 닫기 처리가 없어 open을 허용하면 정리할 수 없다.
     if cmd.request.method == "debug.popup.list" {
         super::headless_plugins::ensure_plugin_manager_metadata(app, engine);
-        let resp = crate::ipc::handler::popup::handle_list(app.plugin_manager.as_ref(), rpc_id);
+        let resp =
+            crate::ipc::handler::popup::handle_list(app.plugin_manager.as_ref(), rpc_id, |_| None);
         send_response(&cmd.response_tx, resp);
         return Some(Intercepted::Answered);
     }
@@ -541,8 +538,8 @@ mod namespace_forward_tests {
         let _home = crate::test_support::IsolatedHome::new();
         let (events_tx, _events) = mpsc::channel();
         let waker = crate::adapters::production::headless_waker::HeadlessWaker::new(events_tx);
-        let mut app =
-            crate::app::App::new_headless(waker.journal_waker(), None, None).expect("headless app");
+        let mut app = crate::app::App::new_headless(waker.journal_waker(), None, None, None)
+            .expect("headless app");
         let mut session =
             crate::runtime::engine_session::EngineSession::new(80, 24, Arc::new(|| {}))
                 .expect("engine");
@@ -594,7 +591,7 @@ mod namespace_forward_tests {
     fn a_keyed_table_method_is_forwarded_once_with_the_commands_request_seq() {
         forwards_once_with_its_seq(
             "image",
-            "image.open",
+            "image.next",
             Some("headless-namespace-forward-once"),
         );
     }
@@ -614,14 +611,24 @@ mod app_layer_reply_tests {
 
     fn answer(app: &crate::app::App, rx: &mpsc::Receiver<JsonRpcResponse>) -> JsonRpcResponse {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            if let Ok(answer) = rx.try_recv() {
-                return answer;
-            }
-            assert!(std::time::Instant::now() < deadline, "no reply");
-            app.services.poll_memory_replies(None);
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        // 원래 순서는 받기 → 기한 검사 → 응답 거두기 → 쉼이다. 거두기는 검사를 통과한 뒤에만 돌리고,
+        // 기한 뒤 관측 읽기에서는 이미 나온 응답만 거둔 뒤 한 번 더 받는다.
+        let mut started = false;
+        let mut reply = None;
+        assert!(
+            tasty_utils::test_wait::holds_by_every(deadline, std::time::Duration::ZERO, |last| {
+                if last || std::mem::replace(&mut started, true) {
+                    app.services.poll_memory_replies(None);
+                    if !last {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                }
+                reply = rx.try_recv().ok();
+                reply.is_some()
+            }),
+            "no reply"
+        );
+        reply.expect("the wait held")
     }
 
     #[test]
@@ -629,8 +636,8 @@ mod app_layer_reply_tests {
         let _home = crate::test_support::IsolatedHome::new();
         let (events_tx, _events) = mpsc::channel();
         let waker = crate::adapters::production::headless_waker::HeadlessWaker::new(events_tx);
-        let mut app =
-            crate::app::App::new_headless(waker.journal_waker(), None, None).expect("headless app");
+        let mut app = crate::app::App::new_headless(waker.journal_waker(), None, None, None)
+            .expect("headless app");
         assert!(
             app.services.memory_access().is_queued(),
             "writer 있는 구성이어야 한다"

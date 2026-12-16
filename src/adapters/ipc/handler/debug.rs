@@ -88,13 +88,31 @@ pub(super) fn handle_debug_host_popup_list(
         .iter()
         .map(|def| {
             // z_seq는 플러그인 팝업과 공유하므로 두 목록의 겹침 순서를 비교할 수 있다.
-            let geom = state.popups.open_geometry(def.id);
+            let geom = state.popups.debug_geometry(def.id);
             json!({
                 "id": def.id,
                 "title_key": def.title_key,
-                "headless": def.headless,
-                "close_on_outside_click": def.close_on_outside_click,
+                "headless": def.decl.is_headless(),
+                "close_on_outside_click": def.decl.closes_on_outside_click(),
+                "decl": def.decl,
+                "open_scope_kind": state
+                    .popups
+                    .open_scope(def.id)
+                    .map(crate::adapters::ui::popup::scope_kind),
+                // 범위 대상 ID. 창 범위와 닫힌 팝업은 null이다.
+                "open_scope_target": state.popups.open_scope(def.id).and_then(|scope| {
+                    use crate::adapters::ui::popup::PopupScope;
+                    match scope {
+                        PopupScope::Window => None,
+                        PopupScope::Workspace(id)
+                        | PopupScope::Pane(id)
+                        | PopupScope::Tab(id)
+                        | PopupScope::Surface(id) => Some(id),
+                    }
+                }),
                 "open": geom.is_some(),
+                // 위 범위·z·사각형은 맨 위 인스턴스 값이다. 인스턴스마다의 값은 여기에 있다.
+                "instances": state.popups.debug_instances(def.id),
                 "z_seq": geom.map(|(z, _)| z),
                 "rect": geom.map(|(_, r)| {
                     json!({ "x": r.min.x, "y": r.min.y, "w": r.width(), "h": r.height() })
@@ -124,7 +142,7 @@ pub(super) fn handle_debug_host_popup_open(
         .get("workspace_scope")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    // surface 범위의 scrim과 여백을 시험한다. 포커스된 surface가 없으면 창 범위를 유지한다.
+    // surface 범위의 scrim과 여백을 시험한다. 포커스된 surface가 없으면 다른 범위로 바꾸지 않고 열지 않는다.
     let surface_scope = params
         .get("surface_scope")
         .and_then(|v| v.as_bool())
@@ -132,23 +150,33 @@ pub(super) fn handle_debug_host_popup_open(
     let bound_surface = surface_scope
         .then(|| state.focused_surface_id(engine))
         .flatten();
-    let mode = match (workspace_scope, bound_surface) {
-        (_, Some(sid)) => crate::intent::OpenPopupMode::WithScope(
-            crate::adapters::ui::popup::PopupScope::Surface(sid),
-        ),
-        (true, None) => crate::intent::OpenPopupMode::WithScope(
-            crate::adapters::ui::popup::PopupScope::Workspace(state.active_workspace(engine).id),
-        ),
-        (false, None) => crate::intent::OpenPopupMode::CenteredFocused,
-    };
-    // 변환 팝업은 범위 외에도 dialogs에서 대상 surface를 읽는다.
-    if def.id == "convert_surface" {
-        state.dialogs.convert_popup = bound_surface;
-        state.dialogs.convert_popup_selected = None;
+    if surface_scope && bound_surface.is_none() {
+        return JsonRpcResponse::error(
+            id,
+            -32602,
+            "surface_scope requested but no surface is focused",
+        );
     }
+    let scope = match (workspace_scope, bound_surface) {
+        (_, Some(sid)) => crate::adapters::ui::popup::PopupScope::Surface(sid),
+        (true, None) => {
+            crate::adapters::ui::popup::PopupScope::Workspace(state.active_workspace(engine).id)
+        }
+        (false, None) => crate::model::popup_kind::PopupScope::Window,
+    };
+    // 인스턴스 데이터가 필요한 팝업은 정의가 debug 열기의 데이터를 정한다.
+    let payload = def
+        .debug_payload
+        .map_or(crate::adapters::ui::popup::PopupPayload::None, |make| {
+            make(state, engine, bound_surface)
+        });
+    let request = crate::intent::OpenRequest::new(def.id, scope)
+        .centered()
+        .focused()
+        .with_payload(payload);
     // 사용자 조작 재현이므로 사용자 출처로 열어 포커스를 준다.
     state.dispatch_intent(
-        crate::intent::UiIntent::OpenPopup { id: def.id, mode }.from_user_menu("debug.popup.open"),
+        crate::intent::UiIntent::OpenPopup(request).from_user_menu("debug.popup.open"),
     );
     JsonRpcResponse::success(
         id,
@@ -172,8 +200,31 @@ pub(super) fn handle_debug_host_popup_close(
     let Some(def) = crate::adapters::ui::popup::defs::find(popup_id) else {
         return JsonRpcResponse::error(id, -32602, format!("host popup '{popup_id}' not found"));
     };
-    state.dispatch_intent(crate::intent::UiIntent::ClosePopup { id: def.id }.from_agent_ipc());
-    JsonRpcResponse::success(id, json!({ "closed": def.id }))
+    // `instance` 를 주면 그 인스턴스만 닫는다. 같은 선언의 다른 인스턴스는 그대로다.
+    let Some(instance) = p_try!(params::opt_int::<u64>(params, "instance", &id)) else {
+        state.dispatch_intent(crate::intent::UiIntent::ClosePopup { id: def.id }.from_agent_ipc());
+        return JsonRpcResponse::success(id, json!({ "closed": def.id }));
+    };
+    let instance = crate::adapters::ui::popup::PopupInstanceId(instance);
+    if state
+        .popups
+        .instance(instance)
+        .is_none_or(|p| p.id != def.id)
+    {
+        return JsonRpcResponse::error(
+            id,
+            -32602,
+            format!("no open instance {} of host popup '{popup_id}'", instance.0),
+        );
+    }
+    state.dispatch_intent(
+        crate::intent::UiIntent::CloseInstance {
+            instance,
+            reason: crate::adapters::ui::popup::PopupCloseReason::Command,
+        }
+        .from_agent_ipc(),
+    );
+    JsonRpcResponse::success(id, json!({ "closed": def.id, "instance": instance.0 }))
 }
 
 /// modifier 홀드 상태와 경과 시간을 지정한다. 생략한 키는 false이며 모두 false면 해제한다.
@@ -186,9 +237,13 @@ pub(super) fn handle_debug_modhint_hold(
     params: &serde_json::Value,
 ) -> JsonRpcResponse {
     let axis = |k: &str| params.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
-    state
-        .modifier_hint
-        .update_hold(axis("ctrl"), axis("alt"), axis("option"), axis("shift"));
+    state.modifier_hint.update_hold(
+        axis("ctrl"),
+        axis("alt"),
+        axis("extra"),
+        axis("shift"),
+        std::time::Instant::now(),
+    );
     if let Some(ms) = p_try!(params::opt_int::<u64>(params, "elapsed_ms", &id)) {
         state
             .modifier_hint
@@ -236,7 +291,8 @@ pub(super) fn handle_debug_banner_list(
         .map(|def| {
             json!({
                 "id": def.id,
-                "ttl_seconds": def.ttl_seconds,
+                "ttl_seconds": def.decl.ttl_seconds,
+                "scope_kind":def.decl.scope_kind,
             })
         })
         .collect();
@@ -244,6 +300,18 @@ pub(super) fn handle_debug_banner_list(
         .banners
         .shown_banners()
         .map(|b| {
+            let identity = |entry:&crate::adapters::ui::banner::BannerInstance| {
+                let instance_id=entry.instance_id.0;
+                match &entry.content{
+                    crate::adapters::ui::banner::BannerContentSource::PluginMesh {plugin_id,banner_id,..}=>json!({"kind":"plugin","banner_id":banner_id,"plugin_id":plugin_id,"instance_id":instance_id}),
+                    _=>json!({"kind":"host","banner_id":entry.id,"instance_id":instance_id}),
+                }
+            };
+            let queued_instances: Vec<_> = state
+                .banners
+                .queued_banners(&b.scope)
+                .map(identity)
+                .collect();
             let queued: Vec<&str> = state
                 .banners
                 .queued_banners(&b.scope)
@@ -254,13 +322,10 @@ pub(super) fn handle_debug_banner_list(
                 .card_rect(&b.scope, &b.key())
                 .map(|r| json!({ "x": r.min.x, "y": r.min.y, "w": r.width(), "h": r.height() }));
             let content_rect = match &b.content {
-                crate::adapters::ui::banner::BannerContentSource::PluginMesh {
-                    instance_id,
-                    ..
-                } => state
+                crate::adapters::ui::banner::BannerContentSource::PluginMesh {..} => state
                     .plugin_mesh_banner_regions
                     .iter()
-                    .find(|(inst, _)| inst == instance_id)
+                    .find(|(inst, _)| *inst == b.instance_id.0)
                     .map(|(_, r)| {
                         json!({
                             "x": r.x.value(),
@@ -270,11 +335,13 @@ pub(super) fn handle_debug_banner_list(
                         })
                     }),
                 crate::adapters::ui::banner::BannerContentSource::Host
-                | crate::adapters::ui::banner::BannerContentSource::AttachRefusal { .. }
                 | crate::adapters::ui::banner::BannerContentSource::AttachSizeSync { .. } => None,
             };
             json!({
                 "id": b.id,
+                "instance":identity(b),
+                "queued_instances":queued_instances,
+                "window_id":state.banners.owner_window,
                 "scope": b.scope.to_token(),
                 "remaining_seconds": b.remaining_seconds(),
                 "queued": queued,
@@ -288,6 +355,7 @@ pub(super) fn handle_debug_banner_list(
         json!({
             "defs": defs,
             "shown": shown,
+            "last_closed":state.banners.last_closed.as_ref().map(|(id,scope,reason)|json!({"instance_id":id.0,"scope":scope.to_token(),"reason":reason})),
             "total_queued": state.banners.total_queued(),
             "coords": { "rect": "logical", "content_rect": "physical" },
         }),
@@ -315,7 +383,14 @@ pub(super) fn handle_debug_banner_show(
         return JsonRpcResponse::error(id, -32602, format!("invalid scope '{scope_token}'"));
     };
     let banner = crate::adapters::ui::BannerState::from_def(def, scope);
-    let outcome = state.banners.push(banner);
+    use tasty_model::banner_kind::BannerOrigin;
+    let origin = match params.get("origin").map(serde_json::Value::as_str) {
+        None | Some(Some("user")) => BannerOrigin::User,
+        Some(Some("agent")) => BannerOrigin::Agent,
+        Some(Some("system")) => BannerOrigin::System,
+        _ => return JsonRpcResponse::invalid_params(id, "origin must be user, agent or system"),
+    };
+    let outcome = state.banners.push_from(origin, banner);
     JsonRpcResponse::success(id, json!({ "outcome": format!("{outcome:?}") }))
 }
 
@@ -408,6 +483,79 @@ pub(super) fn handle_debug_gpu_stall(
     let Some(ms) = params.get("ms").and_then(serde_json::Value::as_u64) else {
         return JsonRpcResponse::invalid_params(id, "Missing required 'ms' parameter (u64)");
     };
-    crate::stall_watchdog::arm_debug_stall(ms);
+    let site = match params.get("site").and_then(|v| v.as_str()) {
+        None | Some("present") => crate::stall_watchdog::StallSite::Present,
+        Some("configure") => crate::stall_watchdog::StallSite::Configure,
+        Some("readback") => crate::stall_watchdog::StallSite::Readback,
+        Some("acquire") => crate::stall_watchdog::StallSite::Acquire,
+        Some("window_wait") => crate::stall_watchdog::StallSite::WindowWait,
+        Some(_) => return JsonRpcResponse::invalid_params(id, "unknown native stall site"),
+    };
+    site.arm(ms);
     JsonRpcResponse::success(id, serde_json::json!({ "armed_ms": ms }))
+}
+
+#[cfg(all(test, debug_assertions, feature = "gui"))]
+#[path = "debug_host_popup_instance_tests.rs"]
+mod host_popup_instance_tests;
+
+#[cfg(all(test, debug_assertions, feature = "gui"))]
+mod host_popup_open_tests {
+    use super::handle_debug_host_popup_open;
+
+    /// surface 범위를 요청했는데 포커스 surface 가 없으면 다른 범위로 바꾸지 않고 거절한다.
+    #[test]
+    fn surface_scope_without_a_focused_surface_is_refused() {
+        let (mut state, mut session) = crate::state::tests::test_mirror_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let params = serde_json::json!({ "popup_id": "convert_surface", "surface_scope": true });
+        let opened = handle_debug_host_popup_open(&mut state, &read, serde_json::json!(1), &params);
+        assert!(opened.error.is_none(), "{opened:?}");
+        state.take_pending_intents();
+        let _draft = crate::state::tests::select_pending_draft(&mut state, &read);
+        let refused =
+            handle_debug_host_popup_open(&mut state, &read, serde_json::json!(2), &params);
+        let e = refused.error.as_ref().expect("refused");
+        assert_eq!(
+            (e.code, e.message.as_str()),
+            (-32602, "surface_scope requested but no surface is focused")
+        );
+        assert!(state.take_pending_intents().is_empty());
+    }
+    /// Given 포커스된 surface, When 변환 팝업을 surface 범위로 debug 열기 하면, Then 정의가 정한 데이터
+    /// (그 surface를 바꿀 대상으로)를 싣고 그 surface 범위로 연다.
+    #[test]
+    fn debug_open_of_convert_uses_the_declared_payload() {
+        let (mut state, mut session) = crate::state::tests::test_mirror_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let sid = state.focused_surface_id(&read).expect("focused surface");
+        let params = serde_json::json!({ "popup_id": "convert_surface", "surface_scope": true });
+        let opened = handle_debug_host_popup_open(&mut state, &read, serde_json::json!(1), &params);
+        assert!(opened.error.is_none(), "{opened:?}");
+        let pending = state.take_pending_intents();
+        let request = pending
+            .iter()
+            .find_map(|d| match &d.body {
+                crate::intent::Intent::Ui(crate::intent::UiIntent::OpenPopup(r)) => Some(r),
+                _ => None,
+            })
+            .expect("open request");
+        assert_eq!(
+            request.scope,
+            crate::model::popup_kind::PopupScope::Surface(sid)
+        );
+        let carried = request.payload.peek(|p| match p {
+            crate::adapters::ui::popup::PopupPayload::Convert(c) => Some(c.clone()),
+            _ => None,
+        });
+        assert_eq!(
+            carried,
+            Some(crate::adapters::ui::popup::convert::ConvertPayload {
+                surface_id: sid,
+                selected: None,
+            })
+        );
+    }
 }

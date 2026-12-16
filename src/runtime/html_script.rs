@@ -4,9 +4,7 @@ use crate::core::origin::IntentOrigin;
 use crate::plugin_bridge::remote_surface::RemoteSurface;
 use crate::runtime::engine_access::EngineMut;
 use std::sync::{Arc, Mutex, Weak};
-use tasty_model::html_script::{
-    BannerPhase, DocumentRecord, HtmlScriptState, RemoteMarker, ScriptMarker,
-};
+use tasty_html_script::{BannerPhase, DocumentRecord, HtmlScriptState, RemoteMarker, ScriptMarker};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum HtmlActionKind {
@@ -30,8 +28,12 @@ pub(crate) struct HtmlAction {
 #[derive(Clone)]
 pub(crate) struct HtmlSnapshot {
     pub(crate) phase: BannerPhase,
-    /// 스크립트 안내가 원격 안내와 함께 보이며 원격 스크립트도 막혀 있다. 본문을 `body_remote`로 바꾼다.
+    /// 원격 스크립트가 아직 막혀 있다. 본문을 `body_remote`로 바꾼다.
     pub(crate) remote_body: bool,
+    /// 화면 문서가 로컬 view에 연 `http(s)` 페이지다. 두 안내와 allowed 표지 툴팁이 페이지 문구를 쓴다.
+    pub(crate) web: bool,
+    /// 전역 script sandbox. 꺼져 있으면 페이지의 원격 안내 본문이 네트워크 스크립트를 목록에 넣는다.
+    pub(crate) sandbox: bool,
     pub(crate) marker: Option<ScriptMarker>,
     /// 원격 콘텐츠 안내 단계.
     pub(crate) remote_phase: BannerPhase,
@@ -54,6 +56,8 @@ pub(crate) fn snapshot(remote: &RemoteSurface, target: SurfaceBinding) -> HtmlSn
     remote.with_html_script(|state| HtmlSnapshot {
         phase: state.banner_phase(),
         remote_body: state.script_banner_needs_remote_body(),
+        web: state.current_is_web_page(),
+        sandbox: state.sandbox(),
         marker: state.marker(),
         remote_phase: state.remote_banner_phase(),
         remote_marker: state.remote_marker(),
@@ -93,9 +97,7 @@ impl HtmlAction {
             return;
         }
         let Some(remote) = engine
-            .runtime
-            .surfaces
-            .get(&self.surface)
+            .surface_object(self.surface)
             .and_then(|surface| surface.as_any().downcast_ref::<RemoteSurface>())
         else {
             return;
@@ -146,7 +148,7 @@ fn allow_remote(state: &mut HtmlScriptState, surface: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tasty_model::html_script::{Fingerprint, ScriptDetection, ScriptScan};
+    use tasty_html_script::{Fingerprint, ScriptDetection, ScriptScan};
 
     fn commit(state: &mut HtmlScriptState, url: &str, byte: u8) {
         state.on_load_started();

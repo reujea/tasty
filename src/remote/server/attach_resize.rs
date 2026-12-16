@@ -246,6 +246,60 @@ mod tests {
         );
     }
 
+    /// descriptor는 struct로 바꾸기 전의 json! 생성과 같은 JSON이다. 키와 기능 이름은 글자로 적어 상수·이름 변경을 잡는다.
+    #[test]
+    fn workspace_descriptor_keeps_the_wire_shape_of_the_json_builder() {
+        let (_, mut session) = crate::state::tests::test_state();
+        let engine = session.borrow_mut();
+        let workspace = engine.workspace_at(0).expect("workspace index is valid");
+        let (ws_id, name) = (workspace.id, workspace.name.clone());
+        let class = engine.classify_attach_surfaces(ws_id);
+        let (tree, surfaces) = engine.build_workspace_tree_surfaces(0, &class);
+        assert!(
+            !surfaces.is_empty(),
+            "시험 workspace에 surface가 있어야 비교가 비지 않는다"
+        );
+        let mut capabilities = vec![
+            "ipc.stream.resize-ack",
+            "ipc.stream.resize-redraw",
+            "mesh_edit_relay",
+            "mesh_input_chunks",
+            "ipc.stream.input-ack",
+            "ipc.stream.input-receipt",
+            "ipc.stream.workspace-close",
+            "ipc.stream.inherit-cwd",
+            "ipc.stream.explorer-write",
+            "ipc.stream.agent-children",
+            "ipc.stream.terminal-read",
+            "ipc.stream.graph-hop",
+            "ipc.stream.graph-hop.workflow",
+            "ipc.stream.file-download",
+            "ipc.stream.html-transfer-v1",
+            "ipc.stream.html-entry-v1",
+            "ipc.stream.html-resources-v1",
+            "ipc.stream.html-http-v1",
+            "ipc.stream.html-https-v1",
+            "ipc.stream.html-http-reload-v1",
+        ];
+        if cfg!(feature = "gui") {
+            capabilities.push("ipc.stream.notification-sound");
+        }
+        let expected = serde_json::json!({
+            "event": "attached_workspace",
+            "workspace_id": ws_id,
+            "name": name,
+            "tree": tree,
+            "surfaces": surfaces,
+            "stream_capabilities": capabilities,
+            "pty_input": if cfg!(windows) { "win32-console" } else { "vt" },
+            "path_syntax": if cfg!(windows) { "windows" } else { "posix" },
+        });
+        assert_eq!(
+            engine.build_workspace_descriptor(0, ws_id, &class),
+            expected
+        );
+    }
+
     /// 연결마다 응답 보장을 확인할 수 있도록 workspace descriptor가 capability를 싣는다.
     #[test]
     fn workspace_descriptor_announces_the_resize_ack_capability() {
@@ -257,22 +311,34 @@ mod tests {
             ws_id,
             &crate::model::AttachSurfaceClass::default(),
         );
+        let mut expected = vec![
+            tasty_ipc::stream::RESIZE_ACK_CAPABILITY,
+            tasty_ipc::stream::RESIZE_REDRAW_CAPABILITY,
+            tasty_ipc::stream::MESH_EDIT_CAPABILITY,
+            tasty_ipc::mesh_input::CAPABILITY,
+            tasty_ipc::stream::INPUT_ACK_CAPABILITY,
+            tasty_ipc::stream::INPUT_RECEIPT_CAPABILITY,
+            tasty_ipc::stream::WORKSPACE_CLOSE_CAPABILITY,
+            tasty_ipc::stream::INHERIT_CWD_CAPABILITY,
+            tasty_ipc::explorer_op::CAPABILITY,
+            tasty_ipc::agent_child::CAPABILITY,
+            tasty_ipc::terminal_read::CAPABILITY,
+            tasty_ipc::graph_hop::CAPABILITY,
+            tasty_ipc::graph_hop::WORKFLOW_CAPABILITY,
+            tasty_ipc::file_download::CAPABILITY,
+            tasty_ipc::html_transfer::CAPABILITY,
+            tasty_ipc::html_transfer::VIEWER_CAPABILITY,
+            tasty_ipc::html_transfer::RESOURCE_CAPABILITY,
+            tasty_ipc::html_http::CAPABILITY,
+            tasty_ipc::html_http::HTTPS_CAPABILITY,
+            tasty_ipc::html_http::RELOAD_CAPABILITY,
+        ];
+        if cfg!(feature = "gui") {
+            expected.push(tasty_ipc::stream::NOTIFICATION_SOUND_CAPABILITY);
+        }
         assert_eq!(
             descriptor[tasty_ipc::stream::DESCRIPTOR_CAPABILITIES],
-            serde_json::json!([
-                tasty_ipc::stream::RESIZE_ACK_CAPABILITY,
-                tasty_ipc::stream::INPUT_ACK_CAPABILITY,
-                tasty_ipc::stream::WORKSPACE_CLOSE_CAPABILITY,
-                tasty_ipc::explorer_op::CAPABILITY,
-                tasty_ipc::agent_child::CAPABILITY,
-                tasty_ipc::terminal_read::CAPABILITY,
-                tasty_ipc::html_transfer::CAPABILITY,
-                tasty_ipc::html_transfer::VIEWER_CAPABILITY,
-                tasty_ipc::html_transfer::RESOURCE_CAPABILITY,
-                tasty_ipc::html_http::CAPABILITY,
-                tasty_ipc::html_http::HTTPS_CAPABILITY,
-                tasty_ipc::html_http::RELOAD_CAPABILITY
-            ])
+            serde_json::json!(expected)
         );
         // client는 이 값으로 mirror 키 인코딩을 정한다. 클라이언트 OS가 아니다.
         assert_eq!(
@@ -282,6 +348,15 @@ mod tests {
         assert_eq!(
             tasty_ipc::stream::descriptor_wants_win32_console_input(&descriptor),
             cfg!(windows)
+        );
+        // client는 이 값으로 원격 경로 문법을 정한다.
+        assert_eq!(
+            descriptor[tasty_ipc::stream::DESCRIPTOR_PATH_SYNTAX],
+            if cfg!(windows) {
+                tasty_ipc::stream::PATH_SYNTAX_WINDOWS
+            } else {
+                tasty_ipc::stream::PATH_SYNTAX_POSIX
+            }
         );
     }
 }

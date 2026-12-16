@@ -3,53 +3,27 @@ use super::client_session::AttachClientSession;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use tasty_ssh::{Backoff, SshTunnel};
+
+use crate::transport::AttachEndpoint;
 /// 실패한 재연결의 다음 시도 시각과 누적 횟수. 첫 시도는 슬롯 없이 즉시 수행한다.
 pub struct ReconnectSlot {
     pub backoff: Backoff,
     pub next_attempt: Instant,
     pub attempts: u32,
+    /// 이 재연결 구간이 시작된 시각. 재연결 시간 상한은 여기서부터 센다.
+    pub started: Instant,
     /// 슬롯을 지우면 첫 시도로 취급하므로 중단 상태를 별도로 보존한다.
-    /// 사용자가 해당 워크스페이스로 돌아오면 재개할 수 있다.
     pub given_up: bool,
-}
-
-/// 첫 자동 attach가 실패한 매핑의 다음 시도 시각. 실패마다 간격을 늘려 SSH 접속이 몰리지 않게 한다.
-/// 매핑이 바뀌면 이 기록을 적용하지 않는다.
-pub struct AttachRetry {
-    pub backoff: Backoff,
-    pub next_attempt: Instant,
-    pub mapping: tasty_model::WorkspaceAttachMapping,
-}
-
-impl AttachRetry {
-    pub fn new(mapping: tasty_model::WorkspaceAttachMapping) -> Self {
-        Self {
-            backoff: Backoff::new(),
-            next_attempt: Instant::now(),
-            mapping,
-        }
-    }
-
-    /// 실패를 하나 더 반영한다. `jitter`는 간격에 곱할 비율이다.
-    pub fn record_failure(&mut self, now: Instant, jitter: f64) {
-        let base = self.backoff.current();
-        self.backoff.advance();
-        self.next_attempt = now + base.mul_f64(jitter);
-    }
-
-    /// 같은 매핑을 아직 다시 시도할 수 없는지.
-    pub fn holds(&self, mapping: &tasty_model::WorkspaceAttachMapping, now: Instant) -> bool {
-        self.mapping == *mapping && now < self.next_attempt
-    }
 }
 
 /// AppEvent에 넣을 수 없는 터널 핸들을 별도 결과 채널로 전달한다.
 pub struct AutoAttachOutcome {
     pub attempt: AttemptToken,
-    /// 자동 attach의 로컬 anchor ID. anchor 없는 수동 요청은 None이며 중복 방지 집합에 넣지 않는다.
-    pub anchor_ws_id: Option<u32>,
+    /// 연결할 저장된 원격 행 ID. 행 없는 수동 요청은 None이며 중복 방지 집합에 넣지 않는다.
+    pub row: Option<u32>,
     pub remote_ws: u32,
-    pub result: anyhow::Result<(Option<SshTunnel>, u16)>,
+    /// 붙을 끝점. SSH 경로면 라이브러리가 연 연결(터널과 아직 쓰지 않은 첫 채널)이다.
+    pub result: anyhow::Result<AttachEndpoint>,
     /// 신규 mirror 생성 대신 기존 세션 재연결과 실패 시 백오프 갱신을 수행할지 구별한다.
     pub is_reconnect: bool,
 }
@@ -75,11 +49,15 @@ pub struct Remote {
     pub last_active_ws: Option<u32>,
     pub pending_reactivation: std::collections::HashSet<u32>,
     pub reconnect: std::collections::HashMap<u32, ReconnectSlot>,
-    /// 첫 자동 attach 실패의 재시도 간격(anchor별). 재연결은 `reconnect`가 맡는다.
-    pub attach_retry: std::collections::HashMap<u32, AttachRetry>,
     pub refusals: crate::refusal::Refusals,
-    /// 이 client가 서버에서 닫은 원격 workspace를 가리키는 anchor 매핑. 매핑이 같은 동안 자동 attach하지 않는다.
-    pub closed_mappings: std::collections::HashMap<u32, tasty_model::WorkspaceAttachMapping>,
+    /// 이 실행 중 사용자가 연결을 끊은 원격 행. 명시적 연결 전까지 자동으로 붙지 않는다. 저장하지 않는다.
+    pub user_disconnected: std::collections::HashSet<u32>,
+    /// 이 실행 중 서버가 강제로 끊은 원격 행. 그 행은 `user_disconnected`에도 들어 막힘 판정은 그쪽이
+    /// 한다. 이 집합은 연결 팝업이 사용자 끊음과 원격 끊음을 가르는 데만 쓴다. 저장하지 않는다.
+    pub force_detached: std::collections::HashSet<u32>,
+    /// 서버가 강제로 끊은 연결 대상의 실행 중 보류. 값은 이 실행에서 명시적 연결로 풀린 행이다. 대상의
+    /// 표지를 쓸 때와 기동 때 걸고, 대상의 마지막 행을 없애면 지운다. 저장하지 않는다.
+    pub held: std::collections::HashMap<tasty_model::RemoteBinding, std::collections::HashSet<u32>>,
     next_attempt_id: u64,
     pub tx: std::sync::mpsc::Sender<AutoAttachOutcome>,
     pub rx: std::sync::mpsc::Receiver<AutoAttachOutcome>,
@@ -90,24 +68,6 @@ impl Default for Remote {
     }
 }
 impl Remote {
-    /// 첫 자동 attach 실패를 anchor의 재시도 기록에 더한다. 다른 매핑의 기록이면 처음부터 센다.
-    pub fn record_first_attach_failure(
-        &mut self,
-        anchor: u32,
-        mapping: &tasty_model::WorkspaceAttachMapping,
-        now: Instant,
-        jitter: f64,
-    ) {
-        let retry = self
-            .attach_retry
-            .entry(anchor)
-            .or_insert_with(|| AttachRetry::new(mapping.clone()));
-        if retry.mapping != *mapping {
-            *retry = AttachRetry::new(mapping.clone());
-        }
-        retry.record_failure(now, jitter);
-    }
-
     pub fn new() -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let (connection_tx, connection_rx) = std::sync::mpsc::sync_channel(8);
@@ -127,13 +87,31 @@ impl Remote {
             last_active_ws: None,
             pending_reactivation: Default::default(),
             reconnect: Default::default(),
-            attach_retry: Default::default(),
-            closed_mappings: Default::default(),
+            user_disconnected: Default::default(),
+            force_detached: Default::default(),
+            held: Default::default(),
             refusals: Default::default(),
             next_attempt_id: 1,
             tx,
             rx,
         }
+    }
+}
+
+/// 취소된 시도의 연결 단계가 돌려주는 오류 문구.
+pub const ATTEMPT_RETIRED: &str = "connection attempt retired";
+
+/// 시도가 있고 이미 비활성이면 취소 오류를, 아니면 원 오류를 돌려준다. 취소는 등록 소켓 양쪽을 닫으므로 그 뒤의
+/// open 은 실패하고, 소켓 설정은 OS 에 따라 실패한다(macOS 는 양쪽을 닫은 소켓의 옵션 설정을 `EINVAL` 로
+/// 거절하고 Linux 는 받아들인다). 판정은 오류의 원인을 보지 않고 시도의 활성 여부만 읽어 취소로 보고한다.
+pub fn retired_or(
+    attempt: Option<&AttemptToken>,
+    error: impl Into<anyhow::Error>,
+) -> anyhow::Error {
+    if attempt.is_some_and(|attempt| !attempt.is_active()) {
+        anyhow::anyhow!(ATTEMPT_RETIRED)
+    } else {
+        error.into()
     }
 }
 
@@ -144,6 +122,13 @@ struct AttemptState {
     ssh: std::sync::Mutex<Vec<tasty_ssh::SshCancel>>,
     active: std::sync::atomic::AtomicBool,
     sockets: std::sync::Mutex<Vec<std::net::TcpStream>>,
+    /// handshake v2 채널의 취소. 라이브러리가 연 채널을 등록하고, 취소가 그 채널을 닫는다.
+    link: tasty_ipc::remote_link::AttemptCancel,
+    /// 이 시도가 연 채널(bulk 등)의 닫개. 취소가 그 채널을 양방향으로 닫는다.
+    closers: std::sync::Mutex<Vec<tasty_ipc::remote_link::LinkCloser>>,
+    /// 시험 전용: 이 시도가 취소로 닫은 등록 소켓과 채널 닫개의 수. 소켓은 양쪽 닫기가 성공했을 때만 더한다.
+    #[cfg(any(test, feature = "test-support"))]
+    closed_sockets: std::sync::atomic::AtomicUsize,
 }
 impl PartialEq for AttemptToken {
     fn eq(&self, other: &Self) -> bool {
@@ -156,18 +141,26 @@ impl std::hash::Hash for AttemptToken {
         std::hash::Hash::hash(&(std::sync::Arc::as_ptr(&self.0) as usize), state);
     }
 }
-/// Cancellation can race EOF or a previous shutdown of another clone of this socket.
-/// Failure does not establish a join: callers still retain and poll the worker receipt.
-fn shutdown_cancelled_socket(socket: &std::net::TcpStream) {
-    match socket.shutdown(std::net::Shutdown::Both) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotConnected => {
-            tracing::debug!("remote cancellation socket already disconnected: {error}");
+impl AttemptState {
+    /// Cancellation can race EOF or a previous shutdown of another clone of this socket.
+    /// Failure does not establish a join: callers still retain and poll the worker receipt.
+    fn shutdown_cancelled_socket(&self, socket: &std::net::TcpStream) {
+        let shut = tasty_utils::socket_wake::shutdown_both_and_wake(socket);
+        #[cfg(any(test, feature = "test-support"))]
+        if shut.is_ok() {
+            self.closed_sockets
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
-        Err(error) => {
-            tracing::warn!(
-                "remote cancellation socket shutdown failed; waiting for worker exit: {error}"
-            );
+        match shut {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotConnected => {
+                tracing::debug!("remote cancellation socket already disconnected: {error}");
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "remote cancellation socket shutdown failed; waiting for worker exit: {error}"
+                );
+            }
         }
     }
 }
@@ -184,10 +177,18 @@ impl AttemptToken {
     pub fn is_active(&self) -> bool {
         self.0.active.load(std::sync::atomic::Ordering::Acquire)
     }
+    /// 시험 전용: 이 시도가 취소로 닫는 데 성공한 등록 소켓의 수. 닫기 실패는 세지 않는다.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn closed_socket_count(&self) -> usize {
+        self.0
+            .closed_sockets
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
     pub(crate) fn cancel(&self) {
         self.0
             .active
             .store(false, std::sync::atomic::Ordering::Release);
+        self.0.link.cancel();
         {
             let mut ssh = tasty_utils::poison::recover_mutex(
                 self.0.ssh.lock(),
@@ -205,9 +206,46 @@ impl AttemptToken {
                 &ATTEMPT_SOCKETS_POISON_REPORTED,
             );
             for socket in sockets.drain(..) {
-                shutdown_cancelled_socket(&socket);
+                self.0.shutdown_cancelled_socket(&socket);
             }
         }
+        let mut closers = tasty_utils::poison::recover_mutex(
+            self.0.closers.lock(),
+            "remote attempt channel cancellation controls",
+            &ATTEMPT_SOCKETS_POISON_REPORTED,
+        );
+        for closer in closers.drain(..) {
+            closer.force_close(tasty_ipc::remote_link::EndReason::Forced);
+            // 시험이 읽는 취소 닫기 계수는 등록 소켓과 채널 닫개를 함께 센다.
+            #[cfg(any(test, feature = "test-support"))]
+            self.0
+                .closed_sockets
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    /// 이미 연 채널의 닫개를 등록한다. 시도가 이미 끝났으면 바로 닫고 오류를 낸다.
+    pub fn register_closer(
+        &self,
+        closer: tasty_ipc::remote_link::LinkCloser,
+    ) -> std::io::Result<()> {
+        let mut closers = self
+            .0
+            .closers
+            .lock()
+            .map_err(|_| std::io::Error::other("connection cancellation state poisoned"))?;
+        if !self.is_active() {
+            closer.force_close(tasty_ipc::remote_link::EndReason::Forced);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                ATTEMPT_RETIRED,
+            ));
+        }
+        closers.push(closer);
+        Ok(())
+    }
+    /// handshake v2 채널을 여는 라이브러리 호출에 넘기는 취소. 이 시도를 취소하면 함께 취소된다.
+    pub fn link_cancel(&self) -> &tasty_ipc::remote_link::AttemptCancel {
+        &self.0.link
     }
     pub fn register_ssh(&self, cancel: tasty_ssh::SshCancel) -> Result<(), String> {
         let mut handles = self
@@ -232,20 +270,27 @@ impl AttemptToken {
             &ATTEMPT_SOCKETS_POISON_REPORTED,
         );
         sockets.clear();
+        drop(sockets);
+        tasty_utils::poison::recover_mutex(
+            self.0.closers.lock(),
+            "remote attempt channel cancellation controls",
+            &ATTEMPT_SOCKETS_POISON_REPORTED,
+        )
+        .clear();
     }
     /// Register the exact connecting socket before the first blocking handshake read/write.
     pub fn register_socket(&self, socket: &std::net::TcpStream) -> std::io::Result<()> {
-        let control = socket.try_clone()?;
+        let control = tasty_utils::socket_inherit::try_clone_uninherited(socket)?;
         let mut sockets = self
             .0
             .sockets
             .lock()
             .map_err(|_| std::io::Error::other("connection cancellation state poisoned"))?;
         if !self.is_active() {
-            shutdown_cancelled_socket(&control);
+            self.0.shutdown_cancelled_socket(&control);
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
-                "connection attempt retired",
+                ATTEMPT_RETIRED,
             ));
         }
         sockets.push(control);
@@ -254,11 +299,22 @@ impl AttemptToken {
     fn same(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.0, &other.0)
     }
+    /// 시험 전용: 등록한 취소용 소켓마다 자식 프로세스가 물려받을 수 있는지.
+    #[cfg(all(test, windows))]
+    pub(crate) fn registered_sockets_inheritable(&self) -> Vec<bool> {
+        let sockets = self.0.sockets.lock().expect("attempt sockets");
+        sockets
+            .iter()
+            .map(|socket| {
+                tasty_utils::socket_inherit::is_inheritable(socket).expect("handle information")
+            })
+            .collect()
+    }
 }
 pub struct AttemptRecord {
     pub token: AttemptToken,
-    pub anchor: Option<u32>,
-    pub mapping: Option<tasty_model::WorkspaceAttachMapping>,
+    pub row: Option<u32>,
+    pub binding: Option<tasty_model::RemoteBinding>,
 }
 impl Remote {
     pub fn spawn_attempt(
@@ -320,9 +376,15 @@ impl Remote {
             self.track_workers(crate::transport::retire_tunnel(tunnel));
         }
     }
+    /// 쓰지 않는 attach 끝점을 회수 스레드에서 놓는다(SSH 터널 종료를 UI 스레드에서 기다리지 않는다).
+    pub fn retire_endpoint(&mut self, endpoint: Option<AttachEndpoint>) {
+        if let Some(endpoint) = endpoint {
+            self.track_workers(crate::transport::retire_endpoint(endpoint));
+        }
+    }
     pub fn discard_endpoint_outcome(&mut self, outcome: AutoAttachOutcome) {
-        if let Ok((tunnel, _)) = outcome.result {
-            self.retire_tunnel(tunnel);
+        if let Ok(endpoint) = outcome.result {
+            self.retire_endpoint(Some(endpoint));
         }
     }
     pub fn begin_shutdown(&mut self) {
@@ -354,7 +416,7 @@ impl Remote {
         }
         if self.retirements.iter().all(|receipt| receipt.is_done()) {
             // Acquire of every joined receipt follows the worker's final send. Drain once more
-            // after that observation so Joined also releases the final owned SSH tunnel outcome.
+            // after that observation so Joined also releases the final owned SSH endpoint outcome.
             while let Ok(outcome) = self.rx.try_recv() {
                 self.discard_endpoint_outcome(outcome);
             }
@@ -379,8 +441,8 @@ impl Remote {
     }
     pub fn begin_attempt(
         &mut self,
-        anchor: Option<u32>,
-        mapping: Option<tasty_model::WorkspaceAttachMapping>,
+        row: Option<u32>,
+        binding: Option<tasty_model::RemoteBinding>,
     ) -> Result<AttemptToken, &'static str> {
         if self.shutdown_started.is_some() {
             return Err("remote is shutting down");
@@ -390,9 +452,9 @@ impl Remote {
         if self.retirements.len() >= 128 {
             return Err("remote resource retirement capacity exhausted");
         }
-        if let Some(anchor) = anchor {
+        if let Some(row) = row {
             self.attempts.retain(|attempt| {
-                if attempt.anchor == Some(anchor) {
+                if attempt.row == Some(row) {
                     attempt.token.cancel();
                     false
                 } else {
@@ -410,11 +472,15 @@ impl Remote {
             ssh: std::sync::Mutex::new(Vec::new()),
             active: std::sync::atomic::AtomicBool::new(true),
             sockets: std::sync::Mutex::new(Vec::new()),
+            link: Default::default(),
+            closers: std::sync::Mutex::new(Vec::new()),
+            #[cfg(any(test, feature = "test-support"))]
+            closed_sockets: Default::default(),
         }));
         self.attempts.push(AttemptRecord {
             token: token.clone(),
-            anchor,
-            mapping,
+            row,
+            binding,
         });
         Ok(token)
     }
@@ -453,6 +519,7 @@ impl ReconnectSlot {
             backoff: Backoff::new(),
             next_attempt: Instant::now(),
             attempts: 0,
+            started: Instant::now(),
             given_up: false,
         }
     }

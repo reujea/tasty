@@ -4,15 +4,13 @@ use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
 use tasty_ui_widgets::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, select};
 
-use super::{FORM_WIDTH, LABEL_COL, attach_header, form_row, seg_chip, tab_bar};
+use super::{FORM_WIDTH, LABEL_COL, attach_header, form_row, seg_pair, tab_bar};
 use crate::catalog::icons;
 use crate::catalog::spec::{self, StageVariant, TokenChip};
 use crate::catalog::widgets::dialog as kit;
 
 /// Type 행의 형식 선택 칸 폭.
 const TYPE_SELECT_W: LogicalPx = LogicalPx(64.0);
-/// Port 입력 칸 폭.
-const PORT_FIELD_W: LogicalPx = LogicalPx(96.0);
 /// inline secret 입력은 세 줄 높이다.
 const SECRET_ROWS: u8 = 3;
 
@@ -45,33 +43,11 @@ fn hint(ui: &mut egui::Ui, theme: &Theme, text: &str, color: egui::Color32) {
     });
 }
 
-/// 등록되지 않은 형식을 알리는 경고 테두리 배지. 저장은 막지 않는다.
-fn warning_badge(ui: &mut egui::Ui, theme: &Theme, text: &str) {
-    let warn = theme.accent_warning().to_egui();
-    let galley = ui.painter().layout_no_wrap(
-        text.to_owned(),
-        egui::FontId::monospace(theme.font_size_micro.value()),
-        warn,
-    );
-    let h = theme.badge_size().value();
-    let w = galley.rect.width() + theme.badge_padding_x().value() * 2.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
-    let radius = theme.corner_radius_sm.value();
-    ui.painter().rect_stroke(
-        rect,
-        radius,
-        egui::Stroke::new(theme.border_width.value(), warn),
-        egui::StrokeKind::Inside,
-    );
-    ui.painter()
-        .galley(rect.center() - galley.rect.size() * 0.5, galley, warn);
-}
-
 fn section_label(ui: &mut egui::Ui, theme: &Theme, text: &str) {
     ui.add_space(theme.spacing_xs.value());
     ui.label(
         egui::RichText::new(text)
-            .monospace()
+            .family(tasty_ui_widgets::label_font_family())
             .size(theme.font_size_micro.value())
             .color(theme.text_muted().to_egui()),
     );
@@ -150,11 +126,13 @@ fn form_card(ui: &mut egui::Ui, theme: &Theme, variant: Variant, width: LogicalP
                             ui,
                             theme,
                             Some(LogicalPx(field_w)),
-                            if generic { "smb" } else { "ssh" },
+                            // 본체가 모르는 형식이라야 안내가 뜬다(ssh·smb·http는 안다). 정본처럼 snb를 둔다.
+                            if generic { "snb" } else { "ssh" },
                             false,
                             false,
                         );
-                        let mut sel = usize::from(generic);
+                        // 정본 Select는 값을 고르지 않아 첫 항목을 보인다.
+                        let mut sel = 0usize;
                         select(
                             ui,
                             theme,
@@ -165,11 +143,14 @@ fn form_card(ui: &mut egui::Ui, theme: &Theme, variant: Variant, width: LogicalP
                             true,
                         );
                     });
+                    // 본체 폼처럼 모르는 형식은 배지가 아니라 입력 칸에 맞춰 들여쓴 경고 캡션으로 알린다.
                     if generic {
-                        ui.horizontal(|ui| {
-                            ui.add_space((LABEL_COL + theme.spacing_md).value());
-                            warning_badge(ui, theme, "Unknown type");
-                        });
+                        hint(
+                            ui,
+                            theme,
+                            crate::i18n::t("remote_tool.type_unknown_hint"),
+                            theme.accent_warning_raised().to_egui(),
+                        );
                     }
                     form_row(ui, theme, "Name", |ui| {
                         kit::field(
@@ -216,7 +197,14 @@ fn form_card(ui: &mut egui::Ui, theme: &Theme, variant: Variant, width: LogicalP
                             kit::field(ui, theme, None, "deploy", false, false);
                         });
                         form_row(ui, theme, "Port", |ui| {
-                            kit::field(ui, theme, Some(PORT_FIELD_W), "22", false, false);
+                            kit::field(
+                                ui,
+                                theme,
+                                Some(theme.remote_port_field_width()),
+                                "22",
+                                false,
+                                false,
+                            );
                         });
                         form_row(ui, theme, "Label", |ui| {
                             kit::field(ui, theme, None, "optional", true, false);
@@ -229,12 +217,6 @@ fn form_card(ui: &mut egui::Ui, theme: &Theme, variant: Variant, width: LogicalP
                                 &["auto", "bash", "zsh", "fish"],
                             );
                         });
-                        hint(
-                            ui,
-                            theme,
-                            crate::i18n::t("remote_tool.shell_auto_hint"),
-                            theme.text_muted().to_egui(),
-                        );
                         form_row(ui, theme, "Passkey", |ui| {
                             full_select(
                                 ui,
@@ -243,6 +225,13 @@ fn form_card(ui: &mut egui::Ui, theme: &Theme, variant: Variant, width: LogicalP
                                 &["(none)", "id_ed25519", "deploy-key"],
                             );
                         });
+                        // 본체 폼처럼 shell=auto 안내는 Passkey 행 뒤, SSH 칸의 끝에 둔다.
+                        hint(
+                            ui,
+                            theme,
+                            crate::i18n::t("remote_tool.shell_auto_hint"),
+                            theme.text_muted().to_egui(),
+                        );
                     }
                 }
                 Variant::PasskeyPath | Variant::PasskeyInline => {
@@ -251,9 +240,7 @@ fn form_card(ui: &mut egui::Ui, theme: &Theme, variant: Variant, width: LogicalP
                         kit::field(ui, theme, None, "id_ed25519", false, false);
                     });
                     form_row(ui, theme, "Kind", |ui| {
-                        ui.spacing_mut().item_spacing.x = theme.spacing_xs.value();
-                        seg_chip(ui, theme, "path", path);
-                        seg_chip(ui, theme, "inline", !path);
+                        seg_pair(ui, theme, ["path", "inline"], !path);
                     });
                     if path {
                         form_row(ui, theme, "Value", |ui| {
@@ -418,16 +405,19 @@ pub fn draw_generic_passkey_forms(ui: &mut egui::Ui, theme: &Theme) {
         &[
             ("generic", "Type · Name · FIELDS · Passkey"),
             ("field row", "[112 key · 1fr value · 28 ✕]"),
-            ("unknown type", "peach badge (saves anyway)"),
+            (
+                "unknown type",
+                "indented hint caption under Type · 11 · accent-warning-raised · wraps (saves anyway)",
+            ),
             ("passkey kind", "path = singleline · inline = 3-row"),
             ("secret", "name-reference only · note always shown"),
             ("footer", "ghost Cancel / primary Save (both forms)"),
         ],
         &[
             TokenChip::new(
-                "accent-warning",
-                "unknown-type / dangling badge",
-                theme.accent_warning().to_egui(),
+                "accent-warning-raised",
+                "unknown-type hint",
+                theme.accent_warning_raised().to_egui(),
             ),
             TokenChip::new(
                 "accent-primary",
@@ -445,6 +435,6 @@ pub fn draw_generic_passkey_forms(ui: &mut egui::Ui, theme: &Theme) {
     spec::note(
         ui,
         theme,
-        "Other states: a dangling passkey reuses the same peach badge (\"passkey missing\"); detecting shows \"detecting…\" / \"detection failed (disabled)\" + Re-detect after a shell=auto save. Secrets live only in passkeys — a profile holds a name reference, never an inline secret.",
+        "Other states: a dangling passkey shows the warning tint badge in the profile row (\"passkey missing\"); detecting shows \"detecting…\" / \"detection failed (disabled)\" + Re-detect after a shell=auto save. Secrets live only in passkeys — a profile holds a name reference, never an inline secret.",
     );
 }

@@ -1,12 +1,18 @@
 //! 바인딩 문자열을 winit/egui 키 이벤트와 대조한다. 단축키와 webview 키 전달이 같은 규칙을 쓴다.
 //! 문자열 파싱은 tasty_settings::keybindings::parse가 맡고, 이 크레이트는 플랫폼별 매칭을 담당한다.
 
+mod any_key;
+mod link_click;
+
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 #[cfg(feature = "egui-input")]
 use tasty_settings::keybindings::parse::ParsedBinding;
 pub use tasty_settings::keybindings::parse::bindings_equivalent;
 pub use tasty_settings::keybindings::parse::parse_binding;
+
+pub use any_key::{key_code_token, named_key_token, record_any_key};
+pub use link_click::{link_click_combo, link_click_combo_for, link_click_modifiers_held};
 
 pub fn matches_any_binding(bindings: &[String], key: &Key, mods: ModifiersState) -> bool {
     bindings.iter().any(|b| matches_binding(b, key, mods))
@@ -89,24 +95,63 @@ pub fn consume_binding_egui(
 }
 
 #[cfg(feature = "egui-input")]
+/// 키 누름 하나(키와 그 누름의 수정자)가 바인딩 목록 가운데 하나와 맞는지 돌려준다. 입력을 바꾸지 않는다.
+/// 판정은 [`consume_binding_egui`] 가 지울 `Key` 사건을 고르는 것과 같다.
+pub fn binding_matches_egui(
+    bindings: &[String],
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+    super_held: bool,
+) -> bool {
+    bindings.iter().filter_map(|b| parse_binding(b)).any(|p| {
+        token_to_egui_key(&p.key.to_ascii_lowercase()) == Some(key)
+            && egui_modifiers_match(&p, &modifiers, super_held)
+    })
+}
+
+#[cfg(feature = "egui-input")]
 /// modifier 매핑은 winit 경로(`matches_binding`)와 같은 [`token_axes_egui`] 규칙을 따른다.
 fn egui_modifiers_match(
     parsed: &ParsedBinding<'_>,
     mods: &egui::Modifiers,
     super_held: bool,
 ) -> bool {
-    let (alt, option) = token_axes_egui(mods, super_held);
+    let (alt, extra) = token_axes_egui(mods, super_held);
     mods.ctrl == parsed.ctrl
         && mods.shift == parsed.shift
         && alt == parsed.alt
-        && option == parsed.option
+        && extra == parsed.extra
 }
 
-/// 저장 토큰 `alt`·`option` 에 해당하는 수정자가 눌렸는지 돌려준다. 하단 수정자 열의 위치로
-/// 정한다. macOS 는 `alt` = Command(winit super), `option` = Option(winit alt)이고, 다른 OS 는
-/// `alt` = Alt, `option` = 같은 위치의 Win·Super 다.
+/// 창의 Esc 판정이 보는 수식키. `command` 는 macOS Command, `super_` 는 비-macOS Win·Super 다([`token_axes`] 와
+/// 같은 축). winit·egui 수식키에서 만드는 변환은 이 크레이트를 쓰는 창 쪽에 있다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyMods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub command: bool,
+    pub super_: bool,
+}
+
+/// 창이 받은 키 누름이 창의 Esc 처리 대상인지. 메인 창 키 경로, 별도 창 Esc 표지, 시험 입구가 같은 함수로
+/// 판정한다. 수식키 없는 Escape 만 참이다(고정 바인딩 `escape` 와 정확히 같다).
+pub fn is_window_escape(is_escape_key: bool, mods: KeyMods) -> bool {
+    is_escape_key && mods == KeyMods::default()
+}
+
+/// macOS에서는 설정한 키를 alt, 나머지 키를 extra로 읽는다.
+/// Windows와 Linux에서는 각각 Alt와 Win·Super다.
 pub fn token_axes(mods: ModifiersState) -> (bool, bool) {
-    if cfg!(target_os = "macos") {
+    token_axes_for(mods, cfg!(target_os = "macos"))
+}
+
+pub use tasty_settings::keybindings::{alt_uses_command, apply_mac_alt_key};
+
+/// [`token_axes`]의 OS를 인자로 받는 판. 링크 클릭 판정 시험이 다른 OS의 매핑을 확인할 때 쓰고,
+/// 키 하나 녹화([`record_any_key`])는 창의 OS를 받아 쓴다.
+pub(crate) fn token_axes_for(mods: ModifiersState, macos: bool) -> (bool, bool) {
+    if alt_uses_command(macos) {
         (mods.super_key(), mods.alt_key())
     } else {
         (mods.alt_key(), mods.super_key())
@@ -117,8 +162,10 @@ pub fn token_axes(mods: ModifiersState) -> (bool, bool) {
 /// [`token_axes`] 의 egui 판. egui 는 비-macOS 에서 Win·Super 를 담지 않으므로(egui-winit 이
 /// `mac_cmd` 를 macOS 에서만 채운다) 그 값은 `super_held` 로 받는다.
 pub fn token_axes_egui(mods: &egui::Modifiers, super_held: bool) -> (bool, bool) {
-    if cfg!(target_os = "macos") {
+    if alt_uses_command(cfg!(target_os = "macos")) {
         (mods.mac_cmd, mods.alt)
+    } else if cfg!(target_os = "macos") {
+        (mods.alt, mods.mac_cmd)
     } else {
         (mods.alt, super_held)
     }
@@ -171,11 +218,11 @@ fn token_to_egui_key(token: &str) -> Option<egui::Key> {
     })
 }
 
-/// ctrl/alt/option 중 하나 이상을 요구하는지 확인한다. shift 단독은 false다.
+/// ctrl/alt/extra 중 하나 이상을 요구하는지 확인한다. shift 단독은 false다.
 /// webview가 페이지에 남길 키와 호스트로 전달할 키를 구분할 때 사용한다.
 pub fn binding_has_modifier(binding: &str) -> bool {
     match parse_binding(binding) {
-        Some(p) => p.ctrl || p.alt || p.option,
+        Some(p) => p.ctrl || p.alt || p.extra,
         None => false,
     }
 }
@@ -223,12 +270,12 @@ pub fn matches_binding(binding: &str, key: &Key, mods: ModifiersState) -> bool {
         return false;
     }
 
-    // 수정자는 정확히 같아야 한다. alt·option 축은 키 위치로 정한다(`token_axes`).
-    let (alt, option) = token_axes(mods);
+    // 수정자는 정확히 같아야 한다. alt·extra 축은 키 위치로 정한다(`token_axes`).
+    let (alt, extra) = token_axes(mods);
     if mods.control_key() != parsed.ctrl
         || mods.shift_key() != parsed.shift
         || alt != parsed.alt
-        || option != parsed.option
+        || extra != parsed.extra
     {
         return false;
     }
@@ -550,6 +597,41 @@ mod egui_tests {
         egui::Event::Text(s.into())
     }
 
+    /// 키 누름 하나의 판정은 `consume_binding_egui` 가 지우는 `Key` 사건과 같다.
+    #[test]
+    fn the_single_press_match_agrees_with_consume() {
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: !cfg!(target_os = "macos"),
+            ..Default::default()
+        };
+        let ctrl_shift = egui::Modifiers {
+            shift: true,
+            ..ctrl
+        };
+        let bindings = ["ctrl+v", "ctrl+shift+y", "v"];
+        let events = vec![
+            press(egui::Key::V, ctrl),
+            press(egui::Key::V, egui::Modifiers::NONE),
+            press(egui::Key::V, ctrl_shift),
+            press(egui::Key::Y, ctrl_shift),
+            press(egui::Key::Y, ctrl),
+            press(egui::Key::C, ctrl),
+        ];
+        let owned: Vec<String> = bindings.iter().map(|b| (*b).into()).collect();
+        let mut matched = 0;
+        for event in events {
+            let egui::Event::Key { key, modifiers, .. } = &event else {
+                unreachable!("키 누름만 넣었다");
+            };
+            let judged = binding_matches_egui(&owned, *key, *modifiers, false);
+            let (removed, _) = consume_events(&bindings, vec![event.clone()]);
+            assert_eq!(judged, removed, "{event:?}");
+            matched += usize::from(judged);
+        }
+        assert_eq!(matched, 3);
+    }
+
     /// 맞는 키 누름 바로 뒤의 글자도 지운다. 앞뒤로 친 다른 글자는 남는다.
     #[test]
     fn consume_also_removes_the_text_of_the_matching_press() {
@@ -557,9 +639,9 @@ mod egui_tests {
             alt: true,
             ..Default::default()
         };
-        // macOS 에서 `option` 이 egui alt 다. 다른 OS 에서는 `alt` 가 egui alt 다.
+        // macOS 에서 `extra` 이 egui alt 다. 다른 OS 에서는 `alt` 가 egui alt 다.
         let binding = if cfg!(target_os = "macos") {
-            "option+f"
+            "extra+f"
         } else {
             "alt+f"
         };
@@ -598,7 +680,7 @@ mod egui_tests {
             ..Default::default()
         };
         let events = vec![press(egui::Key::Q, altgr), text("@")];
-        let (hit, left) = consume_events(&["alt+q", "option+q"], events.clone());
+        let (hit, left) = consume_events(&["alt+q", "extra+q"], events.clone());
         assert_eq!((hit, left), (false, events));
     }
 
@@ -666,7 +748,7 @@ mod egui_tests {
     }
 
     /// `note_modifiers` 로 남긴 Win·Super 상태를 `super_held` 가 읽고, egui 판정에 넘기면
-    /// option 바인딩이 맞는다.
+    /// extra 바인딩이 맞는다.
     #[test]
     fn noted_super_key_reaches_the_egui_option_binding() {
         let ctx = egui::Context::default();
@@ -681,11 +763,11 @@ mod egui_tests {
                 ..Default::default()
             },
             |ctx| {
-                ctx.input(|i| hit = Some(any_binding_pressed_egui(&["option+k".into()], i, held)));
+                ctx.input(|i| hit = Some(any_binding_pressed_egui(&["extra+k".into()], i, held)));
             },
         );
         drop(output);
-        // macOS 의 Super 는 Command(`alt`)이므로 option 바인딩에 맞지 않는다.
+        // macOS 의 Super 는 Command(`alt`)이므로 extra 바인딩에 맞지 않는다.
         assert_eq!(hit, Some(!cfg!(target_os = "macos")));
         note_modifiers(&ctx, ModifiersState::empty());
         assert!(!super_held(&ctx));
@@ -697,8 +779,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn window_escape_judgement() {
+        let none = KeyMods::default();
+        assert!(is_window_escape(true, none));
+        for mods in [
+            KeyMods {
+                shift: true,
+                ..none
+            },
+            KeyMods {
+                command: true,
+                ..none
+            },
+            KeyMods {
+                super_: true,
+                ..none
+            },
+        ] {
+            assert!(!is_window_escape(true, mods), "{mods:?}");
+        }
+        assert!(!is_window_escape(false, none));
+    }
+
+    #[test]
     fn the_first_bad_key_says_whether_an_os_key_name_was_written() {
-        assert_eq!(first_text_key_problem(&["ctrl+k", "option+k"]), None);
+        assert_eq!(first_text_key_problem(&["ctrl+k", "extra+k"]), None);
         assert_eq!(
             first_text_key_problem(&["ctrl+k", "cmd+k", "ctrl+shft+h"]),
             Some((1, TextKeyProblem::OsKeyName))
@@ -717,7 +822,7 @@ mod tests {
             "alt+escape",
             "ctrl+plus",
             "ctrl++",
-            "option+x",
+            "extra+x",
             "Ctrl+PageUp",
             "f13",
             "ctrl+F24",
@@ -742,7 +847,7 @@ mod tests {
         }
     }
 
-    /// 비-macOS 의 Win·Super 는 `option` 이고 Alt 는 `alt` 다. macOS 는 Option 이 `option`,
+    /// 비-macOS 의 Win·Super 는 `extra` 이고 Alt 는 `alt` 다. macOS 는 Option 이 `extra`,
     /// Command(winit super)가 `alt` 로 바뀌지 않는다.
     #[test]
     fn option_matches_the_key_at_the_option_position() {
@@ -752,13 +857,13 @@ mod tests {
         } else {
             (ModifiersState::SUPER, ModifiersState::ALT)
         };
-        assert!(matches_binding("option+k", &k, option_key));
-        assert!(!matches_binding("option+k", &k, alt_key));
+        assert!(matches_binding("extra+k", &k, option_key));
+        assert!(!matches_binding("extra+k", &k, alt_key));
         assert!(!matches_binding("k", &k, option_key));
         assert!(matches_binding("alt+k", &k, alt_key));
         assert!(!matches_binding("alt+k", &k, option_key));
         assert!(matches_binding(
-            "ctrl+option+shift+k",
+            "ctrl+extra+shift+k",
             &k,
             option_key | ModifiersState::CONTROL | ModifiersState::SHIFT
         ));

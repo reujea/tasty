@@ -4,6 +4,8 @@
 
 use crate::color::{GpuRgb, HexColor, PremulColor};
 use crate::motion::Millis;
+use crate::state_ink::CSS_TRANSPARENT;
+use crate::unrounded_mix::UnroundedMix;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use tasty_type_geometry::length::LogicalPx;
@@ -201,45 +203,26 @@ pub const SHADOW_NONE: ShadowToken = ShadowToken {
 /// straight (테마 무관 고정 검정). `Theme::scrim()` 이 이 값으로 색을 만든다.
 pub const SCRIM_ALPHA: u8 = 128;
 
-/// design `--tasty-preset-split-zone-bg` = accent-primary 22%. 프리셋 편집기 경계
-/// hover-split 존 밴드 채움 알파(22%×255≈56). accent 색은 테마 가변 → 알파만 파생.
-pub const PRESET_SPLIT_ZONE_BG_ALPHA: u8 = 56;
-
-/// `color-mix(in srgb, <accent> 45%, transparent)` 의 알파(45%×255≈115). DAG surface
-/// 의 경고/위험 pill 테두리 3 종이 공유한다 — 두 번째 항이 `transparent` 인 합성은
-/// 색을 섞지 않고 알파만 낮추는 것과 같다.
-pub const DAG_MIX_45_ALPHA: u8 = 115;
-
-/// design `plugins_window.jsx` `PluginAvatar` 보더 `color-mix(in srgb, C 38%, transparent)`
-/// 의 알파(38%×255≈97). 두 번째 항이 `transparent` 라 색은 그대로 두고 알파만 낮춘다
-/// ([`DAG_MIX_45_ALPHA`] 와 같은 형태).
-pub const PLUGIN_AVATAR_BORDER_ALPHA: u8 = 97;
-
-/// design `--tasty-explorer-drop-target-bg` = accent-primary × tint-fill-alpha(12%) 와
-/// `transparent` 의 합성. 색은 그대로 두고 알파만 낮춘다(12%×255≈31).
-pub const EXPLORER_DROP_TARGET_BG_ALPHA: u8 = 31;
-
-/// design `--tasty-file-drop-overlay-bg` = accent-primary × tint-fill-alpha(12%) 와
-/// `transparent` 의 합성. explorer drop target 채움과 같은 식이다(12%×255≈31).
-pub const FILE_DROP_OVERLAY_BG_ALPHA: u8 = 31;
-
-/// design `--tasty-file-drop-overlay-border` = accent-primary × tint-border-alpha(36%) 와
-/// `transparent` 의 합성. 색은 그대로 두고 알파만 낮춘다(36%×255≈92).
-pub const FILE_DROP_OVERLAY_BORDER_ALPHA: u8 = 92;
-
 /// 강조색으로 옅게 채우는 공통 비율. 알파 바이트가 아닌 계산용 f32 계수다.
 pub const TINT_FILL_ALPHA: f32 = 0.12;
+
+/// design `--tasty-preset-split-zone-bg`의 강조색 비율(%). `color-mix(accent-primary 22%, transparent)`.
+pub(crate) const PRESET_SPLIT_ZONE_FILL_PERCENT: u8 = 22;
 
 /// 같은 강조색을 사용하는 테두리의 공통 비율.
 pub const TINT_BORDER_ALPHA: f32 = 0.36;
 
-/// 불투명한 두 색의 CSS color-mix(in srgb)에 맞춰 RGB 채널을 보간한다.
-/// 반환값의 alpha는 b를 그대로 사용한다.
-#[allow(clippy::disallowed_methods)] // reason: 디자인 토큰 color-mix 식의 유일한 구현부
-pub(crate) fn mix_srgb(a: HexColor, ratio: f32, b: HexColor) -> HexColor {
-    let t = ratio.clamp(0.0, 1.0);
-    let ch = |x: u8, y: u8| (f32::from(x) * t + f32::from(y) * (1.0 - t)).round() as u8;
-    HexColor::from_rgba(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()), b.a())
+/// 0~1 비율 상수(`TINT_FILL_ALPHA` 등)를 color-mix의 정수 퍼센트로 읽는다. 정본 비율은 정수 퍼센트다.
+pub(crate) fn whole_percent(fraction: f32) -> u8 {
+    (fraction * 100.0).round() as u8
+}
+
+/// CSS color-mix(in srgb)를 알파까지 따라 보간한다. 결과 알파는 두 알파를 비율대로 섞은 값이고, RGB는
+/// 알파를 곱한(premultiplied) 값을 보간한 뒤 결과 알파로 나눈다. 정본 식처럼 비율은 정수 퍼센트로 받고,
+/// 정수로 계산해 정확한 유리수 값을 반올림(.5는 올림)하므로 정본 값과 같다. 섞은 알파가 0이면 CSS처럼 투명
+/// 검정이다. 항이 다른 color-mix 식이면 반올림 전 값으로 섞어야 하므로 `UnroundedMix`를 직접 쓴다.
+pub(crate) fn mix_srgb_premultiplied(a: HexColor, percent: u8, b: HexColor) -> HexColor {
+    UnroundedMix::from(a).mix(percent, b.into()).round()
 }
 
 // ============================================================================
@@ -271,6 +254,8 @@ pub struct ThemeSizing {
     /// 대상을 둘러싸는 포커스·선택 링의 굵기. 색상은 용도별로 고른다.
     /// 한쪽 변에만 붙는 선택 표시에는 selection_edge_width를 사용한다.
     pub focus_ring_width: LogicalPx,
+    /// 포커스 링과 대상 사이의 간격.
+    pub focus_ring_offset: LogicalPx,
     /// painter로 직접 그리는 창 버튼 글리프의 선 굵기. 대응하는 DTCG 치수 토큰은 없다.
     pub icon_stroke_width: LogicalPx,
     pub corner_radius: LogicalPx,
@@ -336,8 +321,25 @@ pub struct ThemeSizing {
     pub traffic_size: LogicalPx,
     /// Windows 캡션 버튼(min·max·close) 폭.
     pub caption_width: LogicalPx,
+    /// Windows 캡션 버튼 안 글리프 크기.
+    pub caption_glyph_size: LogicalPx,
     /// Linux DE 버튼(min·max·close) 원형 지름.
     pub window_button_size: LogicalPx,
+    // ── 설정창 고정 치수 (host UI zoom 영향 받지 않음) ──
+    // 창 크기가 UI 배율과 독립이라 그 안의 L1 띠도 고정한다.
+    /// 설정창 L1 탭 띠 높이(아래 1px 선 포함).
+    pub settings_l1_height: LogicalPx,
+    /// 설정창 inner 너비.
+    pub settings_window_width: LogicalPx,
+    /// 앱 제목 줄을 뺀 설정창 inner 높이.
+    pub settings_window_height: LogicalPx,
+    // ── 사이드바 폭 단계 (host UI zoom 영향 받지 않음) ──
+    /// 사이드바 폭 narrow 단계.
+    pub sidebar_width_narrow: LogicalPx,
+    /// 사이드바 폭 medium 단계(기본).
+    pub sidebar_width_medium: LogicalPx,
+    /// 사이드바 폭 wide 단계.
+    pub sidebar_width_wide: LogicalPx,
     // ── 가독 폭 (Note / content / 모달 컬럼용) ──
     /// 좁은 가독 폭 (300px).
     pub measure_sm: LogicalPx,
@@ -356,6 +358,8 @@ pub struct ThemeSizing {
     pub field_width_md: LogicalPx,
     /// 넓은 입력 폭 (200px).
     pub field_width_lg: LogicalPx,
+    /// 긴 한 줄을 담는 입력 폭 (320px).
+    pub field_width_xl: LogicalPx,
     // ── 세부 치수 ──
     /// 토스트 최대 폭 (320px).
     pub toast_max_width: LogicalPx,
@@ -398,6 +402,7 @@ pub const SIZING: ThemeSizing = ThemeSizing {
     font_size_term_lg: LogicalPx(16.0),
     border_width: LogicalPx(1.0),
     focus_ring_width: LogicalPx(2.0),
+    focus_ring_offset: LogicalPx(1.0),
     icon_stroke_width: LogicalPx(1.5),
     corner_radius: LogicalPx(4.0),
     corner_radius_sm: LogicalPx(2.0),
@@ -431,7 +436,14 @@ pub const SIZING: ThemeSizing = ThemeSizing {
     titlebar_height: LogicalPx(36.0),
     traffic_size: LogicalPx(12.0),
     caption_width: LogicalPx(46.0),
+    caption_glyph_size: LogicalPx(10.0),
     window_button_size: LogicalPx(24.0),
+    settings_l1_height: LogicalPx(44.0),
+    settings_window_width: LogicalPx(1100.0),
+    settings_window_height: LogicalPx(700.0),
+    sidebar_width_narrow: LogicalPx(176.0),
+    sidebar_width_medium: LogicalPx(212.0),
+    sidebar_width_wide: LogicalPx(256.0),
     measure_sm: LogicalPx(300.0),
     measure_md: LogicalPx(400.0),
     measure_lg: LogicalPx(460.0),
@@ -440,6 +452,7 @@ pub const SIZING: ThemeSizing = ThemeSizing {
     field_width_color: LogicalPx(110.0),
     field_width_md: LogicalPx(160.0),
     field_width_lg: LogicalPx(200.0),
+    field_width_xl: LogicalPx(320.0),
     toast_max_width: LogicalPx(320.0),
     tooltip_max_width: LogicalPx(240.0),
     status_dot_size: LogicalPx(8.0),
@@ -897,6 +910,8 @@ pub struct Theme {
     pub border_width: LogicalPx,
     /// 대상을 둘러싸는 포커스·선택 링의 굵기. 한쪽 변의 선택 표시는 selection_edge_width를 사용한다.
     pub focus_ring_width: LogicalPx,
+    /// 포커스 링과 대상 사이의 1px 간격. hairline 보더처럼 UI zoom 제외.
+    pub focus_ring_offset: LogicalPx,
     /// 창 버튼 글리프의 hairline 굵기. 버튼의 고정 치수에 맞춰 UI zoom 제외.
     pub icon_stroke_width: LogicalPx,
     pub corner_radius: LogicalPx,
@@ -958,9 +973,32 @@ pub struct Theme {
     /// Windows 캡션 버튼(min·max·close) 폭.
     /// CSD 타이틀바 크롬은 UI zoom 제외.
     pub caption_width: LogicalPx,
+    /// Windows 캡션 버튼 안 글리프 크기.
+    /// CSD 타이틀바 크롬은 UI zoom 제외.
+    pub caption_glyph_size: LogicalPx,
     /// Linux DE 버튼(min·max·close) 원형 지름.
     /// CSD 타이틀바 크롬은 UI zoom 제외.
     pub window_button_size: LogicalPx,
+    // ── 설정창 고정 치수 (host UI zoom 영향 받지 않음) ──
+    /// 설정창 L1 탭 띠 높이(아래 1px 선 포함).
+    /// 설정창 크롬은 창 크기처럼 UI zoom 제외.
+    pub settings_l1_height: LogicalPx,
+    /// 설정창 inner 너비.
+    /// 설정창 크롬은 창을 만들 때 정하므로 UI zoom 제외.
+    pub settings_window_width: LogicalPx,
+    /// 앱 제목 줄을 뺀 설정창 inner 높이.
+    /// 설정창 크롬은 창을 만들 때 정하므로 UI zoom 제외.
+    pub settings_window_height: LogicalPx,
+    // ── 사이드바 폭 단계 (host UI zoom 영향 받지 않음) ──
+    /// 사이드바 폭 narrow 단계.
+    /// 사이드바 폭 단계는 사용자가 고른 px 그대로라 UI zoom 제외. 안쪽 내용만 배율을 탄다.
+    pub sidebar_width_narrow: LogicalPx,
+    /// 사이드바 폭 medium 단계(기본).
+    /// 사이드바 폭 단계는 사용자가 고른 px 그대로라 UI zoom 제외. 안쪽 내용만 배율을 탄다.
+    pub sidebar_width_medium: LogicalPx,
+    /// 사이드바 폭 wide 단계.
+    /// 사이드바 폭 단계는 사용자가 고른 px 그대로라 UI zoom 제외. 안쪽 내용만 배율을 탄다.
+    pub sidebar_width_wide: LogicalPx,
     // ── 가독 폭 (Note / content / 모달 컬럼용) ──
     pub measure_sm: LogicalPx,
     pub measure_md: LogicalPx,
@@ -971,6 +1009,7 @@ pub struct Theme {
     pub field_width_color: LogicalPx,
     pub field_width_md: LogicalPx,
     pub field_width_lg: LogicalPx,
+    pub field_width_xl: LogicalPx,
     // ── 세부 치수 ──
     pub toast_max_width: LogicalPx,
     /// 툴팁 버블 최대 폭 (240px, design `--tasty-tooltip-max-width`).
@@ -1010,6 +1049,9 @@ pub struct Theme {
     /// `"terminal"`, `"markdown"`, 또는 plugin 등록 id → `SurfaceTheme`.
     /// 호출자는 보통 [`Theme::surface`] 헬퍼를 통해 접근 (없는 id 는 `FALLBACK_SURFACE`).
     pub surface_themes: BTreeMap<String, SurfaceTheme>,
+
+    /// 파생 잉크의 대비 맞춤 결과. 색·밝기를 바꾸면 [`Theme::refit_inks`]로 다시 맞춘다.
+    pub(crate) ink_fit: crate::ink_fit::InkFit,
 }
 
 /// `is_light` 에 따른 hover/active/separator 도출. premultiplied sRGB 바이트다.
@@ -1040,7 +1082,7 @@ impl Theme {
     pub fn with_colors_and_zoom(c: ThemeColors, is_light: bool, ui_zoom: f32) -> Self {
         let (hover_overlay, active_overlay, separator) = derive_overlays(is_light);
         let zoomed = |px: LogicalPx| LogicalPx((px.value() * ui_zoom).round());
-        Self {
+        let mut theme = Self {
             crust: c.crust,
             mantle: c.mantle,
             base: c.base,
@@ -1107,6 +1149,7 @@ impl Theme {
             font_size_term_lg: SIZING.font_size_term_lg,
             border_width: SIZING.border_width,
             focus_ring_width: zoomed(SIZING.focus_ring_width),
+            focus_ring_offset: SIZING.focus_ring_offset,
             // 창 버튼의 고정 기하와 선 굵기를 함께 유지한다.
             icon_stroke_width: SIZING.icon_stroke_width,
             corner_radius: zoomed(SIZING.corner_radius),
@@ -1144,7 +1187,16 @@ impl Theme {
             titlebar_height: SIZING.titlebar_height,
             traffic_size: SIZING.traffic_size,
             caption_width: SIZING.caption_width,
+            caption_glyph_size: SIZING.caption_glyph_size,
             window_button_size: SIZING.window_button_size,
+            // 설정창 크롬 — 창 크기와 같이 zoom 미적용.
+            settings_l1_height: SIZING.settings_l1_height,
+            settings_window_width: SIZING.settings_window_width,
+            settings_window_height: SIZING.settings_window_height,
+            // 사이드바 폭 단계 — 배치가 고른 px 그대로, zoom 미적용.
+            sidebar_width_narrow: SIZING.sidebar_width_narrow,
+            sidebar_width_medium: SIZING.sidebar_width_medium,
+            sidebar_width_wide: SIZING.sidebar_width_wide,
             // 가독 폭 / form-control 폭 / 세부 치수 — host UI content, zoom 적용.
             measure_sm: zoomed(SIZING.measure_sm),
             measure_md: zoomed(SIZING.measure_md),
@@ -1154,6 +1206,7 @@ impl Theme {
             field_width_color: zoomed(SIZING.field_width_color),
             field_width_md: zoomed(SIZING.field_width_md),
             field_width_lg: zoomed(SIZING.field_width_lg),
+            field_width_xl: zoomed(SIZING.field_width_xl),
             toast_max_width: zoomed(SIZING.toast_max_width),
             tooltip_max_width: zoomed(SIZING.tooltip_max_width),
             status_dot_size: zoomed(SIZING.status_dot_size),
@@ -1170,7 +1223,10 @@ impl Theme {
             reduced_motion: false,
             is_light,
             surface_themes: c.surface_themes,
-        }
+            ink_fit: crate::ink_fit::InkFit::empty(),
+        };
+        theme.refit_inks();
+        theme
     }
 
     /// 서피스 종류의 색을 조회한다. 등록되지 않은 ID는 FALLBACK_SURFACE를 사용한다.
@@ -1239,13 +1295,14 @@ impl Theme {
         *self = next;
     }
 
-    /// is_light 플래그를 바꾸고 hover/active/separator 를 재도출.
+    /// is_light 플래그를 바꾸고 hover/active/separator 와 파생 잉크 대비 맞춤을 재도출.
     pub fn set_is_light(&mut self, is_light: bool) {
         let (h, a, s) = derive_overlays(is_light);
         self.is_light = is_light;
         self.hover_overlay = h;
         self.active_overlay = a;
         self.separator = s;
+        self.refit_inks();
     }
 
     /// 색상만 ThemeColors로 모은다. 프로세스 간 전달 후 배율과 설정을 별도로 적용할 수 있다.
@@ -1332,8 +1389,9 @@ impl Theme {
 // 아래에는 밝기 모드 분기·오버레이·합성색·OS/브랜드 고정색처럼 별도 계산이 필요한 접근자를 둔다.
 impl Theme {
     /// 강조색 위 텍스트. 어두운 테마는 crust, 밝은 테마는 흰색을 사용한다.
+    /// band 역할도 보정 대상이다. 모든 채움을 통과하는 후보가 없으면 이 값으로 돌아간다(page `RULES.md` §11).
     #[inline]
-    pub fn text_on_accent(&self) -> HexColor {
+    pub(crate) fn text_on_accent_canonical(&self) -> HexColor {
         if self.is_light {
             TEXT_ON_ACCENT_LIGHT
         } else {
@@ -1370,7 +1428,7 @@ impl Theme {
     /// surface0 위에서 4.5:1에 못 미쳐 neutral-1100(text)을 사용한다.
     /// `semantic.text-secondary-raised`의 Latte remap이다.
     #[inline]
-    pub fn text_secondary_raised(&self) -> HexColor {
+    pub(crate) fn text_secondary_raised_canonical(&self) -> HexColor {
         if self.is_light {
             self.text
         } else {
@@ -1380,7 +1438,7 @@ impl Theme {
     /// surface-raised(배너 본문) 위의 약한 글자. 밝은 테마는 neutral-900이 surface0 위에서
     /// 4.5:1에 못 미쳐 neutral-1100(text)을 사용한다. `semantic.text-muted-raised`의 Latte remap이다.
     #[inline]
-    pub fn text_muted_raised(&self) -> HexColor {
+    pub(crate) fn text_muted_raised_canonical(&self) -> HexColor {
         if self.is_light {
             self.text
         } else {
@@ -1452,33 +1510,48 @@ impl Theme {
         HexColor::from_rgba(0, 0, 0, SCRIM_ALPHA)
     }
 
-    /// 프리셋 경계의 분할 영역을 accent-primary 22%로 채운다.
+    /// 프리셋 경계의 분할 영역 채움. design `--tasty-preset-split-zone-bg` = accent-primary 22% +
+    /// transparent(강조색 알파 × 22%).
     #[inline]
     pub fn preset_split_zone_bg(&self) -> HexColor {
-        self.accent_primary().with_alpha(PRESET_SPLIT_ZONE_BG_ALPHA)
+        mix_srgb_premultiplied(
+            self.accent_primary(),
+            PRESET_SPLIT_ZONE_FILL_PERCENT,
+            CSS_TRANSPARENT,
+        )
     }
 
     /// 드래그 중 놓을 수 있는 폴더 행·셀·트리 노드·목록 본문의 채움. design
-    /// `--tasty-explorer-drop-target-bg` ([`EXPLORER_DROP_TARGET_BG_ALPHA`]).
+    /// `--tasty-explorer-drop-target-bg` = accent-primary × tint-fill-alpha + transparent.
     #[inline]
     pub fn explorer_drop_target_bg(&self) -> HexColor {
-        self.accent_primary()
-            .with_alpha(EXPLORER_DROP_TARGET_BG_ALPHA)
+        mix_srgb_premultiplied(
+            self.accent_primary(),
+            whole_percent(TINT_FILL_ALPHA),
+            CSS_TRANSPARENT,
+        )
     }
 
-    /// 창 파일 드롭 오버레이의 채움. design `--tasty-file-drop-overlay-bg`
-    /// ([`FILE_DROP_OVERLAY_BG_ALPHA`]).
+    /// 창 파일 드롭 오버레이의 채움. design `--tasty-file-drop-overlay-bg` = accent-primary ×
+    /// tint-fill-alpha + transparent.
     #[inline]
     pub fn file_drop_overlay_bg(&self) -> HexColor {
-        self.accent_primary().with_alpha(FILE_DROP_OVERLAY_BG_ALPHA)
+        mix_srgb_premultiplied(
+            self.accent_primary(),
+            whole_percent(TINT_FILL_ALPHA),
+            CSS_TRANSPARENT,
+        )
     }
 
-    /// 창 파일 드롭 오버레이의 1px 테두리. design `--tasty-file-drop-overlay-border`
-    /// ([`FILE_DROP_OVERLAY_BORDER_ALPHA`]).
+    /// 창 파일 드롭 오버레이의 1px 테두리. design `--tasty-file-drop-overlay-border` = accent-primary ×
+    /// tint-border-alpha + transparent.
     #[inline]
     pub fn file_drop_overlay_border(&self) -> HexColor {
-        self.accent_primary()
-            .with_alpha(FILE_DROP_OVERLAY_BORDER_ALPHA)
+        mix_srgb_premultiplied(
+            self.accent_primary(),
+            whole_percent(TINT_BORDER_ALPHA),
+            CSS_TRANSPARENT,
+        )
     }
 
     // 매니페스트에 카테고리가 없으므로 디자인의 기본 카테고리색인 accent_primary를 사용한다.
@@ -1486,14 +1559,13 @@ impl Theme {
     /// design `PluginAvatar` 배경 = 카테고리색 18% + surface-raised.
     #[inline]
     pub fn plugin_avatar_bg(&self) -> HexColor {
-        mix_srgb(self.accent_primary(), 0.18, self.surface_raised())
+        mix_srgb_premultiplied(self.accent_primary(), 18, self.surface_raised())
     }
 
-    /// design `PluginAvatar` 보더 = 카테고리색 38% + transparent
-    /// ([`PLUGIN_AVATAR_BORDER_ALPHA`]).
+    /// design `PluginAvatar` 보더 = 카테고리색 38% + transparent(카테고리색 알파 × 38%).
     #[inline]
     pub fn plugin_avatar_border(&self) -> HexColor {
-        self.accent_primary().with_alpha(PLUGIN_AVATAR_BORDER_ALPHA)
+        mix_srgb_premultiplied(self.accent_primary(), 38, CSS_TRANSPARENT)
     }
 
     /// 프리셋 편집기 leaf 미리보기 값 요약의 라벨(소문자 필드 키) 색. design
@@ -1549,9 +1621,9 @@ impl Theme {
     pub fn accent_window_close(&self) -> HexColor {
         ACCENT_WINDOW_CLOSE
     }
-    /// close 버튼 글리프 — 두 테마 모두 white 고정.
+    /// close 버튼 글리프 — 두 테마 모두 white 고정. 고정색도 보정 대상이다(page `RULES.md` §11).
     #[inline]
-    pub fn text_on_window_close(&self) -> HexColor {
+    pub(crate) fn text_on_window_close_canonical(&self) -> HexColor {
         TEXT_ON_WINDOW_CLOSE
     }
 
@@ -1599,7 +1671,7 @@ impl Theme {
         OPACITY_DIMMED
     }
 
-    /// 흐려진 DAG 노드의 opacity. `semantic.node-dim-opacity`.
+    /// 흐려진 workflow 노드의 opacity. `semantic.node-dim-opacity`.
     /// 노드는 선택할 수 있고 글자를 읽어야 해서 Latte에서는 흐리지 않는다.
     #[inline]
     pub fn node_dim_opacity(&self) -> f32 {
@@ -1674,7 +1746,7 @@ impl Theme {
 
     // 보조 키 안내 패널의 치수와 색상.
     /// 기본 너비 (180px). `--tasty-modhint-width` → `--tasty-size-180`.
-    /// 열린 사이드바 폭(`AppearanceSettings::scaled_sidebar_width`의 medium 값 180)과 정렬.
+    /// 사이드바 폭 단계를 따르지 않고 어느 단계에서나 180이다(정본 tasty-page 5e916b52).
     #[inline]
     pub fn modhint_width(&self) -> LogicalPx {
         LogicalPx((180.0 * self.ui_zoom).round())
@@ -1762,11 +1834,6 @@ impl Theme {
     }
 
     // 대응 디자인 토큰이 없는 치수도 UI 배율을 함께 적용하도록 접근자로 관리한다.
-    /// 포트 스캐너 컬럼 메뉴 최소 폭 (180px).
-    #[inline]
-    pub fn port_columns_menu_min_width(&self) -> LogicalPx {
-        LogicalPx((180.0 * self.ui_zoom).round())
-    }
     /// 포트 스캐너 상태 필터 메뉴 최소 폭 (216px). 컬럼 메뉴보다 넓은 것은 라벨이
     /// 길어서다 — 두 값을 하나로 합치면 컬럼 메뉴가 불필요하게 넓어진다.
     #[inline]
@@ -1790,17 +1857,6 @@ impl Theme {
     pub fn tutorial_topic_body_max_height(&self) -> LogicalPx {
         LogicalPx((200.0 * self.ui_zoom).round())
     }
-    /// plugins 화면 헤더 높이 (48px).
-    #[inline]
-    pub fn plugins_header_height(&self) -> LogicalPx {
-        LogicalPx((48.0 * self.ui_zoom).round())
-    }
-    /// plugins 화면 좌측 리스트 패널 폭 (240px). 목록 탭과 알림 탭이 같은 폭을
-    /// 공유한다 — 탭을 바꿀 때 패널 경계가 움직이지 않아야 한다.
-    #[inline]
-    pub fn plugins_side_panel_width(&self) -> LogicalPx {
-        LogicalPx((240.0 * self.ui_zoom).round())
-    }
     /// 파일 선택 팝업의 설명문 최대 폭 (340px) — 이 폭에서 줄바꿈한다.
     #[inline]
     pub fn file_picker_note_max_width(&self) -> LogicalPx {
@@ -1812,9 +1868,10 @@ impl Theme {
         LogicalPx((64.0 * self.ui_zoom).round())
     }
     /// 로딩 화면의 브랜드 글꼴 크기. 사이드바 워드마크와 용도가 달라 값을 공유하지 않는다.
+    /// 값은 `component.loading-lockup-font-size` 토큰에서 온다.
     #[inline]
     pub fn loading_screen_wordmark_font_size(&self) -> LogicalPx {
-        LogicalPx((38.0 * self.ui_zoom).round())
+        self.loading_lockup_font_size()
     }
     /// 로딩 화면 스피너 크기.
     #[inline]
@@ -1923,7 +1980,10 @@ mod tests {
     #[test]
     #[allow(clippy::cognitive_complexity)] // complexity-exempt: 반복 assert_eq 테스트 — clippy 과대계상, rca cognitive 0
     fn semantic_accessors_map_to_primitives() {
+        use crate::ink_fit::InkTarget;
+        // 거의 검정 팔레트라 파생 잉크는 대비 맞춤을 받는다. 그 접근자는 정본 값으로 대응을 본다.
         let th = Theme::with_colors(distinct_colors(), false);
+        let canon = |t: InkTarget| th.canonical_ink(t);
 
         // accent (의미색)
         assert_eq!(th.accent_primary(), th.blue);
@@ -1936,7 +1996,11 @@ mod tests {
         // 알림 종류
         assert_eq!(th.attention_needs_input(), th.yellow);
         assert_eq!(th.attention_completion(), th.blue);
-        assert_eq!(th.attention_needs_input_fg(), th.text_on_accent());
+        assert_eq!(th.attention_needs_input_fg(), th.notify_warning_fg());
+        assert_eq!(
+            canon(InkTarget::NotifyWarningFg),
+            canon(InkTarget::TextOnAccent)
+        );
         assert_eq!(th.attention_completion_fg(), th.text_on_accent());
 
         // 배경 / 표면
@@ -1950,29 +2014,30 @@ mod tests {
         // 텍스트
         assert_eq!(th.text_primary(), th.text);
         assert_eq!(th.text_secondary(), th.subtext1);
-        assert_eq!(th.text_muted(), th.subtext0);
+        assert_eq!(canon(InkTarget::TextMuted), th.subtext0);
         assert_eq!(th.text_disabled(), th.overlay1);
-        assert_eq!(th.text_secondary_raised(), th.subtext1);
-        assert_eq!(th.text_muted_raised(), th.subtext0);
+        assert_eq!(canon(InkTarget::TextSecondaryRaised), th.subtext1);
+        assert_eq!(canon(InkTarget::TextMutedRaised), th.subtext0);
         assert_eq!(th.text_placeholder(), th.placeholder);
 
         // 상태 표시
-        assert_eq!(th.status_idle(), th.overlay0);
-        assert_eq!(th.text_on_accent(), th.crust); // dark(Mocha): neutral-0=crust
+        assert_eq!(canon(InkTarget::StatusIdle), th.overlay0);
+        assert_eq!(canon(InkTarget::TextOnAccent), th.crust); // dark(Mocha): neutral-0=crust
         // light(Latte): accent 위 텍스트는 절대색 white 로 role-remap.
         let light = Theme::with_colors(distinct_colors(), true);
-        assert_eq!(light.text_on_accent(), TEXT_ON_ACCENT_LIGHT);
-        assert_ne!(light.text_on_accent(), light.crust);
+        let lcanon = |t: InkTarget| light.canonical_ink(t);
+        assert_eq!(lcanon(InkTarget::TextOnAccent), TEXT_ON_ACCENT_LIGHT);
+        assert_ne!(lcanon(InkTarget::TextOnAccent), light.crust);
         // light(Latte): 비활성 글자는 neutral-800(overlay2)으로 role-remap.
         assert_eq!(light.text_disabled(), light.overlay2);
         assert_ne!(light.text_disabled(), light.overlay1);
         // light(Latte): surface-raised 위 보조 글자는 neutral-1100(text)으로 role-remap.
-        assert_eq!(light.text_secondary_raised(), light.text);
-        assert_ne!(light.text_secondary_raised(), light.subtext1);
-        assert_eq!(light.text_muted(), light.subtext1);
-        assert_ne!(light.text_muted(), light.subtext0);
-        assert_eq!(light.text_muted_raised(), light.text);
-        assert_ne!(light.text_muted_raised(), light.subtext0);
+        assert_eq!(lcanon(InkTarget::TextSecondaryRaised), light.text);
+        assert_ne!(lcanon(InkTarget::TextSecondaryRaised), light.subtext1);
+        assert_eq!(lcanon(InkTarget::TextMuted), light.subtext1);
+        assert_ne!(lcanon(InkTarget::TextMuted), light.subtext0);
+        assert_eq!(lcanon(InkTarget::TextMutedRaised), light.text);
+        assert_ne!(lcanon(InkTarget::TextMutedRaised), light.subtext0);
 
         // 보더
         assert_eq!(th.border_default(), th.surface0);
@@ -2168,6 +2233,20 @@ mod tests {
         }
     }
 
+    /// 알림 항목 줄 간격은 label-detail-gap의 alias다. 옛 size-2 배율 경로와 값이 같아야 한다.
+    #[test]
+    fn notification_item_line_gap_keeps_size_two_zoom_values() {
+        for (z, px) in [(0.85, 2.0), (1.0, 2.0), (1.25, 3.0), (1.5, 3.0), (2.0, 4.0)] {
+            let t = Theme::with_colors_and_zoom(dummy_colors(), false, z);
+            assert_eq!(t.notification_item_line_gap(), LogicalPx(px), "배율 {z}");
+            assert_eq!(
+                t.notification_item_line_gap(),
+                t.label_detail_gap,
+                "배율 {z}"
+            );
+        }
+    }
+
     /// 탭 밑줄·목록 선택 막대·워크스페이스 활성 막대는 selection-edge-width의 alias다.
     /// 별도 필드를 읽으면 selection-edge 값이 바뀔 때 혼자 남는다.
     #[test]
@@ -2195,6 +2274,7 @@ mod tests {
         assert_eq!(base.font_size_max, zoomed.font_size_max);
         assert_eq!(base.border_width, zoomed.border_width);
         assert_eq!(base.focus_ring_width, zoomed.focus_ring_width);
+        assert_eq!(base.focus_ring_offset, zoomed.focus_ring_offset);
         assert_eq!(base.corner_radius, zoomed.corner_radius);
         assert_eq!(base.item_height_tree, zoomed.item_height_tree);
         assert_eq!(base.item_height_interactive, zoomed.item_height_interactive);
@@ -2234,7 +2314,14 @@ mod tests {
         assert_eq!(base.titlebar_height, zoomed.titlebar_height);
         assert_eq!(base.traffic_size, zoomed.traffic_size);
         assert_eq!(base.caption_width, zoomed.caption_width);
+        assert_eq!(base.caption_glyph_size, zoomed.caption_glyph_size);
         assert_eq!(base.window_button_size, zoomed.window_button_size);
+        assert_eq!(base.settings_l1_height, zoomed.settings_l1_height);
+        assert_eq!(base.settings_window_width, zoomed.settings_window_width);
+        assert_eq!(base.settings_window_height, zoomed.settings_window_height);
+        assert_eq!(base.sidebar_width_narrow, zoomed.sidebar_width_narrow);
+        assert_eq!(base.sidebar_width_medium, zoomed.sidebar_width_medium);
+        assert_eq!(base.sidebar_width_wide, zoomed.sidebar_width_wide);
     }
 
     #[test]
@@ -2293,6 +2380,8 @@ mod tests {
         assert_eq!(t_large.traffic_size, SIZING.traffic_size);
         assert_eq!(t_small.caption_width, SIZING.caption_width);
         assert_eq!(t_large.caption_width, SIZING.caption_width);
+        assert_eq!(t_small.caption_glyph_size, SIZING.caption_glyph_size);
+        assert_eq!(t_large.caption_glyph_size, SIZING.caption_glyph_size);
         assert_eq!(t_small.window_button_size, SIZING.window_button_size);
         assert_eq!(t_large.window_button_size, SIZING.window_button_size);
     }
@@ -2304,6 +2393,7 @@ mod tests {
         assert_eq!(t.titlebar_height.value(), 36.0);
         assert_eq!(t.traffic_size.value(), 12.0);
         assert_eq!(t.caption_width.value(), 46.0);
+        assert_eq!(t.caption_glyph_size.value(), 10.0);
         assert_eq!(t.window_button_size.value(), 24.0);
     }
 
@@ -2417,12 +2507,6 @@ mod tests {
                 Theme::tutorial_topic_body_max_height,
                 200.0,
                 "tutorial_topic_body_max_height",
-            ),
-            (Theme::plugins_header_height, 48.0, "plugins_header_height"),
-            (
-                Theme::plugins_side_panel_width,
-                240.0,
-                "plugins_side_panel_width",
             ),
             (
                 Theme::file_picker_note_max_width,
@@ -2663,7 +2747,6 @@ mod tests {
         assert_eq!(t.remote_tool_header_min_height().value(), 26.0);
         assert_eq!(t.tutorial_topic_body_max_height().value(), 200.0);
         assert_eq!(t.plugins_header_height().value(), 48.0);
-        assert_eq!(t.plugins_side_panel_width().value(), 240.0);
         assert_eq!(t.file_picker_note_max_width().value(), 340.0);
         assert_eq!(t.button_gap().value(), t.spacing_sm.value()); // button gap
         assert_eq!(t.button_radius().value(), t.corner_radius.value());
@@ -2676,8 +2759,17 @@ mod tests {
         assert_eq!(t.status_dot_size().value(), 8.0);
         assert_eq!(t.button_primary_bg(), t.accent_primary());
         assert_eq!(t.input_border_focus(), t.border_focus());
-        assert_eq!(t.status_dot_success(), t.accent_success());
-        assert_eq!(t.tree_row_fg_active(), t.text_primary());
+        // 성공 점·활성 행 글자는 보정 대상의 별칭이다. 정본 값으로 팔레트 대응을 본다.
+        assert_eq!(t.status_dot_success(), t.accent_success_raised());
+        assert_eq!(
+            t.canonical_ink(crate::ink_fit::InkTarget::AccentSuccessInk),
+            t.accent_success()
+        );
+        assert_eq!(t.tree_row_fg_active(), t.text_on_active());
+        assert_eq!(
+            t.canonical_ink(crate::ink_fit::InkTarget::TextOnActive),
+            t.text_primary()
+        );
         assert_eq!(t.table_header_fg(), t.text_muted());
     }
 
@@ -2776,34 +2868,33 @@ mod tests {
         }
     }
 
-    /// drop target 채움 알파는 tint-fill-alpha 계수를 바이트로 반올림한 값이다.
-    #[test]
-    fn explorer_drop_target_bg_alpha_follows_the_tint_fill_fraction() {
-        let expected = (TINT_FILL_ALPHA * 255.0).round() as u8;
-        assert_eq!(EXPLORER_DROP_TARGET_BG_ALPHA, expected);
-        let th = Theme::with_colors(distinct_colors(), false);
-        assert_eq!(
-            th.explorer_drop_target_bg(),
-            th.accent_primary().with_alpha(expected)
-        );
+    /// 시험의 반투명 강조색 알파.
+    const HALF_ALPHA: u8 = 128;
+
+    /// 강조색 알파 `a`에 tint 비율을 곱해 반올림한 기대 알파.
+    fn tinted_alpha(a: u8, fraction: f32) -> u8 {
+        (f32::from(a) * fraction).round() as u8
     }
 
-    /// 파일 드롭 오버레이 채움·테두리 알파는 tint-fill·tint-border 계수를 바이트로 반올림한 값이다.
+    /// drop target·파일 드롭 오버레이·영역 선택 사각형의 채움과 테두리는 강조색 rgb를 두고 강조색 알파에
+    /// tint 비율을 곱한다.
+    /// 불투명 강조색이면 비율 × 255, 반투명이면 그 알파 × 비율이다.
     #[test]
-    fn file_drop_overlay_alphas_follow_the_tint_fractions() {
-        let fill = (TINT_FILL_ALPHA * 255.0).round() as u8;
-        let border = (TINT_BORDER_ALPHA * 255.0).round() as u8;
-        assert_eq!(FILE_DROP_OVERLAY_BG_ALPHA, fill);
-        assert_eq!(FILE_DROP_OVERLAY_BORDER_ALPHA, border);
-        let th = Theme::with_colors(distinct_colors(), false);
-        assert_eq!(
-            th.file_drop_overlay_bg(),
-            th.accent_primary().with_alpha(fill)
-        );
-        assert_eq!(
-            th.file_drop_overlay_border(),
-            th.accent_primary().with_alpha(border)
-        );
+    fn drop_tints_multiply_the_accent_alpha_by_the_tint_fractions() {
+        for alpha in [u8::MAX, HALF_ALPHA] {
+            let mut colors = distinct_colors();
+            colors.blue = colors.blue.with_alpha(alpha);
+            let th = Theme::with_colors(colors, false);
+            let accent = th.accent_primary();
+            assert_eq!(accent.a(), alpha);
+            let fill = accent.with_alpha(tinted_alpha(alpha, TINT_FILL_ALPHA));
+            let border = accent.with_alpha(tinted_alpha(alpha, TINT_BORDER_ALPHA));
+            assert_eq!(th.explorer_drop_target_bg(), fill, "alpha {alpha}");
+            assert_eq!(th.file_drop_overlay_bg(), fill, "alpha {alpha}");
+            assert_eq!(th.file_drop_overlay_border(), border, "alpha {alpha}");
+            assert_eq!(th.explorer_marquee_bg(), fill, "alpha {alpha}");
+            assert_eq!(th.explorer_marquee_border(), border, "alpha {alpha}");
+        }
     }
 
     /// egui 변환이 음수 spread를 지원하지 않으므로 현재 토큰에서 사용하지 않는지 확인한다.
@@ -2835,4 +2926,12 @@ mod tests {
         // 반환값이 아니라 debug_assert의 패닉을 확인한다.
         let _ = t.to_egui();
     }
+}
+
+// raised 바탕 위 글자 두 역할은 파생 잉크 대비 맞춤 값을 돌려준다(`ink_fit.rs`).
+crate::ink_fit::fitted_inks! {
+    text_secondary_raised => text_secondary_raised_canonical, TextSecondaryRaised;
+    text_muted_raised => text_muted_raised_canonical, TextMutedRaised;
+    text_on_window_close => text_on_window_close_canonical, TextOnWindowClose;
+    text_on_accent => text_on_accent_canonical, TextOnAccent;
 }

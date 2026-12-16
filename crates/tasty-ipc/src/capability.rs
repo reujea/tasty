@@ -49,23 +49,38 @@ pub const CAPABILITIES: &[Capability] = &[
         name: "ipc.idempotency-key",
         version: crate::method_meta::KEY_KEPT_IN_STRUCTURE_JOURNAL,
     },
-    // 스트림 handshake가 실제로 비교하는 상수를 사용한다.
+    // 스트림 handshake가 말하는 판(tasty-net-transport `PROTO`)을 싣는다.
     Capability {
         name: "ipc.stream",
-        version: crate::stream::STREAM_PROTO,
+        version: crate::remote_link::PROTO,
     },
-    // STREAM_PROTO는 동등 비교하므로 올리면 기존 peer가 끊긴다. 추가 기능은 별도 이름을 쓴다.
+    // handshake 판은 같은 판끼리만 붙으므로 추가 기능은 판을 올리지 않고 별도 이름을 쓴다.
     Capability {
         name: "ipc.stream.loss-notify",
         version: 1,
     },
     // client는 attach descriptor로 연결마다 확인한다. 여기 선언은 조회용 사본이다.
     Capability {
+        name: crate::stream::RESIZE_REDRAW_CAPABILITY,
+        version: crate::stream::RESIZE_REDRAW_VERSION,
+    },
+    Capability {
         name: crate::stream::RESIZE_ACK_CAPABILITY,
         version: crate::stream::RESIZE_ACK_VERSION,
     },
     Capability {
         name: crate::stream::INPUT_ACK_CAPABILITY,
+        version: 1,
+    },
+    // client는 attach descriptor로 연결마다 확인한다. 여기 선언은 조회용 사본이다.
+    Capability {
+        name: crate::stream::INPUT_RECEIPT_CAPABILITY,
+        version: 1,
+    },
+    // client는 attach descriptor로 연결마다 확인한다. 원격 "+ 새 워크스페이스"는 조회 연결이라
+    // descriptor가 없으므로 이 선언으로 확인할 수 있다.
+    Capability {
+        name: crate::stream::INHERIT_CWD_CAPABILITY,
         version: 1,
     },
     // client는 attach descriptor로 연결마다 확인한다. 여기 선언은 조회용 사본이다.
@@ -80,18 +95,48 @@ pub const CAPABILITIES: &[Capability] = &[
     },
     // client는 attach descriptor로 연결마다 확인한다. 여기 선언은 조회용 사본이다.
     Capability {
+        name: crate::graph_hop::CAPABILITY,
+        version: crate::graph_hop::VERSION,
+    },
+    // client는 attach descriptor로 연결마다 확인한다. 여기 선언은 조회용 사본이다.
+    Capability {
+        name: crate::graph_hop::WORKFLOW_CAPABILITY,
+        version: crate::graph_hop::WORKFLOW_VERSION,
+    },
+    Capability {
         name: crate::terminal_read::CAPABILITY,
         version: crate::terminal_read::VERSION,
+    },
+    // client는 attach descriptor로 연결마다 확인한다. 여기 선언은 조회용 사본이다.
+    Capability {
+        name: crate::file_download::CAPABILITY,
+        version: crate::file_download::VERSION,
     },
     // 구 서버는 cursor 인자를 버리고 공유 마크를 읽는다. 전송 전에 지원 여부를 확인한다.
     Capability {
         name: crate::output_cursor::CAPABILITY,
         version: crate::output_cursor::VERSION,
-    }, // 봉투의 caller_agent_id 를 Local 호출자의 텔레메트리·감사 표시 ID 로 쓴다. 구 서버는 필드를
+    },
+    // 구 서버는 explicit_reload 인자를 버리고 성공으로 답한다. 대체 동작이 필요한 플러그인만 미리 지원 여부를 확인한다.
+    Capability {
+        name: crate::webview_reload::CAPABILITY,
+        version: crate::webview_reload::VERSION,
+    },
+    // 봉투의 caller_agent_id 를 Local 호출자의 텔레메트리·감사 표시 ID 로 쓴다. 구 서버는 필드를
     // 무시하고 `_host` 로 기록할 뿐 요청은 그대로 처리하므로 client 는 전송 전에 묻지 않는다.
     Capability {
         name: "ipc.caller-agent-id",
         version: 1,
+    },
+    // attach.into_gui 의 연결 레코드 인자. 구 GUI 는 이 인자를 버리고 접수할 수 있다.
+    Capability {
+        name: crate::attach_record::CAPABILITY,
+        version: crate::attach_record::VERSION,
+    },
+    // 구 서버는 workspace.overview 를 모르고 -32601 로 답한다. client 는 이 선언으로 미리 확인할 수 있다.
+    Capability {
+        name: crate::workspace_overview::CAPABILITY,
+        version: crate::workspace_overview::VERSION,
     },
 ];
 
@@ -138,7 +183,7 @@ mod tests {
             .iter()
             .find(|c| c.name == "ipc.stream")
             .expect("stream capability 가 사라졌다");
-        assert_eq!(declared.version, crate::stream::STREAM_PROTO);
+        assert_eq!(declared.version, crate::remote_link::PROTO);
     }
 
     #[test]
@@ -160,6 +205,14 @@ mod tests {
             (
                 crate::output_cursor::CAPABILITY,
                 crate::output_cursor::VERSION,
+            ),
+            (
+                crate::webview_reload::CAPABILITY,
+                crate::webview_reload::VERSION,
+            ),
+            (
+                crate::attach_record::CAPABILITY,
+                crate::attach_record::VERSION,
             ),
         ] {
             let declared = CAPABILITIES

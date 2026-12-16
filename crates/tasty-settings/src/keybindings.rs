@@ -25,8 +25,9 @@ pub struct KeybindingSettings {
     pub split_surface_horizontal: Vec<String>,
     pub toggle_settings: Vec<String>,
     pub toggle_notifications: Vec<String>,
-    /// DAG 목록 popup 토글. 활성 workspace 스코프로 열린다.
-    pub toggle_dag_list: Vec<String>,
+    /// workflow 목록 popup 토글. 활성 workspace 스코프로 열린다.
+    pub toggle_child_graph: Vec<String>,
+    pub toggle_workflow_list: Vec<String>,
     // 도구 메뉴의 다섯 동작은 기본 단축키를 비워 두고 사용자가 지정한다.
     /// 포트 스캐너 popup 열기 (도구 메뉴).
     pub open_port_scanner: Vec<String>,
@@ -105,10 +106,16 @@ pub struct KeybindingSettings {
     pub explorer_open: Vec<String>,
     /// 탐색기 선택을 모두 푼다.
     pub explorer_clear_selection: Vec<String>,
-    /// Toggle sidebar visibility (completely hidden/shown).
-    pub toggle_sidebar: Vec<String>,
-    /// Toggle sidebar collapse (full/compact mode).
-    pub toggle_sidebar_collapse: Vec<String>,
+    /// 켜진 왼쪽 사이드바를 접거나 다시 연다(그 사이드바의 Collapse·다시 여는 탭과 같다). 설정의 `on`은 바꾸지 않고,
+    /// 꺼진 사이드바에서는 아무것도 하지 않는다.
+    pub toggle_left_sidebar: Vec<String>,
+    /// 켜진 오른쪽 사이드바를 접거나 다시 연다. `toggle_left_sidebar`와 같은 규칙이다. 기본 키는 없다.
+    pub toggle_right_sidebar: Vec<String>,
+    /// 켜진 상단바를 접거나 다시 연다(바의 Collapse 항목·다시 여는 탭과 같다). 설정의 `on`은 바꾸지 않고, 꺼진
+    /// 바에서는 아무것도 하지 않는다. 기본 키는 없다.
+    pub toggle_top_bar: Vec<String>,
+    /// 켜진 하단바를 접거나 다시 연다. `toggle_top_bar`와 같은 규칙이다.
+    pub toggle_bottom_bar: Vec<String>,
     /// Collapse/expand all workspace categories at once (any expanded → collapse all,
     /// all collapsed → expand all). No-op when workspace categories are disabled.
     pub toggle_categories_collapsed: Vec<String>,
@@ -120,14 +127,10 @@ pub struct KeybindingSettings {
     pub quit_immediate: Vec<String>,
     /// Minimize to background (park state).
     pub quit_minimize: Vec<String>,
-    /// Open Markdown viewer (shows path dialog).
-    pub open_markdown: Vec<String>,
     /// Open file Explorer tab.
     pub open_explorer: Vec<String>,
     /// Open Surface type convert popup.
     pub convert_surface: Vec<String>,
-    /// Direct convert to Markdown (shows path dialog).
-    pub convert_to_markdown: Vec<String>,
     /// Direct convert to Explorer.
     pub convert_to_explorer: Vec<String>,
     /// Open a new window.
@@ -149,9 +152,6 @@ pub struct KeybindingSettings {
     pub copy: Vec<String>,
     /// Copy selected file paths as text (Explorer only).
     pub copy_path: Vec<String>,
-    /// Copy the terminal link under the mouse pointer. Unbound by default;
-    /// the link menu's Copy toast shows this binding as its hint once bound.
-    pub copy_link: Vec<String>,
     /// Cut selected Explorer files, or the selection of the focused WebView page or HTML address input.
     pub cut: Vec<String>,
     /// Select all Explorer files, or the focused WebView input or document, or the HTML address input.
@@ -313,10 +313,10 @@ fn default_category_switch_modifier() -> String {
 }
 
 /// 누락된 드래그 반전 modifier의 기본값. 키 위치가 아니라 각 OS 파일 관리자의 복사 키를 따른다
-/// (macOS Option, 그 밖의 OS Ctrl). 저장된 `option` 은 다른 OS 에서 Win·Super 드래그로 동작한다.
+/// (macOS Option, 그 밖의 OS Ctrl). 저장된 `extra` 은 다른 OS 에서 Win·Super 드래그로 동작한다.
 pub(crate) fn default_explorer_drag_flip_modifier() -> String {
     if cfg!(target_os = "macos") {
-        "option".to_string()
+        "extra".to_string()
     } else {
         "ctrl".to_string()
     }
@@ -385,7 +385,7 @@ fn default_fullscreen_stage_exit() -> Vec<String> {
 
 impl KeybindingSettings {
     /// 슬롯별 완전한 단축키를 쓰는 개별 지정 모드의 저장값.
-    /// ctrl/alt/option/shift 조합으로 파싱되지 않아 규칙 기반 모드와 구분된다.
+    /// ctrl/alt/extra/shift 조합으로 파싱되지 않아 규칙 기반 모드와 구분된다.
     pub const INDIVIDUAL_SWITCH_MODIFIER: &'static str = "individual";
 }
 
@@ -410,3 +410,15 @@ mod tests;
 #[cfg(test)]
 #[path = "keybindings/explorer_list_tests.rs"]
 mod explorer_list_tests;
+
+/// 적용한 설정만 반영한다. 설정 창의 편집 중인 값은 입력에 영향을 주지 않는다.
+static ALT_USES_OPTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn apply_mac_alt_key(settings: &crate::GeneralSettings) {
+    ALT_USES_OPTION.store(
+        settings.mac_alt_key == "option",
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+pub fn alt_uses_command(macos: bool) -> bool {
+    macos && !ALT_USES_OPTION.load(std::sync::atomic::Ordering::Relaxed)
+}

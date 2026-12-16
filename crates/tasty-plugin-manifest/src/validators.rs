@@ -107,7 +107,6 @@ pub const RESERVED_IPC_PREFIXES: &[&str] = &[
     "file_handler",
     "file_picker",
     "fs",
-    "git_viewer",
     "global_hook",
     "hook",
     "hook_handler",
@@ -115,9 +114,9 @@ pub const RESERVED_IPC_PREFIXES: &[&str] = &[
     "host",
     "ime",
     "ipc",
-    "markdown_mirror",
     "memory",
     "message",
+    "mirror",
     "notification",
     "output",
     "pane",
@@ -302,7 +301,7 @@ pub(super) fn is_reserved_hook_event_key(s: &str) -> bool {
 }
 
 /// 플러그인이 발행할 수 없는 호스트 전용 namespace.
-pub(super) fn is_reserved_event_namespace(ns: &str) -> bool {
+pub fn is_reserved_event_namespace(ns: &str) -> bool {
     matches!(
         ns,
         "agent"
@@ -326,4 +325,20 @@ pub(super) fn is_reserved_event_namespace(ns: &str) -> bool {
             | "memory"
             | "system"
     )
+}
+
+/// 출력 선언은 단발 요청에만 쓴다. 반복 조회는 줄마다 JSON 을 내는 계약을 유지한다.
+pub(crate) fn validate_cli_output(
+    cli: &crate::types::CliCommandDecl,
+    sub: &crate::types::CliSubcommandDecl,
+) -> anyhow::Result<()> {
+    if sub.output.is_some() && (sub.polling.is_some() || sub.auto_wait.is_some()) {
+        anyhow::bail!(
+            "cli subcommand '{} {}' declares 'output' with 'polling' or 'auto_wait' \
+             — only a single request can choose its output",
+            cli.name,
+            sub.name
+        );
+    }
+    Ok(())
 }

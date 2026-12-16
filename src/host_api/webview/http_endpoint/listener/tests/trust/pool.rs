@@ -19,19 +19,23 @@ async fn profile(home: &std::path::Path) -> NativeProfileLease {
         Arc::new(|| {}),
     );
     let worker = tokio::task::spawn_blocking(move || work.run());
-    let profile = tokio::time::timeout(HANG_LIMIT, async {
-        loop {
-            // The worker publishes before it ends, so read its end before the receipt.
-            let ended = worker.is_finished();
-            if let Some(result) = receipt.poll() {
-                return result.unwrap_or_else(|error| panic!("real prepared profile: {error}"));
-            }
-            assert!(!ended, "profile work: lost, it ended without a result");
-            tokio::time::sleep(Duration::from_millis(1)).await;
+    let wait_until = std::time::Instant::now() + HANG_LIMIT;
+    // 기한에 닿으면 한 번 더 읽고 그 값으로 판정한다. timeout 으로 감싸면 만료 때 다시 읽지 않는다.
+    let profile = loop {
+        // The worker publishes before it ends, so read its end before the receipt.
+        let ended = worker.is_finished();
+        if let Some(result) = receipt.poll() {
+            break result.unwrap_or_else(|error| panic!("real prepared profile: {error}"));
         }
-    })
-    .await
-    .expect("profile work: hung, not finished within the limit");
+        assert!(!ended, "profile work: lost, it ended without a result");
+        if std::time::Instant::now() >= wait_until {
+            let result = receipt
+                .poll()
+                .expect("profile work: hung, not finished within the limit");
+            break result.unwrap_or_else(|error| panic!("real prepared profile: {error}"));
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    };
     let profile = profile.into_native();
     worker.await.unwrap();
     profile
@@ -45,6 +49,8 @@ fn roots(home: &std::path::Path) -> usize {
         .count()
 }
 async fn next<T>(pool: &mut ProbePool<T>, native: &NativeTrust) -> ProbeId {
+    // 기한 뒤 재읽기를 두지 않는다. 요청은 ProbePool::poll 이 큐에서 꺼내 새 ProbeId 와 활성 슬롯을
+    // 만들 때만 보여, 기한 뒤 상태를 바꾸지 않고 관측할 경로가 없다.
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if let Some(id) = pool.poll(native, || true) {
@@ -57,6 +63,8 @@ async fn next<T>(pool: &mut ProbePool<T>, native: &NativeTrust) -> ProbeId {
     .unwrap()
 }
 async fn complete<T>(pool: &mut ProbePool<T>, id: ProbeId) {
+    // 기한 뒤 재읽기를 두지 않는다. 완료는 ProbePool::complete 가 활성 슬롯을 비울 때만 보이고 그 호출은
+    // 소유자가 바뀐 요청을 취소하기도 해, 기한 뒤 상태를 바꾸지 않고 관측할 경로가 없다.
     tokio::time::timeout(Duration::from_secs(1), async {
         while !pool.complete(id) {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -161,6 +169,8 @@ async fn actual_native_owner_replacement_cancels_pool_ack_and_old_ticket_cannot_
     let (mut socket, _) = hello(&endpoint, "remote.example").await;
     let view = std::rc::Rc::new(std::cell::Cell::new(true));
     let mut pool = ProbePool::new("one fixed manager");
+    // 기한 뒤 재읽기를 두지 않는다. 요청은 ProbePool::poll 이 큐에서 꺼내 새 ProbeId 와 활성 슬롯을
+    // 만들 때만 보여, 기한 뒤 상태를 바꾸지 않고 관측할 경로가 없다.
     let id = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
             let view = view.clone();
@@ -206,13 +216,22 @@ async fn pool_cancellation_and_drop_keep_other_inbox_work_owned_until_actual_dro
     let mut pool = ProbePool::new(());
     let id = next(&mut pool, &native).await;
     let (mut second, _) = hello(&endpoint, "remote.example").await;
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while budget.active_trust() != 2 {
-            tokio::task::yield_now().await;
+    let wait_until = std::time::Instant::now() + Duration::from_secs(1);
+    // 기한에 닿으면 한 번 더 읽고 그 값으로 판정한다. timeout 으로 감싸면 만료 때 다시 읽지 않는다.
+    loop {
+        if budget.active_trust() == 2 {
+            break;
         }
-    })
-    .await
-    .unwrap();
+        if std::time::Instant::now() >= wait_until {
+            assert!(
+                budget.active_trust() == 2,
+                "not reached within {:?}: budget.active_trust() == 2",
+                Duration::from_secs(1)
+            );
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
     assert!(pool.poll(&native, || true).is_none());
     pool.retire();
     closed(&mut first).await;

@@ -3,11 +3,14 @@ mod debug_tabs;
 mod export_status;
 mod file_handler_tab;
 mod keybindings_tab;
+pub(crate) mod plugin_rules;
 #[cfg(test)]
 mod select_probe;
+mod tab_focus;
 mod tabs;
 
 pub(crate) use crate::view::file_chooser;
+pub(crate) use tabs::{BarBadges, BudgetFacts, SessionAverage, install_monitor_probe};
 
 use crate::runtime::file_catalog::FormatCatalog as FileFormatRegistry;
 
@@ -24,7 +27,36 @@ pub(crate) use debug_tabs::DebugTabsApplied;
 pub(crate) use keybindings_tab::PluginBundleContext;
 pub use keybindings_tab::{KeyCapture, capture_bare_key, capture_winit_key_combo};
 
-use crate::adapters::ui::popup::{PopupManager, PopupState};
+use crate::adapters::ui::popup::file_picker::FILE_PICKER_POPUP_ID;
+use crate::adapters::ui::popup::{
+    PopupDecl, PopupDef, PopupId, PopupManager, PopupOutsideClick, popup_size,
+};
+
+/// 단축키 충돌 확인 팝업 id.
+pub(crate) const KEYBINDING_CONFLICT_POPUP_ID: PopupId = "keybinding_conflict";
+
+/// 단축키 충돌 확인 팝업 정의. 설정 창의 관리자에 등록하고 콘텐츠는 설정 창이 그린다.
+/// 크기는 열 때 `conflict_popup_size`가 다시 정하므로 선언의 크기는 첫 프레임 값이다.
+pub(crate) fn keybinding_conflict_def() -> PopupDef {
+    PopupDef {
+        id: KEYBINDING_CONFLICT_POPUP_ID,
+        keymap: None,
+        decl: PopupDecl {
+            outside_click: PopupOutsideClick::Unfocus,
+            ..crate::adapters::ui::popup::defs::host_decl(popup_size(egui::vec2(340.0, 120.0)))
+        },
+        title_key: "settings.keybindings.conflict_title",
+        title_fn: None,
+        sizer: None,
+        drag_region: None,
+        draw_fn: crate::adapters::ui::popup::drawn_by_view,
+        fullscreen_stage: None,
+        on_open: None,
+        on_close: None,
+        #[cfg(debug_assertions)]
+        debug_payload: None,
+    }
+}
 use crate::file::format::DetectorId;
 use crate::i18n::t;
 use crate::plugin::manifest::BindingMode;
@@ -40,9 +72,6 @@ use tasty_ui_widgets::{Button, ButtonVariant};
 
 /// L2 사이드바 폭. 디자인 `--tasty-settings-sidebar-width` = 200.
 const SETTINGS_SIDEBAR_WIDTH: LogicalPx = LogicalPx(200.0);
-/// L1 헤더 밴드 높이. 디자인 header `height: 44`. `size-44` 이지만 이 헤더 높이라는 역할의
-/// 토큰이 없어 원시 값을 이름 붙여 둔다.
-const SETTINGS_HEADER_HEIGHT: LogicalPx = LogicalPx(44.0);
 /// active L1 탭 하단 인디케이터 두께. 디자인 `border-bottom: 2px accent`.
 const SETTINGS_TAB_UNDERLINE: LogicalPx = LogicalPx(2.0);
 /// L1 탭 사이 간격. 디자인 header `gap: 2`.
@@ -87,6 +116,10 @@ pub(crate) enum AppearanceSubTab {
     General,
     /// UI scale (sm/md/lg) 전용 섹션.
     Display,
+    /// 메인 창 네 변의 바와 위젯 배치(`[bars]`).
+    Bars,
+    /// 놓인 도구 모음의 항목(`[bars.toolbars]`).
+    Toolbars,
     /// app-chrome 테마 (accent / sidebar bg / active tab indicator) 전용 섹션.
     Tasty,
     Terminal,
@@ -140,17 +173,18 @@ pub(crate) enum TerminalSubTab {
     MouseCapture,
     Tui,
     Performance,
+    FrameRate,
 }
 
-/// Misc 탭의 하위 섹션. Scripts·TaskPipeline·AnomalyDetection은 모든 플랫폼, Tastyrc는 Windows에서만 표시한다.
+/// Misc 탭의 하위 섹션.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MiscSubTab {
     Scripts,
     TaskPipeline,
     AnomalyDetection,
-    // 이유: 이 variant 를 push 하는 것이 Windows 전용 분기뿐이다(위 enum 주석).
-    #[cfg_attr(not(windows), allow(dead_code))]
-    Tastyrc,
+    ChildGraph,
+    /// 장비 예산과 세션 종류별 사용량 값. 목록의 마지막이다.
+    Budget,
 }
 
 /// Active L1 tab in the settings window. 디자인 2-level IA 의 상단 7탭.
@@ -167,6 +201,9 @@ enum SettingsTab {
 
 /// Persistent state for the settings UI between frames.
 pub struct SettingsUiState {
+    pub(super) setup: Option<Box<crate::app::first_run::Screen>>,
+    pub(super) setup_only: bool,
+    setup_installs: Vec<String>,
     active_tab: SettingsTab,
     /// Working copy of settings being edited.
     draft: Option<Settings>,
@@ -185,8 +222,7 @@ pub struct SettingsUiState {
     general_sub_tab: GeneralSubTab,
     /// Active L2 section within the Terminal L1 tab.
     terminal_sub_tab: TerminalSubTab,
-    /// Active L2 section within the Misc L1 tab. Scripts 는 전 플랫폼, Tastyrc 는
-    /// Windows 전용.
+    /// Active L2 section within the Misc L1 tab.
     misc_sub_tab: MiscSubTab,
     /// Misc › Scripts 관리 창의 UI-only 상호작용 상태 (add-card / 인라인
     /// rename·remove draft + changed 캐시). 스크립트 데이터 자체는 `draft.scripts`.
@@ -224,11 +260,8 @@ pub struct SettingsUiState {
     conflict_cancelled: bool,
     /// Cached system font family list.
     pub font_families: Option<Vec<String>>,
-    /// Family currently loaded into each preview slot ("preview_default", etc.).
-    /// A `\0:<family>` value records a previous load failure to avoid retry loops.
-    pub preview_font_loaded: std::collections::HashMap<String, String>,
-    /// Draft of ~/.tasty/bashrc.user content. None until the Misc tab loads it.
-    pub(crate) bashrc_user_draft: Option<String>,
+    /// 미리보기에 등록된 글꼴과 글꼴 행이 읽는 판정 결과.
+    pub preview_fonts: PreviewFonts,
     /// winit KeyboardInput에서 직접 캡처한 키 조합 (녹화 중일 때 사용).
     pub captured_winit_combo: Option<KeyCapture>,
     /// Plugins 서브탭이 표시할 plugin command snapshot (모달 오픈 시 1회 채워짐).
@@ -252,14 +285,27 @@ pub struct SettingsUiState {
     import_export: ImportExportState,
     /// 모달 오픈 시 host 가 주입하는 plugin override 원본 · 설치 plugin — export/import 가 쓴다.
     plugin_bundle: PluginBundleContext,
+    /// 플러그인 설정 관계 규칙: 막힌 Save 의 결과와 이번 패스의 창 전체 어긋남.
+    relation: plugin_rules::RelationState,
+    /// Appearance › Bars의 창 상태(고른 변, 열린 메뉴, 편집 중 길이 글자). 초안이 아니라 Save 병합에 들지 않는다.
+    pub(crate) bars: tasty_sidebar::bars_editor::BarsPaneState,
+    /// Appearance › Toolbars의 창 상태(고른 도구 모음, 열린 메뉴).
+    pub(crate) toolbars: tasty_sidebar::bars_editor::ToolbarsPaneState,
+    /// 본체 바가 지금 그리는 배지(Plugins 배지 수, 알림 미확인 개수). App이 창 사건마다 넣는다. Bars가 가로 시작 길이를
+    /// 잴 때 쓴다.
+    pub(crate) bar_badges: BarBadges,
+    /// Resource budget 페이지가 보이는 잰 값. App 이 창을 열 때 넣는다.
+    pub(crate) budget_facts: BudgetFacts,
+    /// 직전 패스에 그린 섹션. 바뀌면 섹션의 편집 상태와 열린 팝업을 닫는다.
+    shown_section: Option<(SettingsTab, AppearanceSubTab)>,
 }
 
 impl SettingsUiState {
-    pub(crate) fn poll_local_reads(
+    pub(crate) fn poll_directory_reads(
         &mut self,
-        owner: &mut crate::app::local_reads::ReadRequests,
+        reader: &mut dyn crate::ports::directory::DirectoryReader,
     ) -> bool {
-        self.file_chooser.poll_local_reads(owner)
+        self.file_chooser.poll_directory_reads(reader)
     }
 
     /// 단축키 녹화 중인지 여부.
@@ -351,6 +397,7 @@ impl SettingsUiState {
                     "mouse_capture" => TerminalSubTab::MouseCapture,
                     "tui" => TerminalSubTab::Tui,
                     "performance" => TerminalSubTab::Performance,
+                    "frame_rate" | "frame-rate" => TerminalSubTab::FrameRate,
                     _ => return false,
                 };
                 true
@@ -361,6 +408,8 @@ impl SettingsUiState {
                     "colors" => AppearanceSubTab::Colors,
                     "general" => AppearanceSubTab::General,
                     "display" => AppearanceSubTab::Display,
+                    "bars" => AppearanceSubTab::Bars,
+                    "toolbars" => AppearanceSubTab::Toolbars,
                     "tasty" => AppearanceSubTab::Tasty,
                     "terminal" => AppearanceSubTab::Terminal,
                     "explorer" => AppearanceSubTab::Explorer,
@@ -380,6 +429,8 @@ impl SettingsUiState {
                     "explorer" => KeybindingsSubTab::Explorer,
                     "scripts" => KeybindingsSubTab::Scripts,
                     "preset" => KeybindingsSubTab::Preset,
+                    #[cfg(target_os = "macos")]
+                    "alt_key" => KeybindingsSubTab::AltKey,
                     "plugins" => KeybindingsSubTab::Plugins,
                     "import_export" | "import-export" => KeybindingsSubTab::ImportExport,
                     _ => return false,
@@ -404,8 +455,9 @@ impl SettingsUiState {
                 self.misc_sub_tab = match key {
                     "scripts" => MiscSubTab::Scripts,
                     "task_pipeline" | "task-pipeline" => MiscSubTab::TaskPipeline,
+                    "child_graph" | "child-graph" => MiscSubTab::ChildGraph,
                     "anomaly_detection" | "anomaly-detection" => MiscSubTab::AnomalyDetection,
-                    "tastyrc" => MiscSubTab::Tastyrc,
+                    "budget" | "resource_budget" | "resource-budget" => MiscSubTab::Budget,
                     _ => return false,
                 };
                 true
@@ -418,17 +470,12 @@ impl SettingsUiState {
 
     pub fn new() -> Self {
         let mut popups = PopupManager::new();
-        // 크기는 열 때 `conflict_popup_size` 가 다시 정하므로 등록 값은 첫 프레임 placeholder 다.
-        popups.register(
-            PopupState::new(
-                "keybinding_conflict",
-                t("settings.keybindings.conflict_title"),
-                egui::vec2(340.0, 120.0),
-            )
-            .with_close_on_outside_click(false),
-        );
+        popups.register_def(&keybinding_conflict_def(), 1.0);
         file_chooser::register(&mut popups);
         Self {
+            setup: None,
+            setup_only: false,
+            setup_installs: Vec::new(),
             active_tab: SettingsTab::General,
             draft: None,
             languages: None,
@@ -454,8 +501,7 @@ impl SettingsUiState {
             conflict_accepted: false,
             conflict_cancelled: false,
             font_families: None,
-            preview_font_loaded: std::collections::HashMap::new(),
-            bashrc_user_draft: None,
+            preview_fonts: PreviewFonts::default(),
             captured_winit_combo: None,
             plugin_shortcuts: PluginShortcutSnapshot::default(),
             plugin_shortcuts_selected: None,
@@ -463,6 +509,27 @@ impl SettingsUiState {
             settings_pages: Vec::new(),
             import_export: ImportExportState::default(),
             plugin_bundle: PluginBundleContext::default(),
+            relation: plugin_rules::RelationState::default(),
+            bars: Default::default(),
+            toolbars: Default::default(),
+            bar_badges: Default::default(),
+            budget_facts: Default::default(),
+            shown_section: None,
+        }
+    }
+
+    /// 이번 패스에 그릴 섹션을 적는다. L1 클릭, L2 클릭, 열린 창의 debug 전환 모두 섹션을 바꾼 뒤 콘텐츠를 그리기 전에
+    /// 여기를 지난다. 섹션이 바뀌었으면 Bars·Toolbars의 메뉴·편집 글자·포커스 요청과 열린 egui 팝업(Select 목록)을
+    /// 닫는다. 고른 변과 도구 모음은 남는다.
+    fn note_shown_section(&mut self, ctx: &egui::Context) {
+        let now = (self.active_tab, self.appearance_sub_tab.clone());
+        if self.shown_section.as_ref() != Some(&now) {
+            if self.shown_section.is_some() {
+                self.bars.drop_editing();
+                self.toolbars.drop_editing();
+                ctx.memory_mut(|m| m.close_popup());
+            }
+            self.shown_section = Some(now);
         }
     }
 
@@ -500,17 +567,19 @@ impl SettingsUiState {
             self.file_chooser.set_title(title);
         }
         let title = self.file_chooser.title();
-        if let Some(p) = self.popups.get_mut(file_chooser::FILE_CHOOSER_POPUP_ID) {
-            p.size = if self.file_chooser.is_folder() {
+        if let Some(p) = self.popups.get_mut(FILE_PICKER_POPUP_ID) {
+            p.set_needed_size(if self.file_chooser.is_folder() {
                 file_chooser::folder_size()
             } else {
                 file_chooser::chooser_size()
-            };
+            });
             p.title = title.to_string();
         }
         // intent-exempt: 설정 창 내부 PopupManager 의 sub-popup open(충돌 팝업과 같은 경로).
-        self.popups
-            .open_centered_focused(file_chooser::FILE_CHOOSER_POPUP_ID);
+        self.popups.open_centered_focused(
+            FILE_PICKER_POPUP_ID,
+            crate::model::popup_kind::PopupScope::Window,
+        );
     }
 
     /// Plugin 이 contribute 한 settings page 스냅샷을 주입한다. 모달 오픈 직전에
@@ -544,6 +613,12 @@ impl SettingsUiState {
     }
 }
 
+impl crate::view::window_input::WindowPopups for SettingsUiState {
+    fn window_popups(&mut self) -> &mut PopupManager {
+        &mut self.popups
+    }
+}
+
 /// draw_settings_panel에 전달하는 데이터와 처리 대상.
 pub struct SettingsPanelCtx<'a> {
     pub settings: &'a mut Settings,
@@ -565,7 +640,7 @@ fn conflict_message_text(
         let raw = crate::settings::KeybindingSettings::label_key_for(&pending.conflicting_field)
             .map(t)
             .unwrap_or(pending.conflicting_field.as_str());
-        raw.trim_end_matches(':').trim().to_string()
+        crate::i18n::command_label(raw)
     };
     let combo_display =
         crate::settings::KeybindingSettings::format_display(&pending.combo, general);
@@ -619,6 +694,8 @@ pub fn draw_settings_panel(ctx: &egui::Context, panel: SettingsPanelCtx<'_>) -> 
         file_format,
         file_handler,
     } = panel;
+    // 팝업을 그리기 전에 패스마다 이번 패스 키 주인을 정한다. 창 위젯 차단도 그 몫의 같은 결과를 읽는다.
+    let widget_keys = ui_state.popups.window_widget_takes_keys(ctx);
     if ui_state.draft.is_none() {
         ui_state.draft = Some(settings.clone());
         // 새 오픈마다 Scripts 관리 창 상호작용 상태·changed 캐시 리셋(다음 draw 에서
@@ -626,6 +703,38 @@ pub fn draw_settings_panel(ctx: &egui::Context, panel: SettingsPanelCtx<'_>) -> 
         ui_state.scripts = ScriptsUiState::default();
     }
 
+    if let Some(setup) = ui_state.setup.as_mut() {
+        let th = crate::theme::theme();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(th.bg_panel().to_egui()))
+            .show(ctx, |ui| setup.draw(ui));
+        if !setup.busy() && setup.action == tasty_ui_widgets::SetupAction::Quit {
+            setup.cancel();
+            ui_state.setup = None;
+            if ui_state.setup_only {
+                return Some(false);
+            }
+            ctx.request_repaint();
+        } else {
+            let was_busy = setup.busy();
+            let action = setup.action;
+            if let Some(next) = setup.advance_reopened(ctx) {
+                ui_state
+                    .setup_installs
+                    .extend(setup.installed_ids().cloned());
+                ui_state.setup = None;
+                ui_state.draft = Some(*next);
+                let mut result = None;
+                commit_settings_save(settings, ui_state, &mut result);
+                return result;
+            }
+            if was_busy != setup.busy() || action != tasty_ui_widgets::SetupAction::None {
+                ctx.request_repaint();
+            }
+        }
+        return None;
+    }
+    ui_state.judge_relations_for_pass();
     // Lazily load system font list on first access
     if ui_state.font_families.is_none() {
         let font_config = crate::font::FontConfig::new(14.0, "");
@@ -637,292 +746,268 @@ pub fn draw_settings_panel(ctx: &egui::Context, panel: SettingsPanelCtx<'_>) -> 
         ui_state.languages = Some(crate::i18n::available_languages());
     }
 
-    // Lazily load ~/.tasty/bashrc.user on first settings open.
-    // tasty 빌트인 편집(Misc 탭)은 Windows 전용이므로 비-Windows 에선 로드하지 않는다.
-    #[cfg(windows)]
-    if ui_state.bashrc_user_draft.is_none() {
-        ui_state.bashrc_user_draft = Some(crate::settings::general::load_user_bashrc());
-    }
-
     let mut result = None;
     let th = crate::theme::theme();
     let sep = egui::Stroke::new(th.border_width.value(), th.border_strong().to_egui());
+    // L1 띠는 mantle(bg-sidebar) 위라 아래 선은 그 바탕의 구분선 역할인 separator다.
+    let mut l1_sep = sep;
+    l1_sep.color = th.separator.to_egui_premultiplied();
 
-    egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(th.bg_panel().to_egui()))
-        .show(ctx, |ui| {
-            // ── L1 헤더 밴드 (디자인 header height44 / bg-sidebar / border-bottom) ──
-            let header = egui::TopBottomPanel::top("settings_header")
-                .exact_height(SETTINGS_HEADER_HEIGHT.value())
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(egui::Frame::NONE.fill(th.bg_sidebar().to_egui()))
-                .show_inside(ui, |ui| draw_l1_tab_band(ui, &th, ui_state));
-            let hr = header.response.rect;
-            ui.painter().hline(hr.x_range(), hr.bottom() - 0.5, sep);
+    // 팝업이 이 패스 키 주인이면 앞에 그리는 창 위젯은 그 키를 보지 않는다. 키는 팝업 그리기 전에 돌려놓는다.
+    crate::adapters::ui::popup::body_keys::with_body_keys(ctx, widget_keys, || {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(th.bg_panel().to_egui()))
+            .show(ctx, |ui| {
+                // ── L1 헤더 밴드 (디자인 header height44 / bg-sidebar / border-bottom) ──
+                let header = egui::TopBottomPanel::top("settings_header")
+                    .exact_height(th.settings_l1_height.value())
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(egui::Frame::NONE.fill(th.bg_sidebar().to_egui()))
+                    .show_inside(ui, |ui| draw_l1_tab_band(ui, &th, ui_state));
+                let hr = header.response.rect;
+                ui.painter().hline(hr.x_range(), hr.bottom() - 0.5, l1_sep);
 
-            // ── L2 영속 사이드바 (디자인 width200 / bg-sidebar / border-right) ──
-            let sections = build_l2_sections(ui_state);
-            let l2_placeholder = if ui_state.active_tab == SettingsTab::Plugins {
-                t("settings.filter.plugins")
-            } else {
-                t("settings.filter.sections")
-            };
-            let side = egui::SidePanel::left("settings_l2_sidebar")
-                .exact_width(SETTINGS_SIDEBAR_WIDTH.value())
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(egui::Frame::NONE.fill(th.bg_sidebar().to_egui()))
-                .show_inside(ui, |ui| {
-                    draw_l2_sidebar(ui, &th, &sections, &mut ui_state.l2_filter, l2_placeholder)
-                });
-            let sr = side.response.rect;
-            // SidePanel response.rect 은 exact_width 를 넘는 resize handle 영역을
-            // 포함하므로 border 는 left + width 에 그린다 (design-parity-notes).
-            ui.painter().vline(
-                sr.left() + SETTINGS_SIDEBAR_WIDTH.value() - 0.5,
-                sr.y_range(),
-                sep,
-            );
-            if let Some(i) = side.inner {
-                apply_l2_select(ui_state, &sections[i].select);
-            }
+                // ── L2 영속 사이드바 (디자인 width200 / bg-sidebar / border-right) ──
+                let sections = build_l2_sections(ui_state);
+                let l2_placeholder = if ui_state.active_tab == SettingsTab::Plugins {
+                    t("settings.filter.plugins")
+                } else {
+                    t("settings.filter.sections")
+                };
+                let side = egui::SidePanel::left("settings_l2_sidebar")
+                    .exact_width(SETTINGS_SIDEBAR_WIDTH.value())
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(egui::Frame::NONE.fill(th.bg_sidebar().to_egui()))
+                    .show_inside(ui, |ui| {
+                        let marks = plugin_rules::l2_marks(&sections, &ui_state.relation);
+                        let filter = &mut ui_state.l2_filter;
+                        draw_l2_sidebar(ui, &th, &sections, &marks, filter, l2_placeholder)
+                    });
+                let sr = side.response.rect;
+                // SidePanel response.rect 은 exact_width 를 넘는 resize handle 영역을
+                // 포함하므로 border 는 left + width 에 그린다 (design-parity-notes).
+                ui.painter().vline(
+                    sr.left() + SETTINGS_SIDEBAR_WIDTH.value() - 0.5,
+                    sr.y_range(),
+                    sep,
+                );
+                if let Some(i) = side.inner {
+                    apply_l2_select(ui_state, &sections[i].select);
+                }
 
-            // ── 콘텐츠 컬럼 (스크롤 본문 + 내부 footer) ──
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.fill(th.bg_panel().to_egui()))
-                .show_inside(ui, |ui| {
-                    // footer (디자인 border-top / justify-flex-end / Cancel ghost + Save primary)
-                    let footer = egui::TopBottomPanel::bottom("settings_footer")
-                        .resizable(false)
-                        .show_separator_line(false)
-                        .frame(
-                            egui::Frame::NONE
-                                .fill(th.bg_panel().to_egui())
-                                .inner_margin(egui::Margin {
-                                    left: SETTINGS_FOOTER_PAD_X,
-                                    right: SETTINGS_FOOTER_PAD_X,
-                                    top: th.spacing_md.value() as i8,
-                                    bottom: th.spacing_md.value() as i8,
-                                }),
-                        )
-                        .show_inside(ui, |ui| {
-                            draw_settings_footer(ui, &th, settings, ui_state, &mut result);
-                        });
-                    let fr = footer.response.rect;
-                    ui.painter().hline(fr.x_range(), fr.top() + 0.5, sep);
+                // ── 콘텐츠 컬럼 (스크롤 본문 + 내부 footer) ──
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(th.bg_panel().to_egui()))
+                    .show_inside(ui, |ui| {
+                        // footer (디자인 border-top / justify-flex-end / Cancel ghost + Save primary)
+                        let footer = egui::TopBottomPanel::bottom("settings_footer")
+                            .resizable(false)
+                            .show_separator_line(false)
+                            .frame(
+                                egui::Frame::NONE
+                                    .fill(th.bg_panel().to_egui())
+                                    .inner_margin(egui::Margin::symmetric(
+                                        SETTINGS_FOOTER_PAD_X,
+                                        th.spacing_md.value() as i8,
+                                    )),
+                            )
+                            .show_inside(ui, |ui| {
+                                draw_settings_footer(ui, &th, settings, ui_state, &mut result);
+                            });
+                        let fr = footer.response.rect;
+                        ui.painter().hline(fr.x_range(), fr.top() + 0.5, sep);
 
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE)
-                        .show_inside(ui, |ui| {
-                            let mut draft = ui_state.draft.take().unwrap();
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show_inside(ui, |ui| {
+                                let mut draft = ui_state.draft.take().unwrap();
+                                ui_state.note_shown_section(ui.ctx());
 
-                            // Keybindings › Preset 은 자체 padding + 내부 스크롤을
-                            // 가진 DrillDown 이라 표준 패딩/스크롤 래퍼 밖에서
-                            // full-bleed 로 그린다 (디자인 settings_window.jsx
-                            // `fullBleed`).
-                            let full_bleed = ui_state.active_tab == SettingsTab::Keybindings
-                                && matches!(
-                                    ui_state.keybindings_sub_tab,
-                                    KeybindingsSubTab::Preset | KeybindingsSubTab::ImportExport
-                                );
-                            if full_bleed {
-                                draw_active_content(
-                                    ui,
-                                    &mut draft,
-                                    ui_state,
-                                    captured_double_tap,
-                                    file_format,
-                                    file_handler,
-                                );
-                            } else {
-                                egui::ScrollArea::vertical()
-                                    .auto_shrink([false, false])
-                                    .drag_to_scroll(false)
-                                    .show(ui, |ui| {
-                                        // 자체 레이아웃을 쓰는 full-bleed 화면을 제외한 공통 너비 제한.
-                                        tasty_ui_widgets::settings_content_column(
-                                            ui,
-                                            th.settings_content_max_width(),
-                                            |ui| {
-                                                draw_active_content(
-                                                    ui,
-                                                    &mut draft,
-                                                    ui_state,
-                                                    captured_double_tap,
-                                                    file_format,
-                                                    file_handler,
-                                                );
-                                            },
-                                        );
-                                    });
-                            }
-
-                            // 충돌 감지 시 팝업 열기.
-                            // intent-exempt: `ui_state.popups` 는 settings 윈도우 내부의
-                            // 별도 PopupManager. host Intent 큐(MainViewState.popups) 와 별개 —
-                            // sub-modal 내부 lifecycle 이므로 직접 호출 유지.
-                            // 현재 편집 중인 배율로 크기를 먼저 구한 뒤 popups를 변경한다.
-                            let conflict_size = if !ui_state.popups.is_open("keybinding_conflict") {
-                                ui_state.pending_binding.as_ref().map(|pending| {
-                                    let zoom = draft.appearance.ui_scale_factor();
-                                    conflict_popup_size(
+                                // Keybindings › Preset 은 자체 padding + 내부 스크롤을
+                                // 가진 DrillDown 이라 표준 패딩/스크롤 래퍼 밖에서
+                                // full-bleed 로 그린다 (디자인 settings_window.jsx
+                                // `fullBleed`).
+                                let full_bleed = ui_state.active_tab == SettingsTab::Keybindings
+                                    && matches!(
+                                        ui_state.keybindings_sub_tab,
+                                        KeybindingsSubTab::Preset | KeybindingsSubTab::ImportExport
+                                    );
+                                if full_bleed {
+                                    draw_active_content(
                                         ui,
-                                        &th,
-                                        conflict_message_text(pending, &settings.general),
-                                        zoom,
-                                    )
-                                })
-                            } else {
-                                None
-                            };
-                            if let Some(size) = conflict_size {
-                                if let Some(p) = ui_state.popups.get_mut("keybinding_conflict") {
-                                    p.size = size;
+                                        &mut draft,
+                                        ui_state,
+                                        captured_double_tap,
+                                        file_format,
+                                        file_handler,
+                                    );
+                                } else {
+                                    egui::ScrollArea::vertical()
+                                        .auto_shrink([false, false])
+                                        .drag_to_scroll(false)
+                                        .show(ui, |ui| {
+                                            // 자체 레이아웃을 쓰는 full-bleed 화면을 제외한 공통 너비 제한.
+                                            tasty_ui_widgets::settings_content_column(
+                                                ui,
+                                                th.settings_content_max_width(),
+                                                |ui| {
+                                                    draw_active_content(
+                                                        ui,
+                                                        &mut draft,
+                                                        ui_state,
+                                                        captured_double_tap,
+                                                        file_format,
+                                                        file_handler,
+                                                    );
+                                                },
+                                            );
+                                        });
                                 }
-                                ui_state.popups.open_centered_focused("keybinding_conflict");
-                            }
 
-                            // 충돌 팝업에서 수락/거부 처리
-                            if ui_state.conflict_accepted {
-                                ui_state.conflict_accepted = false;
-                                if let Some(pending) = ui_state.pending_binding.take() {
-                                    // 충돌 제거: 다른 quick-switch 슬롯이면 그 슬롯을 비우고,
-                                    // 아니면 일반 콤보 필드에서 해당 바인딩 제거.
-                                    if let Some(cb) = pending.conflicting_bare {
-                                        clear_bare_target(&mut draft.keybindings, cb);
+                                // 충돌 감지 시 팝업 열기.
+                                // intent-exempt: `ui_state.popups` 는 settings 윈도우 내부의
+                                // 별도 PopupManager. host Intent 큐(MainViewState.popups) 와 별개 —
+                                // sub-modal 내부 lifecycle 이므로 직접 호출 유지.
+                                // 현재 편집 중인 배율로 크기를 먼저 구한 뒤 popups를 변경한다.
+                                let conflict_size =
+                                    if !ui_state.popups.is_open(KEYBINDING_CONFLICT_POPUP_ID) {
+                                        ui_state.pending_binding.as_ref().map(|pending| {
+                                            let zoom = draft.appearance.ui_scale_factor();
+                                            conflict_popup_size(
+                                                ui,
+                                                &th,
+                                                conflict_message_text(pending, &settings.general),
+                                                zoom,
+                                            )
+                                        })
                                     } else {
-                                        draft.keybindings.remove_binding(
-                                            &pending.conflicting_field,
-                                            pending.conflicting_idx,
-                                        );
+                                        None
+                                    };
+                                if let Some(size) = conflict_size {
+                                    if let Some(p) =
+                                        ui_state.popups.get_mut(KEYBINDING_CONFLICT_POPUP_ID)
+                                    {
+                                        p.set_needed_size(size);
                                     }
-                                    // 타겟 기록: bare-key 슬롯이면 raw 키를 accessor 로,
-                                    // 아니면 일반 콤보 필드에 합성 콤보를 기록.
-                                    if let Some(bt) = pending.bare_target {
-                                        set_bare_target(
-                                            &mut draft.keybindings,
-                                            bt,
-                                            &pending.bare_raw_key,
-                                        );
-                                    } else {
-                                        draft.keybindings.replace_binding_at(
-                                            &pending.target_field,
-                                            pending.target_idx,
-                                            pending.combo,
-                                        );
-                                    }
+                                    ui_state.popups.open_centered_focused(
+                                        KEYBINDING_CONFLICT_POPUP_ID,
+                                        crate::model::popup_kind::PopupScope::Window,
+                                    );
                                 }
-                                // intent-exempt: settings 윈도우 내부 sub-modal close.
-                                ui_state.popups.close("keybinding_conflict");
-                            }
-                            if ui_state.conflict_cancelled {
-                                ui_state.conflict_cancelled = false;
-                                ui_state.pending_binding = None;
-                                // intent-exempt: settings 윈도우 내부 sub-modal close.
-                                ui_state.popups.close("keybinding_conflict");
-                            }
 
-                            ui_state.draft = Some(draft);
-                        });
-                });
-        });
+                                // 충돌 팝업에서 수락/거부 처리
+                                if ui_state.conflict_accepted {
+                                    ui_state.conflict_accepted = false;
+                                    if let Some(pending) = ui_state.pending_binding.take() {
+                                        // 충돌 제거: 다른 quick-switch 슬롯이면 그 슬롯을 비우고,
+                                        // 아니면 일반 콤보 필드에서 해당 바인딩 제거.
+                                        if let Some(cb) = pending.conflicting_bare {
+                                            clear_bare_target(&mut draft.keybindings, cb);
+                                        } else {
+                                            draft.keybindings.remove_binding(
+                                                &pending.conflicting_field,
+                                                pending.conflicting_idx,
+                                            );
+                                        }
+                                        // 타겟 기록: bare-key 슬롯이면 raw 키를 accessor 로,
+                                        // 아니면 일반 콤보 필드에 합성 콤보를 기록.
+                                        if let Some(bt) = pending.bare_target {
+                                            set_bare_target(
+                                                &mut draft.keybindings,
+                                                bt,
+                                                &pending.bare_raw_key,
+                                            );
+                                        } else {
+                                            draft.keybindings.replace_binding_at(
+                                                &pending.target_field,
+                                                pending.target_idx,
+                                                pending.combo,
+                                            );
+                                        }
+                                    }
+                                    // intent-exempt: settings 윈도우 내부 sub-modal close.
+                                    ui_state.popups.close(KEYBINDING_CONFLICT_POPUP_ID);
+                                }
+                                if ui_state.conflict_cancelled {
+                                    ui_state.conflict_cancelled = false;
+                                    ui_state.pending_binding = None;
+                                    // intent-exempt: settings 윈도우 내부 sub-modal close.
+                                    ui_state.popups.close(KEYBINDING_CONFLICT_POPUP_ID);
+                                }
 
-    // Escape는 가장 위에 열린 팝업 하나만 처리한다.
-    let escape_owner = settings_escape_owner(&ui_state.popups);
+                                ui_state.draft = Some(draft);
+                            });
+                    });
+            });
+    });
 
-    // Draw popups (충돌 확인 · 파일 선택)
-    let mut chooser_done = false;
-    let popup_result = {
+    // Esc와 충돌 팝업의 키는 이번 패스 키 주인(W1) 팝업 하나만 받는다.
+    let closed = {
         let pending = ui_state.pending_binding.clone();
         let accepted = &mut ui_state.conflict_accepted;
         let cancelled = &mut ui_state.conflict_cancelled;
         let chooser = &mut ui_state.file_chooser;
-        let chooser_owns_escape = escape_owner == Some(file_chooser::FILE_CHOOSER_POPUP_ID);
-        ui_state.popups.draw(
-            ctx,
-            &mut |id, ui| {
-                if id == file_chooser::FILE_CHOOSER_POPUP_ID {
-                    chooser_done |= chooser.draw(ui, &th, chooser_owns_escape);
-                    return;
-                }
-                if id == "keybinding_conflict"
-                    && let Some(pending) = &pending
+        ui_state.popups.draw_view_local(ctx, &mut |cx, ui, _| {
+            if cx.id == FILE_PICKER_POPUP_ID {
+                let drawn = chooser.draw(ui, &th, &mut cx.keys);
+                crate::adapters::ui::popup::file_picker::report_hidden_crumbs_menu(
+                    ui,
+                    cx.instance,
+                    drawn.child_menu,
+                );
+                return drawn.done;
+            }
+            if cx.id == KEYBINDING_CONFLICT_POPUP_ID
+                && let Some(pending) = &pending
+            {
+                // 안내 문자열은 open 직전 크기 산정과 동일 출처를 쓴다
+                // (quick-switch 슬롯 충돌 라벨 처리 포함 — conflict_message_text).
+                ui.label(conflict_message_text(pending, &settings.general));
+                vspace(ui, th.spacing_sm);
+                ui.horizontal(|ui| {
+                    if ui.button(t("button.cancel")).clicked() {
+                        *cancelled = true;
+                    }
+                    if ui
+                        .button(t("settings.keybindings.conflict_apply"))
+                        .clicked()
+                    {
+                        *accepted = true;
+                    }
+                });
+                // 키보드 적용(Enter·Y)과 거부(N)는 키 통로로 읽는다(이번 패스 키 주인만 받는다).
+                use crate::adapters::ui::popup::keys::BasicKey;
+                if cx.keys.consume(BasicKey::Confirm)
+                    || cx.keys.consume_key(egui::Modifiers::NONE, egui::Key::Y)
                 {
-                    // 안내 문자열은 open 직전 크기 산정과 동일 출처를 쓴다
-                    // (quick-switch 슬롯 충돌 라벨 처리 포함 — conflict_message_text).
-                    ui.label(conflict_message_text(pending, &settings.general));
-                    vspace(ui, th.spacing_sm);
-                    ui.horizontal(|ui| {
-                        if ui.button(t("button.cancel")).clicked() {
-                            *cancelled = true;
-                        }
-                        if ui
-                            .button(t("settings.keybindings.conflict_apply"))
-                            .clicked()
-                        {
-                            *accepted = true;
-                        }
-                    });
+                    *accepted = true;
                 }
-            },
-            None,
-            // settings 모달의 자체 popup 매니저 — plugin popup 과 겹치지 않는다
-            // (모달이 뜬 동안 plugin popup 은 입력을 받지 않는다).
-            &[],
-        )
+                if cx.keys.consume_key(egui::Modifiers::NONE, egui::Key::N) {
+                    *cancelled = true;
+                }
+                // 적용 표지를 세운 패스의 Esc 는 쓴 것이다. 다음 패스 표지 처리가 적용을 먼저 정한다.
+                if *accepted {
+                    cx.keys
+                        .consume(crate::adapters::ui::popup::keys::BasicKey::Escape);
+                }
+            }
+            false
+        })
     };
 
-    // X 버튼으로 충돌 팝업이 닫힌 경우 pending_binding 정리
-    if popup_result.closed.contains(&"keybinding_conflict") {
+    // X 버튼 등으로 충돌 팝업이 닫힌 경우 pending_binding 정리
+    if closed.contains(&KEYBINDING_CONFLICT_POPUP_ID) {
         ui_state.pending_binding = None;
     }
-
-    settle_file_chooser(ui_state, chooser_done, &popup_result.closed);
-    apply_file_chooser_outcomes(ui_state);
-
-    // 키보드로 충돌 팝업 수락/거부 — 파일 선택이 그 위에 떠 있으면 키는 그쪽 것이다.
-    if ui_state.popups.is_open("keybinding_conflict") && escape_owner == Some("keybinding_conflict")
-    {
-        ctx.input(|i| {
-            if i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Y) {
-                ui_state.conflict_accepted = true;
-            }
-            if i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::N) {
-                ui_state.conflict_cancelled = true;
-            }
-        });
-    }
-
-    result
-}
-
-/// 파일 선택 한 프레임의 마무리. 뷰가 끝냈으면 popup 을 닫고, 뷰 밖 경로로 닫혔으면
-/// 취소로 남긴다.
-fn settle_file_chooser(
-    ui_state: &mut SettingsUiState,
-    chooser_done: bool,
-    closed: &[&'static str],
-) {
-    if chooser_done {
-        // intent-exempt: 설정 창 내부 sub-popup close.
-        ui_state.popups.close(file_chooser::FILE_CHOOSER_POPUP_ID);
-    }
-    let queued = ui_state.popups.take_closed_queue();
-    if closed.contains(&file_chooser::FILE_CHOOSER_POPUP_ID)
-        || queued.contains(&file_chooser::FILE_CHOOSER_POPUP_ID)
-    {
+    // 파일 선택이 응답을 끝낸 뒤 닫혔으면 결과가 남고, 그 밖의 경로로 닫혔으면 취소다.
+    if closed.contains(&FILE_PICKER_POPUP_ID) {
         ui_state.file_chooser.cancel();
     }
-}
+    apply_file_chooser_outcomes(ui_state);
 
-/// 설정 창 popup 중 Esc 를 받을 하나 — 열린 것 중 z 순서가 가장 위인 것.
-fn settings_escape_owner(popups: &PopupManager) -> Option<&'static str> {
-    ["keybinding_conflict", file_chooser::FILE_CHOOSER_POPUP_ID]
-        .into_iter()
-        .filter_map(|id| popups.open_geometry(id).map(|(z, _)| (z, id)))
-        .max_by_key(|(z, _)| *z)
-        .map(|(_, id)| id)
+    result
 }
 
 /// 닫힌 파일 선택의 결과를 그것을 연 화면 상태로 돌려준다. 경로의 쓰임은 화면마다 다르다.
@@ -1066,6 +1151,10 @@ fn build_l2_sections(ui_state: &mut SettingsUiState) -> Vec<L2Section> {
                     TerminalSubTab::Performance,
                     t("settings.misc.subtab.performance"),
                 ),
+                (
+                    TerminalSubTab::FrameRate,
+                    t("settings.misc.subtab.frame_rate"),
+                ),
             ]
             .into_iter()
             .map(|(tab, label)| L2Section {
@@ -1122,6 +1211,11 @@ fn build_l2_sections(ui_state: &mut SettingsUiState) -> Vec<L2Section> {
                     KeybindingsSubTab::Plugins,
                     t("settings.keybindings.subtab.plugins"),
                 ),
+                #[cfg(target_os = "macos")]
+                (
+                    KeybindingsSubTab::AltKey,
+                    t("settings.keybindings.subtab.alt_key"),
+                ),
                 (
                     KeybindingsSubTab::ImportExport,
                     t("settings.keybindings.subtab.import_export"),
@@ -1131,6 +1225,9 @@ fn build_l2_sections(ui_state: &mut SettingsUiState) -> Vec<L2Section> {
             .map(|(tab, label)| L2Section {
                 label: label.to_string(),
                 is_plugin: false,
+                #[cfg(target_os = "macos")]
+                separated: tab == KeybindingsSubTab::AltKey,
+                #[cfg(not(target_os = "macos"))]
                 separated: tab == KeybindingsSubTab::ImportExport,
                 selected: cur == tab,
                 select: L2Select::Keybindings(tab),
@@ -1168,7 +1265,7 @@ fn build_l2_sections(ui_state: &mut SettingsUiState) -> Vec<L2Section> {
             .collect()
         }
         SettingsTab::Misc => {
-            // Scripts 는 전 플랫폼·최상단. Tastyrc(빌트인 bashrc 편집)는 Windows 전용.
+            // Scripts 가 최상단.
             let cur = ui_state.misc_sub_tab;
             let mut sections = vec![L2Section {
                 label: t("settings.misc.scripts").to_string(),
@@ -1191,13 +1288,19 @@ fn build_l2_sections(ui_state: &mut SettingsUiState) -> Vec<L2Section> {
                 selected: cur == MiscSubTab::AnomalyDetection,
                 select: L2Select::Misc(MiscSubTab::AnomalyDetection),
             });
-            #[cfg(windows)]
             sections.push(L2Section {
-                label: t("settings.misc.subtab.tastyrc").to_string(),
+                label: t("settings.misc.subtab.child_graph").to_owned(),
                 is_plugin: false,
                 separated: false,
-                selected: cur == MiscSubTab::Tastyrc,
-                select: L2Select::Misc(MiscSubTab::Tastyrc),
+                selected: cur == MiscSubTab::ChildGraph,
+                select: L2Select::Misc(MiscSubTab::ChildGraph),
+            });
+            sections.push(L2Section {
+                label: t("settings.misc.subtab.budget").to_owned(),
+                is_plugin: false,
+                separated: false,
+                selected: cur == MiscSubTab::Budget,
+                select: L2Select::Misc(MiscSubTab::Budget),
             });
             sections
         }
@@ -1226,6 +1329,16 @@ fn build_appearance_sections(ui_state: &mut SettingsUiState) -> Vec<L2Section> {
         (
             AppearanceSubTab::Display,
             t("settings.appearance.subtab.display").to_string(),
+            false,
+        ),
+        (
+            AppearanceSubTab::Bars,
+            t("settings.appearance.subtab.bars").to_string(),
+            false,
+        ),
+        (
+            AppearanceSubTab::Toolbars,
+            t("settings.appearance.subtab.toolbars").to_string(),
             false,
         ),
         (
@@ -1385,12 +1498,7 @@ fn draw_l1_tab_band(ui: &mut egui::Ui, th: &Theme, ui_state: &mut SettingsUiStat
     ];
     let prev = ui_state.active_tab;
     egui::Frame::NONE
-        .inner_margin(egui::Margin {
-            left: th.spacing_md.value() as i8,
-            right: th.spacing_md.value() as i8,
-            top: 0,
-            bottom: 0,
-        })
+        .inner_margin(egui::Margin::symmetric(th.spacing_md.value() as i8, 0))
         .show(ui, |ui| {
             // 콘텐츠 높이만큼 줄지 않도록 헤더 영역을 잡고 세로 중앙에 배치한다.
             let band_h = ui.available_height();
@@ -1430,7 +1538,8 @@ fn draw_l1_tab_band(ui: &mut egui::Ui, th: &Theme, ui_state: &mut SettingsUiStat
                         if i > 0 {
                             ui.add_space(L1_TAB_GAP.value());
                         }
-                        if l1_tab_button(ui, th, label, ui_state.active_tab == tab) {
+                        let marked = ui_state.relation.tab_marked(tab, &ui_state.settings_pages);
+                        if l1_tab_button(ui, th, label, ui_state.active_tab == tab, marked) {
                             ui_state.active_tab = tab;
                         }
                     }
@@ -1445,14 +1554,15 @@ fn draw_l1_tab_band(ui: &mut egui::Ui, th: &Theme, ui_state: &mut SettingsUiStat
 
 /// 헤더 밴드의 한 L1 탭 버튼. 밴드 높이를 가득 채워 active underline 이
 /// border-bottom 위치에 정렬되게 한다.
-fn l1_tab_button(ui: &mut egui::Ui, th: &Theme, label: &str, active: bool) -> bool {
+fn l1_tab_button(ui: &mut egui::Ui, th: &Theme, label: &str, active: bool, marked: bool) -> bool {
     let font = egui::FontId::proportional(th.font_size_body.value());
     let pad_x = th.spacing_md.value();
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, egui::Color32::PLACEHOLDER);
     let galley_size = galley.size();
-    let w = galley_size.x + pad_x * 2.0;
+    let mark_w = plugin_rules::l1_mark_width(th, marked);
+    let w = galley_size.x + mark_w + pad_x * 2.0;
     let h = ui.available_height();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1464,10 +1574,14 @@ fn l1_tab_button(ui: &mut egui::Ui, th: &Theme, label: &str, active: bool) -> bo
         th.text_muted().to_egui()
     };
     let pos = egui::pos2(
-        rect.center().x - galley_size.x * 0.5,
+        rect.center().x - (galley_size.x + mark_w) * 0.5,
         rect.center().y - galley_size.y * 0.5,
     );
     ui.painter().galley(pos, galley, color);
+    if marked {
+        let right = pos.x + galley_size.x + mark_w;
+        plugin_rules::paint_mark(ui, th, resp.id.with("mark"), right, rect.center().y, false);
+    }
     if active {
         let thickness = SETTINGS_TAB_UNDERLINE.value();
         ui.painter().hline(
@@ -1476,7 +1590,7 @@ fn l1_tab_button(ui: &mut egui::Ui, th: &Theme, label: &str, active: bool) -> bo
             egui::Stroke::new(thickness, th.accent_primary().to_egui()),
         );
     }
-    resp.clicked()
+    tab_focus::l1_ring_then_clicked(ui, th, &resp, SETTINGS_TAB_UNDERLINE)
 }
 
 // ── L2 사이드바 뷰 ────────────────────────────────────────────────────────
@@ -1487,6 +1601,7 @@ fn draw_l2_sidebar(
     ui: &mut egui::Ui,
     th: &Theme,
     sections: &[L2Section],
+    marks: &[bool],
     filter: &mut String,
     placeholder: &str,
 ) -> Option<usize> {
@@ -1530,7 +1645,7 @@ fn draw_l2_sidebar(
                         if s.separated && filter_lc.is_empty() {
                             l2_separator(ui, th);
                         }
-                        if sidebar_row(ui, th, &s.label, s.is_plugin, s.selected) {
+                        if sidebar_row(ui, th, &s.label, s.is_plugin, s.selected, marks[i]) {
                             clicked = Some(i);
                         }
                     }
@@ -1573,6 +1688,7 @@ fn sidebar_row(
     label: &str,
     is_plugin: bool,
     selected: bool,
+    marked: bool,
 ) -> bool {
     let pad_x = th.spacing_sm.value();
     let pad_y = th.spacing_xs.value();
@@ -1609,10 +1725,22 @@ fn sidebar_row(
     } else {
         th.text_muted().to_egui()
     };
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+    let max_w = tasty_ui_widgets::relation_l2_title_width(th, rect.right() - pad_x - x, marked);
+    let galley = tasty_ui_widgets::elided_line(ui, label, font, color, max_w);
     let gy = rect.center().y - galley.size().y * 0.5;
     ui.painter().galley(egui::pos2(x, gy), galley, color);
-    resp.clicked()
+    if marked {
+        let right = rect.right() - pad_x;
+        plugin_rules::paint_mark(
+            ui,
+            th,
+            resp.id.with("mark"),
+            right,
+            rect.center().y,
+            selected,
+        );
+    }
+    tab_focus::l2_ring_then_clicked(ui, th, &resp, radius)
 }
 
 // ── 푸터 ──────────────────────────────────────────────────────────────────
@@ -1642,6 +1770,7 @@ fn draw_settings_footer(
         {
             discard_settings_draft(ui_state, result);
         }
+        plugin_rules::draw_footer_notice(ui, th, ui_state);
     });
 }
 
@@ -1677,18 +1806,16 @@ impl SettingsUiState {
         registry.extend(std::mem::take(&mut self.fh_edit_draft).into_edits());
         registry.extend(std::mem::take(&mut self.hook_edit_draft).into_edits());
         SettingsEdits {
+            setup_installs: std::mem::take(&mut self.setup_installs),
             registry,
             clear_scrollback,
-            #[cfg(windows)]
-            bashrc: self.bashrc_user_draft.take(),
         }
     }
 }
 
 /// Cancel 클릭 시 draft 폐기 — 다음 오픈 시 디스크에서 다시 로드되도록 모든
-/// 탭의 편집 draft(bashrc/extension-priority/file-handler/hook-handler/plugin 단축키)를 지운다.
+/// 탭의 편집 draft(extension-priority/file-handler/hook-handler/plugin 단축키)를 지운다.
 fn discard_settings_draft(ui_state: &mut SettingsUiState, result: &mut Option<bool>) {
-    ui_state.bashrc_user_draft = None;
     // plugin 단축키 초안도 취소한다. App은 Save로 닫았을 때만 초안을 적용한다.
     ui_state.plugin_shortcuts_draft.clear();
     ui_state.extension_priority_draft = None;
@@ -1713,7 +1840,19 @@ fn draw_active_content(
     match ui_state.active_tab {
         SettingsTab::General => match ui_state.general_sub_tab {
             GeneralSubTab::General => {
-                draw_general_tab(ui, draft, ui_state.languages.as_deref().unwrap_or(&[]))
+                draw_general_tab(ui, draft, ui_state.languages.as_deref().unwrap_or(&[]));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(t("setup.settings_label"));
+                    if Button::new(t("setup.settings_button"))
+                        .show(ui, &crate::theme::theme())
+                        .clicked()
+                    {
+                        ui_state.setup = Some(Box::new(crate::app::first_run::Screen::reopen(
+                            ui.ctx(),
+                            draft.clone(),
+                        )));
+                    }
+                });
             }
             GeneralSubTab::Notifications => draw_notifications_tab(ui, draft),
             GeneralSubTab::Accessibility => draw_accessibility_tab(ui, draft),
@@ -1753,14 +1892,20 @@ fn draw_active_content(
             TerminalSubTab::MouseCapture => draw_terminal_mouse_capture_tab(ui, draft),
             TerminalSubTab::Tui => draw_terminal_tui_tab(ui, draft),
             TerminalSubTab::Performance => draw_performance_tab(ui, draft),
+            TerminalSubTab::FrameRate => draw_frame_rate_tab(ui, draft),
         },
         SettingsTab::Appearance => draw_appearance_tab(
             ui,
             draft,
             &ui_state.appearance_sub_tab,
             &mut ui_state.font_families,
-            &mut ui_state.preview_font_loaded,
-            &ui_state.settings_pages,
+            &mut ui_state.preview_fonts,
+            (&ui_state.settings_pages, &ui_state.relation),
+            (
+                &mut ui_state.bars,
+                &mut ui_state.toolbars,
+                ui_state.bar_badges,
+            ),
         ),
         SettingsTab::Keybindings => {
             draw_keybindings_tab(
@@ -1780,10 +1925,7 @@ fn draw_active_content(
             );
             match ui_state.import_export.take_request() {
                 Some(ImportExportRequest::Export) => {
-                    let default_name = format!(
-                        "tasty-keybindings-{}.toml",
-                        chrono::Local::now().format("%Y-%m-%d")
-                    );
+                    let default_name = keybindings_tab::export_default_name();
                     ui_state.open_file_chooser(
                         EXPORT_CONSUMER,
                         file_chooser::FileChooserMode::Save { default_name },
@@ -1818,14 +1960,13 @@ fn draw_active_content(
             draft,
             ui_state.plugin_sub_tab.as_ref(),
             &mut ui_state.font_families,
-            &mut ui_state.preview_font_loaded,
-            &ui_state.settings_pages,
+            &mut ui_state.preview_fonts,
+            (&ui_state.settings_pages, &ui_state.relation),
         ),
     }
 }
 
-/// Misc 콘텐츠. Scripts(전 플랫폼) = Lua 스크립트 관리, Tastyrc(Windows) =
-/// tasty 빌트인 bashrc 편집.
+/// Misc 콘텐츠. Scripts = Lua 스크립트 관리.
 fn draw_misc_content(ui: &mut egui::Ui, draft: &mut Settings, ui_state: &mut SettingsUiState) {
     match ui_state.misc_sub_tab {
         MiscSubTab::Scripts => {
@@ -1848,25 +1989,25 @@ fn draw_misc_content(ui: &mut egui::Ui, draft: &mut Settings, ui_state: &mut Set
         }
         MiscSubTab::TaskPipeline => draw_task_pipeline_tab(ui, draft),
         MiscSubTab::AnomalyDetection => draw_anomaly_detection_tab(ui, draft),
-        #[cfg(windows)]
-        MiscSubTab::Tastyrc => draw_tastyrc_subtab(ui, &mut ui_state.bashrc_user_draft),
-        #[cfg(not(windows))]
-        MiscSubTab::Tastyrc => {
-            let th = crate::theme::theme();
-            ui.vertical_centered(|ui| {
-                vspace(ui, th.spacing_xl);
-                ui.label(
-                    egui::RichText::new(t("settings.misc.empty"))
-                        .size(th.font_size_caption.value())
-                        .color(th.text_muted().to_egui()),
-                );
-            });
+        MiscSubTab::ChildGraph => {
+            ui.checkbox(
+                &mut draft.child_graph.show_full_tree,
+                t("settings.child_graph.show_full_tree"),
+            );
+            ui.label(t("settings.child_graph.show_full_tree_desc"));
         }
+        MiscSubTab::Budget => draw_budget_tab(ui, draft, &ui_state.budget_facts),
     }
 }
 
 #[cfg(test)]
 mod file_chooser_popup_tests;
+
+#[cfg(test)]
+mod plugin_number_save_tests;
+
+#[cfg(all(test, debug_assertions))]
+mod bars_section_tests;
 
 #[cfg(all(test, debug_assertions))]
 mod tab_key_tests {
@@ -1909,9 +2050,9 @@ mod tab_key_tests {
         }
     }
 
-    /// L2 목록의 마지막이 가져오기/내보내기이고, 그 행만 위에 구분선을 갖는다.
+    /// 마지막 묶음은 macOS에서 Alt 키로 시작하고 모든 OS에서 가져오기/내보내기로 끝난다.
     #[test]
-    fn import_export_is_the_separated_last_keybindings_section() {
+    fn keybindings_end_with_one_separated_group_and_import_export_last() {
         let mut st = SettingsUiState::new();
         st.active_tab = SettingsTab::Keybindings;
         let sections = build_l2_sections(&mut st);
@@ -1921,6 +2062,19 @@ mod tab_key_tests {
             L2Select::Keybindings(KeybindingsSubTab::ImportExport)
         ));
         assert_eq!(sections.iter().filter(|s| s.separated).count(), 1);
+        #[cfg(target_os = "macos")]
+        {
+            let [.., alt, _] = sections.as_slice() else {
+                panic!("missing Alt key section");
+            };
+            assert!(matches!(
+                alt.select,
+                L2Select::Keybindings(KeybindingsSubTab::AltKey)
+            ));
+            assert!(alt.separated);
+            assert!(!last.separated);
+        }
+        #[cfg(not(target_os = "macos"))]
         assert!(last.separated);
     }
 
@@ -1959,6 +2113,30 @@ mod tab_key_tests {
         assert_eq!(result, Some(false));
     }
 
+    #[test]
+    fn chinese_conflict_uses_the_command_name_without_a_separator() {
+        if !crate::i18n::in_chinese_test_process() {
+            return;
+        }
+        let pending = PendingBinding {
+            target_field: "new_tab".into(),
+            target_idx: 0,
+            combo: "Ctrl+T".into(),
+            conflicting_field: "toggle_top_bar".into(),
+            conflicting_idx: 0,
+            bare_target: None,
+            bare_raw_key: String::new(),
+            conflicting_bare: None,
+            conflicting_label: None,
+        };
+        let text = conflict_message_text(&pending, &Settings::default().general);
+        assert!(text.contains("“显示/隐藏顶部栏”"), "{text}");
+        for (_, key) in crate::settings::KeybindingSettings::binding_fields() {
+            let label = crate::i18n::command_label(t(key));
+            assert!(!label.ends_with([':', '：']), "{key}: {label}");
+        }
+    }
+
     /// 안내문 높이에 맞춰 팝업이 커지고 버튼 공간을 확보하는지 확인한다.
     #[test]
     fn conflict_popup_dims_fits_content() {
@@ -1987,5 +2165,42 @@ mod tab_key_tests {
         let base = conflict_popup_dims(&th, line * 3.0, 1.0);
         let zoomed = conflict_popup_dims(&th, line * 3.0, 1.2);
         assert!(zoomed.x > base.x, "zoomed.x={} base.x={}", zoomed.x, base.x);
+    }
+}
+
+impl SettingsUiState {
+    pub(crate) fn draw_setup_font(
+        &mut self,
+        ui: &mut egui::Ui,
+        appearance: &mut crate::settings::AppearanceSettings,
+        preview: &Theme,
+    ) {
+        self.font_families.get_or_insert_with(|| {
+            crate::font::FontConfig::new(appearance.default_font.font_size, "").list_families()
+        });
+        tabs::appearance::setup_font(
+            ui,
+            appearance,
+            &self.font_families,
+            &mut self.preview_fonts,
+            preview,
+        );
+    }
+    pub(crate) fn draw_setup_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        settings: &mut Settings,
+        id: &str,
+        page: &tasty_plugin_manifest::SettingsPageContribute,
+    ) {
+        tabs::appearance::draw_plugin_settings_page(
+            ui,
+            settings,
+            &mut self.font_families,
+            &mut self.preview_fonts,
+            id,
+            page,
+            &self.relation,
+        );
     }
 }

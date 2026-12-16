@@ -6,16 +6,17 @@
 //! disabled 상태는 없다. 열 수 없는 항목도 일반 행으로 두고, 여는 쪽이 이유를 알린다.
 
 use tasty_type_appearance::theme::Theme;
+use tasty_type_geometry::length::LogicalPx;
 
 use crate::icon_button::IconPainter;
 
-const CHEVRON_SLOT: f32 = 14.0;
-const ICON_GLYPH: f32 = 14.0;
-const GAP: f32 = 6.0;
+const CHEVRON_SLOT: LogicalPx = LogicalPx(14.0);
+const ICON_GLYPH: LogicalPx = LogicalPx(14.0);
 
 /// 깊이 0 행의 왼쪽 끝에서 아이콘 가운데까지의 거리. 같은 목록에 끼는 다른 행이 아이콘을 맞출 때 쓴다.
-pub fn tree_row_icon_center(theme: &Theme) -> f32 {
-    theme.tree_row_gap().value() + CHEVRON_SLOT + GAP + ICON_GLYPH * 0.5
+pub fn tree_row_icon_center(theme: &Theme) -> LogicalPx {
+    let gap = theme.tree_row_gap();
+    gap + CHEVRON_SLOT + gap + ICON_GLYPH * 0.5
 }
 
 /// 트리 행. `selected` 면 surface-active. 클릭 응답 반환(행 전체 클릭).
@@ -112,8 +113,9 @@ pub fn tree_row_with_tail_fg(
     draw(ui, theme, row, icon, label, query)
 }
 
-/// `tree_row_with_tail` 과 같고, 잘라내기 대기 항목으로 그린다. 쉴 때 이름은 `cut-pending-fg` 이고
-/// 이름은 언제나 이탤릭이다. 선택·호버 잉크가 쉴 때 색보다 앞선다.
+/// `tree_row_with_tail` 과 같고, 잘라내기 대기 항목으로 그린다. 이름은 언제나 이탤릭이다.
+/// `rest` 는 쉴 때 이름 색으로 보통 `cut-pending-fg` 이다. 선택·호버 잉크가 쉴 때 색보다 앞선다.
+#[allow(clippy::too_many_arguments)] // 이유: tree_row_with_tail 의 인자 순서를 그대로 두고 색 하나를 끝에 더했다
 pub fn tree_row_cut(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -122,6 +124,7 @@ pub fn tree_row_cut(
     query: &str,
     selected: bool,
     tail: f32,
+    rest: egui::Color32,
 ) -> (egui::Response, f32) {
     let row = Row {
         depth: 0,
@@ -130,14 +133,15 @@ pub fn tree_row_cut(
         meta: None,
         selected,
         tail,
-        rest_fg: Some(theme.cut_pending_fg().to_egui()),
+        rest_fg: Some(rest),
         italic: true,
     };
     draw(ui, theme, row, icon, label, query)
 }
 
-/// 이름을 `cut-pending-font-style`(italic)로 바꾼다. 생성기가 이 토큰을 상수로 만들지 않아
-/// 값은 여기 고정하며, `tasty-design-tokens` 시험이 토큰과 대조한다.
+/// 글자를 italic 으로 바꾼다. 잘라낸 항목 이름(`cut-pending-font-style`)과 빈 내용을 대신하는 줄
+/// (`font-style-absent`)이 쓴다. 생성기가 fontStyle 토큰을 상수로 만들지 않아 값은 여기 고정하며,
+/// `tasty-design-tokens` 시험이 두 토큰과 대조한다.
 pub fn italicize_name(job: &mut egui::text::LayoutJob) {
     for section in &mut job.sections {
         section.format.italics = true;
@@ -176,6 +180,8 @@ fn draw(
     } = row;
     let height = theme.tree_row_height().value();
     let pad_l = theme.tree_row_gap().value();
+    // 셰브런 칸·글리프·이름·meta 사이 간격(정본 TreeRow 의 gap).
+    let gap = theme.tree_row_gap();
     let pad_r = theme.spacing_sm.value();
     let radius = theme.corner_radius_sm.value();
     let body = theme.tree_row_font_size().value();
@@ -216,7 +222,7 @@ fn draw(
 
     let mut x = rect.left() + pad_l + depth as f32 * indent_per_depth;
 
-    let chev_c = egui::pos2(x + CHEVRON_SLOT * 0.5, rect.center().y);
+    let chev_c = egui::pos2(x + (CHEVRON_SLOT * 0.5).value(), rect.center().y);
     if has_children {
         let s = 3.0;
         let pts = if open {
@@ -237,7 +243,7 @@ fn draw(
             egui::Stroke::new(theme.icon_stroke_width.value(), part),
         ));
     }
-    x += CHEVRON_SLOT + GAP;
+    x += (CHEVRON_SLOT + gap).value();
 
     if let Some(paint) = icon {
         let icon_color = match state {
@@ -248,11 +254,11 @@ fn draw(
             _ => part,
         };
         let irect = egui::Rect::from_center_size(
-            egui::pos2(x + ICON_GLYPH * 0.5, rect.center().y),
-            egui::vec2(ICON_GLYPH, ICON_GLYPH),
+            egui::pos2(x + (ICON_GLYPH * 0.5).value(), rect.center().y),
+            egui::vec2(ICON_GLYPH.value(), ICON_GLYPH.value()),
         );
         paint(ui, irect, icon_color);
-        x += ICON_GLYPH + GAP;
+        x += (ICON_GLYPH + gap).value();
     }
 
     let mut right = rect.right() - pad_r;
@@ -267,7 +273,7 @@ fn draw(
             rect.center().y - g.rect.height() * 0.5,
         );
         ui.painter().galley(pos, g.clone(), meta_fg);
-        right -= g.rect.width() + GAP;
+        right -= g.rect.width() + gap.value();
     }
 
     let mut job = crate::explorer_match_job(

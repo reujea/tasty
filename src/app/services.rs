@@ -43,8 +43,13 @@ pub(crate) struct AppServices {
     pub(crate) anomaly_detector: Arc<tasty_telemetry::AnomalyDetector>,
     /// 이 프로세스가 맺는 새 attach 연결(서버·클라이언트·bulk)의 무응답 제한.
     pub(crate) attach_heartbeat: tasty_ipc::stream::SharedHeartbeatTimeout,
+    /// 저장된 원격 행의 재연결 시간(초). 설정을 적용할 때 바뀐다.
+    pub(crate) reconnect_window_secs: Arc<std::sync::atomic::AtomicU64>,
     clock: Arc<dyn Clock>,
     clipboard: Arc<dyn ClipboardSystem>,
+    /// 결과를 기다리는 OSC 52 읽기 질의. 결과가 오면 질의한 터미널 세대에만 답한다.
+    #[cfg(feature = "gui")]
+    pub(crate) pending_clipboard_reads: Vec<impl_clipboard::PendingClipboardRead>,
     home: Arc<dyn HomeDirectory>,
     sound_player: Arc<dyn NotificationSoundPlayer>,
 
@@ -66,6 +71,8 @@ pub(crate) struct AppServices {
     /// 이 인스턴스가 bind한 IPC·웹훅 포트. 포트가 필요한 곳은 여기서 읽는다.
     pub(crate) ports: Arc<crate::runtime_ports::RuntimePorts>,
     pub(crate) webhooks: Arc<crate::webhook::registry::Registry>,
+    /// 큐 도착 알림 줄을 notify 로그에 쓰는 writer. 시험 구성은 파일 대신 줄을 모은다.
+    pub(crate) queue_notices: crate::app::queue_notice_writer::QueueNoticeWriter,
 
     /// 러너·완료 대기·훅-작업 연결을 가진 작업 실행 서비스.
     pub(crate) tasks: tasty_task_runtime::TaskService,
@@ -116,6 +123,8 @@ pub(crate) struct AppServices {
     settings_saves: crate::app::file_writer::SettingsSaves,
     /// 종료 때 확정하지 못한 설정을 한 번만 알린다.
     file_drain_reported: bool,
+    /// 플러그인 실행 시점 맞춤의 경고. 받을 workspace 가 생길 때까지 쌓아 둔다.
+    pub(crate) plugin_settings_notices: crate::app::plugin_settings_notice::PluginSettingsNotices,
 }
 
 /// 호스트의 memory.db writer.
@@ -210,6 +219,11 @@ impl AppServices {
     /// Nonconsuming settings persistence metadata, also available without a GUI.
     pub(crate) fn settings_save_status(&self) -> crate::app::file_writer::SettingsSaveSnapshot {
         self.settings_saves.snapshot()
+    }
+
+    /// 설정 저장의 확정 기록과 플러그인 설정 변경 알림의 기준(`settings_change::plugin_changes`).
+    pub(crate) fn settings_saves_mut(&mut self) -> &mut crate::app::file_writer::SettingsSaves {
+        &mut self.settings_saves
     }
 
     /// 끝난 설정 저장을 꺼낸다. 깨우기 확인은 [`Self::poll_file_writer`]가 한다.
@@ -477,7 +491,16 @@ impl AppServices {
         to: u32,
         content: String,
     ) -> u32 {
-        engine.send_message(from, to, content)
+        let id = engine.send_message(from, to, content);
+        // 받는 surface의 notify 로그에 알린다. 메시지 내용은 넣지 않는다(받는 쪽이 read queue로 소비한다).
+        if let Some(pending) = engine.queue_notice_due(to, self.clock.now_instant()) {
+            let line = crate::i18n::t_args(
+                "notify.queue_waiting",
+                &[&to.to_string(), &pending.to_string(), &from.to_string()],
+            );
+            self.queue_notices.submit(to, line);
+        }
+        id
     }
 
     pub(crate) fn read_surface_messages(

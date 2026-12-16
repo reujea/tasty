@@ -42,6 +42,7 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use tasty_memory::{HOST_OWNER, MemoryValue, PutOpts, Scope};
 use tasty_plugin_manifest::Permission;
+use tasty_utils::test_wait::holds_by_every;
 
 use super::super::gate_faults::{Faults, FaultyStore, gate_faults};
 
@@ -257,10 +258,12 @@ fn a_closed_writer_refuses_the_session_with_the_shutdown_error() {
     let (mut core, _faults) = rig();
     let token = issue(&core);
     let deadline = std::time::Instant::now() + TEST_WAIT;
-    while core.poll_memory_writer_shutdown() != 0 {
-        assert!(std::time::Instant::now() < deadline, "writer did not stop");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    assert!(
+        holds_by_every(deadline, std::time::Duration::from_millis(1), |_| {
+            core.poll_memory_writer_shutdown() == 0
+        }),
+        "writer did not stop"
+    );
     let refused = resolve_caller_waiting(&core, &with_token("surface.list", &token))
         .expect_err("a closed writer cannot judge the session");
     assert_eq!(code(&refused), -32000);
@@ -282,7 +285,6 @@ fn a_cap_read_failure_keeps_the_plugin_call_open() {
     );
     let plugin = CallerContext::Plugin {
         plugin_id: "gate-plugin".into(),
-        permissions: Arc::new([Permission::SurfaceRead].into_iter().collect()),
     };
     let mut request = split(json!(3));
     request.method = "surface.list".into();
@@ -425,17 +427,17 @@ fn a_later_request_waits_behind_the_request_whose_gate_is_pending() {
         "the ready second request overtook the first"
     );
     hold.release();
+    // pop_ready 는 맨 앞 요청이 기다리던 저장 결과를 거둘 뿐 새로 제출하지 않아 기한 뒤 관측 읽기에서도 부른다.
     let deadline = std::time::Instant::now() + TEST_WAIT;
-    let front = loop {
-        if let Some(front) = queue.pop_ready(&core) {
-            break front;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the first gate never finished"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    };
+    let mut front = None;
+    assert!(
+        holds_by_every(deadline, std::time::Duration::from_millis(1), |_| {
+            front = queue.pop_ready(&core);
+            front.is_some()
+        }),
+        "the first gate never finished"
+    );
+    let front = front.expect("checked above");
     assert_eq!(id_of(&front), json!(1));
     // 다시 기다리게 된 맨 앞 요청은 앞자리로 돌아간다.
     queue.park(front, true);
@@ -474,4 +476,57 @@ fn shutdown_answers_every_waiting_request_without_running_it() {
         );
     }
     hold.release();
+}
+
+#[test]
+fn admission_on_the_engine_thread_denies_an_unprivileged_tab_creation() {
+    let (mut core, _) = rig();
+    let token = issue(&core);
+    let request = with_token("tab.create", &token);
+    let (mut view, mut session) = crate::state::tests::test_state();
+    let mut window = crate::ipc::request_scope::GateScope::capture(&view, &session.core_state);
+
+    let (response, outputs) = std::thread::scope(|threads| {
+        let session = &mut session;
+        threads
+            .spawn(move || {
+                let caller = resolve_caller_waiting(&core, &request).unwrap();
+                let mut request = request;
+                let mut progress = GateProgress::default();
+                while let Step::Pending =
+                    prepare_with(&core, &mut request, &caller, &mut progress, true)
+                {
+                }
+                let response = loop {
+                    match decide_scoped(
+                        &mut core,
+                        &mut window,
+                        &mut session.borrow_mut(),
+                        &request,
+                        &caller,
+                        &mut progress,
+                    ) {
+                        Step::Ready(Err(response)) => break response,
+                        Step::Ready(Ok(_)) => panic!("read-only token admitted tab.create"),
+                        Step::Pending => {
+                            progress.poll_with(&core, true);
+                        }
+                    }
+                };
+                (response, window.finish())
+            })
+            .join()
+            .unwrap()
+    });
+    assert_eq!(code(&response), -32001);
+    let data = response.error.unwrap().data.unwrap();
+    assert_eq!(data["method"], "tab.create");
+    #[cfg(feature = "gui")]
+    assert!(view.approval_inbox.is_empty());
+    outputs.apply(&mut view, &session.core_state);
+    #[cfg(feature = "gui")]
+    assert_eq!(
+        view.approval_inbox.front().unwrap().request.id.as_str(),
+        data["approval_id"].as_str().unwrap()
+    );
 }

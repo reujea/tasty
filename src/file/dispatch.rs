@@ -23,19 +23,9 @@ use crate::state::{FileHandlerPickerData, PickerHandlerSummary};
 pub(crate) use picker_apply::{apply_file_picker_result, apply_identify_result};
 
 #[cfg(feature = "gui")]
-pub use crate::core::origin::FileDispatchOrigin;
-#[cfg(feature = "gui")]
 pub(crate) use crate::core::origin::require_origin_pane;
-
-/// picker 표시와 핸들러 실행이 함께 옮기는 요청 출처와 크기 제한 정책.
 #[cfg(feature = "gui")]
-#[derive(Debug, Clone, Copy)]
-pub struct FileDispatchPolicy {
-    pub dispatch_origin: FileDispatchOrigin,
-    pub ignore_size_limit: bool,
-    /// 최종 결과를 받을 요청의 run([`crate::request_runs`]). 결과를 돌려받지 않는 요청은 None이다.
-    pub run: Option<u64>,
-}
+pub use crate::core::origin::{FileDispatchOrigin, FileDispatchPolicy, FileResultPlace};
 
 /// 파일은 형식 식별을 거치고 http(s) URL은 바로 핸들러 선택·실행으로 전달한다.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +148,10 @@ fn hex_val(b: u8) -> Option<u8> {
 
 /// 빈 후보도 picker로 표시한다. 대상에 맞는 핸들러만 후보·최근 목록에 남긴다.
 #[cfg(feature = "gui")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the picker takes the request, its candidates and its origin as separate facts"
+)]
 pub(crate) fn open_picker(
     state: &mut RequestContext,
     engine: &mut EngineMut<'_>,
@@ -165,6 +159,7 @@ pub(crate) fn open_picker(
     detector: Option<DetectorId>,
     candidates: Vec<FileHandler>,
     candidates_are_fallback: bool,
+    origin: PickerOrigin,
     policy: FileDispatchPolicy,
 ) {
     open_picker_from_read(
@@ -174,12 +169,53 @@ pub(crate) fn open_picker(
         detector,
         candidates,
         candidates_are_fallback,
+        origin,
         policy,
     );
 }
 
-/// Build only popup presentation from the borrowed handler catalog.
+/// 선택창이 작용하는 대상. 요청 출처 surface 와 선택창 범위를 함께 정한다.
 #[cfg(feature = "gui")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PickerOrigin {
+    /// 요청을 낸 surface. 선택 결과도 이 surface 를 출처로 실행하고, 선택창은 이 surface 범위다.
+    Surface(u32),
+    /// 출처 없이 실행하는 요청을 이 surface 에서 보여 준다(터미널 링크의 연결 동작).
+    ShownIn(u32),
+    /// 출처 surface 가 없는 창 단위 요청(출처 없는 IPC·에이전트 요청). 선택창은 창 범위다.
+    Window,
+}
+
+#[cfg(feature = "gui")]
+impl PickerOrigin {
+    pub(crate) fn of(origin_surface_id: Option<u32>) -> Self {
+        origin_surface_id.map_or(Self::Window, Self::Surface)
+    }
+
+    fn dispatch_origin(self) -> Option<u32> {
+        match self {
+            Self::Surface(sid) => Some(sid),
+            Self::ShownIn(_) | Self::Window => None,
+        }
+    }
+
+    fn scope(self) -> crate::model::popup_kind::PopupScope {
+        match self {
+            Self::Surface(sid) | Self::ShownIn(sid) => {
+                crate::model::popup_kind::PopupScope::Surface(sid)
+            }
+            Self::Window => crate::model::popup_kind::PopupScope::Window,
+        }
+    }
+}
+
+/// Build only popup presentation from the borrowed handler catalog.
+/// 선택창은 작용 대상의 범위로 연다(작용 대상 범위 규칙, [`PickerOrigin`]).
+#[cfg(feature = "gui")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the picker takes the request, its candidates and its origin as separate facts"
+)]
 pub(crate) fn open_picker_from_read(
     state: &mut RequestContext,
     engine: &crate::runtime::engine_read::EngineRead<'_>,
@@ -187,19 +223,54 @@ pub(crate) fn open_picker_from_read(
     detector: Option<DetectorId>,
     candidates: Vec<FileHandler>,
     candidates_are_fallback: bool,
+    origin: PickerOrigin,
     policy: FileDispatchPolicy,
 ) {
+    open_picker_adjusted(
+        state,
+        engine,
+        target,
+        detector,
+        candidates,
+        candidates_are_fallback,
+        origin,
+        policy,
+        |_| {},
+    );
+}
+
+/// [`open_picker_from_read`] 와 같고, 열기 요청을 보내기 전에 `adjust` 로 선택 데이터를 고친다.
+#[cfg(feature = "gui")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the picker takes the request, its candidates and its origin as separate facts"
+)]
+pub(crate) fn open_picker_adjusted(
+    state: &mut RequestContext,
+    engine: &crate::runtime::engine_read::EngineRead<'_>,
+    target: DispatchTarget,
+    detector: Option<DetectorId>,
+    candidates: Vec<FileHandler>,
+    candidates_are_fallback: bool,
+    origin: PickerOrigin,
+    policy: FileDispatchPolicy,
+    adjust: impl FnOnce(&mut crate::state::FileHandlerPickerData),
+) {
+    use crate::adapters::ui::popup::file_handler_picker::{PICKER_POPUP_ID, picker_of_mut};
     let FileDispatchPolicy {
         dispatch_origin,
         ignore_size_limit,
         run,
+        result_place,
     } = policy;
-    // 이전 picker를 기다리던 요청은 결과 없이 끝난다.
+    let scope = origin.scope();
+    // 같은 범위의 선택창을 기다리던 요청은 결과 없이 끝난다. 새 요청이 그 선택창의 데이터를 바꾼다.
     if let Some(guard) = state
-        .dialogs
-        .file_handler_picker
-        .take()
-        .and_then(|old| old.run)
+        .popups
+        .instance_for(PICKER_POPUP_ID, &scope)
+        .and_then(|iid| state.popups.instance_mut(iid))
+        .and_then(|p| picker_of_mut(&mut p.payload))
+        .and_then(|old| old.run.take())
     {
         finish_run(
             Some(guard.take()),
@@ -229,7 +300,10 @@ pub(crate) fn open_picker_from_read(
         .then(|| candidates.first().map(|h| h.id.clone()))
         .flatten();
     let target_display = target.display();
-    state.dialogs.file_handler_picker = Some(FileHandlerPickerData {
+    let opened_in = engine
+        .workspace_at(state.active_workspace_index(engine))
+        .map(|workspace| workspace.id);
+    let mut picker = FileHandlerPickerData {
         origin_surface_id: None,
         dispatch_origin,
         target,
@@ -242,21 +316,54 @@ pub(crate) fn open_picker_from_read(
         selected: None,
         result: None,
         ignore_size_limit,
+        result_place,
         run: run.map(|run| {
             crate::request_runs::RunGuard::new(
                 run,
                 "the file handler picker closed without a choice",
             )
         }),
-    });
-    let intent = crate::intent::UiIntent::OpenPopup {
-        id: crate::adapters::ui::popup::file_handler_picker::PICKER_POPUP_ID,
-        mode: crate::intent::OpenPopupMode::CenteredFocused,
+        remote_host: None,
+        remote_reconnecting: false,
+        opened_in,
+        row_link: crate::adapters::ui::popup::remote_row::picker_row_link(engine, opened_in),
     };
+    set_picker_origin(&mut picker, engine, origin.dispatch_origin());
+    adjust(&mut picker);
+    // 같은 범위에 열린 선택창은 위치를 두고 데이터만 바꾼다. 다른 범위의 선택창은 그대로 둔다.
+    let intent = crate::intent::UiIntent::ReopenPopup(
+        crate::intent::OpenRequest::new(PICKER_POPUP_ID, scope)
+            .centered()
+            .focused()
+            .with_payload(crate::adapters::ui::popup::PopupPayload::HandlerPicker(
+                Box::new(picker),
+            )),
+    );
     state.dispatch_intent(match dispatch_origin {
         FileDispatchOrigin::User => intent.from_user_menu("file_dispatch"),
-        FileDispatchOrigin::Agent | FileDispatchOrigin::PluginUnverified => intent.from_agent_ipc(),
+        FileDispatchOrigin::Agent => intent.from_agent_ipc(),
     });
+}
+
+/// picker 에 요청 출처 surface 를 싣는다. 출처 surface 가 있으면 선택을 연 workspace(`opened_in`)는 그
+/// surface 의 workspace 다. IPC 요청은 사용자가 보고 있는 workspace 가 아니라 그 surface 에서 연 것이다.
+/// 출처 surface 의 workspace 를 찾지 못하면(그 사이 surface 가 닫힘 등) 연 workspace 가 없다. 활성
+/// workspace 로 남기면 다른 mirror 의 원격 상태를 이 picker 의 표지로 그리게 된다.
+#[cfg(feature = "gui")]
+pub(crate) fn set_picker_origin(
+    picker: &mut crate::state::FileHandlerPickerData,
+    engine: &crate::runtime::engine_read::EngineRead<'_>,
+    origin_surface_id: Option<u32>,
+) {
+    picker.origin_surface_id = origin_surface_id;
+    if let Some(sid) = origin_surface_id {
+        picker.opened_in = engine
+            .find_workspace_index_for_surface(sid)
+            .and_then(|(index, _)| engine.workspace_at(index))
+            .map(|workspace| workspace.id);
+    }
+    picker.row_link =
+        crate::adapters::ui::popup::remote_row::picker_row_link(engine, picker.opened_in);
 }
 
 /// 최근 목록과 후보 양쪽에서 대상에 맞지 않는 항목을 빼고 중복 후보를 제거한다.
@@ -279,36 +386,6 @@ fn picker_lists(
         .map(|h| handler_to_summary(h, None))
         .collect();
     (recent, cand)
-}
-
-/// 원격 경로는 로컬 핸들러에 넘기지 않도록 후보와 최근 목록이 모두 빈 picker를 만든다.
-#[cfg(feature = "gui")]
-pub(crate) fn open_remote_placeholder_picker(state: &mut RequestContext, target: FileTarget) {
-    let target = DispatchTarget::File(target);
-    let target_display = target.display();
-    state.dialogs.file_handler_picker = Some(FileHandlerPickerData {
-        origin_surface_id: None,
-        dispatch_origin: FileDispatchOrigin::Agent,
-        target,
-        target_display,
-        detector: None,
-        candidates: Vec::new(),
-        candidates_are_fallback: false,
-        recent: Vec::new(),
-        default_handler: None,
-        selected: None,
-        result: None,
-        ignore_size_limit: false,
-        run: None,
-    });
-    // 호출자는 링크 메뉴와 마우스 클릭뿐이라 사용자 요청으로 연다.
-    state.dispatch_intent(
-        crate::intent::UiIntent::OpenPopup {
-            id: crate::adapters::ui::popup::file_handler_picker::PICKER_POPUP_ID,
-            mode: crate::intent::OpenPopupMode::CenteredFocused,
-        }
-        .from_user_context_menu(),
-    );
 }
 
 #[cfg(feature = "gui")]
@@ -354,7 +431,8 @@ pub(crate) fn fail_run(run: Option<u64>, reason: impl Into<String>) {
 }
 
 /// 핸들러 실행을 요청한다. true는 IPC 큐 등록·OS 위임·탭 생성 요청을 포함하며 최종 열기 성공은 아니다.
-/// 명시 origin이 사라졌거나 대상 종류를 받지 못하거나 OS에 넘기지 못하면 false다.
+/// 명시 origin이 사라졌거나 대상 종류를 받지 못하거나 OS에 넘기지 못하거나 새 workspace에 넘길 경로를
+/// 절대화하지 못하면 false다.
 /// 요청의 run은 OS 위임과 실패는 여기서, 탭 생성은 journal 완료가, IPC는 플러그인 응답이 끝낸다.
 #[cfg(feature = "gui")]
 pub fn execute_handler_action(
@@ -370,6 +448,7 @@ pub fn execute_handler_action(
         dispatch_origin,
         ignore_size_limit,
         run,
+        result_place,
     } = policy;
     if let Err(reason) = handler_may_run(&engine.as_ref(), handler, target, origin_surface_id) {
         fail_run(run, reason);
@@ -395,6 +474,17 @@ pub fn execute_handler_action(
             // 이유: 파일 크기 확인은 plugin이 맡으므로 호환 인자를 여기서는 사용하지 않는다.
             let _ = ignore_size_limit;
 
+            if origin_surface_id.is_none() && cannot_open_here(state, engine, target, result_place)
+            {
+                return open_in_new_local_workspace(
+                    state,
+                    surface_kind,
+                    param_key,
+                    target,
+                    dispatch_origin,
+                    run,
+                );
+            }
             let params = open_surface_params(param_key, target);
             open_surface_tab(
                 core,
@@ -513,7 +603,8 @@ fn open_surface_params(param_key: &str, target: &DispatchTarget) -> serde_json::
     serde_json::json!({ param_key: target.surface_param_value() })
 }
 
-/// origin이 있으면 그 pane에, 없으면 현재 pane에 탭 생성을 요청한다.
+/// origin이 있으면 그 pane에, 없으면 요청이 정한 결과 자리에 탭 생성을 요청한다. 자리를 정하지 않은
+/// 요청(에이전트 IPC 등)만 처리 때의 선택 pane에 연다.
 #[cfg(feature = "gui")]
 pub(crate) fn open_surface_tab(
     _core: &mut crate::app::services::AppServices,
@@ -527,6 +618,7 @@ pub(crate) fn open_surface_tab(
     let FileDispatchPolicy {
         dispatch_origin,
         run,
+        result_place,
         ..
     } = policy;
     let origin_pane = match origin_surface_id
@@ -546,6 +638,7 @@ pub(crate) fn open_surface_tab(
             let intent = crate::app::command::DomainIntent::CreateTab {
                 pane_id,
                 cwd: None,
+                cwd_source: None,
                 kind: surface_kind.to_string(),
                 name: None,
                 surface_params: params.clone(),
@@ -554,31 +647,139 @@ pub(crate) fn open_surface_tab(
             state.dispatch_intent(
                 match dispatch_origin {
                     FileDispatchOrigin::User => intent.from_user_menu("file_dispatch"),
-                    FileDispatchOrigin::Agent | FileDispatchOrigin::PluginUnverified => {
-                        intent.from_agent_ipc()
-                    }
+                    FileDispatchOrigin::Agent => intent.from_agent_ipc(),
                 }
                 .with_completion(run),
             );
         }
         None => {
             // 위임한 핸들러도 사용자·에이전트를 구분하므로 origin을 보존한다.
+            // 입력이 정한 pane 이 있으면 그 pane 에 연다(사라졌으면 해석이 버린다). 자리를 정하지 않은
+            // 요청은 지금 선택 pane 에 연다.
+            let target = match result_place {
+                FileResultPlace::Pane(pane) => crate::intent::StructureTarget {
+                    pane: Some(pane),
+                    cwd_source: None,
+                },
+                FileResultPlace::Unbound | FileResultPlace::NewLocalWorkspace => {
+                    let read = engine.read();
+                    crate::intent::StructureTarget {
+                        pane: state.focused_pane(&read).map(|pane| pane.id),
+                        cwd_source: state.focused_surface_id(&read),
+                    }
+                }
+            };
             let intent = crate::intent::Intent::NewTab {
                 kind: Some(surface_kind.to_string()),
                 params,
+                target,
             };
             state.dispatch_intent(
                 match dispatch_origin {
                     FileDispatchOrigin::User => intent.from_user_menu("file_dispatch"),
-                    FileDispatchOrigin::Agent | FileDispatchOrigin::PluginUnverified => {
-                        intent.from_agent_ipc()
-                    }
+                    FileDispatchOrigin::Agent => intent.from_agent_ipc(),
                 }
                 .with_completion(run),
             );
         }
     }
     true
+}
+
+/// origin 없이 탭을 여는 핸들러를 결과 자리에서 열 수 없는지. 열 수 없으면 새 로컬 workspace 를 만들어 연다
+/// ([파일 핸들러 (File handler)](../../docs/features/file-handler/index.md)의 "열 수 없는 자리").
+/// mirror workspace 의 탭은 원격으로 forward 되므로 로컬 파일을 열 수 없다. 받기를 요청한 mirror 가 정한
+/// 자리(받은 파일)는 늘 새 workspace 다. 입력이 정한 pane 은 그 pane 의 workspace 를 보고, 그 pane 이
+/// 사라졌으면 여기서 바꾸지 않는다(해석이 버린다). 자리를 정하지 않은 요청은 지금 선택을 본다.
+#[cfg(feature = "gui")]
+fn cannot_open_here(
+    state: &RequestContext,
+    engine: &EngineMut<'_>,
+    target: &DispatchTarget,
+    result_place: FileResultPlace,
+) -> bool {
+    let local_file = matches!(target, DispatchTarget::File(_));
+    match result_place {
+        FileResultPlace::NewLocalWorkspace => true,
+        FileResultPlace::Pane(pane) => {
+            local_file
+                && engine
+                    .find_workspace_index_for_pane(pane)
+                    .and_then(|index| engine.workspace_at(index))
+                    .is_some_and(|workspace| workspace.mirror)
+        }
+        // focused_pane 은 workspace 가 없으면 None 이라 active_workspace 보다 먼저 본다.
+        FileResultPlace::Unbound => {
+            state.focused_pane(engine).is_none()
+                || local_file && state.active_workspace(engine).mirror
+                || state.non_tab_draft_selected(engine)
+        }
+    }
+}
+
+/// 이름 없이(자동 이름) 일반 로컬 workspace 를 만들고 첫 surface 로 연다. cwd 는 파일의 상위 폴더이고 URL 이면
+/// 없다. 요청 출처를 그대로 실어서 에이전트 요청은 만든 workspace 로 선택을 옮기지 않는다.
+#[cfg(feature = "gui")]
+fn open_in_new_local_workspace(
+    state: &mut RequestContext,
+    surface_kind: &str,
+    param_key: &str,
+    target: &DispatchTarget,
+    dispatch_origin: FileDispatchOrigin,
+    run: Option<u64>,
+) -> bool {
+    let (target, cwd) = match new_workspace_target(target, std::path::absolute) {
+        Ok(resolved) => resolved,
+        Err(message) => {
+            tracing::warn!("{message}");
+            fail_run(run, message);
+            return false;
+        }
+    };
+    let params = open_surface_params(param_key, &target);
+    let intent = crate::app::command::DomainIntent::CreateWorkspace {
+        cwd,
+        kind: surface_kind.to_string(),
+        surface_params: params,
+        name: None,
+        subtitle: None,
+        description: None,
+        category: None,
+    };
+    state.dispatch_intent(
+        match dispatch_origin {
+            FileDispatchOrigin::User => intent.from_user_menu("file_dispatch"),
+            FileDispatchOrigin::Agent => intent.from_agent_ipc(),
+        }
+        .with_completion(run),
+    );
+    true
+}
+
+/// 새 workspace 에 넘길 대상과 cwd. 상대 경로는 파일을 읽는 기준(프로세스 cwd)으로 한 번 절대화해 인자와
+/// cwd 에 함께 쓴다. 상대 인자와 절대 cwd 를 섞으면 cwd 를 기준으로 인자를 푸는 kind 가 다른 파일을 연다.
+/// 절대화하지 못하면 기준을 잃으므로 workspace 를 만들지 않고 이유를 돌려준다. URL 이면 cwd 가 없다.
+#[cfg(feature = "gui")]
+fn new_workspace_target(
+    target: &DispatchTarget,
+    absolute: impl FnOnce(std::path::PathBuf) -> std::io::Result<std::path::PathBuf>,
+) -> Result<(DispatchTarget, Option<std::path::PathBuf>), String> {
+    match target {
+        DispatchTarget::File(file) => {
+            let path = absolute(file.as_path().to_path_buf()).map_err(|error| {
+                format!(
+                    "could not make {} absolute for a new workspace: {error}",
+                    file.as_path().display()
+                )
+            })?;
+            let cwd = path.parent().map(std::path::Path::to_path_buf);
+            Ok((
+                DispatchTarget::File(crate::file::format::FileTarget::new(path)),
+                cwd,
+            ))
+        }
+        DispatchTarget::Url(url) => Ok((DispatchTarget::Url(url.clone()), None)),
+    }
 }
 
 /// 경로 구분자를 바꾸고 file URI 접두사를 붙인다. 특수문자 percent-encoding은 하지 않는다.
@@ -595,14 +796,48 @@ fn path_to_file_uri(abs: &std::path::Path) -> String {
 mod tests {
     use super::*;
 
+    /// 절대화하지 못한 파일은 상대 경로로 새 workspace 를 만들지 않고 이유를 돌려준다. 절대화한 파일은 인자와
+    /// cwd 가 같은 경로를 가리키고, URL 은 절대화 없이 cwd 가 없다.
+    #[cfg(feature = "gui")]
+    #[test]
+    fn a_file_that_cannot_be_made_absolute_does_not_reach_a_new_workspace() {
+        // 구분자를 플랫폼 것으로 조립해 기대값과 같은 문자열이 되게 한다(Windows 에서 `/` 로 이은 상대 경로를 join
+        // 하면 `/` 가 남아 문자열이 달라진다).
+        let relative = DispatchTarget::File(crate::file::format::FileTarget::new(
+            std::path::Path::new("docs").join("notes.md"),
+        ));
+        let failed = new_workspace_target(&relative, |_| {
+            Err(std::io::Error::other("no current directory"))
+        });
+        let Err(message) = failed else {
+            panic!("a relative path kept for a new workspace: {failed:?}");
+        };
+        assert!(message.contains("docs"), "{message}");
+        assert!(message.contains("no current directory"), "{message}");
+
+        // 이유: 파일을 만들지 않고 절대 경로의 기준으로만 쓴다.
+        let base = std::env::temp_dir();
+        let (resolved, cwd) =
+            new_workspace_target(&relative, |path| Ok(base.join(path))).expect("absolute");
+        assert_eq!(cwd, Some(base.join("docs")));
+        assert_eq!(
+            resolved.surface_param_value(),
+            base.join("docs").join("notes.md").to_string_lossy()
+        );
+
+        let url = DispatchTarget::Url("https://example.com/a".into());
+        let (resolved, cwd) = new_workspace_target(&url, |_| {
+            panic!("a URL is not made absolute");
+        })
+        .expect("url");
+        assert_eq!(resolved.surface_param_value(), "https://example.com/a");
+        assert_eq!(cwd, None);
+    }
+
     #[cfg(feature = "gui")]
     #[test]
     fn only_a_users_failed_system_open_gets_a_toast_message() {
-        for origin in [
-            FileDispatchOrigin::User,
-            FileDispatchOrigin::Agent,
-            FileDispatchOrigin::PluginUnverified,
-        ] {
+        for origin in [FileDispatchOrigin::User, FileDispatchOrigin::Agent] {
             assert_eq!(system_open_feedback(true, origin, "/tmp/a.pdf"), None);
             let failed = system_open_feedback(false, origin, "/tmp/a.pdf");
             assert_eq!(
@@ -777,50 +1012,6 @@ mod tests {
             vec!["host/md", "com.example.x/open", "host/html"]
         );
         assert_eq!(ids(&cand_rows), vec!["host/system"]);
-    }
-
-    /// 최근 목록을 채워도 원격 경로 picker에 로컬 핸들러가 나타나지 않아야 한다.
-    #[cfg(feature = "gui")]
-    #[test]
-    fn remote_placeholder_picker_carries_no_recent_even_when_recent_is_populated() {
-        let (mut state, mut engine_session) = crate::state::tests::test_state();
-        let mut engine = engine_session.borrow_mut();
-        let any = engine
-            .runtime
-            .file_handler
-            .all_handlers()
-            .into_iter()
-            .next()
-            .expect("host default handlers exist");
-        state.file_handler_recent.record(&any.id);
-
-        open_picker(
-            &mut state,
-            &mut engine,
-            file("/remote/a.md"),
-            None,
-            Vec::new(),
-            false,
-            crate::file::dispatch::FileDispatchPolicy {
-                dispatch_origin: FileDispatchOrigin::Agent,
-                ignore_size_limit: false,
-                run: None,
-            },
-        );
-        assert!(
-            !state
-                .dialogs
-                .file_handler_picker
-                .as_ref()
-                .unwrap()
-                .recent
-                .is_empty()
-        );
-
-        open_remote_placeholder_picker(&mut state, FileTarget::new("/remote/a.md"));
-        let picker = state.dialogs.file_handler_picker.as_ref().unwrap();
-        assert!(picker.recent.is_empty());
-        assert!(picker.candidates.is_empty());
     }
 
     #[cfg(windows)]

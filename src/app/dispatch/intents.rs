@@ -40,26 +40,7 @@ impl App {
             let Some(main) = view.as_main_mut() else {
                 continue;
             };
-            let dialogs = &mut main.state.dialogs;
-            let mut changed = false;
-            for id in &dialogs.pending_approval_ids {
-                match store.get(id) {
-                    Some(record) => {
-                        changed |= dialogs
-                            .approval_records
-                            .get(id)
-                            .is_none_or(|old| old.state != record.state);
-                        dialogs.approval_records.insert(id.clone(), record);
-                    }
-                    None => {
-                        changed |= dialogs.approval_records.remove(id).is_some();
-                    }
-                }
-            }
-            dialogs
-                .approval_records
-                .retain(|id, _| dialogs.pending_approval_ids.contains(id));
-            if changed {
+            if main.state.approval_inbox.sync(|id| store.get(id)) {
                 main.mark_dirty();
             }
         }
@@ -108,24 +89,20 @@ impl App {
             else {
                 continue;
             };
-            for intent in batch {
-                #[cfg(debug_assertions)]
-                crate::intent::watch::observe(&intent);
-                match Self::classify_intent(&intent) {
-                    IntentClass::Domain => domain_batch.push((
-                        crate::app::dispatch_domain::DispatchSource::Engine(id),
-                        intent,
-                    )),
-                    IntentClass::Immediate => Self::dispatch_one_intent(
-                        core,
-                        state,
-                        &mut engine,
-                        &intent,
-                        self.plugin_manager.as_ref(),
-                        view.as_deref(),
-                    ),
-                }
-            }
+            let domain = dispatch_state_intents(
+                core,
+                state,
+                &mut engine,
+                batch,
+                self.plugin_manager.as_ref(),
+                view.as_deref(),
+            );
+            domain_batch.extend(domain.into_iter().map(|intent| {
+                (
+                    crate::app::dispatch_domain::DispatchSource::Engine(id),
+                    intent,
+                )
+            }));
             if let Some(view) = view {
                 view.mark_dirty();
             }
@@ -137,8 +114,10 @@ impl App {
         if matches!(
             intent.body,
             Intent::RemoteBrowser(_)
+                | Intent::ReconnectGraphBase(_)
                 | Intent::AttachSizeSync(_)
                 | Intent::DisconnectMirror { .. }
+                | Intent::SavedRow { .. }
                 | Intent::PatchSettings(_)
                 | Intent::ForwardMirror { .. }
                 | Intent::Domain(_)
@@ -146,7 +125,7 @@ impl App {
                 | Intent::CommitDivider(_)
                 | Intent::ApplyPreset { .. }
                 | Intent::CapturePreset { .. }
-                | Intent::RestoreClosedItem
+                | Intent::RestoreClosedItem { .. }
                 | Intent::NewWorkspace { .. }
                 | Intent::PrepareTutorial { .. }
                 | Intent::NewTab { .. }
@@ -171,7 +150,8 @@ impl App {
         for (source, dispatched) in domain_batch {
             let origin = dispatched.origin.clone();
             let context = match &dispatched.body {
-                crate::intent::Intent::RemoteBrowser(_) => {
+                crate::intent::Intent::RemoteBrowser(_)
+                | crate::intent::Intent::ReconnectGraphBase(_) => {
                     crate::intent::FailureContext::RemoteConnect
                 }
                 crate::intent::Intent::CommitDivider(_) => crate::intent::FailureContext::Divider,
@@ -223,9 +203,10 @@ impl App {
         if view.is_some_and(|view| view.state.matches_identity(origin))
             && let Some(surface) = target.take_mouse_capture_hint(engine, *foreground_generation)
         {
-            state.banners.push(
-                crate::adapters::ui::BannerState::persistent(
-                    crate::adapters::ui::banner::defs::BANNER_MOUSE_CAPTURE,
+            state.banners.push_from(
+                (&intent.origin).into(),
+                crate::adapters::ui::BannerState::from_def(
+                    &crate::adapters::ui::banner::defs::MOUSE_CAPTURE,
                     crate::adapters::ui::BannerScope::Surface(surface),
                 )
                 .with_origin_generation(*foreground_generation),
@@ -257,14 +238,11 @@ impl App {
             Ok(transition) => {
                 // 기록은 App이 이미 제출했다. 결과는 메인 루프가 거두므로 popup 수명과 무관하다.
                 transition.record.detach(core.memory_access());
-                state
-                    .dialogs
-                    .approval_records
-                    .insert(request_id.clone(), transition.change.record);
+                state.approval_inbox.update(transition.change.record);
             }
             Err(error) => tracing::warn!("approval response failed: {error}"),
         }
-        state.dialogs.approval_submitting = None;
+        crate::adapters::ui::popup::approval::submission_handled(state);
     }
     fn report_intent_dispatch_error(message: &'static str) {
         tracing::error!("{message}");
@@ -301,13 +279,15 @@ impl App {
             | Intent::PrepareTutorial { .. } => {
                 Self::report_intent_dispatch_error("structural intent bypassed journal admission")
             }
-            Intent::RestoreClosedItem => {
+            Intent::RestoreClosedItem { .. } => {
                 Self::report_intent_dispatch_error("undo intent bypassed journal admission");
             }
             Intent::CapturePreset { .. }
             | Intent::RemoteBrowser(_)
+            | Intent::ReconnectGraphBase(_)
             | Intent::AttachSizeSync(_)
             | Intent::DisconnectMirror { .. }
+            | Intent::SavedRow { .. }
             | Intent::PatchSettings(_)
             | Intent::ForwardMirror { .. }
             | Intent::Domain(_)
@@ -351,16 +331,53 @@ impl App {
         ipc::handler::telemetry_follow_up::discard(core);
     }
 
+    /// A picker opened from a plugin popup belongs to that popup even if focus moved between calls.
+    fn picker_popup_owner(
+        &self,
+        checked: &ipc::handler::CheckedRequest<'_>,
+    ) -> Option<crate::app::engine_registry::RootId> {
+        use crate::app::engine_registry::RootId;
+        let request = checked.request();
+        if request.method != "file_picker.trigger" {
+            return None;
+        }
+        let ipc::caller::CallerContext::Plugin { plugin_id, .. } = checked.caller() else {
+            return None;
+        };
+        let id = request.params.get("owner_popup_instance")?.as_u64()?;
+        let manager = self.plugin_manager.as_ref()?;
+        let key = manager.popup_node_key(id)?;
+        if manager.popup_instance(id)?.plugin_id != *plugin_id {
+            return None;
+        }
+        self.engines()
+            .window_pairs()
+            .find(|(_, main, _)| main.state.popups.plugin_node_key(id) == Some(key))
+            .map(|(wid, _, _)| RootId::Window(wid))
+            .or_else(|| {
+                self.engines
+                    .parked_sessions()
+                    .find(|(_, state, _)| state.popups.plugin_node_key(id) == Some(key))
+                    .map(|(engine, _, _)| RootId::Parked(engine))
+            })
+    }
+
     /// 대상을 지정했으면 소유 창·parked engine을 찾고 없으면 오류를 반환한다.
     /// 대상이 없을 때만 workspace 이름·포커스 창·첫 parked 상태로 선택한다.
+    /// 요청을 처리한 문맥(창 또는 parked engine)을 함께 돌려준다. 즉시 접수 결과의 Intent는
+    /// 그 문맥의 큐에 넣는다.
     pub(crate) fn dispatch_checked(
         &mut self,
         checked: &ipc::handler::CheckedRequest<'_>,
-    ) -> ipc::handler::Handled {
+    ) -> (
+        ipc::handler::Handled,
+        Option<crate::app::engine_registry::RootId>,
+    ) {
+        use crate::app::engine_registry::RootId;
         use ipc::handler::Handled;
         let request = checked.request();
         if let Some(resp) = self.dispatch_list_global(request) {
-            return Handled::Now(resp);
+            return (Handled::Now(resp), None);
         }
         let with_open_surfaces = self.with_open_surfaces_if_needed(checked);
         let checked = with_open_surfaces.as_ref().unwrap_or(checked);
@@ -371,12 +388,28 @@ impl App {
             Ok(id) => id.or(self.view.focused_view_id),
             Err(msg) => {
                 let id = request.id.clone().unwrap_or(serde_json::Value::Null);
-                return Handled::Now(ipc::protocol::JsonRpcResponse::invalid_params(id, msg));
+                return (
+                    Handled::Now(ipc::protocol::JsonRpcResponse::invalid_params(id, msg)),
+                    None,
+                );
             }
+        };
+        let popup_owner = self.picker_popup_owner(checked);
+        let target_id = match popup_owner {
+            Some(RootId::Window(wid)) => Some(wid),
+            Some(RootId::Parked(_)) => None,
+            _ => target_id,
         };
         if let Some(id) = target_id {
             let core = &mut self.services;
+            let mgr = self.plugin_manager.as_ref();
             let resp_opt = engines_mut!(self).window_pair(id).map(|(w, mut engine)| {
+                #[cfg(feature = "gui")]
+                crate::plugin_bridge::popup_scope::refresh_for_request(
+                    &mut w.state,
+                    &request.method,
+                    mgr.into_iter().flat_map(|m| m.popup_instances()),
+                );
                 let r =
                     ipc::handler::handle_checked_request(core, &mut w.state, &mut engine, checked);
                 w.base.state.dirty = true;
@@ -384,12 +417,29 @@ impl App {
             });
             if let Some(response) = resp_opt {
                 self.dispatch_pending_intents();
-                return response;
+                return (response, Some(RootId::Window(id)));
             }
         }
-        let owner_in_parked =
-            named.and_then(|rid| engines_mut!(self).parked_session_with_resource(rid));
-        if let Some((state, mut engine)) = owner_in_parked {
+        let owner_in_parked = match popup_owner {
+            Some(RootId::Parked(engine)) => Some(engine),
+            _ => named.and_then(|rid| {
+                engines_mut!(self)
+                    .parked_sessions_with_ids()
+                    .find(|(_, _, e)| {
+                        crate::core::request_target::engine_has_resource(&e.as_ref(), rid)
+                    })
+                    .map(|(engine, _, _)| engine)
+            }),
+        };
+        if let Some(parked) = owner_in_parked
+            && let Some((state, mut engine)) = engines_mut!(self).parked_session(parked)
+        {
+            #[cfg(feature = "gui")]
+            crate::plugin_bridge::popup_scope::refresh_for_request(
+                state,
+                &request.method,
+                self.plugin_manager.iter().flat_map(|m| m.popup_instances()),
+            );
             let response = ipc::handler::handle_checked_request(
                 &mut self.services,
                 state,
@@ -397,16 +447,32 @@ impl App {
                 checked,
             );
             self.dispatch_pending_intents();
-            return response;
+            return (response, Some(RootId::Parked(parked)));
         }
         if let Some(rid) = named {
             let id = request.id.clone().unwrap_or(serde_json::Value::Null);
-            return Handled::Now(ipc::protocol::JsonRpcResponse::invalid_params(
-                id,
-                crate::core::request_target::unowned_target_message(rid, &request.method),
-            ));
+            return (
+                Handled::Now(ipc::protocol::JsonRpcResponse::invalid_params(
+                    id,
+                    crate::core::request_target::unowned_target_message(rid, &request.method),
+                )),
+                None,
+            );
         }
-        if let Some((state, mut engine)) = engines_mut!(self).first_parked_session() {
+        let mgr = self.plugin_manager.as_ref();
+        let first_parked = engines_mut!(self)
+            .parked_sessions_with_ids()
+            .next()
+            .map(|(engine, _, _)| engine);
+        if let Some(parked) = first_parked
+            && let Some((state, mut engine)) = engines_mut!(self).parked_session(parked)
+        {
+            #[cfg(feature = "gui")]
+            crate::plugin_bridge::popup_scope::refresh_for_request(
+                state,
+                &request.method,
+                mgr.into_iter().flat_map(|m| m.popup_instances()),
+            );
             let response = ipc::handler::handle_checked_request(
                 &mut self.services,
                 state,
@@ -414,14 +480,46 @@ impl App {
                 checked,
             );
             self.dispatch_pending_intents();
-            return response;
+            return (response, Some(RootId::Parked(parked)));
         }
         let id = request.id.clone().unwrap_or(serde_json::Value::Null);
-        Handled::Now(ipc::protocol::JsonRpcResponse::error(
-            id,
-            -32000,
-            "no application state available",
-        ))
+        (
+            Handled::Now(ipc::protocol::JsonRpcResponse::error(
+                id,
+                -32000,
+                "no application state available",
+            )),
+            None,
+        )
+    }
+
+    /// 즉시 접수 결과의 Intent를 그 요청을 처리한 문맥의 큐에 넣고 실행한다. 회신을 큐에 넣은 뒤에만 부른다.
+    pub(crate) fn run_accepted_intents(
+        &mut self,
+        root: Option<crate::app::engine_registry::RootId>,
+        intents: Vec<crate::intent::DispatchedIntent>,
+    ) {
+        use crate::app::engine_registry::RootId;
+        let state = match root {
+            Some(RootId::Window(wid)) => self
+                .view
+                .views
+                .get_mut(&wid)
+                .and_then(|view| view.as_main_mut())
+                .map(|main| &mut main.state),
+            Some(RootId::Parked(engine)) => engines_mut!(self)
+                .parked_session(engine)
+                .map(|(state, _)| state),
+            _ => None,
+        };
+        let Some(state) = state else {
+            tracing::warn!("the context of an accepted request is gone; its intents were dropped");
+            return;
+        };
+        for intent in intents {
+            state.dispatch_intent(intent);
+        }
+        self.dispatch_pending_intents();
     }
 }
 
@@ -556,8 +654,73 @@ mod tests {
             missing.join("\n")
         );
     }
+
+    /// `dispatch_checked`는 요청을 넘길 때마다 바로 앞에서 plugin 팝업의 결속 범위를 요청 메서드로
+    /// 다시 만든다. 빠지면 owner 팝업을 연 직후 첫 그리기 전에 온 `file_picker.trigger`가 거절된다.
+    /// 원문 위치만 보는 텍스트 검사이며 실제 실행 경로와 넘기는 인스턴스는 증명하지 않는다.
+    #[test]
+    fn every_dispatch_handover_refreshes_the_bound_popup_scopes_first() {
+        const REFRESH: &str = "popup_scope::refresh_for_request(";
+        const METHOD: &str = "&request.method,";
+        const HANDOVER: &str = "handle_checked_request(";
+        let full = include_str!("intents.rs");
+        let src = full.split("\n#[cfg(test)]").next().unwrap_or(full);
+        let body = src
+            .split("\n    pub(crate) fn dispatch_checked(")
+            .nth(1)
+            .expect("dispatch_checked");
+        let body = body.split("\n    pub(crate) fn ").next().unwrap_or(body);
+        let segments: Vec<&str> = body.split(HANDOVER).collect();
+        let handovers = segments.len() - 1;
+        assert_eq!(
+            handovers, 3,
+            "dispatch_checked 의 `{HANDOVER}` 를 {handovers}개 찾았다. 넘기는 경로가 바뀌었으면 이 검사를 고친다."
+        );
+        let mut missing = Vec::new();
+        for (index, before) in segments[..handovers].iter().enumerate() {
+            let refreshed = before.rfind(REFRESH).is_some_and(|at| {
+                before[at..]
+                    .split(')')
+                    .next()
+                    .is_some_and(|args| args.contains(METHOD))
+            });
+            if !refreshed {
+                missing.push(index + 1);
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "{missing:?}번째 `{HANDOVER}` 앞에 `{REFRESH}..{METHOD}` 가 없다"
+        );
+    }
 }
 
 #[cfg(test)]
 #[path = "intents_approval_tests.rs"]
 mod approval_tests;
+
+/// 한 세션(창 또는 parked)의 요청 묶음을 들어온 순서대로 처리한다. 즉시 요청은 그 세션 상태에 바로 적용하고 Domain
+/// 요청은 들어온 순서대로 돌려준다(호출자가 출처를 붙여 뒤에 처리한다). `view` 는 그 세션의 창이고 parked 세션이면
+/// None 이다. App 의 창 요청 처리(`App::process_state_batches`)와 R3 제품 상태 시험(`app::webview_keys::state_tests`)이
+/// 함께 쓴다.
+pub(crate) fn dispatch_state_intents(
+    core: &mut crate::app::services::AppServices,
+    state: &mut crate::state::MainViewState,
+    engine: &mut EngineMut<'_>,
+    batch: Vec<crate::intent::DispatchedIntent>,
+    plugins: Option<&crate::plugin::PluginManager>,
+    view: Option<&crate::view::ViewBase>,
+) -> Vec<crate::intent::DispatchedIntent> {
+    let mut domain = Vec::new();
+    for intent in batch {
+        #[cfg(debug_assertions)]
+        crate::intent::watch::observe(&intent);
+        match App::classify_intent(&intent) {
+            IntentClass::Domain => domain.push(intent),
+            IntentClass::Immediate => {
+                App::dispatch_one_intent(core, state, engine, &intent, plugins, view)
+            }
+        }
+    }
+    domain
+}

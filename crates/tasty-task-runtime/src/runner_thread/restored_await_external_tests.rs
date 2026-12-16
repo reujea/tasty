@@ -30,6 +30,8 @@ fn ctx_with(
         agent_turns: Default::default(),
         completion: Arc::new(crate::completion::fixture::Resolver::default()),
         report_limits: Default::default(),
+        budget: Default::default(),
+        host_dispatch_timeout: crate::runner_host::HOST_DISPATCH_TIMEOUT,
     };
     (td, ctx)
 }
@@ -53,6 +55,7 @@ fn running_push_wait(ctx: &RunnerContext) -> (String, u64) {
         let mut store = TaskStore::new(mem, HOST_OWNER, ctx.agent_seq.as_ref());
         let t = store
             .create(TaskCreateOpts {
+                created_by_surface: None,
                 workspace_id: 1,
                 name: "push".into(),
                 command: TaskCommand::Custom {
@@ -116,13 +119,11 @@ fn a_restored_push_wait_times_out_in_the_same_process_and_wakes_its_waiter() {
     // 만료 전에 대기자 등록을 기다린다. 등록 뒤의 조회는 Running 스냅샷이라 종결은 만료 경로의
     // wake로만 전달된다.
     let registered_by = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while ctx.task_waker_hub.waiter_count(1, &id) == 0 {
-        assert!(
-            std::time::Instant::now() < registered_by,
-            "대기자가 등록되지 않았다"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    assert!(
+        tasty_utils::test_wait::holds_by(registered_by, || ctx.task_waker_hub.waiter_count(1, &id)
+            > 0),
+        "대기자가 등록되지 않았다"
+    );
 
     expire_overdue_hook_waits(&ctx, deadline - 1);
     assert_eq!(

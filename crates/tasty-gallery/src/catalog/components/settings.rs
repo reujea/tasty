@@ -11,6 +11,7 @@ use tasty_ui_widgets::{
     select, switch,
 };
 
+use super::window_tab_focus::FocusLook;
 use crate::catalog::icons;
 use crate::catalog::spec::{self, StageVariant, TokenChip};
 use crate::catalog::widgets::dialog as kit;
@@ -20,15 +21,15 @@ use crate::catalog::widgets::dialog as kit;
 const FRAME_W: LogicalPx = LogicalPx(620.0);
 const FRAME_H: LogicalPx = LogicalPx(380.0);
 /// 시안 L2 사이드바 폭 168(전시 크기 기준).
-const L2_WIDTH: LogicalPx = LogicalPx(168.0);
+pub(super) const L2_WIDTH: LogicalPx = LogicalPx(168.0);
 /// 시안 L1 탭 좌우 여백 13, 제목 뒤 구분선의 왼쪽 6·오른쪽 14 여백과 높이 20.
-const L1_TAB_PAD_X: LogicalPx = LogicalPx(13.0);
+pub(super) const L1_TAB_PAD_X: LogicalPx = LogicalPx(13.0);
 const L1_SEP_MARGIN_L: LogicalPx = LogicalPx(6.0);
 const L1_SEP_MARGIN_R: LogicalPx = LogicalPx(14.0);
 const L1_SEP_H: LogicalPx = LogicalPx(20.0);
 /// 시안 L2 목록 바깥 여백 6, 항목 세로 여백 5.
-const L2_LIST_PAD: LogicalPx = LogicalPx(6.0);
-const L2_ITEM_PAD_Y: LogicalPx = LogicalPx(5.0);
+pub(super) const L2_LIST_PAD: LogicalPx = LogicalPx(6.0);
+pub(super) const L2_ITEM_PAD_Y: LogicalPx = LogicalPx(5.0);
 /// 시안 콘텐츠 여백 18, 블록 간격 12, 테마 카드 사이 10, 카드 색 띠 34, 카드 라벨 여백 6·9.
 const CONTENT_PAD: LogicalPx = LogicalPx(18.0);
 const CONTENT_GAP: LogicalPx = LogicalPx(12.0);
@@ -48,7 +49,7 @@ const L2_SELECTED: usize = 0;
 
 const FONT_FAMILIES: &[&str] = &["D2Coding", "JetBrains Mono", "Cascadia Code"];
 
-/// 언어 콤보 행 — 내장 3 + 사용자 언어팩 N. `fr` 은 `[meta] name` 을 가진 팩, `xx` 는
+/// 언어 콤보 행 — 내장 4 + 사용자 언어팩 N. `fr` 은 `[meta] name` 을 가진 팩, `xx` 는
 /// `[meta] name` 이 없어 코드가 그대로 라벨이 되는 폴백 케이스.
 const LANGUAGES: &[LanguageOption<'static>] = &[
     LanguageOption {
@@ -62,6 +63,10 @@ const LANGUAGES: &[LanguageOption<'static>] = &[
     LanguageOption {
         code: "ja",
         label: "日本語",
+    },
+    LanguageOption {
+        code: "zh-Hans",
+        label: "简体中文",
     },
     LanguageOption {
         code: "fr",
@@ -105,34 +110,7 @@ thread_local! {
 
 /// Overlays › Settings window — 시안 `SettingsFrame`: L1 탭 줄 아래 L2 사이드바와 콘텐츠, 하단 버튼 줄.
 pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
-    let band_h = theme.titlebar_height + theme.spacing_sm; // 44
-    spec::stage(ui, theme, StageVariant::Center, |ui| {
-        kit::frame_card(ui, theme, FRAME_W, kit::panel_fill(theme), |ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            l1_band(ui, theme, band_h);
-            kit::hsep(ui, theme);
-            // 콘텐츠 높이는 버튼 줄을 뺀 나머지다. 버튼 줄 높이는 직전 프레임에 잰 값을 쓴다.
-            let footer_id = ui.id().with("settings_footer_h");
-            let footer_h: f32 = ui
-                .data(|d| d.get_temp(footer_id))
-                .unwrap_or(theme.item_height_interactive.value());
-            let bw = theme.border_width.value();
-            // 프레임 위아래 테두리와 L1 줄 아래 구분선을 뺀 높이가 사이드바·콘텐츠 열의 높이다.
-            let mid_h = (FRAME_H.value() - band_h.value() - bw * 3.0).max(theme.measure_sm.value());
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                l2_sidebar(ui, theme, mid_h);
-                vsep(ui, theme, mid_h);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                    content(ui, theme, mid_h - footer_h - bw);
-                    kit::hsep(ui, theme);
-                    let r = footer(ui, theme);
-                    ui.data_mut(|d| d.insert_temp(footer_id, r.height()));
-                });
-            });
-        });
-    });
+    spec::stage(ui, theme, StageVariant::Center, |ui| frame(ui, theme));
 
     spec::meta(
         ui,
@@ -166,6 +144,47 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
     );
 }
 
+/// 설정 창 그림(620 × 380). 창 안 탭 포커스 예제도 이 그림을 쓴다.
+pub(super) fn frame(ui: &mut egui::Ui, theme: &Theme) {
+    let band_h = theme.titlebar_height + theme.spacing_sm; // 44
+    kit::frame_card(ui, theme, FRAME_W, kit::panel_fill(theme), |ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        l1_band(
+            ui,
+            theme,
+            band_h,
+            &L1Layout {
+                title: "Settings",
+                tabs: L1_TABS,
+                active: L1_ACTIVE,
+                tab_pad_x: L1_TAB_PAD_X,
+                divider_margin_l: L1_SEP_MARGIN_L,
+            },
+        );
+        kit::hsep(ui, theme);
+        // 콘텐츠 높이는 버튼 줄을 뺀 나머지다. 버튼 줄 높이는 직전 프레임에 잰 값을 쓴다.
+        let footer_id = ui.id().with("settings_footer_h");
+        let footer_h: f32 = ui
+            .data(|d| d.get_temp(footer_id))
+            .unwrap_or(theme.item_height_interactive.value());
+        let bw = theme.border_width.value();
+        // 프레임 위아래 테두리와 L1 줄 아래 구분선을 뺀 높이가 사이드바·콘텐츠 열의 높이다.
+        let mid_h = (FRAME_H.value() - band_h.value() - bw * 3.0).max(theme.measure_sm.value());
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            l2_sidebar(ui, theme, mid_h);
+            vsep(ui, theme, mid_h);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                content(ui, theme, mid_h - footer_h - bw);
+                kit::hsep(ui, theme);
+                let r = footer(ui, theme);
+                ui.data_mut(|d| d.insert_temp(footer_id, r.height()));
+            });
+        });
+    });
+}
+
 /// 설정 창 콘텐츠의 컨트롤 어휘. 시안 갤러리에는 없는 갤러리 전용 예제로, 본체의 행·스위치·
 /// 색 override·언어 선택을 콘텐츠 열 최대 폭(settings-content-max-width)으로 보인다.
 pub fn draw_controls(ui: &mut egui::Ui, theme: &Theme) {
@@ -189,7 +208,7 @@ pub fn draw_controls(ui: &mut egui::Ui, theme: &Theme) {
             ),
             (
                 "language",
-                "language_select() — built-in 3 + packs · code fallback · missing row",
+                "language_select() — built-in 4 + packs · code fallback · missing row",
             ),
         ],
         &[
@@ -203,7 +222,19 @@ pub fn draw_controls(ui: &mut egui::Ui, theme: &Theme) {
     );
 }
 
-fn l1_band(ui: &mut egui::Ui, theme: &Theme, band_h: LogicalPx) {
+/// L1 띠 안의 배치. 전시 크기 카드(`settings`)와 제품 창을 자른 카드(`settings-titlebar-linux`)의 값이 다르다.
+pub(super) struct L1Layout<'a> {
+    pub(super) title: &'a str,
+    pub(super) tabs: &'a [&'a str],
+    /// 선택한 탭의 번호.
+    pub(super) active: usize,
+    /// 탭 좌우 여백.
+    pub(super) tab_pad_x: LogicalPx,
+    /// 제목 뒤 구분선의 왼쪽 여백.
+    pub(super) divider_margin_l: LogicalPx,
+}
+
+pub(super) fn l1_band(ui: &mut egui::Ui, theme: &Theme, band_h: LogicalPx, layout: &L1Layout) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), band_h.value()),
         egui::Sense::hover(),
@@ -218,12 +249,12 @@ fn l1_band(ui: &mut egui::Ui, theme: &Theme, band_h: LogicalPx) {
     // 시안 탭 사이 gap 2.
     row.spacing_mut().item_spacing.x = theme.border_width.value() * 2.0;
     row.label(
-        egui::RichText::new("Settings")
+        egui::RichText::new(layout.title)
             .size(theme.font_size_max.value())
             .strong()
             .color(theme.text_primary().to_egui()),
     );
-    row.add_space(L1_SEP_MARGIN_L.value());
+    row.add_space(layout.divider_margin_l.value());
     let (vr, _) = row.allocate_exact_size(
         egui::vec2(theme.border_width.value(), L1_SEP_H.value()),
         egui::Sense::hover(),
@@ -237,18 +268,36 @@ fn l1_band(ui: &mut egui::Ui, theme: &Theme, band_h: LogicalPx) {
         ),
     );
     row.add_space(L1_SEP_MARGIN_R.value());
-    for (i, t) in L1_TABS.iter().enumerate() {
-        l1_tab(&mut row, theme, t, band_h, i == L1_ACTIVE);
+    for (i, t) in layout.tabs.iter().enumerate() {
+        let active = i == layout.active;
+        let focused = super::window_tab_focus::look() == Some(FocusLook::L1(i));
+        l1_tab(
+            &mut row,
+            theme,
+            t,
+            band_h,
+            layout.tab_pad_x,
+            active,
+            focused,
+        );
     }
 }
 
-fn l1_tab(ui: &mut egui::Ui, theme: &Theme, label: &str, band_h: LogicalPx, active: bool) {
+fn l1_tab(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    label: &str,
+    band_h: LogicalPx,
+    pad: LogicalPx,
+    active: bool,
+    focused: bool,
+) {
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
         egui::FontId::proportional(theme.font_size_body.value()),
         egui::Color32::PLACEHOLDER,
     );
-    let pad = L1_TAB_PAD_X.value();
+    let pad = pad.value();
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(galley.rect.width() + pad * 2.0, band_h.value()),
         egui::Sense::hover(),
@@ -274,6 +323,16 @@ fn l1_tab(ui: &mut egui::Ui, theme: &Theme, label: &str, band_h: LogicalPx, acti
         ui.painter()
             .rect_filled(bar, 0.0, theme.accent_primary().to_egui());
     }
+    // 본체 L1 탭처럼 링을 탭 안쪽에 그리고 밑줄과 focus-ring-offset 만큼 띄운다.
+    if focused {
+        tasty_ui_widgets::paint_tab_inset_ring(
+            ui.painter(),
+            theme,
+            rect,
+            theme.tab_indicator_width(),
+            theme.border_focus().to_egui(),
+        );
+    }
 }
 
 fn l2_sidebar(ui: &mut egui::Ui, theme: &Theme, mid_h: f32) {
@@ -298,16 +357,32 @@ fn l2_sidebar(ui: &mut egui::Ui, theme: &Theme, mid_h: f32) {
                 });
                 kit::hsep(ui, theme);
                 kit::region_sym(ui, L2_LIST_PAD, L2_LIST_PAD, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
+                    // 행 사이는 앱 사이드바처럼 테마 egui 스타일의 세로 항목 간격(spacing-xs)이다.
+                    ui.spacing_mut().item_spacing.y = ui.ctx().style().spacing.item_spacing.y;
+                    let mut ring = None;
                     for (i, label) in L2_SECTIONS.iter().enumerate() {
-                        l2_item(ui, theme, label, i == L2_SELECTED);
+                        let rect = l2_item(ui, theme, label, i == L2_SELECTED);
+                        if super::window_tab_focus::look() == Some(FocusLook::L2(i)) {
+                            ring = Some(rect);
+                        }
+                    }
+                    // 링은 모든 행을 그린 뒤 얹는다(행 간격이 링 폭보다 넓어 앱과 같이 이웃 행에 걸치지 않는다).
+                    if let Some(rect) = ring {
+                        tasty_ui_widgets::paint_control_ring(
+                            ui.painter(),
+                            theme,
+                            rect,
+                            theme.corner_radius_sm.value(),
+                            tasty_ui_widgets::control_ring_gap(theme),
+                            theme.border_focus().to_egui(),
+                        );
                     }
                 });
             });
         });
 }
 
-fn l2_item(ui: &mut egui::Ui, theme: &Theme, label: &str, active: bool) {
+fn l2_item(ui: &mut egui::Ui, theme: &Theme, label: &str, active: bool) -> egui::Rect {
     let font = egui::FontId::proportional(theme.font_size_body.value());
     let row_h = ui.fonts(|f| f.row_height(&font));
     let h = row_h + L2_ITEM_PAD_Y.value() * 2.0;
@@ -332,6 +407,7 @@ fn l2_item(ui: &mut egui::Ui, theme: &Theme, label: &str, active: bool) {
         font,
         fg.to_egui(),
     );
+    rect
 }
 
 fn vsep(ui: &mut egui::Ui, theme: &Theme, mid_h: f32) {
@@ -363,19 +439,14 @@ fn content(ui: &mut egui::Ui, theme: &Theme, h: f32) {
     let cw = (inner.available_width() - CARD_GAP.value()) * 0.5;
     inner.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = CARD_GAP.value();
+        // 카드마다 페이지 테마와 관계없이 그 프리셋 테마의 역할 색을 보인다.
         theme_swatch(
             ui,
             theme,
             cw,
             "Catppuccin Mocha",
             true,
-            &[
-                theme.crust,
-                theme.base,
-                theme.blue,
-                theme.mauve,
-                theme.green,
-            ],
+            &preset_swatches(&mocha_preset()),
         );
         theme_swatch(
             ui,
@@ -383,13 +454,7 @@ fn content(ui: &mut egui::Ui, theme: &Theme, h: f32) {
             cw,
             "Catppuccin Latte",
             false,
-            &[
-                theme.surface2,
-                theme.subtext0,
-                theme.sky,
-                theme.lavender,
-                theme.teal,
-            ],
+            &preset_swatches(&crate::host_shell::latte_theme()),
         );
     });
     note(
@@ -461,7 +526,7 @@ fn controls(ui: &mut egui::Ui, theme: &Theme) {
         note(
             ui,
             theme,
-            "Built-in en/ko/ja plus packs in the Tasty home's lang/<code>/pack.toml. A pack without a \
+            "Built-in en/ko/ja/zh-Hans plus packs in the Tasty home's lang/<code>/pack.toml. A pack without a \
              [meta] name shows its code (xx); a configured code with no pack stays \
              selected as 'zz (not found)' instead of being overwritten.",
         );
@@ -543,6 +608,27 @@ fn override_row(ui: &mut egui::Ui, theme: &Theme, field: &str, value: &str, defa
             tasty_ui_widgets::Ground::Panel,
         );
     });
+}
+
+/// 내장 Mocha 테마 파일을 읽은 프리셋 테마. Latte 카드의 `latte_theme`과 같은 방식이다.
+fn mocha_preset() -> Theme {
+    let file = tasty_themes::ThemeFile::parse(tasty_themes::MOCHA_TOML_TEXT)
+        .expect("builtin mocha.toml ships valid");
+    let (partial, is_light) = file.to_partial();
+    let mut colors = tasty_themes::mocha_fallback_colors();
+    colors.apply_partial(&partial);
+    Theme::with_colors(colors, is_light.unwrap_or(false))
+}
+
+/// 프리셋 테마에서 카드 색 띠 다섯 칸(앱 바탕·패널·primary·agent·success 역할)을 읽는다.
+fn preset_swatches(preset: &Theme) -> [tasty_type_appearance::color::HexColor; 5] {
+    [
+        preset.bg_app(),
+        preset.bg_panel(),
+        preset.accent_primary(),
+        preset.accent_agent(),
+        preset.accent_success(),
+    ]
 }
 
 /// 시안 테마 카드 — 상단 색 띠(높이 34) + 하단 라벨 바(bg-panel). active 시 accent border + ring.
@@ -646,11 +732,11 @@ fn footer(ui: &mut egui::Ui, theme: &Theme) -> egui::Rect {
         .rect
 }
 
-/// Mono 섹션 헤더 — mono 10 uppercase muted (jsx `Mono`).
+/// 섹션 헤더 — font-label 10 uppercase muted (jsx `Mono`).
 fn mono(ui: &mut egui::Ui, theme: &Theme, text: &str) {
     ui.label(
         egui::RichText::new(text.to_uppercase())
-            .monospace()
+            .family(tasty_ui_widgets::label_font_family())
             .size(theme.font_size_micro.value())
             .color(theme.text_muted().to_egui()),
     );
@@ -663,4 +749,39 @@ fn note(ui: &mut egui::Ui, theme: &Theme, text: &str) {
             .size(theme.font_size_caption.value())
             .color(theme.text_muted().to_egui()),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::components::painted::{mocha_latte, paint};
+
+    /// 두 프리셋 카드의 색 띠가 페이지 테마와 관계없이 각 프리셋 테마의 역할 색인지 칠한 사각형으로 본다.
+    #[test]
+    fn preset_cards_paint_each_preset_roles_under_either_page_theme() {
+        let presets = [
+            preset_swatches(&mocha_preset()),
+            preset_swatches(&crate::host_shell::latte_theme()),
+        ];
+        // 두 프리셋의 띠가 달라야 카드가 자기 프리셋을 읽는지 가를 수 있다.
+        assert_ne!(presets[0], presets[1]);
+        for (name, page) in mocha_latte() {
+            let painted = paint(|ui| content(ui, &page, 300.0));
+            let fills: Vec<egui::Color32> = painted
+                .shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r) => Some(r.fill),
+                    _ => None,
+                })
+                .collect();
+            for strip in &presets {
+                let want: Vec<egui::Color32> = strip.iter().map(|c| c.to_egui()).collect();
+                assert!(
+                    fills.windows(want.len()).any(|w| w == want.as_slice()),
+                    "{name}: {want:?} in {fills:?}"
+                );
+            }
+        }
+    }
 }

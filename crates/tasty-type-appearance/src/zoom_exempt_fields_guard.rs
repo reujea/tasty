@@ -31,6 +31,10 @@ enum Reason {
     StatusBar,
     /// OS 창 장식과 맞추는 타이틀바.
     Titlebar,
+    /// 고정 크기 설정창의 크롬.
+    SettingsWindow,
+    /// 사용자가 고르는 사이드바 폭 단계. 배율은 안쪽 내용에만 적용한다.
+    SidebarWidthStep,
 }
 
 /// 각 사유에 대응하는 필드 설명 표지.
@@ -43,6 +47,8 @@ impl Reason {
             Reason::TabBar => "탭바 크롬",
             Reason::StatusBar => "상태바 크롬",
             Reason::Titlebar => "CSD 타이틀바 크롬",
+            Reason::SettingsWindow => "설정창 크롬",
+            Reason::SidebarWidthStep => "사이드바 폭 단계",
         }
     }
 }
@@ -59,6 +65,7 @@ const EXEMPT: &[(&str, Reason)] = &[
     ("border_dash", Reason::Hairline),
     ("border_dash_gap", Reason::Hairline),
     ("status_dot_ring_width", Reason::Hairline),
+    ("focus_ring_offset", Reason::Hairline),
     ("tab_width", Reason::TabBar),
     ("tab_bar_height", Reason::TabBar),
     ("tab_bar_label_font_size", Reason::TabBar),
@@ -66,7 +73,14 @@ const EXEMPT: &[(&str, Reason)] = &[
     ("titlebar_height", Reason::Titlebar),
     ("traffic_size", Reason::Titlebar),
     ("caption_width", Reason::Titlebar),
+    ("caption_glyph_size", Reason::Titlebar),
     ("window_button_size", Reason::Titlebar),
+    ("settings_l1_height", Reason::SettingsWindow),
+    ("settings_window_width", Reason::SettingsWindow),
+    ("settings_window_height", Reason::SettingsWindow),
+    ("sidebar_width_narrow", Reason::SidebarWidthStep),
+    ("sidebar_width_medium", Reason::SidebarWidthStep),
+    ("sidebar_width_wide", Reason::SidebarWidthStep),
 ];
 
 /// 필드 하나의 실측 결과: (이름, `zoomed()` 를 타는가).
@@ -405,6 +419,8 @@ mod tests {
             Reason::TabBar,
             Reason::StatusBar,
             Reason::Titlebar,
+            Reason::SettingsWindow,
+            Reason::SidebarWidthStep,
         ];
         let stray: Vec<&String> = docs
             .iter()
@@ -433,7 +449,12 @@ mod tests {
     const SUPPORTED_ZOOMS: [f32; 3] = [0.85, 1.0, 1.2];
 
     /// 지원 배율을 곱해도 반올림 결과가 같아 값만으로 적용 여부를 구분할 수 없는 필드.
-    const UNOBSERVABLE: &[&str] = &["border_width", "selection_edge_width", "tint_edge_width"];
+    const UNOBSERVABLE: &[&str] = &[
+        "border_width",
+        "focus_ring_offset",
+        "selection_edge_width",
+        "tint_edge_width",
+    ];
 
     /// 배율 적용 여부에 따라 값이 달라지지 않는 필드 집합을 대조한다.
     /// 토큰 값이나 지원 배율이 바뀌면 이 구분도 다시 확인해야 한다.

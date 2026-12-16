@@ -50,8 +50,11 @@ pub(crate) fn drain_pending_intents_in_app(
                 &dispatched.body,
                 &dispatched.origin,
             ) {
-                Ok(Some(intent)) => dispatched.body = Intent::Domain(intent),
-                Ok(None) => {}
+                Ok(crate::app::creation_intent::Resolved::Domain(intent)) => {
+                    dispatched.body = Intent::Domain(*intent)
+                }
+                Ok(crate::app::creation_intent::Resolved::Dropped) => continue,
+                Ok(crate::app::creation_intent::Resolved::Unchanged) => {}
                 Err(error) => {
                     super::report_apply_error(
                         None,
@@ -124,7 +127,10 @@ fn drain_with(
 /// 나머지 이벤트는 여기서 버리며 플러그인 이벤트 버스로 전달하지 않는다.
 /// 헤드리스에서도 이 이벤트를 구독해야 한다면 별도의 전달 경로가 필요하다.
 pub(crate) fn drain_pending_host_events(core: &AppServices, engine: &mut EngineMut<'_>) {
-    engine.runtime.pending_lifecycle_events.clear();
+    // 닫힌 surface 가 세션이었으면 그 사용량을 예산 장부에서 뺀다.
+    for closed in engine.runtime.pending_lifecycle_events.drain(..) {
+        crate::app::session_budget::closed(core, closed.surface_id);
+    }
     for event in engine.take_pending_host_events() {
         if let crate::state::PendingHostEvent::HookFired {
             hook_id, exit_code, ..
@@ -203,7 +209,7 @@ fn route_non_domain(
         | Intent::NewWorkspace { .. } => {
             reject_non_domain("structural intent bypassed journal admission")
         }
-        Intent::RestoreClosedItem => {
+        Intent::RestoreClosedItem { .. } => {
             reject_non_domain("undo intent bypassed journal admission");
         }
         Intent::DirectRename(_) => {
@@ -214,8 +220,10 @@ fn route_non_domain(
         Intent::CommitDivider(_)
         | Intent::MouseCaptureHint { .. }
         | Intent::RemoteBrowser(_)
+        | Intent::ReconnectGraphBase(_)
         | Intent::AttachSizeSync(_)
         | Intent::DisconnectMirror { .. }
+        | Intent::SavedRow { .. }
         | Intent::PatchSettings(_)
         | Intent::Engine(_)
         | Intent::Frame(_)
@@ -245,10 +253,26 @@ fn handle_core_event(core: &mut AppServices, engine: &mut EngineMut<'_>, event: 
             surface_id,
             title,
             body,
-            // 헤드리스에서는 알림음을 재생하지 않는다.
-            source: _,
+            // 헤드리스에서는 알림음을 재생하지 않는다. 대상을 점유한 attach client가 있으면 넘긴다.
+            source,
             merge,
-        } => push_notification(engine, ws_id, surface_id, title, body, level, merge),
+            terminal_event: _,
+            belonging,
+            sound,
+        } => {
+            if push_notification(
+                engine,
+                ws_id,
+                belonging.origin(ws_id, surface_id, &source),
+                title,
+                body,
+                level,
+                merge,
+            ) && sound
+            {
+                engine.hand_notification_sound_to_attach_client(ws_id, surface_id, belonging);
+            }
+        }
         CoreEvent::TerminalMarkSet { surface_id } => {
             if let Some(t) = engine.find_terminal_by_id_mut(surface_id) {
                 t.set_mark();
@@ -280,8 +304,11 @@ fn apply_settings(
     done: Option<crate::app::settings_change::SettingsDone>,
 ) {
     crate::app::task_report::apply(core, &new_settings);
+    crate::app::budget_settings::apply(core, &new_settings);
     crate::app::anomaly_settings::apply(core, &new_settings);
     crate::app::attach_heartbeat::apply(core, &new_settings);
+    core.settings_saves_mut()
+        .seed_plugin_baseline(&engine.runtime.settings.plugin_settings);
     engine.runtime.settings = new_settings.clone();
     core.submit_settings_save(new_settings, None, done);
     // 접수 거절이나 writer 없는 구성의 결과는 바로 나와 있다.
@@ -307,16 +334,19 @@ pub(crate) fn settle_settings_saves(core: &mut AppServices) {
 }
 
 /// 작업 스레드가 남긴 시스템 알림을 알림 intent로 바꾼다. surface를 지정했으면 그 workspace가,
-/// 아니면 활성 workspace가 받는다. workspace가 없으면 그대로 둔다.
+/// 아니면 엔진에 저장한다.
 #[cfg(not(feature = "gui"))]
 pub(crate) fn queue_system_notices(state: &mut RequestContext, engine: &EngineMut<'_>) {
-    let Some(active) = engine
-        .workspace_at(state.active_workspace_index(engine.core))
-        .map(|ws| ws.id)
-    else {
-        return;
-    };
-    for notice in crate::system_notice::take() {
+    queue_notices(state, engine, crate::system_notice::take());
+}
+
+#[cfg(not(feature = "gui"))]
+fn queue_notices(
+    state: &mut RequestContext,
+    engine: &EngineMut<'_>,
+    notices: impl IntoIterator<Item = crate::system_notice::SystemNotice>,
+) {
+    for notice in notices {
         let owner = (notice.surface_id != 0)
             .then(|| {
                 engine
@@ -326,7 +356,7 @@ pub(crate) fn queue_system_notices(state: &mut RequestContext, engine: &EngineMu
             .flatten()
             .and_then(|(index, _)| engine.workspace_at(index))
             .map(|ws| ws.id);
-        let (ws_id, surface_id) = owner.map_or((active, 0), |ws| (ws, notice.surface_id));
+        let (ws_id, surface_id, belonging) = system_notice_placement(owner, notice.surface_id);
         state.dispatch_intent(
             crate::app::command::DomainIntent::PushNotification {
                 level: notice.level,
@@ -336,76 +366,62 @@ pub(crate) fn queue_system_notices(state: &mut RequestContext, engine: &EngineMu
                 body: notice.body,
                 source: notice.source.to_string(),
                 merge: crate::app::command::NotificationMerge::Separate,
+                terminal_event: false,
+                belonging,
+                sound: true,
             }
             .from_system(),
         );
     }
 }
 
+/// 지정 surface를 찾았으면 그 workspace에 속한 알림이고, 아니면 엔진에 저장한다.
+#[cfg(not(feature = "gui"))]
+fn system_notice_placement(
+    owner: Option<u32>,
+    surface_id: u32,
+) -> (u32, u32, crate::app::command::NotificationBelonging) {
+    use crate::app::command::NotificationBelonging;
+    match owner {
+        Some(ws) => (ws, surface_id, NotificationBelonging::Workspace),
+        None => (0, 0, NotificationBelonging::Placed),
+    }
+}
+
 // 헤드리스는 알림을 저장하지만 알림음과 NotificationCreated 이벤트 전송은 생략한다.
+// 새 항목을 만들었으면 true다.
 fn push_notification(
     engine: &mut EngineMut<'_>,
     ws_id: u32,
-    surface_id: u32,
+    origin: crate::notification::NotificationSource,
     title: String,
     body: String,
     level: crate::notification::NotificationLevel,
     merge: crate::app::command::NotificationMerge,
-) {
-    if !engine.has_workspace(ws_id) {
+) -> bool {
+    if origin.workspace().is_some() && !engine.has_workspace(ws_id) {
         tracing::warn!(ws_id, "NotificationPushRequested: workspace not found");
-        return;
+        return false;
     }
-    if merge
-        .add(
-            &mut engine.live.notifications,
-            ws_id,
-            surface_id,
-            title,
-            body,
-            level,
-        )
-        .is_some()
-    {
+    let attention = origin.surface();
+    let created = merge
+        .add(&mut engine.live.notifications, origin, title, body, level)
+        .is_some();
+    if created && let Some(surface_id) = attention {
         // 기존 알림에 합친 경우에는 attention을 다시 올리지 않는다.
         engine.raise_attention(surface_id, AttentionKind::Completion);
     }
+    created
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::services::builder::AppServicesBuilder;
     use crate::ipc::caller::CallerContext;
     use crate::ipc::protocol::JsonRpcRequest;
-    use std::sync::{Arc, Mutex};
 
     // 큐 처리 유무에 따른 누적 차이가 드러나도록 요청을 반복한다.
     const N: usize = 128;
-
-    fn test_core() -> AppServices {
-        AppServicesBuilder::new()
-            .with_clock(Arc::new(
-                crate::adapters::test::fake_clock::FakeClock::default(),
-            ))
-            .with_clipboard(Arc::new(
-                crate::adapters::test::mock_clipboard::MockClipboard::default(),
-            ))
-            .with_home(Arc::new(crate::adapters::test::tmp_home::TmpHome::new(
-                tempfile::tempdir().expect("tmp").keep(),
-            )))
-            .with_sound_player(Arc::new(crate::ports::notification_sound::NoopPlayer))
-            .with_memory(Arc::new(Mutex::new(
-                tasty_memory::testing::InMemoryStorage::new(),
-            )))
-            .with_themes(Arc::new(tasty_themes::ThemeStore::new()))
-            .with_preset_store(Arc::new(Mutex::new(
-                tasty_presets::PresetStore::load_default(),
-            )))
-            .with_settings_storage(Arc::new(tasty_settings::FileSettingsStorage))
-            .build()
-            .expect("test AppServices")
-    }
 
     fn fixture() -> (
         AppServices,
@@ -420,7 +436,12 @@ mod tests {
             .all_surface_ids()
             .first()
             .expect("fixture workspace has a surface");
-        (test_core(), state, engine_session, surface_id)
+        (
+            crate::adapters::ipc::handler::cli_entry_tests::test_core(),
+            state,
+            engine_session,
+            surface_id,
+        )
     }
 
     fn request(method: &str, params: serde_json::Value) -> JsonRpcRequest {
@@ -558,6 +579,9 @@ mod tests {
                     body: format!("{title} cause"),
                     source: "test".into(),
                     merge,
+                    terminal_event: false,
+                    belonging: crate::app::command::NotificationBelonging::Workspace,
+                    sound: true,
                 }
                 .from_system(),
             );
@@ -593,6 +617,156 @@ mod tests {
         push(&mut state, "osc 2", info, NotificationMerge::Coalesce);
         drain_pending_intents(&mut core, &mut state, &mut engine);
         assert_eq!(engine.live.notifications.unread_count(), 4);
+    }
+
+    #[cfg(not(feature = "gui"))]
+    #[test]
+    fn notices_for_missing_surfaces_reach_an_empty_engine() {
+        let (mut state, mut session) =
+            crate::state::tests::test_state_from_model(Default::default());
+        let mut engine = session.borrow_mut();
+        assert!(engine.workspaces().is_empty());
+        let mut core = crate::ipc::handler::cli_entry_tests::test_core();
+        queue_notices(
+            &mut state,
+            &engine,
+            [0, 42].map(|sid| {
+                crate::system_notice::SystemNotice::warning(
+                    "hook",
+                    "warning".into(),
+                    sid.to_string(),
+                )
+                .on_surface(sid)
+            }),
+        );
+        drain_pending_intents(&mut core, &mut state, &mut engine);
+        let rows = crate::ipc::handler::notification::handle_notification_list(
+            &engine.as_ref(),
+            serde_json::json!(1),
+        )
+        .result
+        .unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        for row in rows.as_array().unwrap() {
+            assert_eq!(row["source_kind"], "host");
+            assert!(row["workspace_id"].is_null() && row["surface_id"].is_null());
+        }
+    }
+
+    /// Given 시스템 사건, When 지정 surface를 엔진에서 찾았다/못 찾았다, Then 그 workspace에 속하거나
+    /// 엔진에 저장한다.
+    #[cfg(not(feature = "gui"))]
+    #[test]
+    fn a_headless_system_notice_belongs_only_to_the_workspace_of_its_found_surface() {
+        use crate::app::command::NotificationBelonging::{Placed, Workspace};
+        assert_eq!(system_notice_placement(Some(20), 7), (20, 7, Workspace));
+        for surface_id in [7, 0] {
+            assert_eq!(system_notice_placement(None, surface_id), (0, 0, Placed));
+        }
+    }
+
+    /// Given workspace를 점유하고 효과를 선언한 client, When headless drain이 알림을 저장한다, Then
+    /// 놓였을 뿐인 알림은 저장만 되고 소리 프레임이 없으며 속한 알림은 프레임 하나다. 출처가
+    /// 다른 알림은 나누고 같은 출처의 반복만 병합한다.
+    #[test]
+    fn headless_hands_only_sounds_of_notifications_that_belong_to_the_workspace() {
+        use crate::app::command::NotificationBelonging::{self, Placed, Workspace};
+        use crate::app::command::{DomainIntent, NotificationMerge};
+        let (mut core, mut state, mut engine_session, _sid) = fixture();
+        let mut engine = engine_session.borrow_mut();
+        let ws_id = engine.workspace_at(0).expect("workspace").id;
+        let hub = tasty_ipc::stream_hub::StreamHub::new();
+        let client = hub.alloc_id();
+        let rx = hub.register(client);
+        engine.remote.set_notifier(hub.clone());
+        engine
+            .live
+            .occupancy
+            .acquire_workspace(ws_id, &[], &[], client)
+            .expect("workspace lock");
+        hub.enable_terminal_effects(client);
+        let sounds = || {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .filter(|frame| {
+                    String::from_utf8_lossy(&frame.payload).contains("notification_sound")
+                })
+                .count()
+        };
+        let push_with = |state: &mut RequestContext,
+                         level,
+                         merge: NotificationMerge,
+                         belonging: NotificationBelonging,
+                         sound: bool| {
+            state.dispatch_intent(
+                DomainIntent::PushNotification {
+                    level,
+                    ws_id,
+                    surface_id: 0,
+                    title: "t".into(),
+                    body: "b".into(),
+                    source: "test".into(),
+                    merge,
+                    terminal_event: false,
+                    belonging,
+                    sound,
+                }
+                .from_system(),
+            );
+        };
+        let push = |state: &mut RequestContext, level, merge, belonging| {
+            push_with(state, level, merge, belonging, true)
+        };
+        let unread = |engine: &EngineMut<'_>| engine.live.notifications.unread_count();
+        let (info, warning, error) = (
+            crate::notification::NotificationLevel::Info,
+            crate::notification::NotificationLevel::Warning,
+            crate::notification::NotificationLevel::Error,
+        );
+
+        push(&mut state, info, NotificationMerge::Coalesce, Placed);
+        drain_pending_intents(&mut core, &mut state, &mut engine);
+        assert_eq!((unread(&engine), sounds()), (1, 0), "놓였을 뿐인 알림");
+
+        push(&mut state, warning, NotificationMerge::Coalesce, Workspace);
+        drain_pending_intents(&mut core, &mut state, &mut engine);
+        assert_eq!((unread(&engine), sounds()), (2, 1), "속한 알림");
+
+        // 같은 레벨이어도 출처가 다르면 독립적으로 알린다.
+        let items = engine.live.notifications.all().count();
+        push(&mut state, info, NotificationMerge::Coalesce, Workspace);
+        drain_pending_intents(&mut core, &mut state, &mut engine);
+        assert_eq!(engine.live.notifications.all().count(), items + 1);
+        assert_eq!(sounds(), 1);
+        assert_eq!(
+            engine.live.notifications.unread_counts(Some(ws_id)).total(),
+            2
+        );
+
+        let items = engine.live.notifications.all().count();
+        push(&mut state, info, NotificationMerge::Coalesce, Workspace);
+        drain_pending_intents(&mut core, &mut state, &mut engine);
+        assert_eq!(engine.live.notifications.all().count(), items);
+        assert_eq!(sounds(), 0, "같은 출처에 합쳐진 알림");
+
+        // 별도 저장한 시스템 사건은 뒤에 오는 워크스페이스 알림의 소리를 막지 않는다.
+        push(&mut state, error, NotificationMerge::Separate, Placed);
+        push(&mut state, error, NotificationMerge::Coalesce, Workspace);
+        drain_pending_intents(&mut core, &mut state, &mut engine);
+        assert_eq!(engine.live.notifications.all().count(), items + 2);
+        assert_eq!(sounds(), 1, "시스템 사건과 구분한 워크스페이스 알림");
+
+        // 소리 없는 알림(벨 알림)은 새 항목으로 저장되지만 소리 프레임을 만들지 않는다.
+        let items = engine.live.notifications.all().count();
+        push_with(
+            &mut state,
+            warning,
+            NotificationMerge::Separate,
+            Workspace,
+            false,
+        );
+        drain_pending_intents(&mut core, &mut state, &mut engine);
+        assert_eq!(engine.live.notifications.all().count(), items + 1);
+        assert_eq!(sounds(), 0, "소리 없는 알림");
     }
 
     // 반복해서 큐에 넣도록 once가 아닌 훅을 등록한다.
@@ -639,6 +813,7 @@ mod tests {
             .task_create(
                 engine.task_scope,
                 tasty_agent::task::TaskCreateOpts {
+                    created_by_surface: None,
                     workspace_id: ws,
                     name: "push-wait".to_string(),
                     command: TaskCommand::Run {

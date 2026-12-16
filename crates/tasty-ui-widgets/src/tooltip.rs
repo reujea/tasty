@@ -2,6 +2,7 @@
 //! 호버와 대기 시간은 호출자가 판단하며 egui 전역 도움말 설정은 바꾸지 않는다.
 
 use tasty_type_appearance::theme::Theme;
+use tasty_type_geometry::length::LogicalPx;
 
 /// 버블이 앵커의 어느 쪽에 뜨는지 — 앵커 rect 중앙 기준.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -23,11 +24,13 @@ pub struct Tooltip<'a> {
     /// 본문 아래 muted 둘째 줄. 로딩 중인 탭·카드·아바타의 상태 문구 등.
     second_line: Option<&'a str>,
     placement: TooltipPlacement,
-    /// 버블 `Area` 의 고유 id — 한 프레임에 여러 버블(specimen 4 placement)을 그릴 때
+    /// 버블을 그리는 Tooltip 레이어의 id — 한 프레임에 여러 버블(specimen 4 placement)을 그릴 때
     /// 충돌을 막는다. 기본값은 단일 사용을 가정한 고정 id.
     id: egui::Id,
     /// [`Tooltip::placement_clear_of_native`]가 정한 버블 사각형. 있으면 그 자리에 그린다.
     resolved: Option<egui::Rect>,
+    /// 본문을 mono 로 그린다. 경로 같은 값을 보일 때 쓴다.
+    mono: bool,
 }
 
 impl<'a> Tooltip<'a> {
@@ -38,6 +41,7 @@ impl<'a> Tooltip<'a> {
             placement: TooltipPlacement::default(),
             id: egui::Id::new("tasty_tooltip"),
             resolved: None,
+            mono: false,
         }
     }
 
@@ -47,13 +51,19 @@ impl<'a> Tooltip<'a> {
         self
     }
 
+    /// 본문을 mono 로 그린다.
+    pub fn mono(mut self, mono: bool) -> Self {
+        self.mono = mono;
+        self
+    }
+
     /// 앵커 기준 배치.
     pub fn placement(mut self, placement: TooltipPlacement) -> Self {
         self.placement = placement;
         self
     }
 
-    /// 버블 `Area` id 의 출처 — 한 페이지에 여러 버블을 동시에 그릴 때 고유화한다.
+    /// 버블 레이어 id 의 출처 — 한 페이지에 여러 버블을 동시에 그릴 때 고유화한다.
     pub fn id_source(mut self, source: impl std::hash::Hash) -> Self {
         self.id = egui::Id::new(source);
         self
@@ -110,6 +120,36 @@ impl<'a> Tooltip<'a> {
         }
     }
 
+    /// 앵커 아래에 두고 버블의 오른쪽 변을 앵커의 오른쪽 변에 맞춘다. 창 오른쪽 끝의 버튼(설정창 제목 줄의
+    /// 닫기)에서 버블이 창 안에 머물게 한다. 앵커와의 간격은 [`TooltipPlacement::Bottom`]과 같다.
+    pub fn below_end(self, ctx: &egui::Context, theme: &Theme, anchor: egui::Rect) -> Self {
+        let size = self.bubble_size(ctx, theme);
+        let min = egui::pos2(
+            anchor.right() - size.x,
+            anchor.bottom() + theme.spacing_xs.value(),
+        );
+        Self {
+            placement: TooltipPlacement::Bottom,
+            resolved: Some(egui::Rect::from_min_size(min, size)),
+            ..self
+        }
+    }
+
+    /// 앵커 위에 두고 버블의 오른쪽 변을 앵커의 오른쪽 변에 맞춘다(placement top, align end). 사이드바 행 안의 작은
+    /// 표시(실행 수 등)가 제 툴팁을 표시 바로 위에 둘 때 쓴다. 앵커와의 간격은 [`TooltipPlacement::Top`]과 같다.
+    pub fn above_end(self, ctx: &egui::Context, theme: &Theme, anchor: egui::Rect) -> Self {
+        let size = self.bubble_size(ctx, theme);
+        let min = egui::pos2(
+            anchor.right() - size.x,
+            anchor.top() - theme.spacing_xs.value() - size.y,
+        );
+        Self {
+            placement: TooltipPlacement::Top,
+            resolved: Some(egui::Rect::from_min_size(min, size)),
+            ..self
+        }
+    }
+
     /// 버블의 왼쪽 위 모서리를 `min`에 둔다. 창 밖으로 나가면 egui가 안으로 당긴다.
     pub fn at(self, min: egui::Pos2) -> Self {
         Self {
@@ -154,18 +194,24 @@ impl<'a> Tooltip<'a> {
     }
 
     fn paint(self, ctx: &egui::Context, theme: &Theme, pos: egui::Pos2, pivot: egui::Align2) {
-        let pad_x = theme.spacing_sm.value();
-        let pad_y = theme.spacing_xs.value();
         let job = self.layout_job(theme);
-
+        let screen = ctx.screen_rect();
+        // The area keeps the tooltip layer order, the first-frame sizing pass and the fade-in.
+        // Its own clip is empty so no widget it registers (area, frame, text, child uis) has a
+        // positive interact rect: egui's hit test skips those, and a click on the bubble
+        // reaches the widget under it. The bubble is painted with a screen-clipped painter.
         egui::Area::new(self.id)
             .order(egui::Order::Tooltip)
-            .fixed_pos(pos)
+            .fixed_pos(constrained_pivot_pos(ctx, self.id, pos, pivot, screen))
             .pivot(pivot)
-            .constrain(true) // 화면/모달 밖으로 나가면 egui 기본 constrain 이 안으로 당김.
+            .constrain_to(egui::Rect::NOTHING)
+            .constrain(false)
             .interactable(false)
             .show(ctx, |ui| {
-                egui::Frame::new()
+                // `with_clip_rect` would intersect with the empty clip; replace it instead.
+                let mut painter = ui.painter().clone();
+                painter.set_clip_rect(screen);
+                let frame = egui::Frame::new()
                     .fill(theme.surface_raised().to_egui())
                     .stroke(egui::Stroke::new(
                         theme.border_width.value(),
@@ -173,11 +219,27 @@ impl<'a> Tooltip<'a> {
                     ))
                     .corner_radius(theme.corner_radius.value())
                     .shadow(theme.shadow_popover().to_egui())
-                    .inner_margin(egui::Margin::symmetric(pad_x as i8, pad_y as i8))
-                    .show(ui, |ui| {
-                        ui.set_max_width(theme.tooltip_max_width.value());
-                        ui.label(job);
-                    });
+                    .inner_margin(egui::Margin::symmetric(
+                        theme.spacing_sm.value() as i8,
+                        theme.spacing_xs.value() as i8,
+                    ));
+                let mut prepared = frame.begin(ui);
+                let content = &mut prepared.content_ui;
+                content.set_max_width(theme.tooltip_max_width.value());
+                let (text_pos, galley, text) = egui::Label::new(job)
+                    .selectable(false)
+                    .layout_in_ui(content);
+                let fallback = content.visuals().text_color();
+                // As `Frame::Prepared::paint` and `Label::ui` do: frame (with its shadow) and text
+                // only when their own rect shows on screen.
+                let body = frame.widget_rect(content.min_rect());
+                if body.intersects(screen) {
+                    painter.add(frame.paint(content.min_rect()));
+                }
+                if text.rect.intersects(screen) {
+                    painter.galley(text_pos, galley, fallback);
+                }
+                prepared.end(ui);
             });
     }
 
@@ -196,7 +258,11 @@ impl<'a> Tooltip<'a> {
             self.text,
             0.0,
             egui::TextFormat {
-                font_id: egui::FontId::proportional(caption),
+                font_id: if self.mono {
+                    egui::FontId::monospace(caption)
+                } else {
+                    egui::FontId::proportional(caption)
+                },
                 color: theme.tooltip_fg().to_egui(),
                 // 줄 높이는 caption 글꼴 크기에 line_height_ui를 곱한다.
                 line_height: Some(caption * theme.line_height_ui),
@@ -224,7 +290,7 @@ impl<'a> Tooltip<'a> {
     }
 
     /// 버블 크기 — 텍스트 + padding + 테두리.
-    fn bubble_size(&self, ctx: &egui::Context, theme: &Theme) -> egui::Vec2 {
+    pub fn bubble_size(&self, ctx: &egui::Context, theme: &Theme) -> egui::Vec2 {
         let text = ctx.fonts(|f| f.layout_job(self.layout_job(theme)).size());
         let border = theme.border_width.scaled(2.0).value();
         egui::vec2(
@@ -232,6 +298,48 @@ impl<'a> Tooltip<'a> {
             text.y + theme.spacing_xs.scaled(2.0).value() + border,
         )
     }
+}
+
+/// The pivot position an `egui::Area` with `pivot` at `pos` and `constrain(true)` keeps this
+/// frame: its last known size (on the first, sizing frame the default area size limited to
+/// the screen) anchored at the pivot, pulled into `screen`, and stored back as a pivot
+/// position (egui 0.31.1 `Area::begin`, `AreaState::set_left_top_pos` and
+/// `Context::constrain_window_rect_to_area`).
+fn constrained_pivot_pos(
+    ctx: &egui::Context,
+    id: egui::Id,
+    pos: egui::Pos2,
+    pivot: egui::Align2,
+    screen: egui::Rect,
+) -> egui::Pos2 {
+    use egui::emath::GuiRounding;
+    let size = egui::AreaState::load(ctx, id)
+        .and_then(|state| state.size)
+        .unwrap_or_else(|| ctx.style().spacing.default_area_size.min(screen.size()));
+    let factor = egui::vec2(pivot.x().to_factor(), pivot.y().to_factor());
+    let left_top = (pos - factor * size).round_ui();
+    let window = egui::Rect::from_min_size(left_top, size).round_ui();
+    // Along one axis: keep the window inside `screen`, unless it is larger, then let it hang out
+    // by the excess on either side.
+    let along = |min: LogicalPx, len: LogicalPx, lo: LogicalPx, hi: LogicalPx| -> LogicalPx {
+        let margin = (len - (hi - lo)).max(LogicalPx(0.0));
+        min.min(hi + margin - len).max(lo - margin)
+    };
+    let x = along(
+        LogicalPx(window.min.x),
+        LogicalPx(window.width()),
+        LogicalPx(screen.left()),
+        LogicalPx(screen.right()),
+    );
+    let y = along(
+        LogicalPx(window.min.y),
+        LogicalPx(window.height()),
+        LogicalPx(screen.top()),
+        LogicalPx(screen.bottom()),
+    );
+    let min = egui::pos2(x.value(), y.value());
+    let min = egui::Rect::from_min_size(min, window.size()).round_ui().min;
+    min + factor * size
 }
 
 /// 위·아래 후보 버블의 사각형. 가로는 창 가장자리에서 `tooltip-offset`만큼 안쪽으로 당긴다.
@@ -348,6 +456,57 @@ pub fn tooltip_hover_delay_elapsed(
     }
 }
 
+/// `id`로 그린 버블([`Tooltip::id_source`]의 결과)이 지금 보이면 그 사각형. 크기를 재는 첫 패스처럼 보이지 않는
+/// 동안은 `None`이다. 네이티브 콘텐츠(WebView) 위에 선 버블의 자리를 호출자가 비울 때 쓴다.
+pub fn shown_tooltip_rect(ctx: &egui::Context, id: egui::Id) -> Option<egui::Rect> {
+    let layer = egui::LayerId::new(egui::Order::Tooltip, id);
+    ctx.memory(|memory| {
+        memory
+            .areas()
+            .is_visible(&layer)
+            .then(|| memory.area_rect(id))
+            .flatten()
+    })
+}
+
+/// `response`를 `tooltip-delay`만큼 호버하면 그 옆 `placement` 쪽에 `text` 버블을 띄우고, 이번 패스에 보인 버블의
+/// 사각형을 돌려준다. egui `on_hover_text`와 달리 방향을 정하고 버블 자리를 호출자가 안다.
+pub fn hover_tooltip_toward(
+    ui: &egui::Ui,
+    theme: &Theme,
+    response: &egui::Response,
+    text: &str,
+    placement: TooltipPlacement,
+) -> Option<egui::Rect> {
+    if !tooltip_hover_delay_elapsed(ui.ctx(), theme, response.id, response.hovered()) {
+        return None;
+    }
+    let source = ("tasty_hover_tooltip", response.id);
+    Tooltip::new(text)
+        .placement(placement)
+        .id_source(source)
+        .show(ui, theme, response.rect);
+    shown_tooltip_rect(ui.ctx(), egui::Id::new(source))
+}
+
+/// [`hover_tooltip_toward`]와 같되 버블을 앵커 위에 두고 오른쪽 변을 앵커의 오른쪽 변에 맞춘다([`Tooltip::above_end`]).
+pub fn hover_tooltip_above_end(
+    ui: &egui::Ui,
+    theme: &Theme,
+    response: &egui::Response,
+    text: &str,
+) -> Option<egui::Rect> {
+    if !tooltip_hover_delay_elapsed(ui.ctx(), theme, response.id, response.hovered()) {
+        return None;
+    }
+    let source = ("tasty_hover_tooltip", response.id);
+    Tooltip::new(text)
+        .id_source(source)
+        .above_end(ui.ctx(), theme, response.rect)
+        .show(ui, theme, response.rect);
+    shown_tooltip_rect(ui.ctx(), egui::Id::new(source))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,6 +528,41 @@ mod tests {
                 .placement;
         });
         placement
+    }
+
+    /// Given 창 오른쪽 끝의 24 버튼, When 아래·끝 맞춤으로 두면, Then 버블은 버튼 아래 `space-xs`에 있고
+    /// 오른쪽 변이 버튼의 오른쪽 변과 같다.
+    #[test]
+    fn below_end_puts_the_bubble_under_the_anchor_with_right_edges_aligned() {
+        let th = theme();
+        let anchor = egui::Rect::from_min_size(egui::pos2(1068.0, 6.0), egui::vec2(24.0, 24.0));
+        let ctx = egui::Context::default();
+        let _output = ctx.run(egui::RawInput::default(), |ctx| {
+            let rect = Tooltip::new("Close")
+                .below_end(ctx, &th, anchor)
+                .resolved
+                .expect("below_end resolves the bubble");
+            assert_eq!(rect.right(), anchor.right());
+            assert_eq!(rect.top(), anchor.bottom() + th.spacing_xs.value());
+            assert!(rect.width() > anchor.width());
+        });
+    }
+
+    /// Given 행 안의 16 표시, When 위·끝 맞춤으로 두면, Then 버블은 표시 위 `space-xs`에 있고 오른쪽 변이 표시의
+    /// 오른쪽 변과 같다.
+    #[test]
+    fn above_end_puts_the_bubble_over_the_anchor_with_right_edges_aligned() {
+        let th = theme();
+        let anchor = egui::Rect::from_min_size(egui::pos2(180.0, 300.0), egui::vec2(16.0, 16.0));
+        let ctx = egui::Context::default();
+        let _output = ctx.run(egui::RawInput::default(), |ctx| {
+            let tip = Tooltip::new("3 running surfaces").above_end(ctx, &th, anchor);
+            assert_eq!(tip.placement, TooltipPlacement::Top);
+            let rect = tip.resolved.expect("above_end resolves the bubble");
+            assert_eq!(rect.right(), anchor.right());
+            assert_eq!(rect.bottom(), anchor.top() - th.spacing_xs.value());
+            assert!(rect.width() > anchor.width());
+        });
     }
 
     #[test]
@@ -688,5 +882,291 @@ mod tests {
             );
             assert_eq!(t.placement, TooltipPlacement::Top);
         });
+    }
+
+    /// Pressing and dragging on an open bubble starts no egui interaction: the bubble holds no
+    /// widget, so the pointer stays with what is under the bubble.
+    #[test]
+    fn a_drag_on_the_bubble_is_not_taken_by_its_text() {
+        let theme = theme();
+        let ctx = egui::Context::default();
+        let anchor = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(80.0, 24.0));
+        let on_text = egui::pos2(140.0, 140.0);
+        let steps = [
+            vec![],
+            vec![egui::Event::PointerMoved(on_text)],
+            vec![egui::Event::PointerButton {
+                pos: on_text,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerMoved(on_text + egui::vec2(30.0, 0.0))],
+        ];
+        let mut used = false;
+        for (i, events) in steps.into_iter().enumerate() {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                time: Some(i as f64 * 0.1),
+                events,
+                ..Default::default()
+            };
+            let _output = ctx.run(input, |ctx| {
+                Tooltip::new("Close tab · 20s\nCopying to clipboard · 3s")
+                    .placement(TooltipPlacement::Bottom)
+                    .show_in(ctx, &theme, anchor);
+            });
+            used |= ctx.is_using_pointer() || ctx.dragged_id().is_some();
+        }
+        assert!(!used);
+    }
+
+    /// The bubble frame painted in `output`: the raised-fill rect (also inside a shape list)
+    /// whose clip lets it show.
+    fn bubble_frames(output: &egui::FullOutput, theme: &Theme) -> Vec<(usize, egui::Rect)> {
+        fn raised(shape: &egui::Shape, fill: egui::Color32) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| raised(s, fill)),
+                egui::Shape::Rect(r) if r.fill == fill => Some(r.rect),
+                _ => None,
+            }
+        }
+        let fill = theme.surface_raised().to_egui();
+        output
+            .shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| raised(&c.shape, fill).map(|rect| (i, c.clip_rect, rect)))
+            .filter(|(_, clip, rect)| clip.contains_rect(*rect))
+            .map(|(i, _, rect)| (i, rect))
+            .collect()
+    }
+
+    fn input_at(time: f64, events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        }
+    }
+
+    /// A click on an open bubble reaches the widget under it: the bubble covers a
+    /// neighbouring widget (a loading tab tooltip over the next tab) without taking its click.
+    #[test]
+    fn a_click_on_the_bubble_reaches_the_widget_under_it() {
+        let theme = theme();
+        let ctx = egui::Context::default();
+        let anchor = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(80.0, 24.0));
+        let under = egui::Rect::from_min_size(egui::pos2(60.0, 124.0), egui::vec2(240.0, 60.0));
+        let on_bubble = egui::pos2(140.0, 140.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: on_bubble,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let steps = [
+            vec![],
+            vec![egui::Event::PointerMoved(on_bubble)],
+            vec![press(true)],
+            vec![press(false)],
+            vec![],
+        ];
+        let mut clicked = false;
+        let mut covered = Vec::new();
+        for (i, events) in steps.into_iter().enumerate() {
+            let pressing = events
+                .iter()
+                .any(|e| matches!(e, egui::Event::PointerButton { .. }));
+            let output = ctx.run(input_at(i as f64 * 0.1, events), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    clicked |= ui.put(under, egui::Button::new("next tab")).clicked();
+                });
+                Tooltip::new("Close tab · 20s\nCopying to clipboard · 3s")
+                    .placement(TooltipPlacement::Bottom)
+                    .show_in(ctx, &theme, anchor);
+            });
+            if pressing {
+                covered.push(
+                    bubble_frames(&output, &theme)
+                        .iter()
+                        .any(|(_, rect)| rect.contains(on_bubble)),
+                );
+            }
+        }
+        assert_eq!(
+            covered,
+            [true, true],
+            "the bubble is drawn over the click point"
+        );
+        assert!(clicked, "the widget under the bubble did not get the click");
+    }
+
+    /// Like before, the bubble is an area on the tooltip order, so it is drawn under the
+    /// painters the app puts on that order without an area (toasts, drop overlay, tab drag
+    /// marker), whatever its id hashes to.
+    #[test]
+    fn the_bubble_is_drawn_under_the_tooltip_order_painters_for_any_id() {
+        let theme = theme();
+        let anchor = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(80.0, 24.0));
+        let marker = theme.accent_primary().to_egui();
+        let painters = ["toast_layer", "drop_overlay", "tab_drag_overlay"];
+        for source in 0..40 {
+            let ctx = egui::Context::default();
+            let mut output = None;
+            for step in 0..3 {
+                output = Some(ctx.run(input_at(f64::from(step), Vec::new()), |ctx| {
+                    for name in painters {
+                        ctx.layer_painter(egui::LayerId::new(
+                            egui::Order::Tooltip,
+                            egui::Id::new(name),
+                        ))
+                        .rect_filled(
+                            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(4.0, 4.0)),
+                            0.0,
+                            marker,
+                        );
+                    }
+                    Tooltip::new("tip")
+                        .id_source(source)
+                        .placement(TooltipPlacement::Bottom)
+                        .show_in(ctx, &theme, anchor);
+                }));
+            }
+            let output = output.expect("ran");
+            let frame = bubble_frames(&output, &theme)
+                .first()
+                .map(|(i, _)| *i)
+                .expect("the bubble is drawn");
+            let first_marker = output
+                .shapes
+                .iter()
+                .position(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == marker))
+                .expect("the painters draw");
+            assert!(
+                frame < first_marker,
+                "id source {source}: bubble at {frame}, painter at {first_marker}"
+            );
+        }
+    }
+
+    /// The bubble lands where an `egui::Area` with `constrain(true)` puts the same pivot and size,
+    /// on every frame including the first, sizing one: pulled in at an edge, hanging out by the
+    /// excess when larger than the screen, and on the sizing frame with the default size limited
+    /// to a screen smaller than it.
+    #[test]
+    fn the_bubble_lands_where_a_constrained_area_would() {
+        let theme = theme();
+        let long =
+            "/home/someone/workspace/a-long-project/crates/some-crate/src/deeply/nested/module.rs";
+        let cases = [
+            (
+                "Close tab · 20s\nCopying · 3s",
+                egui::vec2(800.0, 600.0),
+                egui::pos2(790.0, 590.0),
+                egui::Align2::CENTER_TOP,
+                false,
+            ),
+            (
+                long,
+                egui::vec2(120.0, 30.0),
+                egui::pos2(60.0, 15.0),
+                egui::Align2::CENTER_TOP,
+                true,
+            ),
+            (
+                "Close tab · 20s\nCopying · 3s",
+                egui::vec2(100.0, 40.0),
+                egui::pos2(80.0, 20.0),
+                egui::Align2::CENTER_TOP,
+                false,
+            ),
+            (
+                "tip at the left edge",
+                egui::vec2(800.0, 600.0),
+                egui::pos2(2.0, 2.0),
+                egui::Align2::RIGHT_CENTER,
+                false,
+            ),
+        ];
+        for (case, (text, screen, pos, pivot, mono)) in cases.into_iter().enumerate() {
+            let ctx = egui::Context::default();
+            let ours = egui::Id::new(("ours", case));
+            let reference = egui::Id::new(("reference", case));
+            for step in 0..4 {
+                let _output = ctx.run(input_in(screen, f64::from(step) * 0.1), |ctx| {
+                    Tooltip::new(text)
+                        .mono(mono)
+                        .id_source(("ours", case))
+                        .paint(ctx, &theme, pos, pivot);
+                    let size = ctx
+                        .memory(|m| m.area_rect(ours))
+                        .expect("the bubble area is stored")
+                        .size();
+                    egui::Area::new(reference)
+                        .order(egui::Order::Tooltip)
+                        .fixed_pos(pos)
+                        .pivot(pivot)
+                        .constrain(true)
+                        .interactable(false)
+                        .show(ctx, |ui| {
+                            ui.allocate_space(size);
+                        });
+                });
+                let rect = |id| ctx.memory(|m| m.area_rect(id));
+                assert_eq!(rect(ours), rect(reference), "case {case} step {step}");
+            }
+        }
+    }
+
+    /// A bubble whose body is off screen draws nothing, its shadow included, as an area frame and
+    /// label skip what does not show. A bubble that was taller than the screen and gets short
+    /// again is placed from its last size for one frame, above the screen.
+    #[test]
+    fn an_off_screen_bubble_draws_nothing() {
+        let theme = theme();
+        let ctx = egui::Context::default();
+        let screen = egui::vec2(200.0, 100.0);
+        let tall = "line\n".repeat(20);
+        let at = egui::pos2(100.0, 50.0);
+        let mut counts = Vec::new();
+        for (step, text) in [tall.as_str(), tall.as_str(), "x", "x"]
+            .into_iter()
+            .enumerate()
+        {
+            let output = ctx.run(input_in(screen, step as f64), |ctx| {
+                Tooltip::new(text).paint(ctx, &theme, at, egui::Align2::CENTER_BOTTOM);
+            });
+            counts.push(
+                output
+                    .shapes
+                    .iter()
+                    .filter(|c| !matches!(c.shape, egui::Shape::Noop))
+                    .count(),
+            );
+        }
+        assert_eq!(
+            counts[2], 0,
+            "the off screen frame draws nothing: {counts:?}"
+        );
+        assert!(
+            counts[1] > 0 && counts[3] > 0,
+            "the bubble draws on screen: {counts:?}"
+        );
+    }
+
+    fn input_in(screen: egui::Vec2, time: f64) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+            time: Some(time),
+            ..Default::default()
+        }
     }
 }

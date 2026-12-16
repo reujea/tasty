@@ -79,6 +79,8 @@ impl EngineMut<'_> {
         pixels_per_point: f32,
         theme: Option<tasty_plugin_protocol::protocol::ThemeWire>,
         focused: bool,
+        ime_cursor: bool,
+        mesh_edit_relay: bool,
     ) -> bool {
         let Some(grant) = self.as_ref().attached_mesh_grant(surface_id, client_id) else {
             return false;
@@ -106,6 +108,9 @@ impl EngineMut<'_> {
             theme,
             focused,
         );
+        self.remote
+            .mesh_mirror
+            .set_features(surface_id, ime_cursor, mesh_edit_relay);
         true
     }
 
@@ -137,7 +142,8 @@ impl EngineMut<'_> {
         &mut self,
         surface_id: SurfaceId,
         client_id: AttachClientId,
-        input: tasty_plugin_protocol::protocol::RawInputWire,
+        mut input: tasty_plugin_protocol::protocol::RawInputWire,
+        mgr: Option<&mut crate::plugin::PluginManager>,
     ) -> bool {
         let Some(hub) = self.remote.notifier() else {
             return false;
@@ -153,6 +159,9 @@ impl EngineMut<'_> {
         {
             return false;
         }
+        self.remote
+            .mesh_mirror
+            .bind_edits(surface_id, mgr, &mut input.events);
         if self.remote.mesh_mirror.push_input(surface_id, input) {
             true
         } else {
@@ -410,7 +419,7 @@ pub(crate) fn resolve_bulk_transfer_dir(
     if configured.is_empty() {
         default_bulk_transfer_dir()
     } else {
-        Some(std::path::PathBuf::from(configured))
+        tasty_utils::path_resolve::resolve_path(configured).ok()
     }
 }
 
@@ -441,29 +450,27 @@ pub(crate) fn begin_bulk_transfer(
     filename: String,
     total_size: u64,
 ) {
-    let dir = resolve_bulk_transfer_dir(&engine.runtime.settings);
+    let Some(dir) = resolve_bulk_transfer_dir(&engine.runtime.settings) else {
+        reject_bulk_transfer(
+            hub,
+            client_id,
+            transfer_id,
+            "transfer directory unavailable",
+        );
+        return;
+    };
     let max_bytes = engine
         .runtime
         .settings
         .remote_transfer
         .max_mb
         .saturating_mul(1024 * 1024);
-    let used = dir.as_deref().map(dir_used_bytes).unwrap_or(0);
+    let used = dir_used_bytes(&dir);
     if exceeds_capacity(used, total_size, max_bytes) {
         tracing::warn!(
             "bulk transfer: capacity exceeded (used={used}, incoming={total_size}, max={max_bytes}) — rejecting begin"
         );
-        let reply = StreamControl::BulkResult {
-            transfer_id,
-            ok: false,
-            path: None,
-            reason: Some("capacity exceeded".to_string()),
-        };
-        let frame = StreamFrame::new(
-            StreamTag::Control,
-            serde_json::to_vec(&reply).unwrap_or_default(),
-        );
-        let _ = hub.push(client_id, frame); // 손실·끊김 처리는 허브에 맡기고 여기서는 재전송하지 않는다.
+        reject_bulk_transfer(hub, client_id, transfer_id, "capacity exceeded");
         return;
     }
     let Some(owner) = TransferOwner::capture(&engine.as_ref(), hub, client_id, true) else {
@@ -508,7 +515,7 @@ pub(crate) fn finalize_bulk_transfer(
     } else {
         match (taken, dir) {
             (None, _) => Err("no uploaded bytes for this transfer_id".to_string()),
-            (Some(_), None) => Err("no tasty home directory".to_string()),
+            (Some(_), None) => Err("transfer directory unavailable".to_string()),
             (Some((filename, owner, bytes)), Some(d))
                 if owner.current(&engine.as_ref(), hub, client_id) =>
             {
@@ -546,15 +553,29 @@ impl EngineRef<'_> {
         class: &AttachSurfaceClass,
     ) -> serde_json::Value {
         let (tree, surfaces) = self.build_workspace_tree_surfaces(idx, class);
-        serde_json::json!({
-            "event": "attached_workspace",
-            "workspace_id": workspace_id,
-            "name": self.core.workspace_at(idx).expect("workspace index is valid").name,
-            "tree": tree,
-            "surfaces": surfaces,
-            (tasty_ipc::stream::DESCRIPTOR_CAPABILITIES): descriptor_capabilities(),
-            (tasty_ipc::stream::DESCRIPTOR_PTY_INPUT): tasty_ipc::stream::local_pty_input(),
-        })
+        let descriptor = tasty_ipc::stream::AttachedWorkspaceDescriptor {
+            workspace_id,
+            name: self
+                .core
+                .workspace_at(idx)
+                .expect("workspace index is valid")
+                .name
+                .clone(),
+            tree,
+            surfaces,
+            stream_capabilities: descriptor_capabilities()
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            pty_input: tasty_ipc::stream::local_pty_input().to_string(),
+            // client는 이 값으로 원격 경로를 잇고 나눈다. 클라이언트 OS가 아니다.
+            path_syntax: Some(
+                tasty_utils::host_path::PathSyntax::local()
+                    .wire()
+                    .to_string(),
+            ),
+        };
+        serde_json::to_value(descriptor).expect("descriptor fields are plain JSON values")
     }
 
     /// 초기 attach와 StructuralDelta가 공유하는 트리·surface 정보다.
@@ -570,14 +591,15 @@ impl EngineRef<'_> {
         let mut kinds: HashMap<u32, &'static str> = HashMap::new();
         let mut display_names: HashMap<u32, String> = HashMap::new();
         for id in ws.all_surface_ids() {
-            if let Some(surface) = self.runtime.surfaces.get(&id) {
+            if let Some(surface) = self.surface_object(id) {
                 kinds.insert(id, surface.kind());
                 display_names.insert(id, surface.display_name());
             }
         }
         let (mesh_whitelisted, mesh_rejected) =
             mesh_mirror_candidates(&self.runtime.surface_registry, class);
-        let (content_whitelisted, content_rejected) = content_mirror_candidates(class);
+        let (content_whitelisted, content_rejected) =
+            content_mirror_candidates(&self.runtime.surface_registry, class);
 
         let mut surfaces = Vec::new();
         for &sid in &class.terminals {
@@ -605,6 +627,8 @@ impl EngineRef<'_> {
                 "kind": kind,
                 "plugin_id": plugin_id,
                 "display_name": display_name,
+                // 소유 plugin의 선언. client는 이 값으로 포커스를 바탕과 띠 중 어느 쪽으로 보일지 정한다.
+                "bed_focus": self.runtime.surface_registry.owner_capabilities(kind, plugin_id).bed_focus,
             }));
         }
         // explorer는 root만 보낸다. client는 이를 초기 cwd로도 사용한다.
@@ -616,14 +640,15 @@ impl EngineRef<'_> {
             }));
         }
         // 파일 내용은 별도 요청으로 받는다. file은 표시용 서버 경로이며 client의 로컬 파일 경로가 아니다.
-        for (sid, _kind, file) in &content_whitelisted {
+        for (sid, kind, file) in &content_whitelisted {
             let display_name = display_names
                 .get(sid)
                 .cloned()
-                .unwrap_or_else(|| kinds.get(sid).copied().unwrap_or("markdown").to_string());
+                .unwrap_or_else(|| kind.to_string());
             surfaces.push(serde_json::json!({
                 "remote_id": sid,
-                "role": "markdown",
+                "role": crate::remote::mirror_role::CONTENT,
+                "kind": kind,
                 "file": file.as_ref().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(),
                 "display_name": display_name,
             }));
@@ -634,11 +659,14 @@ impl EngineRef<'_> {
             .chain(mesh_rejected.iter())
             .chain(content_rejected.iter())
         {
-            surfaces.push(serde_json::json!({
-                "remote_id": sid,
-                "role": "placeholder",
-                "kind": kinds.get(&sid).copied().unwrap_or("unknown"),
-            }));
+            let kind = kinds.get(&sid).copied().unwrap_or("unknown");
+            let mut desc = serde_json::json!({"remote_id":sid,"role":"placeholder","kind":kind});
+            if matches!(kind, "workflow_graph" | "child_graph")
+                && let Some(surface) = self.surface_object(sid)
+            {
+                desc["graph"] = surface.to_tree_json();
+            }
+            surfaces.push(desc);
         }
         self.project_html_entry_roles(ws.id, &mut surfaces);
         (
@@ -689,23 +717,22 @@ pub(crate) fn mesh_mirror_candidates<'a>(
     (whitelisted, rejected)
 }
 
-/// markdown의 파일 원문만 지원한다. 같은 webview 계열인 html의 URL을 파일 경로로 취급하면 안 된다.
-pub(crate) fn is_attach_content_allowed(kind: &str, plugin_id: &str) -> bool {
-    matches!((kind, plugin_id), ("markdown", "com.tasty.markdown"))
-}
-
 /// (허용한 (surface_id, kind, file) 목록, placeholder로 보낼 ID 목록).
 type ContentMirrorSplit<'a> = (
     Vec<(SurfaceId, &'a str, Option<&'a std::path::Path>)>,
     Vec<SurfaceId>,
 );
 
-/// model이 수집한 content 후보를 앱의 허용 목록으로 확인한다. 거절된 ID는 placeholder로 처리한다.
-pub(crate) fn content_mirror_candidates(class: &AttachSurfaceClass) -> ContentMirrorSplit<'_> {
+/// model이 수집한 content 후보 중 소유 plugin이 `mirror_content`를 선언한 kind만 원문으로 보낸다.
+/// 다른 webview 계열 kind의 URL을 파일 경로로 취급하지 않는다. 거절된 ID는 placeholder로 처리한다.
+pub(crate) fn content_mirror_candidates<'a>(
+    registry: &crate::runtime::surface_registry::SurfaceKindRegistry,
+    class: &'a AttachSurfaceClass,
+) -> ContentMirrorSplit<'a> {
     let mut whitelisted = Vec::new();
     let mut rejected = Vec::new();
     for (sid, kind, plugin_id, file) in &class.content_candidates {
-        if is_attach_content_allowed(kind, plugin_id) {
+        if registry.owner_capabilities(kind, plugin_id).mirror_content {
             whitelisted.push((*sid, kind.as_str(), file.as_deref()));
         } else {
             rejected.push(*sid);
@@ -718,10 +745,44 @@ pub(crate) fn content_mirror_candidates(class: &AttachSurfaceClass) -> ContentMi
 mod content_mirror_candidate_tests {
     use super::content_mirror_candidates;
     use crate::model::AttachSurfaceClass;
+    use crate::runtime::surface_registry::SurfaceKindRegistry;
     use std::path::PathBuf;
 
+    /// (plugin, kind, 선언) 목록을 remote kind로 등록한 등록부.
+    fn registry(kinds: &[(&str, &str, serde_json::Value)]) -> SurfaceKindRegistry {
+        let reg = SurfaceKindRegistry::new();
+        for (plugin, kind, extra) in kinds {
+            let mut decl = serde_json::json!({
+                "kind": kind,
+                "display_name_i18n_key": "surface.kind.markdown",
+                "rendering": "webview",
+            });
+            decl.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let (sender, _receiver) = std::sync::mpsc::channel();
+            crate::plugin_bridge::remote_kind::register_remote_kind(
+                &reg,
+                plugin,
+                &serde_json::from_value(decl).unwrap(),
+                sender,
+            );
+        }
+        reg
+    }
+
     #[test]
-    fn content_mirror_candidates_filters_by_whitelist() {
+    fn content_mirror_candidates_follow_the_owner_declaration() {
+        let none = serde_json::json!({});
+        let reg = registry(&[
+            ("com.tasty.markdown", "markdown", none.clone()),
+            ("com.tasty.html", "html", none.clone()),
+            (
+                "com.example.notes",
+                "notes",
+                serde_json::json!({"mirror_content": true}),
+            ),
+        ]);
         let class = AttachSurfaceClass {
             content_candidates: vec![
                 (
@@ -737,28 +798,39 @@ mod content_mirror_candidate_tests {
                     "com.thirdparty.markdown".into(),
                     Some(PathBuf::from("/x.md")),
                 ),
+                (
+                    13,
+                    "notes".into(),
+                    "com.example.notes".into(),
+                    Some(PathBuf::from("/n.txt")),
+                ),
+                (14, "unregistered".into(), "com.example.x".into(), None),
             ],
             ..Default::default()
         };
-        let (whitelisted, rejected) = content_mirror_candidates(&class);
+        let (whitelisted, rejected) = content_mirror_candidates(&reg, &class);
         assert_eq!(
             whitelisted,
-            vec![(
-                10,
-                "markdown",
-                Some(std::path::Path::new("/proj/README.md"))
-            )]
+            vec![
+                (
+                    10,
+                    "markdown",
+                    Some(std::path::Path::new("/proj/README.md"))
+                ),
+                (13, "notes", Some(std::path::Path::new("/n.txt"))),
+            ]
         );
-        assert_eq!(rejected, vec![11, 12]);
+        assert_eq!(rejected, vec![11, 12, 14]);
     }
 
     #[test]
     fn a_markdown_surface_without_a_file_is_still_a_candidate() {
+        let reg = registry(&[("com.tasty.markdown", "markdown", serde_json::json!({}))]);
         let class = AttachSurfaceClass {
             content_candidates: vec![(7, "markdown".into(), "com.tasty.markdown".into(), None)],
             ..Default::default()
         };
-        let (whitelisted, rejected) = content_mirror_candidates(&class);
+        let (whitelisted, rejected) = content_mirror_candidates(&reg, &class);
         assert_eq!(whitelisted, vec![(7, "markdown", None)]);
         assert!(rejected.is_empty());
     }
@@ -786,7 +858,7 @@ mod mesh_mirror_candidate_tests {
         let reg = SurfaceKindRegistry::new();
         for (plugin, kind) in [
             ("com.tasty.image", "image"),
-            ("com.tasty.mesh-demo", "mesh_demo"),
+            ("com.example.demo", "demo"),
             ("com.example.widget", "widget"),
         ] {
             assert!(register_egui_mesh_kind(
@@ -802,11 +874,7 @@ mod mesh_mirror_candidate_tests {
             explorers: vec![],
             mesh_candidates: vec![
                 (10, "image".to_string(), "com.tasty.image".to_string()),
-                (
-                    11,
-                    "mesh_demo".to_string(),
-                    "com.tasty.mesh-demo".to_string(),
-                ),
+                (11, "demo".to_string(), "com.example.demo".to_string()),
                 (12, "widget".to_string(), "com.example.widget".to_string()),
                 // 등록부에 없는 kind와 등록 소유자가 다른 후보는 mirror하지 않는다.
                 (13, "markdown".to_string(), "com.tasty.markdown".to_string()),
@@ -860,11 +928,11 @@ mod mesh_descriptor_display_name_tests {
             Some("/docs/README.md".to_string()),
         ));
         let descriptor = crate::model::SurfaceDescriptor::new(100, kind);
-        engine.runtime.surfaces.insert(100, surface);
         let pane = crate::model::Pane::new_with_surface(1, 1, display_name.to_string(), descriptor);
         let mut ws = crate::model::Workspace::new_with_pane(1, "ws".to_string(), pane);
         ws.mirror = true;
         engine.push_mirror_workspace(ws);
+        engine.install_surface_object(100, surface);
         let idx = engine.workspaces().len() - 1;
         (engine_session, idx)
     }
@@ -893,10 +961,10 @@ mod mesh_descriptor_display_name_tests {
     }
 
     #[test]
-    fn image_and_mesh_demo_mesh_descriptors_also_carry_display_name() {
+    fn image_and_custom_mesh_descriptors_also_carry_display_name() {
         for (kind, plugin_id, name) in [
             ("image", "com.tasty.image", "screenshot.png"),
-            ("mesh_demo", "com.tasty.mesh-demo", "Demo"),
+            ("demo", "com.example.demo", "Demo"),
             ("widget", "com.example.widget", "Widget"),
         ] {
             let (mut engine_session, idx) = engine_with_mesh_surface(kind, plugin_id, name);
@@ -919,11 +987,47 @@ mod mesh_descriptor_display_name_tests {
             );
         }
     }
+
+    /// 서버는 소유 plugin이 선언한 `bed_focus`를 싣는다. client는 미지 kind를 `mesh`로 접어 자기
+    /// 레지스트리로 이 값을 알 수 없다.
+    #[test]
+    fn mesh_descriptors_carry_the_owner_bed_focus() {
+        for (kind, plugin_id, want) in [
+            ("image", "com.tasty.image", true),
+            ("demo", "com.example.demo", false),
+            ("widget", "com.example.widget", false),
+        ] {
+            let (mut engine_session, idx) = engine_with_mesh_surface(kind, plugin_id, "x");
+            let engine = engine_session.borrow_mut();
+            let id = engine.workspace_at(idx).expect("workspace").id;
+            let class = engine.classify_attach_surfaces(id);
+            let (_tree, surfaces) = engine.build_workspace_tree_surfaces(idx, &class);
+            let mesh = surfaces
+                .iter()
+                .find(|s| s.get("role").and_then(|v| v.as_str()) == Some("mesh"))
+                .unwrap_or_else(|| panic!("{kind} mesh descriptor"));
+            assert_eq!(
+                mesh.get("bed_focus").and_then(|v| v.as_bool()),
+                Some(want),
+                "{kind}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
 mod bulk_capacity_tests {
     use super::{dir_used_bytes, exceeds_capacity};
+
+    #[test]
+    fn relative_transfer_folder_uses_the_launch_directory() {
+        let mut settings = tasty_settings::Settings::default();
+        settings.remote_transfer.dir = " incoming ".into();
+        let folder = super::resolve_bulk_transfer_dir(&settings).unwrap();
+        assert!(folder.is_absolute() && folder.ends_with("incoming"));
+        settings.remote_transfer.dir = "https://example.org".into();
+        assert!(super::resolve_bulk_transfer_dir(&settings).is_none());
+    }
 
     #[test]
     fn dir_used_bytes_sums_top_level_files() {
@@ -1098,7 +1202,8 @@ impl crate::runtime::engine_access::EngineMut<'_> {
 
         let (mesh_whitelisted, _mesh_rejected) =
             mesh_mirror_candidates(&self.runtime.surface_registry, &class);
-        let (content_whitelisted, content_rejected) = content_mirror_candidates(&class);
+        let (content_whitelisted, content_rejected) =
+            content_mirror_candidates(&self.runtime.surface_registry, &class);
         tracing::debug!(
             "attach: workspace {workspace_id} -> client {client_id} ({} terminals, {} mesh, {} content, {} placeholders)",
             class.terminals.len(),
@@ -1157,6 +1262,20 @@ impl crate::runtime::engine_access::EngineMut<'_> {
     pub fn forward_surface_cwd(&mut self, hub: &StreamHub) {
         for (client_id, surface_id, cwd) in self.surface_cwd_forwards() {
             let msg = StreamControl::Cwd { surface_id, cwd };
+            let frame = StreamFrame::new(
+                StreamTag::Control,
+                serde_json::to_vec(&msg).unwrap_or_default(),
+            );
+            let _ = hub.push(client_id, frame); // 송신 실패에도 변화분 캐시는 갱신돼 같은 값은 다시 보내지 않는다.
+        }
+    }
+}
+
+impl crate::runtime::engine_access::EngineMut<'_> {
+    /// 서버가 관측한 전경 이름의 변화분을 mirror에 보낸다. mirror에는 조회할 로컬 PTY가 없다.
+    pub fn forward_surface_foreground(&mut self, hub: &StreamHub) {
+        for (client_id, surface_id, name) in self.surface_foreground_forwards() {
+            let msg = StreamControl::Foreground { surface_id, name };
             let frame = StreamFrame::new(
                 StreamTag::Control,
                 serde_json::to_vec(&msg).unwrap_or_default(),
@@ -1348,18 +1467,32 @@ mod capture_result_tests {
 
 fn descriptor_capabilities() -> Vec<&'static str> {
     // These describe the server protocol, including headless hosts, not its local renderer.
-    vec![
+    // The notification sound one is GUI-only: only GUI dispatch turns terminal events into
+    // notifications, so a headless server leaves those sounds to the mirror.
+    let mut capabilities = vec![
         tasty_ipc::stream::RESIZE_ACK_CAPABILITY,
+        tasty_ipc::stream::RESIZE_REDRAW_CAPABILITY,
+        tasty_ipc::stream::MESH_EDIT_CAPABILITY,
+        tasty_ipc::mesh_input::CAPABILITY,
         tasty_ipc::stream::INPUT_ACK_CAPABILITY,
+        tasty_ipc::stream::INPUT_RECEIPT_CAPABILITY,
         tasty_ipc::stream::WORKSPACE_CLOSE_CAPABILITY,
+        tasty_ipc::stream::INHERIT_CWD_CAPABILITY,
         tasty_ipc::explorer_op::CAPABILITY,
         tasty_ipc::agent_child::CAPABILITY,
         tasty_ipc::terminal_read::CAPABILITY,
+        tasty_ipc::graph_hop::CAPABILITY,
+        tasty_ipc::graph_hop::WORKFLOW_CAPABILITY,
+        tasty_ipc::file_download::CAPABILITY,
         tasty_ipc::html_transfer::CAPABILITY,
         tasty_ipc::html_transfer::VIEWER_CAPABILITY,
         tasty_ipc::html_transfer::RESOURCE_CAPABILITY,
         tasty_ipc::html_http::CAPABILITY,
         tasty_ipc::html_http::HTTPS_CAPABILITY,
         tasty_ipc::html_http::RELOAD_CAPABILITY,
-    ]
+    ];
+    if cfg!(feature = "gui") {
+        capabilities.push(tasty_ipc::stream::NOTIFICATION_SOUND_CAPABILITY);
+    }
+    capabilities
 }

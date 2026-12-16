@@ -20,9 +20,8 @@ use egui::epaint::textures::TexturesDelta;
 use egui::epaint::{ClippedPrimitive, Primitive, TextureId};
 
 use super::GpuState;
-use crate::app::plugin_display::PluginDisplay;
+use crate::app::plugin_display::MeshFrame;
 use crate::model::PhysicalRect;
-use crate::state::MainViewState;
 use full_request::FullRequestPacer;
 
 /// 디코드 ppp 와 host ppp 의 허용 오차. float 비교라 작은 epsilon.
@@ -32,12 +31,8 @@ const PPP_EPS: f32 = 1.0e-3;
 pub(super) struct EguiMeshRenderTarget {
     /// 이 surface 전용 egui_wgpu Renderer (TextureId 네임스페이스 격리).
     renderer: egui_wgpu::Renderer,
-    /// 디코드된 surface-local primitives (평행이동 전 원본).
-    primitives: Vec<ClippedPrimitive>,
-    /// 디코드된 pixels_per_point.
-    ppp: f32,
-    /// 마지막으로 디코드한 footer generation.
-    generation: u64,
+    /// 디코드해 채택한 도형과 합성 배치 캐시.
+    shapes: MeshShapes,
     /// 텍스처 delta까지 적용한 마지막 frame_seq. 도형만 채택한 프레임은 반영하지 않는다.
     last_seq: u64,
     /// 상주 텍스처의 크기. 전체 이미지로 갱신하며 부분 변경의 경계 검사·오래된 텍스처 정리에 사용한다.
@@ -46,34 +41,125 @@ pub(super) struct EguiMeshRenderTarget {
     /// 다시 보내고, attach mirror 경로는 `full_request`가 정한 간격으로 보낸다.
     awaiting_full: bool,
     full_request: FullRequestPacer,
+}
+
+/// 대상이 채택한 도형과 합성 배치 캐시. GPU 자원이 없어 장치 없이도 디코드 채택·띠 구멍·합성 배치를 같은 값으로
+/// 잴 수 있다.
+#[derive(Debug)]
+struct MeshShapes {
+    /// 디코드된 surface-local primitives (평행이동 전 원본).
+    primitives: Vec<ClippedPrimitive>,
+    /// 디코드된 pixels_per_point.
+    ppp: f32,
+    /// 마지막으로 디코드한 footer generation.
+    generation: u64,
     /// 한 번이라도 유효 mesh 를 디코드했는가. false 면 합성 skip.
     has_content: bool,
     /// window-global 좌표로 평행이동/클립한 합성용 primitives 캐시.
     translated: Vec<ClippedPrimitive>,
+    bed: Option<egui::Color32>,
     /// `translated` 가 유효한 (generation, rect bits) 키. 둘 중 하나라도 바뀌면 재계산.
     translated_key: Option<(u64, [u32; 4])>,
+}
+
+impl Default for MeshShapes {
+    fn default() -> Self {
+        Self {
+            primitives: Vec::new(),
+            ppp: 1.0,
+            generation: 0,
+            has_content: false,
+            translated: Vec::new(),
+            bed: None,
+            translated_key: None,
+        }
+    }
+}
+
+impl MeshShapes {
+    fn set_bed(&mut self, bed: Option<egui::Color32>) {
+        if self.bed != bed {
+            self.bed = bed;
+            self.translated_key = None;
+        }
+    }
+
+    /// 디코드한 도형을 채택한다. 합성 배치 캐시는 다음 합성이 다시 만든다.
+    fn adopt(&mut self, primitives: Vec<ClippedPrimitive>, ppp: f32, generation: u64) {
+        self.primitives = primitives;
+        self.ppp = ppp;
+        self.generation = generation;
+        self.has_content = true;
+        self.translated_key = None;
+    }
+
+    /// 이 generation을 이미 채택했는지.
+    fn is_current(&self, generation: u64) -> bool {
+        self.has_content && self.generation == generation
+    }
+
+    /// 포커스 띠가 비울 본문. [`composed_body`]가 합성하지 않는 경우를 뺀다.
+    fn composed(&self) -> Option<crate::adapters::ui::surface_focus_edge::ComposedPopup> {
+        composed_body(self.has_content, self.ppp, &self.primitives)
+    }
+
+    /// `rect`에 합성할 도형([`placed_primitives`]). 같은 generation·영역이면 지난 배치를 다시 쓴다. 본문이 없거나
+    /// 배율이 0이면 `None`이다.
+    fn placed(&mut self, rect: PhysicalRect) -> Option<&[ClippedPrimitive]> {
+        if !self.has_content || self.ppp <= 0.0 {
+            return None;
+        }
+        let rect_bits = [
+            rect.x.value().to_bits(),
+            rect.y.value().to_bits(),
+            rect.width.value().to_bits(),
+            rect.height.value().to_bits(),
+        ];
+        let key = (self.generation, rect_bits);
+        if self.translated_key != Some(key) {
+            self.translated = placed_primitives(&self.primitives, rect, self.ppp);
+            if let Some(color) = self.bed {
+                let bounds = rect.to_logical(self.ppp);
+                let clip_rect = egui::Rect::from_min_size(
+                    egui::pos2(bounds.x.value(), bounds.y.value()),
+                    egui::vec2(bounds.width.value(), bounds.height.value()),
+                );
+                let mut mesh = egui::Mesh::default();
+                mesh.add_colored_rect(clip_rect, color);
+                self.translated.insert(
+                    0,
+                    ClippedPrimitive {
+                        clip_rect,
+                        primitive: Primitive::Mesh(mesh),
+                    },
+                );
+            }
+            self.translated_key = Some(key);
+        }
+        Some(&self.translated)
+    }
 }
 
 impl EguiMeshRenderTarget {
     fn new(renderer: egui_wgpu::Renderer) -> Self {
         Self {
             renderer,
-            primitives: Vec::new(),
-            ppp: 1.0,
-            generation: 0,
+            shapes: MeshShapes::default(),
             last_seq: 0,
             live_textures: HashMap::new(),
             awaiting_full: false,
             full_request: FullRequestPacer::default(),
-            has_content: false,
-            translated: Vec::new(),
-            translated_key: None,
         }
     }
 
     /// 메타데이터상 텍스처 변경을 적용할 수 있는지 확인한다.
     fn chain_accepts(&self, frame_seq: u64, full_textures: bool) -> bool {
-        chain_accepts(self.has_content, self.last_seq, frame_seq, full_textures)
+        chain_accepts(
+            self.shapes.has_content,
+            self.last_seq,
+            frame_seq,
+            full_textures,
+        )
     }
 }
 
@@ -142,59 +228,6 @@ enum DecodeOutcome {
     /// 이번 frame 은 갱신 없이 넘어갔다(footer tear / ppp 불일치 등 일시적). 재요청
     /// 불필요 — 기존 캐시로 재합성하고 다음 tick 에 다시 시도한다.
     Deferred,
-}
-
-/// 활성 workspace 에서 egui-mesh surface 의 (surface_id, plugin_id, 물리 rect) 일람.
-///
-/// `surface_regions` 가 layout 에 실제 존재하는 surface 만 반환하고, 그중
-/// 표시 query에서 mesh 모델로 분류된 것만 골라낸다. 화이트리스트 gate 에서 거부된
-/// kind 는 애초에 `EguiMeshSurface` 로 생성되지 않으므로(registry 미등록) 여기 잡히지
-/// 않는다 — registry 미등록 kind 의 합성을 시도하지 않는다(A1-S1 인계 점검).
-pub(super) fn collect_egui_mesh_targets(
-    state: &MainViewState,
-    engine: &crate::runtime::engine_read::EngineRead<'_>,
-    terminal_rect: PhysicalRect,
-    scale_factor: f32,
-) -> Vec<(u32, String, PhysicalRect)> {
-    let mut out: Vec<(u32, String, PhysicalRect)> = Vec::new();
-    for (_pane_id, _pane_rect, regions) in
-        state.surface_regions(engine, terminal_rect, scale_factor)
-    {
-        for r in regions {
-            if let Some(ms) = engine
-                .find_surface_by_id(r.id)
-                .and_then(|surface| surface.mesh())
-            {
-                out.push((r.id, ms.plugin_id.clone(), r.rect));
-            }
-        }
-    }
-    out
-}
-
-/// 활성 workspace 에서 attach mesh mirror surface(`AttachMeshSurface`)의 (surface_id, 물리
-/// rect) 일람. [`collect_egui_mesh_targets`]의 attach 대응 — plugin_id 는 로컬에 plugin
-/// 프로세스가 없어 무의미하므로 반환하지 않는다.
-pub(super) fn collect_attach_mesh_targets(
-    state: &MainViewState,
-    engine: &crate::runtime::engine_read::EngineRead<'_>,
-    terminal_rect: PhysicalRect,
-    scale_factor: f32,
-) -> Vec<(u32, PhysicalRect)> {
-    let mut out: Vec<(u32, PhysicalRect)> = Vec::new();
-    for (_pane_id, _pane_rect, regions) in
-        state.surface_regions(engine, terminal_rect, scale_factor)
-    {
-        for r in regions {
-            if engine
-                .find_surface_by_id(r.id)
-                .is_some_and(|surface| surface.attach_mesh().is_some())
-            {
-                out.push((r.id, r.rect));
-            }
-        }
-    }
-    out
 }
 
 /// primitives 를 surface origin 만큼 평행이동하고 clip_rect 를 surface 경계로 클립한다.
@@ -333,7 +366,7 @@ fn decode_mesh_bytes_into_target(
 
     let refs_live = all_textures_live(&decoded.primitives, &target.live_textures);
     let deltas_fit = deltas_fit_live(&decoded.textures_delta, &target.live_textures);
-    let outcome = classify_decode(chain_ok, target.has_content, refs_live, deltas_fit);
+    let outcome = classify_decode(chain_ok, target.shapes.has_content, refs_live, deltas_fit);
     if outcome == DecodeOutcome::NeedsFull {
         return DecodeOutcome::NeedsFull;
     }
@@ -346,11 +379,9 @@ fn decode_mesh_bytes_into_target(
         apply_texture_deltas(target, device, queue, &decoded.textures_delta);
     }
 
-    target.primitives = decoded.primitives;
-    target.ppp = decoded.pixels_per_point;
-    target.generation = generation;
-    target.has_content = true;
-    target.translated_key = None; // 평행이동 캐시 무효화.
+    target
+        .shapes
+        .adopt(decoded.primitives, decoded.pixels_per_point, generation);
     if chain_ok {
         target.last_seq = frame_seq;
         target.awaiting_full = false;
@@ -401,6 +432,22 @@ fn apply_texture_deltas(
     }
 }
 
+/// 합성할 도형. 캐시 도형을 대상 영역 원점만큼 옮기고 그 영역으로 자른다(`ppp` 논리 px). 포커스 띠가 비우는
+/// 팝업 본문 영역(`surface_focus_edge::composited_bodies`)도 같은 평행이동·자르기다.
+fn placed_primitives(
+    prims: &[ClippedPrimitive],
+    rect: PhysicalRect,
+    ppp: f32,
+) -> Vec<ClippedPrimitive> {
+    let logical = rect.to_logical(ppp);
+    let offset = egui::vec2(logical.x.value(), logical.y.value());
+    let bounds = egui::Rect::from_min_size(
+        egui::pos2(logical.x.value(), logical.y.value()),
+        egui::vec2(logical.width.value(), logical.height.value()),
+    );
+    offset_and_clip(prims, offset, bounds)
+}
+
 /// 전용 pass에서 캐시 도형을 대상 영역에 합성한다. 호출 순서는 surface·팝업 경로에서 정한다.
 fn composite_mesh_target(
     device: &wgpu::Device,
@@ -411,38 +458,17 @@ fn composite_mesh_target(
     size_in_pixels: [u32; 2],
     page_clip: Option<&[egui::Rect]>,
 ) {
-    if !target.has_content {
+    let ppp = target.shapes.ppp;
+    let Some(placed) = target.shapes.placed(rect) else {
         return;
-    }
-    let ppp = target.ppp;
-    if ppp <= 0.0 {
-        return;
-    }
-
-    let rect_bits = [
-        rect.x.value().to_bits(),
-        rect.y.value().to_bits(),
-        rect.width.value().to_bits(),
-        rect.height.value().to_bits(),
-    ];
-    let key = (target.generation, rect_bits);
-    if target.translated_key != Some(key) {
-        let logical = rect.to_logical(ppp);
-        let offset = egui::vec2(logical.x.value(), logical.y.value());
-        let bounds = egui::Rect::from_min_size(
-            egui::pos2(logical.x.value(), logical.y.value()),
-            egui::vec2(logical.width.value(), logical.height.value()),
-        );
-        target.translated = offset_and_clip(&target.primitives, offset, bounds);
-        target.translated_key = Some(key);
-    }
+    };
     let clipped;
     let prims: &[ClippedPrimitive] = match page_clip {
         Some(pages) => {
-            clipped = clip_primitives_to_pages(&target.translated, pages);
+            clipped = clip_primitives_to_pages(placed, pages);
             &clipped
         }
-        None => &target.translated,
+        None => placed,
     };
     if prims.is_empty() {
         return;
@@ -520,12 +546,11 @@ fn request_remote_full(
 fn decode_and_track<K: std::hash::Hash + Eq + Copy>(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    plugin_manager: PluginDisplay<'_>,
+    raw: Option<&[u8]>,
     targets: &mut HashMap<K, EguiMeshRenderTarget>,
     full_requests: &mut HashSet<K>,
     key: K,
     plugin_id: &str,
-    buffer_id: tasty_plugin_protocol::SharedBufferId,
     generation: u64,
     frame_seq: u64,
     full_textures: bool,
@@ -535,7 +560,7 @@ fn decode_and_track<K: std::hash::Hash + Eq + Copy>(
     log_not_registered: impl FnOnce(),
     log_chain_broken: impl FnOnce(),
 ) {
-    let Some(raw) = plugin_manager.mesh_bytes(plugin_id, buffer_id) else {
+    let Some(raw) = raw else {
         log_not_registered();
         return;
     };
@@ -578,17 +603,44 @@ fn prune_mesh_targets<T>(
     true
 }
 
+/// 합성될 팝업 본문 하나. `composite_mesh_target`이 건너뛰는 조건(본문 없음·배율 0·primitive 없음)과
+/// 잘림 영역이 빈 primitive를 뺀다.
+fn composed_body(
+    has_content: bool,
+    ppp: f32,
+    primitives: &[ClippedPrimitive],
+) -> Option<crate::adapters::ui::surface_focus_edge::ComposedPopup> {
+    if !has_content || ppp <= 0.0 {
+        return None;
+    }
+    let clips: Vec<egui::Rect> = primitives
+        .iter()
+        .map(|p| p.clip_rect)
+        .filter(|r| r.is_positive())
+        .collect();
+    (!clips.is_empty())
+        .then_some(crate::adapters::ui::surface_focus_edge::ComposedPopup { ppp, clips })
+}
+
 impl GpuState {
-    /// 터미널 다음, host UI 전에 surface를 합성한다.
-    /// targets는 보이는 대상, existing은 숨겨진 탭까지 포함한 자원 유지·디코드 대상이다.
-    pub(super) fn render_egui_mesh_surfaces(
+    /// 합성할 본문이 있는 plugin 팝업과 그 primitive 잘림 영역(팝업 안 논리 px). [`Self::prepare_mesh_popups`]
+    /// 뒤에 읽으므로 이번 프레임에 합성할 본문과 같다. `composite_mesh_target`이 건너뛰는 팝업(본문 없음·배율 0·
+    /// primitive 없음)은 넣지 않는다. 포커스 띠가 host 팝업 아래에서 이 영역만 비운다.
+    pub(super) fn composed_popups(
+        &self,
+    ) -> HashMap<u64, crate::adapters::ui::surface_focus_edge::ComposedPopup> {
+        self.egui_mesh_popup_targets
+            .iter()
+            .filter_map(|(iid, t)| t.shapes.composed().map(|body| (*iid, body)))
+            .collect()
+    }
+
+    /// Advance textures for every existing plugin surface, including hidden tabs.
+    pub(super) fn prepare_plugin_surfaces(
         &mut self,
-        view: &wgpu::TextureView,
-        targets: &[(u32, String, PhysicalRect)],
-        existing: &[(u32, String)],
-        plugin_manager: PluginDisplay<'_>,
+        existing: &[(u32, String, Option<MeshFrame>)],
     ) {
-        if targets.is_empty() && existing.is_empty() && self.egui_mesh_targets.is_empty() {
+        if existing.is_empty() && self.egui_mesh_targets.is_empty() {
             return;
         }
         let live: HashSet<u32> = existing.iter().map(|t| t.0).collect();
@@ -596,11 +648,12 @@ impl GpuState {
 
         // 숨겨진 surface도 디코드한다. 순서가 끊겼으면 조건에 따라 도형만 쓰고 전체 텍스처를 요청한다.
         let host_ppp = self.scale_factor;
-        for (sid, plugin_id) in existing {
+        for (sid, plugin_id, packet) in existing {
             // 플러그인 프레임이 없으면 캐시가 있어도 합성하지 않는다.
-            let Some(frame) = plugin_manager.egui_mesh_frame(*sid) else {
+            let Some(packet) = packet else {
                 continue;
             };
+            let frame = &packet.frame;
             let frame_buffer_id = frame.buffer_id;
             let frame_generation = frame.generation;
             let frame_seq = frame.frame_seq;
@@ -616,7 +669,7 @@ impl GpuState {
             let (needs_decode, chain_ok, awaiting) = {
                 let t = &self.egui_mesh_targets[sid];
                 (
-                    !t.has_content || t.generation != frame_generation,
+                    !t.shapes.is_current(frame_generation),
                     t.chain_accepts(frame_seq, frame_full),
                     t.awaiting_full,
                 )
@@ -631,12 +684,11 @@ impl GpuState {
             decode_and_track(
                 &self.device,
                 &self.queue,
-                plugin_manager,
+                packet.bytes(),
                 &mut self.egui_mesh_targets,
                 &mut self.egui_mesh_full_requests,
                 *sid,
                 plugin_id,
-                frame_buffer_id,
                 frame_generation,
                 frame_seq,
                 frame_full,
@@ -660,10 +712,20 @@ impl GpuState {
                 },
             );
         }
+    }
 
+    /// Composite only the current visible targets between the terminal and host UI passes.
+    pub(super) fn render_egui_mesh_surfaces(
+        &mut self,
+        view: &wgpu::TextureView,
+        targets: &[super::surface_frame::MeshDestination],
+    ) {
         let size_in_pixels = [self.size.width, self.size.height];
-        for (sid, _plugin_id, rect) in targets {
+        for super::surface_frame::MeshDestination { id: sid, rect, bed } in targets {
             if let Some(t) = self.egui_mesh_targets.get_mut(sid) {
+                // egui의 단색 사각형은 기본 폰트 텍스처의 흰색 픽셀을 쓴다.
+                t.shapes
+                    .set_bed(bed.filter(|_| t.live_textures.contains_key(&TextureId::Managed(0))));
                 composite_mesh_target(
                     &self.device,
                     &self.queue,
@@ -683,16 +745,19 @@ impl GpuState {
     pub(super) fn render_attach_mesh_surfaces(
         &mut self,
         view: &wgpu::TextureView,
-        targets: &[(u32, PhysicalRect)],
-        existing: &[u32],
-        frame_store: &crate::remote::mesh_frames::AttachMeshFrameStore,
+        targets: &[super::surface_frame::MeshDestination],
+        existing: &[crate::remote::mesh_frames::MeshSurfaceFrame],
     ) {
-        let live: HashSet<u32> = existing.iter().copied().collect();
+        let live: HashSet<u32> = existing.iter().map(|entry| entry.surface).collect();
         self.attach_mesh_targets.retain(|sid, _| live.contains(sid));
 
         let host_ppp = self.scale_factor;
-        for sid in existing {
-            let Some(frame) = frame_store.get(*sid) else {
+        for crate::remote::mesh_frames::MeshSurfaceFrame {
+            surface: sid,
+            frame,
+        } in existing
+        {
+            let Some(frame) = frame else {
                 continue;
             };
 
@@ -706,7 +771,7 @@ impl GpuState {
             let (needs_decode, chain_ok, awaiting) = {
                 let t = &self.attach_mesh_targets[sid];
                 (
-                    !t.has_content || t.generation != frame.generation,
+                    !t.shapes.is_current(frame.generation),
                     t.chain_accepts(frame.frame_seq, frame.full_textures),
                     t.awaiting_full,
                 )
@@ -762,8 +827,11 @@ impl GpuState {
         }
 
         let size_in_pixels = [self.size.width, self.size.height];
-        for (sid, rect) in targets {
+        for super::surface_frame::MeshDestination { id: sid, rect, bed } in targets {
             if let Some(t) = self.attach_mesh_targets.get_mut(sid) {
+                // egui의 단색 사각형은 기본 폰트 텍스처의 흰색 픽셀을 쓴다.
+                t.shapes
+                    .set_bed(bed.filter(|_| t.live_textures.contains_key(&TextureId::Managed(0))));
                 composite_mesh_target(
                     &self.device,
                     &self.queue,
@@ -777,114 +845,118 @@ impl GpuState {
         }
     }
 
-    /// 팝업의 최대 z_seq를 비교한 결과에 따라 host pass 앞이나 뒤에 합성한다.
-    /// 콘텐츠는 content_rect 안으로 자르고 host 셸은 그 영역을 비워 어느 순서든 콘텐츠를 가리지 않는다.
-    /// `size_in_pixels` 는 그리는 surface 의 크기다. `page_clip` 이 있으면(WebView 오버레이 pass)
-    /// 콘텐츠를 그 페이지 합집합 안으로 더 자른다.
-    pub(super) fn render_egui_mesh_popups(
+    /// Discard decoded bodies that have no drawing region in this frame.
+    pub(super) fn retain_drawn_mesh_popups(&mut self, regions: &[(u64, PhysicalRect)]) {
+        prune_mesh_targets(&mut self.egui_mesh_popup_targets, regions);
+    }
+
+    pub(super) fn render_popup_body(
         &mut self,
         view: &wgpu::TextureView,
-        regions: &[(u64, PhysicalRect)],
-        plugin_manager: PluginDisplay<'_>,
-        size_in_pixels: [u32; 2],
-        page_clip: Option<&[egui::Rect]>,
+        body: &crate::plugin_bridge::popup_render::PopupMeshPaint,
+        size: [u32; 2],
+        clip: egui::Rect,
     ) {
-        if !prune_mesh_targets(&mut self.egui_mesh_popup_targets, regions) {
-            return;
-        }
-
-        for (iid, rect) in regions {
-            let Some(frame) = plugin_manager.popup_mesh_frame(*iid) else {
-                continue;
-            };
-            let frame_plugin_id = frame.plugin_id.clone();
-            let frame_buffer_id = frame.buffer_id;
-            let frame_generation = frame.generation;
-            let frame_seq = frame.frame_seq;
-            let frame_full = frame.full_textures;
-            let host_ppp = self.scale_factor;
-
-            ensure_mesh_target(
-                &mut self.egui_mesh_popup_targets,
-                *iid,
+        if let Some(target) = self.egui_mesh_popup_targets.get_mut(&body.instance) {
+            composite_mesh_target(
                 &self.device,
-                self.config.format,
+                &self.queue,
+                target,
+                view,
+                body.region,
+                size,
+                Some(std::slice::from_ref(&clip)),
             );
-
-            let (needs_decode, chain_ok, awaiting) = {
-                let t = &self.egui_mesh_popup_targets[iid];
-                (
-                    !t.has_content || t.generation != frame_generation,
-                    t.chain_accepts(frame_seq, frame_full),
-                    t.awaiting_full,
-                )
-            };
-            if needs_decode {
-                decode_and_track(
-                    &self.device,
-                    &self.queue,
-                    plugin_manager,
-                    &mut self.egui_mesh_popup_targets,
-                    &mut self.egui_mesh_popup_full_requests,
-                    *iid,
-                    &frame_plugin_id,
-                    frame_buffer_id,
-                    frame_generation,
-                    frame_seq,
-                    frame_full,
-                    chain_ok,
-                    awaiting,
-                    host_ppp,
-                    || {
-                        tracing::warn!(
-                            plugin = %frame_plugin_id,
-                            buffer = frame_buffer_id.0,
-                            popup = iid,
-                            "egui-mesh popup prepare: SharedMemory not registered"
-                        );
-                    },
-                    || {
-                        tracing::debug!(
-                            popup = iid,
-                            frame_seq,
-                            "egui-mesh popup prepare: texture delta chain broken; requesting full resend"
-                        );
-                    },
-                );
-            } else if awaiting {
-                self.egui_mesh_popup_full_requests.insert(*iid);
-            }
-
-            if let Some(t) = self.egui_mesh_popup_targets.get_mut(iid) {
-                composite_mesh_target(
-                    &self.device,
-                    &self.queue,
-                    t,
-                    view,
-                    *rect,
-                    size_in_pixels,
-                    page_clip,
-                );
-            }
         }
     }
 
-    /// host가 그린 배너 셸 위 content_rect에 플러그인 mesh를 합성한다.
-    pub(super) fn render_egui_mesh_banners(
+    /// egui 패스 전에 합성할 plugin 팝업의 새 프레임을 디코드한다. 한 프레임에 팝업 본문을 디코드하는 곳은 여기
+    /// 하나다. 포커스 띠는 같은 프레임의 egui 패스에서 이 결과([`Self::composed_popups`])로 구멍을 내고, 합성은
+    /// 다시 디코드하지 않고 같은 결과를 그대로 쓴다. 그래서 첫 프레임과 clip이 바뀌는 프레임에도 띠 구멍과 합성
+    /// 본문이 같은 clip이다.
+    pub(crate) fn prepare_mesh_popups(&mut self, instances: &[(u64, MeshFrame)]) {
+        for (iid, frame) in instances {
+            self.decode_mesh_popup(*iid, frame);
+        }
+    }
+
+    /// 팝업 하나의 새 프레임을 디코드한다. 프레임이 없거나 이미 디코드한 generation이면 본문을 바꾸지 않는다.
+    fn decode_mesh_popup(&mut self, iid: u64, packet: &MeshFrame) {
+        let frame = &packet.frame;
+        let frame_plugin_id = frame.plugin_id.clone();
+        let frame_buffer_id = frame.buffer_id;
+        let frame_generation = frame.generation;
+        let frame_seq = frame.frame_seq;
+        let frame_full = frame.full_textures;
+        let host_ppp = self.scale_factor;
+
+        ensure_mesh_target(
+            &mut self.egui_mesh_popup_targets,
+            iid,
+            &self.device,
+            self.config.format,
+        );
+
+        let (needs_decode, chain_ok, awaiting) = {
+            let t = &self.egui_mesh_popup_targets[&iid];
+            (
+                !t.shapes.is_current(frame_generation),
+                t.chain_accepts(frame_seq, frame_full),
+                t.awaiting_full,
+            )
+        };
+        if needs_decode {
+            decode_and_track(
+                &self.device,
+                &self.queue,
+                packet.bytes(),
+                &mut self.egui_mesh_popup_targets,
+                &mut self.egui_mesh_popup_full_requests,
+                iid,
+                &frame_plugin_id,
+                frame_generation,
+                frame_seq,
+                frame_full,
+                chain_ok,
+                awaiting,
+                host_ppp,
+                || {
+                    tracing::warn!(
+                        plugin = %frame_plugin_id,
+                        buffer = frame_buffer_id.0,
+                        popup = iid,
+                        "egui-mesh popup prepare: SharedMemory not registered"
+                    );
+                },
+                || {
+                    tracing::debug!(
+                        popup = iid,
+                        frame_seq,
+                        "egui-mesh popup prepare: texture delta chain broken; requesting full resend"
+                    );
+                },
+            );
+        } else if awaiting {
+            self.egui_mesh_popup_full_requests.insert(iid);
+        }
+    }
+
+    /// Decode the published banners before egui visits their paint markers.
+    pub(super) fn prepare_plugin_banners(
         &mut self,
-        view: &wgpu::TextureView,
         regions: &[(u64, PhysicalRect)],
-        plugin_manager: PluginDisplay<'_>,
+        frames: &HashMap<u64, MeshFrame>,
     ) {
         if !prune_mesh_targets(&mut self.egui_mesh_banner_targets, regions) {
             return;
         }
-
-        let size_in_pixels = [self.size.width, self.size.height];
-        for (iid, rect) in regions {
-            let Some(frame) = plugin_manager.banner_mesh_frame(*iid) else {
+        self.egui_mesh_banner_targets
+            .retain(|id, _| frames.contains_key(id));
+        for (iid, _) in regions {
+            let Some(packet) = frames.get(iid) else {
                 continue;
             };
+            let frame = &packet.frame;
             let frame_plugin_id = frame.plugin_id.clone();
             let frame_buffer_id = frame.buffer_id;
             let frame_generation = frame.generation;
@@ -902,7 +974,7 @@ impl GpuState {
             let (needs_decode, chain_ok, awaiting) = {
                 let t = &self.egui_mesh_banner_targets[iid];
                 (
-                    !t.has_content || t.generation != frame_generation,
+                    !t.shapes.is_current(frame_generation),
                     t.chain_accepts(frame_seq, frame_full),
                     t.awaiting_full,
                 )
@@ -911,12 +983,11 @@ impl GpuState {
                 decode_and_track(
                     &self.device,
                     &self.queue,
-                    plugin_manager,
+                    packet.bytes(),
                     &mut self.egui_mesh_banner_targets,
                     &mut self.egui_mesh_banner_full_requests,
                     *iid,
                     &frame_plugin_id,
-                    frame_buffer_id,
                     frame_generation,
                     frame_seq,
                     frame_full,
@@ -942,18 +1013,26 @@ impl GpuState {
             } else if awaiting {
                 self.egui_mesh_banner_full_requests.insert(*iid);
             }
+        }
+    }
 
-            if let Some(t) = self.egui_mesh_banner_targets.get_mut(iid) {
-                composite_mesh_target(
-                    &self.device,
-                    &self.queue,
-                    t,
-                    view,
-                    *rect,
-                    size_in_pixels,
-                    None,
-                );
-            }
+    pub(super) fn render_banner_body(
+        &mut self,
+        view: &wgpu::TextureView,
+        body: &crate::plugin_bridge::banner_render::BannerMeshPaint,
+        size: [u32; 2],
+        clip: egui::Rect,
+    ) {
+        if let Some(target) = self.egui_mesh_banner_targets.get_mut(&body.instance) {
+            composite_mesh_target(
+                &self.device,
+                &self.queue,
+                target,
+                view,
+                body.region,
+                size,
+                Some(std::slice::from_ref(&clip)),
+            );
         }
     }
 }
@@ -976,6 +1055,26 @@ mod tests {
             width: tasty_type_geometry::length::PhysicalPx(1.0),
             height: tasty_type_geometry::length::PhysicalPx(1.0),
         }
+    }
+
+    #[test]
+    fn local_and_mirrored_beds_change_without_a_new_plugin_frame() {
+        let mut shapes = MeshShapes::default();
+        shapes.adopt(Vec::new(), 1.0, 42);
+        for color in [Color32::WHITE, Color32::BLACK, Color32::WHITE] {
+            shapes.set_bed(Some(color));
+            let [p] = shapes.placed(any_rect()).unwrap() else {
+                panic!("one bed")
+            };
+            let Primitive::Mesh(m) = &p.primitive else {
+                panic!("mesh")
+            };
+            assert_eq!(m.vertices[0].color, color);
+            assert!(shapes.is_current(42));
+            assert!(shapes.primitives.is_empty());
+        }
+        shapes.set_bed(None);
+        assert!(shapes.placed(any_rect()).unwrap().is_empty());
     }
 
     /// 표시 영역이 없어도 닫힌 대상 자원을 정리한다.
@@ -1028,6 +1127,30 @@ mod tests {
                 texture_id: TextureId::Managed(0),
             }),
         }
+    }
+
+    /// 띠가 비우는 팝업 본문은 실제로 합성되는 팝업만이다. 본문이 없거나 배율이 0이거나 primitive가
+    /// 없으면 합성하지 않으므로 띠도 비우지 않는다. 잘림 영역이 빈 primitive는 덮는 곳이 없다.
+    #[test]
+    fn only_a_composited_popup_body_counts() {
+        let clip = Rect::from_min_max(Pos2::new(2.0, 3.0), Pos2::new(20.0, 10.0));
+        let prims = vec![
+            mesh_prim(clip, vec![vtx(0.0, 0.0)]),
+            mesh_prim(Rect::NOTHING, vec![vtx(0.0, 0.0)]),
+        ];
+        let body = composed_body(true, 1.5, &prims).expect("composited");
+        assert_eq!(body.ppp, 1.5);
+        assert_eq!(body.clips, vec![clip]);
+        assert!(
+            composed_body(false, 1.5, &prims).is_none(),
+            "no content yet"
+        );
+        assert!(composed_body(true, 0.0, &prims).is_none(), "no scale");
+        assert!(composed_body(true, 1.5, &[]).is_none(), "no primitive");
+        assert!(
+            composed_body(true, 1.5, &prims[1..]).is_none(),
+            "empty clip"
+        );
     }
 
     /// 평행이동: 모든 vertex.pos 와 clip_rect 가 surface origin 만큼 더해진다.
@@ -1260,6 +1383,99 @@ mod tests {
         assert_eq!(classify_decode(false, true, false, true), NeedsFull);
     }
 
+    /// plugin 팝업 한 프레임의 mesh 바이트. 100x100 화면에 `clip`으로 자른 사각형 하나를 배율 `ppp`로 그린다.
+    fn popup_frame_bytes(clip: Rect, ppp: f32) -> Vec<u8> {
+        let ctx = egui::Context::default();
+        let raw_input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(100.0, 100.0))),
+            ..Default::default()
+        };
+        let out = ctx.run(raw_input, |ctx| {
+            ctx.layer_painter(egui::LayerId::background())
+                .with_clip_rect(clip)
+                .rect_filled(
+                    Rect::from_min_size(Pos2::ZERO, egui::vec2(100.0, 100.0)),
+                    0.0,
+                    Color32::WHITE,
+                );
+        });
+        let prims = ctx.tessellate(out.shapes, ppp);
+        tasty_plugin_protocol::mesh_wire::encode_paint(&prims, &out.textures_delta, ppp)
+    }
+
+    /// Given 빈 대상 캐시에서 시작해 두 프레임 사이 팝업 본문의 clip이 바뀔 때, When 프레임마다 그 프레임 본문을 한
+    /// 번 디코드해 대상 캐시(`MeshShapes::adopt`, 제품 디코더가 대상을 채우는 함수)에 채택하면, Then 포커스 띠가
+    /// 비우는 영역(`MeshShapes::composed` → `composited_bodies`)과 합성이 그리는 잘림 영역(`MeshShapes::placed`,
+    /// 합성이 배치를 다시 쓰는 캐시 포함)이 그 캐시 하나에서 나와 각 프레임 같다. 첫 프레임(빈 캐시)과 clip이 바뀐
+    /// 둘째 프레임 모두다. 텍스처 적용과 GPU 프레임 순서(디코드 → 띠 → 합성, 합성은 다시 디코드하지 않음)는 장치가
+    /// 필요해 `source_guards::frame_draw_order`가 고정한다.
+    #[test]
+    fn the_edge_hole_and_the_composite_clip_match_in_each_frame() {
+        use crate::adapters::ui::surface_focus_edge::composited_bodies;
+        let ppp = 1.75;
+        // 논리 (120, 40)에 놓인 100x100 팝업.
+        let region = PhysicalRect {
+            x: tasty_type_geometry::length::PhysicalPx(210.0),
+            y: tasty_type_geometry::length::PhysicalPx(70.0),
+            width: tasty_type_geometry::length::PhysicalPx(175.0),
+            height: tasty_type_geometry::length::PhysicalPx(175.0),
+        };
+        let frames = [
+            (
+                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(50.0, 100.0)),
+                Rect::from_min_max(Pos2::new(120.0, 40.0), Pos2::new(170.0, 140.0)),
+            ),
+            (
+                Rect::from_min_max(Pos2::new(20.0, 10.0), Pos2::new(90.0, 60.0)),
+                Rect::from_min_max(Pos2::new(140.0, 50.0), Pos2::new(210.0, 100.0)),
+            ),
+        ];
+        let mut shapes = MeshShapes::default();
+        assert!(
+            shapes.composed().is_none() && shapes.placed(region).is_none(),
+            "빈 캐시"
+        );
+        for (generation, (clip, expected)) in (1u64..).zip(frames) {
+            let decoded =
+                tasty_plugin_protocol::mesh_wire::decode_paint(&popup_frame_bytes(clip, ppp))
+                    .expect("decode");
+            assert_eq!(
+                classify_decode(true, shapes.has_content, true, true),
+                DecodeOutcome::Accepted,
+                "전체 텍스처 프레임은 빈 캐시에서도 채택한다"
+            );
+            assert!(
+                !shapes.is_current(generation),
+                "새 프레임은 다시 디코드한다"
+            );
+            shapes.adopt(decoded.primitives, decoded.pixels_per_point, generation);
+            let composed = HashMap::from([(7, shapes.composed().expect("body"))]);
+            let holes = composited_bodies(&[(7, region)], &composed, |_| true, ppp);
+            for pass in ["first composite", "reused placement"] {
+                let drawn: Vec<Rect> = shapes
+                    .placed(region)
+                    .expect("composited")
+                    .iter()
+                    .map(|p| p.clip_rect)
+                    .filter(|r| r.is_positive())
+                    .collect();
+                assert_eq!(drawn.len(), 1, "one clipped shape per frame ({pass})");
+                assert_eq!(holes.len(), drawn.len(), "one hole per drawn clip ({pass})");
+                for (hole, draw) in holes.iter().zip(&drawn) {
+                    for (h, d, e) in [
+                        (hole.min, draw.min, expected.min),
+                        (hole.max, draw.max, expected.max),
+                    ] {
+                        assert!(
+                            (h - d).length() < 1e-3 && (h - e).length() < 1e-3,
+                            "{pass}: hole {hole:?} and composite clip {draw:?} must both be {expected:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// 디코드 출력(mesh_wire) → offset_and_clip 통합: 실제 tessellate 한 mesh 가
     /// 평행이동 후에도 mesh 로 유지되고 좌표가 origin 만큼 이동한다.
     #[test]
@@ -1299,3 +1515,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod popup_composite_tests;

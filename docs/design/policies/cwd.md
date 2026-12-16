@@ -12,7 +12,7 @@ surface의 현재 폴더(cwd)는 종류 전환, 새 탭·분할의 폴더 상속
 | **Markdown** | 열린 파일의 부모 디렉터리 | *불변*. 생성·복원 때 파일에서 얻는다 | `RemoteSurface::source_cwd()`. 매니페스트의 `derive_cwd` 필드(`file`)를 생성 인자와 복원 자료에서 읽는다 |
 | **Image** | 열린 파일의 부모 디렉터리 | *불변* | `source_cwd()` = 절대 경로 `file`의 `parent()` |
 | **Empty** | 생성할 때 전달받은 cwd | 불변 | `source_cwd()` = `self.cwd` |
-| **Explorer**(host 내장) | 생성 시 프로젝트 루트 | *불변* — 안에서 폴더를 옮겨도 안 바뀐다 | `source_cwd()` = 고정 cwd (`crates/tasty-model/src/explorer_panel.rs`) |
+| **Explorer**(host 내장) | 생성 시 프로젝트 루트 | *불변* — 안에서 폴더를 옮겨도 안 바뀐다 | `source_cwd()` = 고정 cwd (`crates/tasty-model/src/surface/explorer_panel.rs`) |
 | **HTML** | 요청한 파일 source의 부모. HTTP(S)·inline은 상속 cwd를 보관하고 저장 자료에 함께 담아 복원한다 | 생성·복원·`html.open` source 갱신 | `RemoteSurface::source_cwd()` ([전송 source 계약](../../dev-guide/html-transfer.md)) |
 | **기타 RemoteSurface** | 각 plugin의 정의 | 각 plugin | `surface.set_cwd` 권장, 미구현 시 None(기존 호환 유지) |
 
@@ -31,7 +31,7 @@ surface의 현재 폴더(cwd)는 종류 전환, 새 탭·분할의 폴더 상속
 
 OSC 7을 받으면 소속 탭의 이름도 갱신한다. 탭에서 포커스된 surface의 cwd 마지막 경로 요소를 쓰며 홈은 `~`로 표시한다. 명시한 이름과 OSC 제목이 있으면 이를 우선한다. GUI는 `TerminalCwdChanged` → `SurfaceCwdChanged`, 헤드리스는 PTY 처리(`src/boot.rs`)의 `intent::headless::apply_terminal_cwd_changed`로 같은 engine 상태를 갱신한다([헤드리스 가이드](../../dev-guide/headless-build-boundaries.md)). `tests/e2e_tests.rs`의 `an_osc7_cwd_becomes_the_tab_name`이 두 빌드에서 같은 결과를 확인한다.
 
-셸이 OSC 7 을 안 보내면 `cached_cwd` 가 비어, 새 분할의 부모 cwd 상속은 Linux/macOS 에선 위 OS 조회가 대신하고 Windows 에선 동작하지 않는다(프롬프트 설정으로 해결). (Windows 는 합성 rcfile 로 bash 의 OSC 7 emit 강제 — [terminal](../../surfaces/terminal/index.md).)
+셸이 OSC 7 을 안 보내면 `cached_cwd` 가 비어, 새 분할의 부모 cwd 상속은 Linux/macOS 에선 위 OS 조회가 대신하고 Windows 에선 동작하지 않는다. Windows 의 터미널 셸은 Git Bash 뿐이고 합성 rcfile 이 OSC 7 을 보낸다([terminal](../../surfaces/terminal/index.md)).
 
 ## `surface.set_cwd` IPC (RemoteSurface)
 
@@ -41,7 +41,7 @@ plugin은 surface의 cwd가 바뀌면 호스트에 알린다.
 { "method": "surface.set_cwd", "params": { "surface_id": 42, "cwd": "/foo/bar" } }  // cwd: null 도 허용(해제)
 ```
 
-권한은 `surface.write`다. plugin은 사용자가 보는 현재 폴더가 바뀌는 모든 경로에서 이 메서드를 호출한다. 공용 setter를 사용하면 누락을 줄일 수 있다. 호스트는 `RemoteSurface.cwd`에 저장하고 `source_cwd()`로 반환해 기존 상속 경로에 전달한다. 이 IPC를 사용하지 않는 옛 SDK는 None을 유지한다.
+Agent 호출자에게 필요한 권한은 `surface.write`다. plugin은 토큰 없이 부르며, 사용자가 보는 현재 폴더가 바뀌는 모든 경로에서 이 메서드를 호출한다. 공용 setter를 사용하면 누락을 줄일 수 있다. 호스트는 `RemoteSurface.cwd`에 저장하고 `source_cwd()`로 반환해 기존 상속 경로에 전달한다. 이 IPC를 사용하지 않는 옛 SDK는 None을 유지한다.
 
 <a id="surface-cwd-invariant"></a>
 
@@ -57,7 +57,7 @@ Surface의 `cwd`는 생성·변환 경로 전체에서 전달해야 한다. 빠�
 
 #### 1. `Surface::source_cwd()` 명시 의무 (default 없음)
 
-`source_cwd()` 는 **default 본문이 없다**(`crates/tasty-model/src/surface_trait.rs`) — 모든 `impl Surface` 가 의미를 명시해야 한다(compile-time 강제).
+`source_cwd()` 는 **default 본문이 없다**(`crates/tasty-model/src/surface/surface_trait.rs`) — 모든 `impl Surface` 가 의미를 명시해야 한다(compile-time 강제).
 
 | impl | source_cwd |
 |------|-----------|
@@ -65,7 +65,7 @@ Surface의 `cwd`는 생성·변환 경로 전체에서 전달해야 한다. 빠�
 | `EguiMeshSurface`(plugin egui-mesh surface) | 자신이 연 절대 경로 파일의 부모 디렉터리. 파일이 없거나 상대 경로면 None |
 | `EmptySurface` | 전달받은 `self.cwd` (없으면 None) |
 | `ExplorerPanel` | 활성 탭의 **고정 cwd**(프로젝트 루트) — 현재 폴더(current)를 하위로 오가도 스폰 cwd 는 cwd 불변. cwd↔current 분리는 [explorer surface](../../surfaces/explorer/index.md) |
-| `AttachMeshSurface` / `DagGraphSurface` | `None` |
+| `AttachMeshSurface` / `WorkflowGraphSurface` | `None` |
 | `RemoteSurface`(plugin surface) | HTML 파일 source는 파일 부모가 우선한다. 그 외는 생성·복원 때 매니페스트 `derive_cwd` 필드의 절대 경로 부모를 쓰고, 없으면 생성 시 전달한 값이나 저장한 cwd를 쓴다. `surface.set_cwd`로 갱신할 수 있다. 값이 없으면 `None` |
 
 #### 2. carry 경로 강제 — `SurfaceKindDef::create` 시그니처
@@ -98,15 +98,31 @@ pub(crate) enum ConvertSurfaceTarget {
 
 ##### 3-1. mirror(원격 attach) forward 경로도 같은 불변식 대상
 
-mirror 워크스페이스의 convert 는 로컬에서 실행되지 않고 `StructuralOp::ConvertSurface` 로 원격에 forward 된다([features/remote-attach](../../features/remote-attach/index.md)). 이 경로에서도 cwd 는 손실되지 않는다 — 우선순위는 **op 의 `cwd` > 원격 서버의 자체 resolve** 다.
+mirror 워크스페이스의 새 탭·pane 분할·surface 분할·convert 는 로컬에서 실행되지 않고 `StructuralOp` 로 원격에 forward 된다([features/remote-attach](../../features/remote-attach/index.md)). 이 경로에서도 cwd 는 손실되지 않는다. 우선순위는 **op 의 `cwd` > op 의 `inherit_cwd` 가 정한 상속 원본 > 서버 View 선택(fallback)** 이다.
+
+서버 View 의 선택과 client View 의 선택은 서로 독립이다([포커스 정책](focus.md)). 그래서 원격 생성 요청의 상속 원본은 client 가 요청 값 `inherit_cwd` 에 명시한다. 값은 셋이다.
+
+| `inherit_cwd` | client 가 싣는 때 | 서버 동작 |
+|---|---|---|
+| 없음(또는 `null`) | client `inherit_cwd` 설정이 켜져 있는데 고를 surface 가 없을 때(예: 창 정보 없이 온 요청). 이 필드를 모르는 client 도 같다 | 서버 View 의 선택으로 상속 원본을 고른다. 게이트는 서버 자신의 `inherit_cwd` 설정이다. 일반 fallback 규칙이며 구버전 전용 분기가 아니다 |
+| `{"surface": <원격 surface id>}` | client 설정이 켜져 있을 때 client 가 고른 surface. 새 탭·pane 분할은 입력 때 intent 에 실은 cwd 원본 surface(생성 대기 초안이 대상이면 초안 뒤 탭에서 골라져 있던 surface)이고, 원본을 싣지 않은 요청만 넘길 때 anchor pane 에서 client View 가 선택한 탭의 선택 surface 다. surface 분할·convert 는 대상 surface 자신 | 그 surface 의 실행 시점 위치를 서버 쪽 로컬 규칙(`local_surface_cwd`)으로 잇는다. 터미널은 서버 PTY 기준 cwd, 비터미널은 `source_cwd` 다. 서버 `inherit_cwd` 설정으로 막지 않는다. client 가 이미 판단했다 |
+| `"none"` | client `inherit_cwd` 설정이 꺼져 있을 때. 입력 때 정한 cwd 원본 surface 가 넘기기 전에 닫혔을 때도 싣는다(로컬 처리와 같이 상속하지 않고, 다른 surface 로 바꾸지 않는다) | 상속하지 않는다. 서버 선택도 쓰지 않는다. 명시 `cwd` 가 없으면 kind 기본(터미널은 셸 기본 위치) |
 
 | 단계 | 담당 | 값 |
 |------|------|----|
-| client → wire | `src/app/services/impl_mirror.rs` (`build_mirror_forward_op`) | intent 에 **명시된** cwd 만 `StructuralOp::ConvertSurface.cwd`(경로 문자열, `#[serde(default)]`) 로 실어 보낸다. mirror surface 에서 carry 한 cwd 는 원격 출처(§3-2)라 로컬 carry 헬퍼가 `None` 을 돌려주므로 싣지 않는다 — 실제 기준은 서버가 자기 PTY에서 읽은 값이며 클라이언트 값은 그 사본이다 |
-| 원격 실행 | `src/app/journal/commands/inbound.rs`와 `src/app/journal/commands/create_spec.rs` (원 요청 해석) | op 의 `cwd` 가 비어 있으면 고정 creation 입력의 cwd 해소 경로 로 **실제 원격 PTY** 기준(OSC 7 캐시 → Linux `/proc`·macOS `proc_pidinfo`) cwd 를 직접 판정한다 |
+| client → wire (GUI) | `src/app/services/impl_mirror.rs` (`App::mirror_forward_op` → `build_mirror_forward_op`) | 새 탭·pane 분할은 intent 의 `cwd_source`(입력 때 정한 원본)를 `inherit_cwd` 에 싣는다. 그 surface 가 사라졌으면 `"none"` 이다. 원본이 없는 요청만 요청을 낸 창의 View 선택으로 원본을 정한다. intent 에 **명시된** cwd 만 `StructuralOp::ConvertSurface.cwd`(경로 문자열) 로 싣는다. mirror surface 에서 carry 한 cwd 는 원격 출처(§3-2)라 로컬 carry 헬퍼가 `None` 을 돌려주므로 싣지 않는다 — 실제 기준은 서버가 자기 PTY에서 읽은 값이며 클라이언트 값은 그 사본이다 |
+| client → wire (IPC·CLI) | `src/app/journal/commands/forwarding.rs` (`local_op`) | mirror pane 을 지목한 `tab.create`·`split` 등은 그 pane 에서 client View 가 선택한 탭의 선택 surface 를 싣는다(로컬 요청과 같은 규칙) |
+| 로컬 → 원격 ID | `src/app/attach_client/forward.rs` (`remote_structural_op`) | 고른 로컬 mirror surface 를 같은 세션 매핑으로 원격 ID 로 바꾼다. 매핑이 없으면 보내지 않고 요청을 실패로 끝낸다. 필드 없음으로 바꿔 보내지 않는다 |
+| 원격 실행 | `src/app/journal/commands/inbound.rs`와 `src/app/journal/commands/create_spec.rs` (원 요청 해석) | `inherit_cwd` 를 검증한 뒤 상속 원본을 정하고, **실제 원격 PTY** 기준(OSC 7 캐시 → Linux `/proc`·macOS `proc_pidinfo`) cwd 를 직접 판정한다 |
 | 관측 push (server → client) | `EngineMut::forward_surface_cwd` → `StreamControl::Cwd` → client `mirror_surface_cwd` 맵 | 서버가 1Hz 로 점유 surface 의 cwd 를 자기 트리에서 계산해 값이 바뀐 것만 holder 에 보낸다. 실행이 아니라 **관측**이다([원격 attach (Remote attach)](../../features/remote-attach/index.md)) |
 
-서버측 resolve 는 로컬 convert 와 같은 헬퍼를 쓰므로 **원격 인스턴스의 `inherit_cwd` 설정 게이트를 그대로 적용**한다(실행하는 인스턴스의 설정을 따름). `cwd` 키가 없는 구버전 client 의 op 도 이 서버측 resolve 로 커버된다. **이 게이트는 실행 경로(서버측 resolve)에 한정된다** — 관측 push 는 `inherit_cwd` 와 무관하게 raw cwd 를 보내고, 게이트는 소비 시점(client)이 건다. `inherit_cwd` 는 "새 surface 가 cwd 를 상속하는가" 이지 "cwd 를 아는가" 가 아니다.
+**서버 검증**: 서버는 `{"surface": N}` 의 N 이 요청 연결이 점유한 workspace 에 있고 anchor(새 탭·pane 분할)나 대상 surface(surface 분할·convert)와 같은 pane 에 있는지 확인한다. 아니면 아무것도 만들지 않고 `StructuralResult { ok: false, reason }` 으로 거절한다. 이 빌드가 모르는 값(`"all"`, `{"pane": 1}` 등)도 `unsupported inherit_cwd value …` 로 거절한다. 모르는 값을 상속 안 함이나 필드 없음으로 읽지 않는다. 원본의 cwd 는 로컬 상속과 같은 `local_surface_cwd` 규칙으로 읽는다. 터미널은 셸 위치, 비터미널은 `source_cwd`(explorer root, 파일의 부모 폴더 등)다. cwd 를 모르면 거절하지 않고 상속하지 않는다.
+
+**게이트**: `inherit_cwd` 설정 게이트는 요청을 만든 쪽(client)의 설정이다. 서버 자신의 설정은 필드가 없을 때(fallback)만 쓴다. **이 게이트는 실행 경로에 한정된다** — 관측 push 는 `inherit_cwd` 와 무관하게 raw cwd 를 보내고, 게이트는 소비 시점(client)이 건다. `inherit_cwd` 는 "새 surface 가 cwd 를 상속하는가" 이지 "cwd 를 아는가" 가 아니다.
+
+**호환**: 서버는 이 필드를 이해하면 attach descriptor 의 `stream_capabilities` 에 `ipc.stream.inherit-cwd` 를 싣는다. 이 필드를 모르는 옛 서버는 필드를 무시해 fallback 규칙(서버 선택 + 서버 설정)과 같은 결과가 된다. 단 `"none"` 은 옛 서버에서 지켜지지 않는다. client 는 capability 가 없는 서버에도 요청을 그대로 보내고 info 로그만 남긴다.
+
+**닫은 항목 복원**: 원격 `RestoreClosedItem` 은 서버 View 선택을 쓰지 않는다. 대상 pane 은 client 가 정해 anchor 로 싣고, 서버는 그 pane 과 점유 workspace 범위의 마지막 복원 기록을 저장된 스냅샷의 cwd 로 다시 만든다. 그래서 `inherit_cwd` 를 싣지 않는다.
 
 ##### 3-2. 원격 출처 cwd 는 로컬 실행 경로로 새지 않는다
 
@@ -116,13 +132,12 @@ mirror 워크스페이스의 convert 는 로컬에서 실행되지 않고 `Struc
 
 | 소비 지점 | cwd 가 가는 곳 | 판정 |
 |---|---|---|
-| `intent/workspace.rs` (새 워크스페이스 intent — GUI 경로) | 새 **로컬** 워크스페이스의 첫 PTY | 상속 원본은 그 창의 포커스 surface. 그것이 mirror 면 `None`(= 홈) |
-| `adapters/ipc/handler/workspace.rs` (`workspace.create`) | 새 **로컬** 워크스페이스의 첫 surface | 상속(terminal 만) 원본은 지목한 `surface_id`, 없으면 그 창의 포커스 surface([CLI 크레이트 내부 구조 — 세 갈래 대칭](../../dev-guide/cli-structure.md)). 그것이 mirror 면 `None`(= 홈). 명시 `cwd` 는 kind 와 관계없이 그대로 존중 |
-| `state/tab.rs` (`add_tab` · `add_kind_tab`) | mirror 면 cwd 를 읽기 **전에** forward 로 return | 로컬 워크스페이스에서만 값이 쓰인다 |
-| `state/tab.rs` (`add_kind_tab_by_owner`) | owner surface 의 pane 에 `DomainIntent::CreateTab` 을 보낸다. 상속 원본은 owner surface 다. 그 창의 포커스는 결과에 영향을 주지 않는다 | owner surface 가 mirror 면 `None`. owner pane 이 mirror 면 App journal 이 `NewTab` 으로 forward 해 cwd 가 버려진다. 유일한 호출처인 explorer "새 탭으로 열기"는 `path` param 이 root 를 정하고 mirror 에서는 핸들러가 먼저 막는다 |
-| `intent/pane.rs` · `intent/surface.rs` (split) · `intent/tab.rs` · `adapters/ipc/handler/{pane,tab}.rs` | App journal의 mirror 대상 해소가 forward — 그 op(`SplitPane`/`NewTab`/`SplitSurface`)는 cwd 필드가 없다 | mirror 에서는 `None` 이 계산돼 버려진다. 서버가 자기 트리에서 결정 |
+| `app/creation_intent.rs` (`Intent::NewWorkspace` — GUI 경로) | 새 **로컬** 워크스페이스의 첫 PTY | 상속 원본은 입력 때 intent 에 실은 `cwd_source` 이고 cwd 는 처리할 때 그 surface 에서 읽는다. 그 surface 가 사라졌거나 mirror 면 `None`(= 홈) |
+| `adapters/ipc/handler/workspace.rs` (`workspace.create`) | 새 **로컬** 워크스페이스의 첫 surface | 상속(terminal 만) 원본은 `inherit_cwd` 가 명시한 surface, 없으면 지목한 `surface_id`, 그것도 없으면 그 창의 포커스 surface(원본을 정하지 않은 요청의 fallback, [CLI 크레이트 내부 구조 — 세 갈래 대칭](../../dev-guide/cli-structure.md)). 그것이 mirror 면 `None`(= 홈). `inherit_cwd` 의 surface 는 모든 창(parked 포함)의 engine 에서 찾고, 어디에도 없으면 거절한다. 그 surface 의 cwd 는 로컬 상속과 같은 `local_surface_cwd` 규칙으로 읽는다(비터미널은 `source_cwd`). 명시 원본은 이 인스턴스의 `inherit_cwd` 설정으로 막지 않고, `"none"` 이면 상속하지 않는다. 명시 `cwd` 는 kind 와 관계없이 그대로 존중 |
+| `app/creation_intent.rs` (`Intent::NewTab` · `Intent::SplitPane`) | 입력이 정한 pane 의 새 탭·분할. 키·팔레트·탭 바 새 탭 버튼·pane 메뉴(새 터미널·이미지 탭)·owner surface 메뉴(`state/layout/tab.rs` 의 `add_kind_tab_by_owner`)·plugin surface 열기가 모두 이 intent 로 pane 과 cwd 원본 surface id 만 싣는다. pane 메뉴의 빈 탭 후속(`Intent::NewTabWithFollowup`)과 HTML·이미지 파일 선택 새 탭(`adapters/ui/new_tab_picker.rs`)도 메뉴를 고른 때 선택된 surface 를 `cwd_source` 로 싣는다. 입력 때 cwd 값을 읽어 담지 않는다 | cwd 는 처리할 때 그 원본에서 읽는다(새 탭은 terminal kind 만). 입력과 처리 사이에 원본의 cwd 가 바뀌었으면 바뀐 값이고, 원본이 사라졌거나 mirror 면 `None` 이다. owner 메뉴의 원본은 owner surface 이며 그 창의 포커스는 결과에 영향을 주지 않는다. 유일한 호출처인 explorer "새 탭으로 열기"는 `path` param 이 root 를 정한다 |
+| mirror 대상 새 탭·분할 · `adapters/ipc/handler/{pane,tab}.rs` | App journal의 mirror 대상 해소가 forward — 그 op(`SplitPane`/`NewTab`/`SplitSurface`)는 cwd 경로 대신 상속 원본 `inherit_cwd`(원격 surface id)를 싣는다 | mirror 에서 계산된 로컬 cwd 는 `None` 이라 버려진다. 서버가 client 가 고른 원본의 서버 쪽 위치(터미널은 자기 PTY cwd, 비터미널은 `source_cwd`)로 결정(§3-1) |
 | `intent/surface.rs` (convert) | mirror 면 `StructuralOp::ConvertSurface.cwd` | 명시값만 실린다(§3-1 표) |
-| `core/attach_runtime.rs` (`execute_forwarded_structural_op`) | **서버측** 로컬 실행 | 서버 자기 트리의 surface 라 `Local` — 이 규칙의 대상이 아니다 |
+| `app/journal/commands/inbound.rs` · `create_spec.rs` (원격 요청 해석) | **서버측** 로컬 실행 | 서버 자기 트리의 surface 라 `Local` — 이 규칙의 대상이 아니다 |
 | `state.rs` (`enqueue_convert_input_popup`) · `adapters/ui/tools_menu.rs` | plugin popup context 의 `cwd` 키 | `cwd` 키에는 `Local` 만. 원격 값은 별도 키로만 나간다(docs/features/remote-attach/index.md) |
 | `state/branch.rs` (StatusBar git 브랜치) | 로컬 디스크 상향 탐색 | `local_surface_cwd` — mirror surface 는 브랜치 미표시 |
 | `intent/preset_capture.rs` (terminal cwd) | 영속 preset → 로컬 재실행 | `local_surface_cwd` — mirror terminal 은 cwd 없이 저장 |
@@ -168,7 +183,7 @@ Explorer 는 plugin 이 아니라 본체 builtin surface 다(`register_explorer`
 | `SurfaceCwd` / `RemoteCwd` newtype | 원격 출처 cwd 를 로컬 `PathBuf` 자리에 넣는 순간을 코드에 드러낸다. 회귀 테스트 `src/state/tests.rs` 의 `mirror_explorer_cwd_is_remote_and_not_inherited_locally` |
 | explorer root 회귀 테스트 | `builtins.rs` 의 `explorer_create_*` / `explorer_restore_normalizes_relative_snapshot_root` · `explorer_panel.rs` 의 `default_root_is_always_absolute` / `resolve_root_*` — 상대 root 가 생성·복원 경계를 통과하면 실패 |
 
-검출: `rg 'ConvertSurfaceTarget::Kind \{ cwd: None'` · `rg 'PathBuf::from\("\."\)' src/core/surface_registry crates/tasty-model/src/explorer_panel.rs` · 새 impl 의 source_cwd 누락은 컴파일 실패.
+검출: `rg 'ConvertSurfaceTarget::Kind \{ cwd: None'` · `rg 'PathBuf::from\("\."\)' src/core/surface_registry crates/tasty-model/src/surface/explorer_panel.rs` · 새 impl 의 source_cwd 누락은 컴파일 실패.
 
 ## 관련
 

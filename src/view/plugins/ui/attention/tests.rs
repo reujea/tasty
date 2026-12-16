@@ -12,9 +12,12 @@ fn entry(kind: AttentionKind) -> AttentionEntry {
         builtin: false,
         kind,
         fingerprint: None,
-        permissions_added: (0..40).map(|i| format!("perm:{i}")).collect(),
-        permissions_removed: Vec::new(),
-        health_detail: None,
+        health_detail: Some(
+            (0..40)
+                .map(|i| format!("spawn failed: attempt {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
         cause: None,
         unverified: None,
         manifest_sha256: String::new(),
@@ -33,8 +36,6 @@ fn reserved(folder: &str, id: &str) -> AttentionEntry {
         builtin: false,
         kind: AttentionKind::ReservedId,
         fingerprint: None,
-        permissions_added: Vec::new(),
-        permissions_removed: Vec::new(),
         health_detail: None,
         cause: None,
         unverified: None,
@@ -75,11 +76,11 @@ fn draw_output(entry: AttentionEntry) -> egui::FullOutput {
 #[test]
 fn the_attention_bar_stays_inside_the_window_below_a_long_detail() {
     crate::i18n::init("en");
-    let texts = draw(entry(AttentionKind::PermissionsChanged));
+    let texts = draw(entry(AttentionKind::HealthError));
     let has = |label: &str| texts.iter().any(|(t, _)| t == label);
     for label in [
         t("plugins.attn_needs_review"),
-        t("plugins.attn_reapprove"),
+        t("plugins.configure"),
         "example",
         "com.example.log-tailer",
         "example.com/log-tailer",
@@ -97,7 +98,7 @@ fn the_attention_bar_stays_inside_the_window_below_a_long_detail() {
 fn the_attention_detail_stacks_its_blocks_a_large_space_apart() {
     crate::i18n::init("en");
     let th = theme::theme();
-    let texts = draw(entry(AttentionKind::PermissionsChanged));
+    let texts = draw(entry(AttentionKind::HealthError));
     // 목록 행에도 사유 문구가 있으므로 설명과 같은 열(상세 열)에서 시작하는 글자만 본다.
     let detail_x = texts
         .iter()
@@ -114,9 +115,9 @@ fn the_attention_detail_stacks_its_blocks_a_large_space_apart() {
     let inset = th.border_width.value() + th.spacing_md.value();
     let lg = th.spacing_lg.value();
     let description = rect("Tails log files.");
-    let title = rect(t("plugins.attn_perm_changed_label"));
-    let blurb = rect(t("plugins.attn_perm_changed_blurb"));
-    let header = rect(t("plugins.attn_permission_changes"));
+    let title = rect(t("plugins.attn_health_label"));
+    let blurb = rect(t("plugins.attn_health_blurb"));
+    let header = rect(t("plugins.attn_error"));
     for (what, gap, want) in [
         (
             "description → banner",
@@ -133,11 +134,7 @@ fn the_attention_detail_stacks_its_blocks_a_large_space_apart() {
 #[test]
 fn only_a_broken_signature_hides_the_manifest_text() {
     assert!(!AttentionKind::SignatureInvalid.shows_manifest_text());
-    for kind in [
-        AttentionKind::UnknownKey,
-        AttentionKind::PermissionsChanged,
-        AttentionKind::HealthError,
-    ] {
+    for kind in [AttentionKind::UnknownKey, AttentionKind::HealthError] {
         assert!(kind.shows_manifest_text(), "{kind:?}");
     }
 }
@@ -148,7 +145,7 @@ fn every_severity_dot_is_status_dot_sized() {
     crate::i18n::init("en");
     let th = theme::theme();
     let color = egui::Color32::from(th.accent_warning());
-    let out = draw_output(entry(AttentionKind::PermissionsChanged));
+    let out = draw_output(entry(AttentionKind::HealthError));
     fn walk(shape: &egui::Shape, color: egui::Color32, out: &mut Vec<f32>) {
         match shape {
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, color, out)),
@@ -176,6 +173,10 @@ fn a_broken_signature_hides_the_description_and_homepage() {
     let hidden = t("plugins.attn_desc_hidden");
 
     let broken = draw(entry(AttentionKind::SignatureInvalid));
+    assert!(!has(&broken, t("plugins.attn_register_anyway")));
+    let mut unsigned = entry(AttentionKind::SignatureInvalid);
+    unsigned.unverified = Some("unsigned");
+    assert!(has(&draw(unsigned), t("plugins.attn_register_anyway")));
     assert!(has(&broken, hidden), "{broken:?}");
     assert!(!has(&broken, "Tails log files."), "{broken:?}");
     assert!(!has(&broken, "example.com/log-tailer"), "{broken:?}");
@@ -208,7 +209,7 @@ fn window_step(
     actions: &mut Vec<PluginsAction>,
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
-    let raw = egui::RawInput {
+    let mut raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(720.0, 480.0),
@@ -216,6 +217,13 @@ fn window_step(
         events,
         ..Default::default()
     };
+    let owner = ui_state.folder_chooser.key_owner(
+        ctx,
+        crate::adapters::ui::popup::window_keys::WindowFocusRecord::read(ctx),
+    );
+    // 창 `render`처럼 W1 값을 넣고 bare Esc 는 사건 입구처럼 키 주인에 넘긴다.
+    crate::view::window_input::WindowPopups::window_popups(&mut ui_state.folder_chooser)
+        .raw_pass_keys(ctx, owner, &mut raw.events);
     ctx.run(raw, |ctx| {
         crate::plugins_ui::draw_plugins_panel(ctx, snapshot, ui_state, actions);
     })
@@ -255,7 +263,6 @@ fn the_reserved_detail_offers_only_remove() {
     }
     for label in [
         t("plugins.attn_register_anyway"),
-        t("plugins.attn_reapprove"),
         t("plugins.configure"),
         t("plugins.open_folder"),
         t("plugins.attn_desc_hidden"),
@@ -303,7 +310,7 @@ fn escape() -> egui::Event {
 fn click_row_events(ctx: &egui::Context, index: usize) -> Vec<egui::Event> {
     let th = theme::theme();
     let top = ctx.available_rect().top() + th.spacing_sm.value();
-    let row = PLUGIN_LIST_ROW_HEIGHT.value() + STRUCT_GAP_2.value();
+    let row = PLUGIN_LIST_ROW_HEIGHT.value() + th.plugins_list_row_gap().value();
     let at = egui::pos2(
         th.spacing_lg.value() * 2.0,
         top + row * index as f32 + th.spacing_lg.value(),
@@ -346,7 +353,7 @@ fn esc_and_selection_are_ignored_while_removing() {
     ));
 
     let mut left = false;
-    let raw = egui::RawInput {
+    let mut raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(720.0, 480.0),
@@ -354,6 +361,13 @@ fn esc_and_selection_are_ignored_while_removing() {
         events: vec![escape()],
         ..Default::default()
     };
+    let owner = ui_state.folder_chooser.key_owner(
+        &ctx,
+        crate::adapters::ui::popup::window_keys::WindowFocusRecord::read(&ctx),
+    );
+    // 창 `render`처럼 W1 값을 넣고 bare Esc 는 사건 입구처럼 키 주인에 넘긴다.
+    crate::view::window_input::WindowPopups::window_popups(&mut ui_state.folder_chooser)
+        .raw_pass_keys(&ctx, owner, &mut raw.events);
     drop(ctx.run(raw, |ctx| {
         crate::plugins_ui::draw_plugins_panel(ctx, &snapshot, &mut ui_state, &mut actions);
         left = ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -482,4 +496,167 @@ fn finishing_a_removal_returns_the_bar_to_rest() {
     ui_state.finish_remove_reserved();
     assert_eq!(ui_state.confirm_remove_folder, None);
     assert_eq!(ui_state.removing_folder, None);
+}
+
+/// 글자 도형마다 (글, 첫 구간 색) 을 모은다.
+fn text_colors(out: &egui::FullOutput) -> Vec<(String, egui::Color32)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Color32)>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => {
+                let color = t
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map_or(t.fallback_color, |s| s.format.color);
+                out.push((t.galley.text().to_owned(), color));
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for c in &out.shapes {
+        walk(&c.shape, &mut found);
+    }
+    found
+}
+
+/// 실행 오류 상세는 로그 경로를 Folder 와 같은 muted mono 로 보인다. 오류 색 상자로 감싸지 않는다.
+#[test]
+fn a_runtime_error_shows_the_log_path_in_muted_mono() {
+    crate::i18n::init("en");
+    let th = theme::theme();
+    let mut health = entry(AttentionKind::HealthError);
+    let path = "/home/u/.tasty/plugins-logs/com.example.log-tailer.log";
+    health.health_detail = Some(path.into());
+    let colors = text_colors(&draw_output(health));
+    let (_, ink) = colors
+        .iter()
+        .find(|(t, _)| t == path)
+        .unwrap_or_else(|| panic!("log path is not drawn: {colors:?}"));
+    assert_eq!(*ink, egui::Color32::from(th.text_muted()));
+}
+
+/// 사유 색으로 쓰는 글자(실행 오류 배너 제목, 상태 문구)는 사유마다 raised 잉크다. 점은 그대로 accent 색이다.
+/// 예약 id 배너는 서명 오류와 같은 신뢰 상자라 제목이 text-primary 이고, 선택된 목록 라벨은
+/// text-on-active 라서 예약 id 는 상태 문구만 본다.
+#[test]
+fn every_reason_text_uses_the_raised_ink() {
+    crate::i18n::init("en");
+    let th = theme::theme();
+    for (kind, keys, ink) in [
+        (
+            AttentionKind::HealthError,
+            &["plugins.attn_health_label", "plugins.attn_needs_review"][..],
+            egui::Color32::from(th.accent_warning_raised()),
+        ),
+        (
+            AttentionKind::ReservedId,
+            &["plugins.attn_not_registered"][..],
+            egui::Color32::from(th.accent_danger_raised()),
+        ),
+    ] {
+        let e = if kind == AttentionKind::ReservedId {
+            reserved("com.tasty.fake", "com.tasty.fake")
+        } else {
+            entry(kind)
+        };
+        let colors = text_colors(&draw_output(e));
+        for &key in keys {
+            let want = t(key);
+            assert!(
+                colors.iter().any(|(t, c)| t == want && *c == ink),
+                "{kind:?} {key}: {colors:?}"
+            );
+        }
+    }
+}
+
+fn latte() -> theme::Theme {
+    let file = tasty_themes::ThemeFile::parse(tasty_themes::LATTE_TOML_TEXT).expect("latte");
+    let (partial, is_light) = file.to_partial();
+    let mut colors = tasty_themes::mocha_fallback_colors();
+    colors.apply_partial(&partial);
+    theme::Theme::with_colors(colors, is_light.unwrap_or(true))
+}
+
+/// Mocha 는 raised 와 plain accent 가 같은 값이라 화면 시험으로는 둘을 가르지 못한다. 두 값이 갈리는
+/// Latte 에서 글자 잉크는 raised, 점·선택 가장자리 색은 plain 인지 본다.
+#[test]
+fn reason_ink_is_raised_and_the_dot_stays_plain_where_latte_separates_them() {
+    let th = latte();
+    for (kind, raised, plain) in [
+        (
+            AttentionKind::HealthError,
+            egui::Color32::from(th.accent_warning_raised()),
+            egui::Color32::from(th.accent_warning()),
+        ),
+        (
+            AttentionKind::ReservedId,
+            egui::Color32::from(th.accent_danger_raised()),
+            egui::Color32::from(th.accent_danger()),
+        ),
+    ] {
+        assert_ne!(raised, plain, "{kind:?}: Latte must separate the two inks");
+        assert_eq!(sev_ink(&th, kind), raised, "{kind:?} text ink");
+        assert_eq!(sev_color(&th, kind), plain, "{kind:?} dot colour");
+    }
+}
+
+/// 목록 패널은 첫 행 위에 `spacing_sm` 만 둔다(정본 목록 상자 위 여백 space-sm). 선택된 첫 행의
+/// surface-active 채움이 그 자리에서 시작한다.
+#[test]
+fn the_attention_list_starts_space_sm_below_the_panel_top() {
+    crate::i18n::init("en");
+    let th = theme::theme();
+    let out = draw_output(entry(AttentionKind::HealthError));
+    let active = th.surface_active().to_egui();
+    let list_w = th.plugins_attention_list_width().value();
+    fn walk(shape: &egui::Shape, fill: egui::Color32, list_w: f32, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, fill, list_w, out)),
+            egui::Shape::Rect(r) if r.fill == fill && r.rect.right() <= list_w => out.push(r.rect),
+            _ => {}
+        }
+    }
+    let mut rows = Vec::new();
+    for clipped in &out.shapes {
+        walk(&clipped.shape, active, list_w, &mut rows);
+    }
+    let row = rows.first().copied().expect("선택된 목록 행 채움이 없다");
+    assert!(
+        (row.top() - th.spacing_sm.value()).abs() < 0.5,
+        "목록 첫 행 {row:?} 의 위가 패널 위에서 spacing_sm 이 아니다"
+    );
+}
+
+#[test]
+fn recovery_offers_two_actions_and_escape_cancels_only_the_confirmation() {
+    use tasty_host_plugin::install_approval::record::Problem;
+    for reason in [Problem::Missing, Problem::Changed, Problem::Damaged] {
+        let item = entry(AttentionKind::ApprovalRequired(reason));
+        let text = draw(item.clone());
+        for label in [
+            reason_text(item.kind).0,
+            "plugins.attn_approve_files",
+            "plugins.attn_reinstall_pick",
+        ] {
+            assert!(
+                text.iter().any(|(line, _)| line == t(label)),
+                "{label}: {text:?}"
+            );
+        }
+        let mut state = attention_state();
+        state.attention_selected = Some(item.key());
+        state.approve_current = Some((item.id.clone(), item.manifest_sha256.clone()));
+        let mut snapshot = two_folders_snapshot();
+        snapshot.attention = vec![item];
+        let mut actions = Vec::new();
+        let ctx = egui::Context::default();
+        window_step(&ctx, &snapshot, &mut state, &mut actions, vec![]);
+        window_step(&ctx, &snapshot, &mut state, &mut actions, vec![escape()]);
+        assert!(state.approve_current.is_none());
+        assert!(actions.is_empty());
+    }
 }

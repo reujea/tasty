@@ -1,11 +1,13 @@
 //! 아이콘·접미 라벨을 붙일 수 있는 한 줄 입력 필드.
 //! 포커스와 잘못된 값의 테두리는 애니메이션 없이 바로 표시한다.
 
+use egui::emath::GuiRounding as _;
 use tasty_type_appearance::color::HexColor;
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
 
 use crate::icon_button::IconPainter;
+use crate::tooltip::{Tooltip, tooltip_hover_delay_elapsed};
 
 /// Input 빌더.
 pub struct Input<'a> {
@@ -15,6 +17,10 @@ pub struct Input<'a> {
     icon_size: Option<LogicalPx>,
     text_margin: Option<LogicalPx>,
     invalid: bool,
+    /// 포커스가 없을 때만 invalid 테두리를 그린다. 입력 중인 값은 아직 판정 대상이 아니다.
+    invalid_at_rest: bool,
+    /// 값이 칸보다 길면 hover Tooltip 으로 전체 값을 보인다.
+    full_value_tooltip: bool,
     enabled: bool,
     /// 지금은 고칠 수 없지만 읽는 값(시안 `readOnly`). disabled와 함께면 무시한다.
     read_only: bool,
@@ -37,6 +43,8 @@ pub struct Input<'a> {
     idle_text: Option<&'a str>,
     /// 놓인 바탕. raised면 상자·쉬는 테두리·disabled·readonly 상자가 raised 토큰이다.
     ground: crate::Ground,
+    /// TextEdit이 가로 padding과 글자 줄 위아래 여백까지 상자 전체를 덮는다. [`Input::text_covers_padding`].
+    text_covers_padding: bool,
 }
 
 /// 상자 채움. disabled > readonly > 기본 순이며 raised 바탕이면 raised 토큰이다.
@@ -78,6 +86,8 @@ impl<'a> Input<'a> {
             icon_size: None,
             text_margin: None,
             invalid: false,
+            invalid_at_rest: false,
+            full_value_tooltip: false,
             enabled: true,
             read_only: false,
             width: None,
@@ -90,6 +100,7 @@ impl<'a> Input<'a> {
             trailing: None,
             idle_text: None,
             ground: crate::Ground::Panel,
+            text_covers_padding: false,
         }
     }
 
@@ -140,6 +151,18 @@ impl<'a> Input<'a> {
 
     pub fn invalid(mut self, invalid: bool) -> Self {
         self.invalid = invalid;
+        self
+    }
+
+    /// 포커스가 없을 때만 invalid 테두리를 그린다. 포커스가 있으면 일반 포커스 표시다.
+    pub fn invalid_at_rest(mut self, invalid: bool) -> Self {
+        self.invalid_at_rest = invalid;
+        self
+    }
+
+    /// 값이 칸보다 길면 hover 시 `tooltip-delay` 뒤 전체 값을 mono Tooltip 으로 보인다.
+    pub fn full_value_tooltip(mut self, on: bool) -> Self {
+        self.full_value_tooltip = on;
         self
     }
 
@@ -202,6 +225,18 @@ impl<'a> Input<'a> {
         self
     }
 
+    /// TextEdit을 바깥 상자 전체에 두고 가로 padding과 글자 줄 위아래 여백을 TextEdit 자기 margin으로
+    /// 준다. 세로 margin은 egui가 정수로만 받아 (상자 높이 - 글자 줄 높이)/2를 내린 값이라, 상자와
+    /// TextEdit 사이에 위아래 1pt 미만이 남고 그 틈은 egui 근접 판정(5) 안이다.
+    /// 여백 누름이 글자 칸 누름이 되어 포커스·캐럿·드래그·키 입력을 egui가 그대로 처리한다.
+    /// 끄면(기본) TextEdit은 가로 padding 안쪽과 글자 줄 위아래 2만 덮는다. 글자 칸에서 egui 근접
+    /// 판정(5)보다 먼 상자 안 누름은 칸 밖 누름이라 포커스를 푼다.
+    /// 그린 모양(글자·커서·테두리·링 위치)은 켜도 같다. 아이콘·addon·trailing·`text_margin`과는 함께 쓰지 않는다.
+    pub fn text_covers_padding(mut self, on: bool) -> Self {
+        self.text_covers_padding = on;
+        self
+    }
+
     /// 기본은 왼쪽 정렬. 숫자를 비교하는 필드는 오른쪽 정렬을 사용할 수 있다.
     pub fn align(mut self, align: egui::Align) -> Self {
         self.align = align;
@@ -258,9 +293,18 @@ impl<'a> Input<'a> {
         };
         // 부모에는 위의 outer 한 칸만 할당한다. allocate_new_ui는 자식 영역(inner)으로 부모 커서를
         // 다시 옮겨 가로 배치에서 다음 위젯이 padding만큼 겹치므로, 할당하지 않는 자식 Ui에 그린다.
+        let covers = self.text_covers_padding;
+        debug_assert!(
+            !covers
+                || (self.icon.is_none()
+                    && self.addon.is_none()
+                    && self.trailing.is_none()
+                    && self.text_margin.is_none()),
+            "text_covers_padding는 아이콘·addon·trailing·text_margin 없는 칸에서만 쓴다"
+        );
         let mut field = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(inner)
+                .max_rect(if covers { outer } else { inner })
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         let resp = {
@@ -298,12 +342,23 @@ impl<'a> Input<'a> {
             // 가로 여백은 상자 padding 이 맡는다(시안 `input { padding: 0 }`). egui 기본 가로 margin 을
             // 두면 글자 칸 바깥이 te_w 보다 넓어져 addon·trailing 이 오른쪽 padding 으로 밀린다.
             // 세로는 egui 기본값(2)을 그대로 둔다.
+            // 덮는 칸은 가로 padding을 TextEdit margin으로 옮기고, 세로 margin을 상자 높이까지 늘린다.
+            // TextEdit은 상자 세로 가운데에 놓이므로 위아래 margin이 같으면 글자 자리는 그대로다.
+            // 글자 칸 높이는 egui처럼 줄 높이와 그 GUI 반올림 중 큰 값이다(egui TextEdit::show_content의
+            // desired_inner_size).
+            let (te_pad_x, te_pad_y) = if covers {
+                let row = ui.fonts(|f| f.row_height(&font));
+                let text_h = row.max(row.round_ui());
+                (
+                    theme.input_padding_x(),
+                    LogicalPx(((height - text_h) / 2.0).floor().max(0.0)),
+                )
+            } else {
+                (LogicalPx(0.0), crate::tokens::STRUCT_GAP_2)
+            };
             let te = egui::TextEdit::singleline(text)
                 .frame(false)
-                .margin(crate::margin_sym(
-                    LogicalPx(0.0),
-                    crate::tokens::STRUCT_GAP_2,
-                ))
+                .margin(crate::margin_sym(te_pad_x, te_pad_y))
                 .desired_width(te_w)
                 .hint_text(hint)
                 .font(font.clone())
@@ -325,6 +380,18 @@ impl<'a> Input<'a> {
             };
             let out = te.show(ui);
             paint_idle_text(ui, &out, self.idle_text, font, text_color);
+            let clipped = out.galley.size().x > out.text_clip_rect.width();
+            if self.full_value_tooltip {
+                let hovered = clipped && out.response.hovered();
+                if tooltip_hover_delay_elapsed(ui.ctx(), theme, out.response.id, hovered) {
+                    let tip = Tooltip::new(out.galley.text())
+                        .mono(true)
+                        .id_source(out.response.id.with("full_value"));
+                    // 버블이 포인터를 덮으면 hover 가 끊겨 깜박이므로 들어가는 쪽에 둔다.
+                    tip.placement_top_then_bottom(ui.ctx(), theme, outer, ui.ctx().screen_rect())
+                        .show(ui, theme, outer);
+                }
+            }
             let r = out.response;
             if let Some(g) = addon_galley {
                 let (arect, _) = ui.allocate_exact_size(g.rect.size(), egui::Sense::hover());
@@ -347,7 +414,7 @@ impl<'a> Input<'a> {
         resp
     }
 
-    /// 상자 테두리와 포커스 링. 읽기 전용은 링 없이 포커스 테두리만 바꾼다.
+    /// 상자 테두리와 포커스 링(테두리 바로 바깥에 틈 없이 붙인 1px). 읽기 전용은 링 없이 포커스 테두리만 바꾼다.
     fn paint_edge(
         &self,
         ui: &egui::Ui,
@@ -360,14 +427,17 @@ impl<'a> Input<'a> {
         let radius = theme.input_radius().value();
         let bw = theme.border_width.value();
         let raised = self.ground == crate::Ground::Raised;
+        let invalid = self.invalid || (self.invalid_at_rest && !has_focus);
         let border = if !self.enabled || (read_only && !has_focus) {
             box_rest_border(theme, self.enabled, read_only, raised).to_egui()
         } else if read_only {
             theme.input_border_focus().to_egui()
-        } else if self.invalid {
+        } else if invalid {
             theme.input_border_invalid().to_egui()
         } else if focused {
             theme.input_border_focus().to_egui()
+        } else if !raised && ui.rect_contains_pointer(outer) {
+            theme.border_control_raised().to_egui()
         } else {
             box_rest_border(theme, true, false, raised).to_egui()
         };
@@ -378,17 +448,12 @@ impl<'a> Input<'a> {
             egui::StrokeKind::Inside,
         );
         if focused && !read_only {
-            let ring = if self.invalid {
+            let ring = if invalid {
                 theme.input_border_invalid().to_egui()
             } else {
                 theme.input_border_focus().to_egui()
             };
-            ui.painter().rect_stroke(
-                outer.expand(bw),
-                radius,
-                egui::Stroke::new(bw, ring),
-                egui::StrokeKind::Outside,
-            );
+            crate::focus_ring::paint_field_ring(ui.painter(), theme, outer, radius, ring);
         }
     }
 }
@@ -416,6 +481,65 @@ fn paint_idle_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_editable_resting_panel_inputs_change_edge_on_hover() {
+        let file = tasty_themes::ThemeFile::parse(tasty_themes::LATTE_TOML_TEXT).unwrap();
+        let (partial, light) = file.to_partial();
+        let mut colors = tasty_themes::mocha_fallback_colors();
+        colors.apply_partial(&partial);
+        for th in [
+            tasty_themes::mocha_fallback(),
+            Theme::with_colors(colors, light.unwrap_or(true)),
+        ] {
+            for (index, expected) in [
+                th.border_control_raised(),
+                th.input_raised_border(),
+                th.input_border_focus(),
+                th.input_border_invalid(),
+                th.input_readonly_border(),
+                th.state_disabled_border(),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let ctx = egui::Context::default();
+                let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+                let draw = |pos: Option<egui::Pos2>| {
+                    ctx.run(
+                        egui::RawInput {
+                            events: pos.map(egui::Event::PointerMoved).into_iter().collect(),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default().show(ctx, |ui| {
+                                let field = match index {
+                                    1 => Input::new().ground(crate::Ground::Raised),
+                                    2 => Input::new().focus_look(true),
+                                    3 => Input::new().invalid(true),
+                                    4 => Input::new().read_only(true),
+                                    5 => Input::new().enabled(false),
+                                    _ => Input::new(),
+                                };
+                                rect.set(field.show(ui, &th, &mut String::new()).rect);
+                            });
+                        },
+                    )
+                };
+                let rest = draw(None);
+                if index == 0 {
+                    assert!(strokes(&rest).contains(&th.input_border().to_egui()));
+                }
+                let pos = rect.get().center();
+                let hover = draw(Some(pos));
+                assert!(
+                    strokes(&hover).contains(&expected.to_egui()),
+                    "case {index}: {:?}",
+                    strokes(&hover)
+                );
+            }
+        }
+    }
 
     struct Frame {
         focused: bool,
@@ -640,5 +764,180 @@ mod tests {
             }
         }
         assert!(trail.get().is_positive(), "trailing was painted");
+    }
+
+    /// Tooltip 이 포인터를 덮지 않도록 입력 위에 비워 두는 높이.
+    const FIELD_TOP: f32 = 100.0;
+
+    /// `invalid_at_rest` Input 을 그리고 칠한 테두리 색과 Tooltip 글자를 돌려준다.
+    fn at_rest_frame(
+        ctx: &egui::Context,
+        theme: &Theme,
+        buf: &mut String,
+        events: Vec<egui::Event>,
+        time: f64,
+    ) -> (Vec<egui::Color32>, Vec<String>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 200.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add_space(FIELD_TOP);
+                Input::new()
+                    .id(egui::Id::new("field"))
+                    .mono(true)
+                    .width(100.0)
+                    .invalid_at_rest(true)
+                    .full_value_tooltip(true)
+                    .show(ui, theme, buf);
+            });
+        });
+        let texts = output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        (strokes(&output), texts)
+    }
+
+    #[test]
+    fn invalid_at_rest_is_red_only_without_focus() {
+        let theme = tasty_themes::mocha_fallback();
+        let red = theme.input_border_invalid().to_egui();
+        let ctx = egui::Context::default();
+        let mut buf = "x".to_owned();
+        for t in 0..2 {
+            let (rest, _) = at_rest_frame(&ctx, &theme, &mut buf, Vec::new(), f64::from(t));
+            assert!(rest.contains(&red), "쉬는 상태에 빨강이 없다");
+        }
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("field")));
+        let (focused, _) = at_rest_frame(&ctx, &theme, &mut buf, Vec::new(), 2.0);
+        assert!(!focused.contains(&red), "포커스 중에 빨강을 그렸다");
+        assert!(focused.contains(&theme.input_border_focus().to_egui()));
+    }
+
+    /// 포커스 링은 필드 테두리 바로 바깥에 틈 없이 붙은 border_width 한 줄이다(정본 Input.jsx `box-shadow 0 0 0
+    /// border-width`). invalid는 같은 자리에 위험 색이다.
+    #[test]
+    fn the_focus_ring_sits_flush_outside_the_field_edge() {
+        let theme = tasty_themes::mocha_fallback();
+        let bw = theme.border_width.value();
+        for invalid in [false, true] {
+            let ctx = egui::Context::default();
+            let mut buf = "x".to_owned();
+            let id = egui::Id::new("flush");
+            let mut outer = egui::Rect::NOTHING;
+            let mut run = |ctx: &egui::Context, buf: &mut String, events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 200.0),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                };
+                ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        outer = Input::new()
+                            .id(id)
+                            .width(120.0)
+                            .invalid(invalid)
+                            .show(ui, &theme, buf)
+                            .rect;
+                    });
+                })
+            };
+            let rest = run(&ctx, &mut buf, Vec::new());
+            let outside = |o: &egui::FullOutput| -> Vec<(egui::Rect, egui::Color32)> {
+                o.shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::Shape::Rect(r)
+                            if r.stroke.width > 0.0
+                                && r.stroke_kind == egui::StrokeKind::Outside =>
+                        {
+                            Some((r.rect, r.stroke.color))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            assert!(outside(&rest).is_empty(), "no ring at rest");
+            // 키보드 사용자처럼 Tab으로 포커스를 준다.
+            let tab = egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            };
+            drop(run(&ctx, &mut buf, vec![tab]));
+            assert_eq!(
+                ctx.memory(|m| m.focused()),
+                Some(id),
+                "Tab focuses the field"
+            );
+            let focused = run(&ctx, &mut buf, Vec::new());
+            let want = if invalid {
+                theme.input_border_invalid().to_egui()
+            } else {
+                theme.input_border_focus().to_egui()
+            };
+            assert_eq!(outside(&focused), vec![(outer, want)], "invalid={invalid}");
+            let width = focused.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Rect(r)
+                    if r.stroke.width > 0.0 && r.stroke_kind == egui::StrokeKind::Outside =>
+                {
+                    Some(r.stroke.width)
+                }
+                _ => None,
+            });
+            assert_eq!(width, Some(bw));
+        }
+    }
+
+    /// 칸보다 긴 값만, 그리고 hover 지연 뒤에만 전체 값을 보인다.
+    #[test]
+    fn a_clipped_value_shows_whole_after_the_hover_delay() {
+        let theme = tasty_themes::mocha_fallback();
+        let hover = egui::Event::PointerMoved(egui::pos2(40.0, FIELD_TOP + 20.0));
+        let shows = |value: &str| {
+            let ctx = egui::Context::default();
+            let mut buf = value.to_owned();
+            let delay = theme.tooltip_delay().to_secs_f64();
+            let mut early = false;
+            let mut late = false;
+            // 새 Area 는 첫 프레임에 크기만 재므로 지연 뒤 두 프레임을 돌린다.
+            let frames = [
+                (0.0, "a"),
+                (0.1, "a"),
+                (0.2, "e"),
+                (delay + 1.0, "a"),
+                (delay + 1.1, "l"),
+            ];
+            for (time, name) in frames {
+                let (_, texts) = at_rest_frame(&ctx, &theme, &mut buf, vec![hover.clone()], time);
+                let seen = texts.iter().filter(|t| *t == value).count() > 1;
+                match name {
+                    "e" => early = seen,
+                    "l" => late = seen,
+                    _ => {}
+                }
+            }
+            (early, late)
+        };
+        let long = "/usr/local/share/fonts/NerdFonts/JetBrainsMonoNerdFont-Regular.ttf";
+        assert_eq!(shows(long), (false, true));
+        assert_eq!(shows("a.ttf"), (false, false));
     }
 }

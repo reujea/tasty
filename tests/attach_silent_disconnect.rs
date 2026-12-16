@@ -1,5 +1,5 @@
-//! 소켓을 닫지 않고 Ping을 멈춘 뒤 heartbeat TTL로 점유가 회수되는지 확인한다(docs/dev-guide/attach-behavior.md).
-//! raw TcpStream을 사용하며 각 시험은 별도 workspace의 surface를 점유한다.
+//! 연결을 닫지 않고 Ping을 멈춘 뒤 링크 읽기 제한(TTL)으로 점유가 회수되는지 확인한다(docs/dev-guide/attach-behavior.md).
+//! handshake v2 링크로 attach하며 각 시험은 별도 workspace의 surface를 점유한다.
 //! 서버는 이 시험과 같은 feature의 바이너리로 실행되므로 GUI·헤드리스 각각의 실행 결과를 구별해야 한다.
 //!
 //! GUI self-attach는 dispatcher 완료 기록과 connector 진입 수로 확인하고 RTT는 진단으로만 쓴다.
@@ -15,8 +15,8 @@ use attach_common::open_surface_attach;
 use common::TastyInstance;
 use serde_json::json;
 
-// 제품의 heartbeat 제한을 참조하고 회수 폴링에는 추가 여유를 둔다.
-const HEARTBEAT_TIMEOUT_HINT: Duration = tasty_ipc::stream::HEARTBEAT_TIMEOUT;
+// 제품의 링크 읽기 제한을 참조하고 회수 폴링에는 추가 여유를 둔다.
+const HEARTBEAT_TIMEOUT_HINT: Duration = tasty_ipc::stream::DEFAULT_LINK_READ_TIMEOUT;
 const RELEASE_POLL_TIMEOUT: Duration = Duration::from_secs(55);
 
 fn is_attached(instance: &TastyInstance, surface_id: u64) -> bool {
@@ -56,18 +56,14 @@ fn silent_disconnect_releases_occupancy_via_heartbeat_ttl() {
     );
     drop(_rejected_conn); // EOF 로 정리 — 거부된 연결이라 점유와 무관.
 
-    // FIN을 보내지 않고 유지해 EOF 대신 읽기 타임아웃에 따른 회수를 검증한다.
+    // 링크를 닫지 않고 Ping 이 드문 채로 유지해 EOF 대신 서버 읽기 제한에 따른 회수를 검증한다.
     let held_since = Instant::now();
 
     let deadline = Instant::now() + RELEASE_POLL_TIMEOUT;
-    let mut released = false;
-    while Instant::now() < deadline {
-        if !is_attached(server, sid) {
-            released = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
+    let released =
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(500), |_| {
+            !is_attached(server, sid)
+        });
     assert!(
         released,
         "occupancy lock was not released within {:?} of a silent disconnect \
@@ -102,27 +98,33 @@ const FREE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 fn wait_until_free(server: &TastyInstance, surface_id: u64, within: Duration) -> Option<FreeWait> {
     let t0 = Instant::now();
     let mut polls = 0usize;
-    while t0.elapsed() < within {
+    let mut elapsed = Duration::ZERO;
+    // 폴 횟수 진단이 FREE_POLL_INTERVAL 간격을 전제하므로 그 간격으로 읽는다.
+    let freed = tasty_utils::test_wait::holds_by_every(t0 + within, FREE_POLL_INTERVAL, |_| {
         polls += 1;
-        if !is_attached(server, surface_id) {
-            return Some(FreeWait {
-                elapsed: t0.elapsed(),
-                polls,
-            });
-        }
-        std::thread::sleep(FREE_POLL_INTERVAL);
-    }
-    None
+        let free = !is_attached(server, surface_id);
+        elapsed = t0.elapsed();
+        free
+    });
+    freed.then_some(FreeWait { elapsed, polls })
 }
 
 /// 프로토콜 불일치 연결을 유지한 채 점유가 없는지 본다. 먼저 닫으면 EOF 정리가 점유를 회수해, 거절됐어야 할 연결이 점유를 얻은 오류를 놓칠 수 있다.
+/// 옛 판(proto 1) client 는 `legacy_protocol`, 모르는 판은 `unsupported_protocol` 거절을 받는다.
 #[test]
 fn proto_mismatch_never_takes_occupancy_and_leaves_the_workspace_attachable() {
     let server = common::shared();
     let ws = server.create_workspace("proto-mismatch-no-occupancy");
     assert!(!is_attached(server, ws.surface_id), "시작은 비점유");
 
-    let _hung_peer = attach_common::raw_open_workspace_proto(server.port(), ws.id, 999);
+    let mut hung_peers = Vec::new();
+    for (proto, reason) in [(1, "legacy_protocol"), (999, "unsupported_protocol")] {
+        let mut peer = attach_common::raw_open_workspace_proto(server.port(), ws.id, proto);
+        let reply = attach_common::read_refusal_line(&mut peer);
+        assert_eq!(reply["ok"], false, "proto {proto}: {reply}");
+        assert_eq!(reply["reason"], reason, "proto {proto}: {reply}");
+        hung_peers.push(peer);
+    }
 
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
@@ -141,13 +143,13 @@ fn proto_mismatch_never_takes_occupancy_and_leaves_the_workspace_attachable() {
     // 헬퍼가 연결을 닫으므로 이후 점유값은 EOF 정리와 경합한다. 여기서는 attach 성공 결과만 확인한다.
 }
 
-/// 디스크립터를 읽기 전에 소켓을 닫고 TTL을 기다리지 않고 점유가 회수되는지 확인한다.
+/// 디스크립터를 읽기 전에 링크를 닫고 TTL을 기다리지 않고 점유가 회수되는지 확인한다.
 #[test]
 fn closing_before_the_descriptor_releases_occupancy_promptly() {
     let server = common::shared();
     let ws = server.create_workspace("close-before-descriptor");
 
-    drop(attach_common::raw_open_workspace_no_read(
+    drop(attach_common::open_workspace_attach_no_read(
         server.port(),
         ws.id,
     ));
@@ -170,23 +172,35 @@ fn closing_before_the_descriptor_releases_occupancy_promptly() {
     );
 }
 
-/// 스트림은 SSH·loopback을 신뢰 경계로 쓰며 handshake의 session_token을 무시한다. 잘못된 토큰으로도 attach가 성립하는지 확인한다.
+/// 연결 레코드와 다른 토큰의 handshake 는 `token_invalid`로 거절되고 점유를 잡지 않는다. 레코드의 토큰으로
+/// 같은 workspace 를 여는 것이 양성 대조다.
 #[test]
-fn the_stream_channel_ignores_session_token_so_auth_cannot_strand_occupancy() {
+fn a_wrong_record_token_is_refused_without_taking_occupancy() {
     let server = common::shared();
-    let ws = server.create_workspace("stream-ignores-token");
+    let ws = server.create_workspace("wrong-record-token");
 
-    let outcome =
-        attach_common::try_open_workspace_attach_with_token(server.port(), ws.id, "bogus-token");
-    assert_eq!(
-        outcome, "attached_workspace",
-        "스트림 채널은 session_token 을 보지 않는다 — 토큰 기반 거절 경로가 없다"
+    let wrong = tasty_ipc::connection_record::ConnectionToken::issue().expect("token");
+    let error = attach_common::try_open_workspace_attach_with_token(server.port(), ws.id, wrong)
+        .err()
+        .expect("a token that is not the record's must be refused");
+    assert!(
+        matches!(
+            error.handshake_error(),
+            tasty_ipc::remote_link::HandshakeError::Rejected {
+                reason: tasty_ipc::remote_link::RejectReason::TokenInvalid,
+                ..
+            }
+        ),
+        "{error:?}"
     );
-}
+    assert!(
+        !is_attached(server, ws.surface_id),
+        "거절된 handshake 가 점유를 잡았다"
+    );
 
-/// 거절 기록을 기다리는 상한. 자동 attach 거절 시험이 쓴다.
-#[cfg(all(feature = "gui", debug_assertions))]
-const SELF_ATTACH_WATCH: Duration = Duration::from_secs(6);
+    let outcome = attach_common::try_open_workspace_attach(server.port(), ws.id);
+    assert_eq!(outcome, "attached_workspace", "레코드의 토큰은 attach 한다");
+}
 
 /// GUI dispatcher 완료 기록의 source 값. `AttachSource::label`과 같아야 한다.
 #[cfg(debug_assertions)]
@@ -305,7 +319,7 @@ fn remote_attach_to_the_own_port_is_refused_before_any_attempt() {
     let reply = server.call_raw(
         "remote.attach",
         json!({
-            "ssh": format!("127.0.0.1:{}", server.port()),
+            "profile": server.loopback_profile(server.port()),
             "remote_workspace": ws.id,
         }),
     );
@@ -340,7 +354,7 @@ fn remote_attach_new_workspace_to_the_own_port_creates_nothing() {
     let reply = server.call_raw(
         "remote.attach",
         json!({
-            "ssh": format!("127.0.0.1:{}", server.port()),
+            "profile": server.loopback_profile(server.port()),
             "new_workspace": true,
             "name": name,
         }),
@@ -358,74 +372,6 @@ fn remote_attach_new_workspace_to_the_own_port_creates_nothing() {
         "a workspace was created on this instance; reply={reply}"
     );
     assert_own_port_refusal(&reply);
-}
-
-/// 자기 포트를 가리키는 자동 attach 인라인 매핑은 활성 동안과 재활성화 때 거절을 되풀이하지 않는다.
-/// 매핑이 바뀐 뒤의 재활성화에서만 다시 시도한다.
-#[cfg(all(feature = "gui", debug_assertions))]
-#[test]
-fn a_self_port_mapping_is_refused_once_until_it_changes() {
-    /// 자동 attach 판정은 이벤트 루프가 돌 때마다 실행된다. 이 시간 동안 요청을 보내 루프를 깨운다.
-    const CHURN: Duration = Duration::from_millis(1500);
-    let server = common::shared();
-    let ws = server.create_workspace("self-mapping-held");
-    let away = server.create_workspace("self-mapping-away");
-    let host = format!("127.0.0.1:{}", server.port());
-    let map_to = |remote_ws: u64| {
-        server.call(
-            "workspace.update",
-            json!({ "id": ws.id, "attach_ssh": host, "attach_remote_workspace": remote_ws }),
-        );
-    };
-    let refused = || {
-        server.call("remote.refusals", json!({}))["refusals"]
-            .as_array()
-            .expect("remote.refusals returns a list")
-            .iter()
-            .filter(|r| r["anchor_workspace"] == ws.id)
-            .count()
-    };
-    let switch_to = |index: usize| {
-        let switched = server.call("debug.switch_workspace", json!({ "index": index }));
-        assert_eq!(switched["switched"], true, "{switched:?}");
-    };
-    let churn_until = |least: usize| {
-        let started = Instant::now();
-        while started.elapsed() < CHURN
-            || (refused() < least && started.elapsed() < SELF_ATTACH_WATCH)
-        {
-            server.call("ui.state", json!({}));
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        refused()
-    };
-    // 공유 서버의 활성 workspace는 다른 시험에 영향을 주지 않도록 저장했다가 복원한다.
-    let previous_active = server.call("ui.state", json!({}))["active_workspace"]
-        .as_u64()
-        .expect("ui.state returns the active workspace index") as usize;
-
-    map_to(away.id);
-    switch_to(ws.index);
-    let while_active = churn_until(1);
-    switch_to(away.index);
-    switch_to(ws.index);
-    let after_return = churn_until(1);
-    map_to(ws.id);
-    switch_to(away.index);
-    switch_to(ws.index);
-    let after_change = churn_until(2);
-
-    switch_to(previous_active);
-    server.call(
-        "workspace.update",
-        json!({ "id": ws.id, "attach_clear": true }),
-    );
-    assert!(!is_attached(server, ws.surface_id));
-    assert_eq!(
-        (while_active, after_return, after_change),
-        (1, 1, 2),
-        "refusals per step: while active, after reactivation, after the mapping changed"
-    );
 }
 
 /// 헤드리스에는 GUI attach 큐를 처리할 쪽이 없으므로 자기 포트든 다른 포트든 접수하지 않고
@@ -456,20 +402,29 @@ fn a_headless_daemon_refuses_gui_attach_without_taking_occupancy() {
     assert_eq!(outcome, "attached_workspace");
 }
 
-/// heartbeat를 보내는 연결은 제품 TTL을 넘겨도 프레임을 읽고 점유를 유지해야 한다.
+/// heartbeat를 보내는 연결은 제품 TTL을 넘겨도 끊기지 않고 점유를 유지해야 한다. Ping 은 링크가 주고받고
+/// 읽기에서 걸러 내므로, 링크가 끝났는지는 읽기 대신 끝난 이유가 없는지로 본다.
 #[test]
 fn a_heartbeating_client_outlives_the_silence_ttl() {
     let server = common::shared();
     let ws = server.create_workspace("heartbeat-outlives-ttl");
     let mut stream = attach_common::open_workspace_attach(server.port(), ws.id);
 
-    std::thread::sleep(tasty_ipc::stream::HEARTBEAT_TIMEOUT + Duration::from_secs(3));
+    std::thread::sleep(tasty_ipc::stream::DEFAULT_LINK_READ_TIMEOUT + Duration::from_secs(3));
 
-    let read = attach_common::read_frame_result(&mut stream);
-    assert!(
-        read.is_ok(),
-        "heartbeat 연결에서 TTL 뒤 프레임 읽기에 실패했다: {:?}",
-        read.err()
+    stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .expect("set read timeout");
+    // 쌓인 프레임을 비운다. 첫 실패가 시간 초과면 링크는 살아 있고, 종료 계열이면 끝난 것이다.
+    let ended = loop {
+        if let Err(error) = attach_common::read_frame_result(&mut stream) {
+            break error;
+        }
+    };
+    assert_eq!(
+        ended.kind(),
+        std::io::ErrorKind::TimedOut,
+        "heartbeat 연결이 TTL 뒤 끝났다: {ended:?}"
     );
 
     let outcome = attach_common::try_open_workspace_attach(server.port(), ws.id);

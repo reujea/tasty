@@ -75,7 +75,6 @@ pub fn handle_set_remote_transfer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
     use std::sync::Arc;
     use tasty_settings::PluginSettingValue;
 
@@ -87,7 +86,6 @@ mod tests {
     fn plugin_caller(plugin_id: &str) -> CallerContext {
         CallerContext::Plugin {
             plugin_id: plugin_id.to_string(),
-            permissions: Arc::new(HashSet::new()),
         }
     }
 
@@ -108,6 +106,31 @@ mod tests {
             &json!({ "storage_key": "spawn_child_warn_threshold" }),
         );
         assert_eq!(resp.result.unwrap()["value"], json!(8.0));
+    }
+
+    /// 정수 변형 저장값(파일의 TOML 정수, 정수 선언 여부와 무관)은 JSON 정수로 나가고 f64 로 바꾸지 않는다.
+    /// `as_f64` 로 읽는 플러그인도 같은 수를 읽는다.
+    #[test]
+    fn an_integer_setting_reads_back_as_a_json_integer() {
+        for stored in [8, 9_007_199_254_740_993, i64::MAX, i64::MIN] {
+            let mut e_session = engine();
+            let e = e_session.borrow_mut();
+            e.runtime.settings.set_plugin_setting(
+                "com.tasty.claude",
+                "spawn_child_warn_threshold",
+                PluginSettingValue::Integer(stored),
+            );
+            let resp = handle_get_plugin_setting(
+                &e.read(),
+                &plugin_caller("com.tasty.claude"),
+                json!(1),
+                &json!({ "storage_key": "spawn_child_warn_threshold" }),
+            );
+            let wire = serde_json::to_string(&resp.result.unwrap()["value"]).unwrap();
+            assert_eq!(wire, stored.to_string());
+            assert_eq!(serde_json::from_str::<i64>(&wire).unwrap(), stored);
+            assert_eq!(serde_json::from_str::<f64>(&wire).unwrap(), stored as f64);
+        }
     }
 
     #[test]

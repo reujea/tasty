@@ -23,6 +23,7 @@ fn task(id: &str, command: TaskCommand, contract: Option<TaskContract>) -> Task 
         on_failure: OnFailure::Abort,
         metadata: Value::Null,
         reserved_for_fallback: false,
+        created_by_surface: None,
         contract,
         typed_result: None,
         graph_id: None,
@@ -137,6 +138,24 @@ fn inputs_without_bindings_must_be_fully_defaulted() {
     assert!(checked(&defaulted, &custom(), &[]).is_ok());
     let scalar = contract(json!({"contract_version": 2, "input_schema": {"type": "int64"}}));
     assert!(checked(&scalar, &custom(), &[]).is_err());
+}
+
+/// 전처리는 run·agent 에만 붙고, 선언은 실행 파일과 유한한 제한 시간을 가져야 한다.
+#[test]
+fn a_preprocess_applies_to_run_and_needs_a_finite_limit() {
+    let with = |timeout_ms: u64| {
+        contract(json!({"contract_version": 2,
+            "preprocess": {"command": ["fetch"], "timeout_ms": timeout_ms}}))
+    };
+    assert!(checked(&with(10), &run(), &[]).is_ok());
+    let f = checked(&with(0), &run(), &[]).unwrap_err();
+    assert!(f.message.contains("preprocess timeout_ms"), "{}", f.message);
+    let f = checked(&with(10), &custom(), &[]).unwrap_err();
+    assert!(
+        f.message.contains("preprocess applies to run and agent"),
+        "{}",
+        f.message
+    );
 }
 
 #[test]

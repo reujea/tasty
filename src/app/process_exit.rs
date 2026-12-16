@@ -10,12 +10,23 @@ pub(crate) fn handle(
     surface: u32,
     generation: tasty_terminal::ResourceGeneration,
 ) {
+    if let Some(intent) = observe(core, engine, surface, generation) {
+        state.dispatch_intent(intent.from_system());
+    }
+}
+
+pub(in crate::app) fn observe(
+    core: &mut AppServices,
+    engine: &mut EngineMut<'_>,
+    surface: u32,
+    generation: tasty_terminal::ResourceGeneration,
+) -> Option<crate::app::command::DomainIntent> {
     if !engine
         .runtime
         .terminals
         .matches_generation(surface, generation)
     {
-        return;
+        return None;
     }
     // 원격 출처 자식의 종료는 구조 변경으로 매핑이 사라지기 전에 통지로 쌓는다.
     crate::remote::agent_children::relay(
@@ -39,13 +50,10 @@ pub(crate) fn handle(
     });
     // 종료한 프로세스는 복원 스냅샷에 남기지 않는다.
     // intent-exempt: explicit PTY exit cascade, not a new user or agent command
-    state.dispatch_intent(
-        crate::app::command::DomainIntent::RetireExitedSurface {
-            surface_id: surface,
-            generation,
-        }
-        .from_system(),
-    );
+    Some(crate::app::command::DomainIntent::RetireExitedSurface {
+        surface_id: surface,
+        generation,
+    })
 }
 
 #[cfg(all(test, unix))]
@@ -85,23 +93,23 @@ mod tests {
             .replace_terminal_by_id(surface, process(surface, "exit 7"))
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        let generation = loop {
-            let output = core.process_pty_output(&mut engine, surface);
-            if let Some(generation) = output.events.into_iter().find_map(|event| match event {
-                CoreEvent::TerminalProcessExited {
-                    surface_id,
-                    generation,
-                } if surface_id == surface => Some(generation),
-                _ => None,
-            }) {
-                break generation;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "real child exit was not observed"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        };
+        // process_pty_output 은 이미 나온 출력과 자식 종료를 거둬 사건으로 꺼낼 뿐 새 요청을 만들지 않는다.
+        let mut exited = None;
+        assert!(
+            tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(5), |_| {
+                let output = core.process_pty_output(&mut engine, surface);
+                exited = output.events.into_iter().find_map(|event| match event {
+                    CoreEvent::TerminalProcessExited {
+                        surface_id,
+                        generation,
+                    } if surface_id == surface => Some(generation),
+                    _ => None,
+                });
+                exited.is_some()
+            }),
+            "real child exit was not observed"
+        );
+        let generation = exited.expect("the wait held");
         let replacement = process(surface, "exec sleep 60");
         let new_pid = replacement.1.process_id().expect("live replacement PID");
         let new_generation = replacement.1.generation();

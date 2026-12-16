@@ -170,6 +170,30 @@ fn test_notification_panel_close_escape() {
         s.notification_panel_open
     });
 
+    // The shortcut leaves the terminal focused. Escape belongs to the panel after a click.
+    inst.press_key(Key::Escape);
+    let passive = inst.ui_state();
+    assert!(passive.notification_panel_open && !passive.gate_terms.host_popup_focused);
+    let list = inst.call("debug.host_popup.list", json!({}));
+    let panel = list["popups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|popup| popup["id"] == "notifications")
+        .unwrap();
+    let rect = &panel["rect"];
+    let scale = inst.call("debug.fullscreen.state", json!({}))["monitor"]["scale_factor"]
+        .as_f64()
+        .expect("monitor scale");
+    let x = rect["x"].as_f64().unwrap() + rect["w"].as_f64().unwrap() / 2.0;
+    let y = rect["y"].as_f64().unwrap() + 12.0;
+    inst.click_at((x * scale).round() as i32, (y * scale).round() as i32);
+    inst.wait_for_ui(
+        "clicked notification panel has focus",
+        Duration::from_secs(3),
+        |s| s.gate_terms.host_popup_focused,
+    );
+
     inst.press_key(Key::Escape);
 
     let state = inst.wait_for_ui(
@@ -1153,14 +1177,14 @@ fn menu_answer_applies_to_terminal_link_right_click() {
             .to_string()
     };
     let deadline = Instant::now() + Duration::from_secs(5);
-    while screen().matches("t323-link-menu").count() < 10 {
-        assert!(
-            Instant::now() < deadline,
-            "link lines never appeared: {:?}",
-            screen()
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    assert!(
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(100), |_| screen()
+            .matches("t323-link-menu")
+            .count()
+            >= 10),
+        "link lines never appeared: {:?}",
+        screen()
+    );
     // 링크 hover는 기본 Ctrl 수식 키를 요구한다. 수식 키 주입 대신 조건을 끈다.
     inst.call(
         "debug.settings.apply",
@@ -1247,6 +1271,182 @@ fn right_click_explorer_never_falls_back_to_surface_menu() {
             Some(sid),
             "menu surface_id at {label} should match the explorer surface"
         );
+    }
+}
+
+/// 주 창이 지금까지 present 한 프레임 수. 창 이벤트는 한 스레드에서 차례로 처리되므로 주입이 돌아온 뒤
+/// 이 값이 늘었으면 그 사이 프레임의 egui 패스가 주입한 입력을 받았다.
+#[cfg(unix)]
+fn main_window_presents(inst: &gui_common::GuiTestInstance) -> u64 {
+    let stats = inst.call("system.gpu_stats", json!({}));
+    stats["windows"]
+        .as_array()
+        .and_then(|windows| windows.iter().find(|w| w["main"] == json!(true)))
+        .and_then(|w| w["repaint"]["presents"].as_u64())
+        .unwrap_or_else(|| panic!("main window present count in {stats}"))
+}
+
+/// 권한 거부 화면을 보이는 탐색기 칸의 빈 자리 우클릭은 메뉴를 열지 않는다. 같은 자리를 읽을 수 있는 빈 폴더
+/// 칸에서 우클릭하면 빈 영역 탐색기 메뉴다. 판정은 `ExplorerView::opens_empty_area_menu` 다.
+/// 메뉴 판독은 버튼을 뗀 입력을 받은 프레임이 present 된 뒤에 한다. 읽을 수 있는 칸의 메뉴가 같은 기다림 뒤에
+/// 보이는 것이 그 기다림의 대조다.
+#[cfg(unix)]
+#[test]
+#[ignore]
+fn right_click_on_a_permission_denied_explorer_opens_no_menu() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = tempfile::tempdir().expect("create temp folder");
+    let locked = base.path().join("locked");
+    let open = base.path().join("open");
+    std::fs::create_dir_all(&locked).expect("create locked folder");
+    std::fs::create_dir_all(&open).expect("create open folder");
+    let _restore_on_drop = tasty_test_support::DirModeRestore::of([&locked]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("lock folder");
+    let restore = || std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755));
+    // 목록 읽기(opendir)와 같은 open(2) 결과로 나눈다. GUI 는 권한 거부를 만들 수 있을 때만 얻는다.
+    match std::fs::File::open(&locked) {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+        Ok(_) => {
+            // root 는 권한 비트와 관계없이 읽으므로 권한 거부 화면을 만들 수 없다.
+            restore().expect("restore folder permissions");
+            return;
+        }
+        Err(error) => {
+            restore().expect("restore folder permissions");
+            panic!("locked folder probe failed for a reason other than permission: {error}");
+        }
+    }
+
+    let inst = shared();
+    inst.focus();
+    let focused = inst
+        .debug_focused_surface()
+        .expect("focused surface before the explorer tabs");
+    let pane = inst
+        .call("surface.list", json!({}))
+        .as_array()
+        .expect("surface list")
+        .iter()
+        .find(|surface| surface["id"].as_u64() == Some(focused))
+        .and_then(|surface| surface["pane_id"].as_u64())
+        .expect("focused surface pane");
+
+    let mut sids = Vec::new();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let spots = [
+            (0.5_f32, 0.5_f32, "content state screen"),
+            (0.5, 0.02, "internal tab bar"),
+            (0.5, 0.07, "toolbar"),
+            (0.5, 0.99, "status line"),
+            (0.02, 0.60, "left sidebar empty area"),
+        ];
+        for (folder, load, denied) in [(&open, "ok", false), (&locked, "no_permission", true)] {
+            // 포커스된 pane 에 만들어 debug.switch_tab 이 같은 pane 의 탭을 고르게 한다.
+            let created = inst.call(
+                "tab.create",
+                json!({ "pane_id": pane, "type": "explorer", "path": folder }),
+            );
+            let sid = created["surface_id"]
+                .as_u64()
+                .expect("tab.create should return the explorer surface_id");
+            sids.push(sid);
+            let last = created["tab_count"]
+                .as_u64()
+                .expect("tab.create should return tab_count")
+                - 1;
+            inst.call("debug.switch_tab", json!({ "index": last }));
+            // 목록 worker 가 상태를 반영한 뒤에 누른다. 고정 대기만으로는 `loading` 칸을 누를 수 있다.
+            let key = sid.to_string();
+            let mut seen = serde_json::Value::Null;
+            let shown = tasty_utils::test_wait::holds_by_every(
+                Instant::now() + Duration::from_secs(10),
+                Duration::from_millis(100),
+                |_| {
+                    seen = inst.call("ui.state", json!({}))["explorer_load_states"][key.as_str()]
+                        .clone();
+                    seen == json!(load)
+                },
+            );
+            assert!(shown, "explorer {sid} should show {load}, last seen {seen}");
+            for (fx, fy, label) in spots {
+                for event_type in ["move", "press", "release"] {
+                    let injected = inst.call(
+                        "debug.inject_egui_mouse",
+                        json!({
+                            "surface_id": sid, "fx": fx, "fy": fy,
+                            "event_type": event_type, "button": 2,
+                        }),
+                    );
+                    assert_eq!(
+                        injected["injected"],
+                        json!(true),
+                        "{event_type} at {label} on {load} was not injected: {injected}"
+                    );
+                }
+                let released_at = main_window_presents(&inst);
+                let mut presents = released_at;
+                let drawn = tasty_utils::test_wait::holds_by_every(
+                    Instant::now() + Duration::from_secs(10),
+                    Duration::from_millis(20),
+                    |_| {
+                        presents = main_window_presents(&inst);
+                        presents > released_at
+                    },
+                );
+                assert!(
+                    drawn,
+                    "no frame was presented after the release at {label} on {load}: {presents}"
+                );
+                let menu = inst.debug_pending_menu();
+                if denied {
+                    assert_eq!(
+                        menu,
+                        json!({ "present": false }),
+                        "right-click at {label} on a permission-denied explorer must open no menu"
+                    );
+                } else {
+                    assert_eq!(
+                        (&menu["kind"], menu["surface_id"].as_u64()),
+                        (&json!("Explorer"), Some(sid)),
+                        "right-click at {label} on a readable explorer opens its empty-area menu: {menu}"
+                    );
+                }
+            }
+        }
+    }));
+
+    // 권한부터 되돌린다. 탭 닫기가 실패해도 `base` 가 drop 될 때 폴더를 지울 수 있다.
+    let mut cleanup_errors = Vec::new();
+    if let Err(error) = restore() {
+        cleanup_errors.push(format!(
+            "restore permissions of {}: {error}",
+            locked.display()
+        ));
+    }
+    for sid in &sids {
+        let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            inst.call("surface.close", json!({ "surface_id": sid }));
+        }));
+        if closed.is_err() {
+            cleanup_errors.push(format!("surface.close {sid} failed"));
+        }
+    }
+    settle();
+    match outcome {
+        Err(panic) if cleanup_errors.is_empty() => std::panic::resume_unwind(panic),
+        Err(panic) => {
+            let first = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            panic!("test failed: {first}; cleanup also failed: {cleanup_errors:?}");
+        }
+        Ok(()) => assert!(
+            cleanup_errors.is_empty(),
+            "cleanup failed: {cleanup_errors:?}"
+        ),
     }
 }
 
@@ -1497,14 +1697,14 @@ fn test_palette_paste_records_user_typing() {
     let is_typing = || inst.call("surface.is_typing", json!({ "surface_id": sid }));
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let idle = is_typing()["idle_seconds"].as_f64().unwrap();
-        if !(0.0..=3.0).contains(&idle) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "idle never exceeded 3s: {idle}");
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    let mut idle = 0.0;
+    assert!(
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(200), |_| {
+            idle = is_typing()["idle_seconds"].as_f64().unwrap();
+            !(0.0..=3.0).contains(&idle)
+        }),
+        "idle never exceeded 3s: {idle}"
+    );
 
     let mark = "PALETTE_PASTE_MARK";
     inst.call("clipboard.set_text", json!({ "text": mark }));
@@ -1518,16 +1718,14 @@ fn test_palette_paste_records_user_typing() {
     inst.call("debug.inject_egui_key", json!({ "key": "Enter" }));
 
     let deadline = Instant::now() + Duration::from_secs(3);
-    let screen = loop {
-        let text = inst.call("surface.screen_text", json!({ "surface_id": sid }))["text"]
+    let mut screen = String::new();
+    tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(100), |_| {
+        screen = inst.call("surface.screen_text", json!({ "surface_id": sid }))["text"]
             .as_str()
             .unwrap_or_default()
             .to_string();
-        if text.contains(mark) || Instant::now() >= deadline {
-            break text;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
+        screen.contains(mark)
+    });
     assert!(
         screen.contains(mark),
         "palette paste did not reach the input: {screen:?}"
@@ -1545,4 +1743,311 @@ fn test_palette_paste_records_user_typing() {
         "surface.send",
         json!({ "surface_id": sid, "text": "\u{15}" }),
     );
+}
+
+/// 창 종류별 window_id 를 debug.window.list 에서 찾는다. 설정 창은 열기 요청 뒤 예약되므로 기다린다.
+fn debug_window_id(inst: &gui_common::GuiTestInstance, kind: &str) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut list = serde_json::Value::Null;
+    let mut found = None;
+    assert!(
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(100), |_| {
+            list = inst.call("debug.window.list", json!({}));
+            found = list["windows"]
+                .as_array()
+                .and_then(|ws| ws.iter().find(|w| w["kind"] == kind))
+                .and_then(|w| w["window_id"].as_u64());
+            found.is_some()
+        }),
+        "no {kind} window: {list}"
+    );
+    found.expect("held implies a window id")
+}
+
+/// 창 하나에 붙여넣은 글자가 클립보드 값 그대로인지 Tasty 의 기존 경로만으로 읽는다.
+/// 팔레트 쿼리 칸에 command+V 로 붙인 뒤 클립보드를 다른 값으로 덮고, 쿼리를 command+A·C 로
+/// 복사해 클립보드로 되돌린다. 그 클립보드를 팔레트의 Paste 명령으로 터미널 입력줄에 붙여
+/// 화면 글자에서 찾는다. `window_id` 가 없으면 포커스 입구, 있으면 창 지정 입구로 키를 넣는다.
+fn assert_paste_carries_the_clipboard_text(
+    inst: &gui_common::GuiTestInstance,
+    window_id: Option<u64>,
+    mark: &str,
+) {
+    let sid = inst
+        .debug_focused_surface()
+        .expect("a focused surface to read the pasted text");
+    let key = |key: &str, pressed: bool, modifiers: Option<&[&str]>| -> String {
+        let mut params = json!({ "key": key, "pressed": pressed });
+        if let Some(m) = modifiers {
+            params["modifiers"] = json!(m);
+        }
+        if let Some(wid) = window_id {
+            params["window_id"] = json!(wid);
+        }
+        let r = inst.call("debug.inject_egui_key", params.clone());
+        assert_eq!(r["injected"], json!(true), "{params} -> {r}");
+        r["pushed"].as_str().unwrap_or_default().to_string()
+    };
+    let settle = || std::thread::sleep(Duration::from_millis(300));
+
+    inst.call("clipboard.set_text", json!({ "text": mark }));
+    inst.call(
+        "debug.host_popup.open",
+        json!({ "popup_id": "command_palette" }),
+    );
+    settle();
+    assert_eq!(key("V", true, Some(&["command"])), "paste");
+    key("V", false, None);
+    settle();
+    inst.call(
+        "clipboard.set_text",
+        json!({ "text": "EGUI_KEY_CLIPBOARD_OVERWRITTEN" }),
+    );
+    key("A", true, None);
+    key("A", false, None);
+    assert_eq!(key("C", true, None), "copy");
+    key("C", false, Some(&[]));
+    settle();
+    key("Escape", true, None);
+    key("Escape", false, None);
+    settle();
+
+    inst.call(
+        "debug.host_popup.open",
+        json!({ "popup_id": "command_palette" }),
+    );
+    settle();
+    inst.call("debug.inject_egui_text", json!({ "text": "paste" }));
+    settle();
+    inst.call("debug.inject_egui_key", json!({ "key": "Enter" }));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut screen = String::new();
+    tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(100), |_| {
+        screen = inst.call("surface.screen_text", json!({ "surface_id": sid }))["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        screen.contains(mark)
+    });
+    inst.call(
+        "surface.send",
+        json!({ "surface_id": sid, "text": "\u{15}" }),
+    );
+    assert!(
+        screen.contains(mark),
+        "pasted query (window {window_id:?}) did not carry {mark:?}: {screen:?}"
+    );
+}
+
+/// debug.inject_egui_key 의 두 입구(포커스된 메인 창, window_id)가 실제 창의 egui 상태를 쓴다.
+/// 유지 수식 키는 그 창의 GpuState 에 남고 다른 창으로 새지 않으며, 붙여넣기 글자는 그 창의
+/// egui-winit 클립보드에서 읽는다. 수식 키는 응답의 pushed 로, 붙여넣은 글자는 두 입구 각각에서
+/// 팔레트 쿼리를 되돌려 읽어 판정한다.
+/// 보조 창을 받는 debug.inject_egui_clipboard 도 같은 설정 창으로 확인한다.
+#[test]
+#[ignore]
+fn test_egui_key_injection_uses_each_windows_own_egui_state() {
+    let inst = shared();
+    let pushed = |params: serde_json::Value| -> String {
+        let r = inst.call("debug.inject_egui_key", params.clone());
+        assert_eq!(r["injected"], json!(true), "{params} -> {r}");
+        r["pushed"].as_str().unwrap_or_default().to_string()
+    };
+    inst.call(
+        "clipboard.set_text",
+        json!({ "text": "EGUI_KEY_PASTE_MARK" }),
+    );
+
+    // 포커스 입구: command 를 걸면 C 는 복사, 생략한 V 는 유지된 command 로 붙여넣기다.
+    assert_eq!(
+        pushed(json!({ "key": "C", "modifiers": ["command"] })),
+        "copy"
+    );
+    assert_eq!(pushed(json!({ "key": "C", "pressed": false })), "key");
+    assert_eq!(pushed(json!({ "key": "V" })), "paste");
+    assert_eq!(pushed(json!({ "key": "V", "pressed": false })), "key");
+    assert_eq!(pushed(json!({ "key": "C", "modifiers": [] })), "key");
+    assert_eq!(pushed(json!({ "key": "C", "pressed": false })), "key");
+    // 포커스 입구의 붙여넣기 글자가 클립보드 값 그대로다.
+    assert_paste_carries_the_clipboard_text(&inst, None, "EGUI_FOCUSED_PASTE_MARK");
+
+    inst.call("debug.settings.open", json!({ "tab": "general" }));
+    let main = debug_window_id(&inst, "main");
+    let settings = debug_window_id(&inst, "settings");
+
+    // 창 지정 입구: 메인 창에 건 command 는 설정 창으로 새지 않는다.
+    assert_eq!(
+        pushed(json!({ "window_id": main, "key": "C", "modifiers": ["command"] })),
+        "copy"
+    );
+    assert_eq!(pushed(json!({ "window_id": settings, "key": "C" })), "key");
+    assert_eq!(
+        pushed(json!({ "window_id": settings, "key": "V", "modifiers": ["command"] })),
+        "paste"
+    );
+    assert_eq!(pushed(json!({ "window_id": settings, "key": "C" })), "copy");
+    assert_eq!(pushed(json!({ "window_id": main, "key": "X" })), "cut");
+
+    let clip = inst.call(
+        "debug.inject_egui_clipboard",
+        json!({ "op": "copy", "window_id": settings }),
+    );
+    assert_eq!(clip, json!({ "injected": true, "window_id": settings }));
+
+    for wid in [main, settings] {
+        pushed(json!({ "window_id": wid, "key": "C", "pressed": false, "modifiers": [] }));
+    }
+    inst.call("debug.settings.close", json!({}));
+    inst.wait_for_ui("settings modal is gone", Duration::from_secs(3), |s| {
+        !s.settings_modal_is_up()
+    });
+    // 창 지정 입구의 붙여넣기 글자도 클립보드 값 그대로다.
+    assert_paste_carries_the_clipboard_text(&inst, Some(main), "EGUI_WINDOW_PASTE_MARK");
+    // 메인 창 붙여넣기가 터미널 입력줄에 닿았을 수 있어 다음 시험을 위해 줄을 비운다.
+    if let Some(sid) = inst.debug_focused_surface() {
+        inst.call(
+            "surface.send",
+            json!({ "surface_id": sid, "text": "\u{15}" }),
+        );
+    }
+}
+
+/// 지금 열린 surface ID 들(`surface.list`).
+fn surface_ids(inst: &gui_common::GuiTestInstance) -> std::collections::BTreeSet<u64> {
+    inst.call("surface.list", json!({}))
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|s| s["id"].as_u64())
+        .collect()
+}
+
+/// surface 가 든 pane(`surface.list` 의 `pane_id`).
+fn surface_pane(inst: &gui_common::GuiTestInstance, surface: u64) -> Option<u64> {
+    inst.call("surface.list", json!({}))
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .find(|s| s["id"].as_u64() == Some(surface))
+        .and_then(|s| s["pane_id"].as_u64())
+}
+
+/// 새 탭(Alt+T) 요청 하나와 그 생성이 끝나기 전의 누름 하나(`press`, 없으면 누르지 않음). 반환은
+/// (누르기 직전 새 surface 가 이미 있었는지, 누름 직후 포커스, 생성이 끝나고 1초 뒤 포커스, 새 surface).
+fn late_new_tab_with_press(
+    inst: &mut gui_common::GuiTestInstance,
+    press: Option<u64>,
+) -> (bool, Option<u64>, Option<u64>, u64) {
+    let before = surface_ids(inst);
+    inst.press_alt(Key::Unicode('t'));
+    // X 키 사건이 IPC 누름보다 먼저 처리되게 기다린다. 부하 아래 생성은 그보다 오래 걸리고, 그 안에 끝난 회차는
+    // 반환값으로 가른다.
+    std::thread::sleep(Duration::from_millis(600));
+    let existed = surface_ids(inst).len() > before.len();
+    if let Some(target) = press {
+        inst.inject_mouse(target, 0.5, 0.5, "press", 0);
+        inst.inject_mouse(target, 0.5, 0.5, "release", 0);
+    }
+    let after_press = inst.debug_focused_surface();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let created = loop {
+        let now = surface_ids(inst);
+        if let Some(new) = now.difference(&before).next() {
+            break *new;
+        }
+        assert!(Instant::now() < deadline, "새 탭이 10초 안에 생기지 않았다");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    std::thread::sleep(Duration::from_secs(1));
+    (existed, after_press, inst.debug_focused_surface(), created)
+}
+
+/// 기점 측정(계획 §5.2 E2-8, 늦게 끝난 새 탭과 그 사이 사용자 누름): Given 같은 workspace 의 두 pane 의 surface
+/// A(포커스)·B 와 B 의 출력 부하, When Alt+T 직후 생성이 끝나기 전에 B 를 누르면, Then 생성이 끝난 뒤에도 포커스는 B 다. 대조: 누름이 없으면 새 탭이
+/// 포커스를 받는다. 이미 포커스인 A 를 누르는 장면은 선택이 바뀌지 않아 완료 처리의 선택 세대 비교
+/// (`activate_completed_intent`)를 통과한다. 그 장면의 끝 포커스는 정책 판단 거리라 단정하지 않는다.
+#[test]
+#[ignore]
+fn late_new_tab_and_an_intervening_press_baseline() {
+    let mut inst = shared();
+    let initial_ws = inst.ui_state().workspace_count;
+    inst.press_alt(Key::Unicode('n'));
+    inst.wait_for_ui("ws created", Duration::from_secs(3), |s| {
+        s.workspace_count == initial_ws + 1
+    });
+    let a = inst.debug_focused_surface().expect("a focused surface");
+    let before_split = surface_ids(&inst);
+    inst.call(
+        "split",
+        json!({ "level": "pane", "direction": "vertical", "target_surface": a }),
+    );
+    settle();
+    let b = *surface_ids(&inst)
+        .difference(&before_split)
+        .next()
+        .expect("the split pane's surface");
+    assert_eq!(
+        inst.debug_focused_surface(),
+        Some(a),
+        "IPC split keeps the focus"
+    );
+
+    let mut rows = Vec::new();
+    for (label, press) in [("none", None), ("other", Some(b)), ("same", Some(a))] {
+        // 성립한 회차가 둘이 되거나 12회를 채우면 멈춘다(누름 없는 대조는 6회).
+        let limit = if press.is_none() { 6 } else { 12 };
+        let mut held = 0;
+        for _ in 0..limit {
+            if held == 2 {
+                break;
+            }
+            // 장면마다 A 에서 시작한다.
+            inst.inject_mouse(a, 0.5, 0.5, "press", 0);
+            inst.inject_mouse(a, 0.5, 0.5, "release", 0);
+            settle();
+            assert_eq!(inst.debug_focused_surface(), Some(a));
+            // 생성이 늦게 끝나도록 B 터미널에 출력 부하를 건다.
+            inst.call(
+                "surface.send",
+                json!({ "surface_id": b, "text": "seq 1 300000\r" }),
+            );
+            std::thread::sleep(Duration::from_millis(300));
+            let (existed, after_press, end, created) = late_new_tab_with_press(&mut inst, press);
+            // 새 탭이 A 의 pane 에 생겼으면 Alt+T 를 누름보다 먼저 처리했다. B 의 pane 이면 키보다 IPC 누름이
+            // 먼저 처리된 회차라 장면이 성립하지 않는다.
+            let in_a_pane = surface_pane(&inst, created) == surface_pane(&inst, a);
+            let skipped = existed || !in_a_pane;
+            held += usize::from(!skipped);
+            rows.push((label, skipped, after_press, end, created));
+            inst.call("surface.close", json!({ "surface_id": created }));
+            settle();
+        }
+    }
+    // 두째 값은 장면이 성립하지 않은 회차(누르기 전에 생성이 끝났거나 키를 누름 뒤에 처리했다)다.
+    for (label, skipped, after_press, end, created) in &rows {
+        match *label {
+            "none" => assert_eq!(
+                *end,
+                Some(*created),
+                "대조: 누름이 없으면 새 탭이 포커스: {rows:?}"
+            ),
+            "other" if !skipped => {
+                assert_eq!(*after_press, Some(b), "누름 직후 포커스는 B: {rows:?}");
+                assert_eq!(*end, Some(b), "생성 전의 B 누름이 이긴다: {rows:?}");
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        rows.iter()
+            .any(|(label, skipped, ..)| *label == "other" && !skipped),
+        "생성 전에 누른 회차가 하나도 없어 장면이 성립하지 않았다: {rows:?}"
+    );
+
+    inst.press_alt_shift(Key::Unicode('w'));
+    inst.wait_for_ui("ws closed", Duration::from_secs(3), |s| {
+        s.workspace_count == initial_ws
+    });
 }

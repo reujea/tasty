@@ -1,19 +1,56 @@
 use winit::window::Window;
 
 use crate::adapters::ui;
-use crate::model::PhysicalRect;
+use crate::model::{PhysicalPx, PhysicalRect};
 use crate::runtime::engine_read::EngineRead;
 use crate::settings::EffectiveFont;
 use crate::state::MainViewState;
+use tasty_font::FontRequest;
 
 use super::GpuState;
 
-/// 원본 폰트 설정과 배율 적용 크기로 변경을 감지한다. 해석된 family를 원본과 비교하면
-/// 빈 값·monospace의 정규화 때문에 매 프레임 다른 값으로 판단할 수 있다.
-pub(super) fn term_font_signature(font: &EffectiveFont, effective_size: f32) -> String {
+/// 터미널 렌더러에 넘길 글꼴 값. 창을 만들 때와 설정이 바뀌었을 때 모두 이 함수를 거친다.
+/// family는 해석하지 않은 원본이다. 해석된 family를 원본과 비교하면 빈 값·monospace의 정규화
+/// 때문에 매 프레임 다른 값으로 판단할 수 있다.
+pub(super) fn terminal_font_request(font: &EffectiveFont, scale_factor: f32) -> FontRequest {
+    FontRequest {
+        size: PhysicalPx(font.effective_font_size(scale_factor)),
+        family: font.font_family.clone(),
+        custom_font_path: font.custom_font_path.clone(),
+        line_height: font.line_height,
+    }
+}
+
+/// 창을 만들 때 저장 설정으로 터미널 글꼴을 구성하고, 구성에 실제로 적용한 값의 서명을 함께
+/// 돌려준다. GPU 없이 구성되므로 첫 프레임 전에 저장값이 적용되는지 시험할 수 있다.
+pub(super) fn boot_terminal_font(
+    appearance: &crate::settings::AppearanceSettings,
+    scale_factor: f32,
+) -> (tasty_font::FontConfig, String) {
+    let request = terminal_font_request(&appearance.effective_terminal_font(), scale_factor);
+    let config = tasty_font::FontConfig::from_request(&request);
+    let signature = term_font_signature(config.request());
+    (config, signature)
+}
+
+/// 이 프레임에 터미널 글꼴을 다시 적용해야 하면 그 값을 돌려준다.
+pub(super) fn terminal_font_update(
+    last_signature: &str,
+    appearance: &crate::settings::AppearanceSettings,
+    scale_factor: f32,
+) -> Option<FontRequest> {
+    let request = terminal_font_request(&appearance.effective_terminal_font(), scale_factor);
+    (term_font_signature(&request) != last_signature).then_some(request)
+}
+
+/// 변경 감지용 서명. 문자열로 비교해 NaN 행간도 같은 값으로 본다.
+pub(super) fn term_font_signature(font: &FontRequest) -> String {
     format!(
         "{}|{}|{}|{}",
-        effective_size, font.font_family, font.custom_font_path, font.line_height
+        font.size.value(),
+        font.family,
+        font.custom_font_path,
+        font.line_height
     )
 }
 
@@ -27,65 +64,42 @@ pub(crate) fn keep_screen_while_minimized(raw_input: &mut egui::RawInput, minimi
     }
 }
 
-/// 같은 Foreground 안에서 배너 < 상태바·탭바, modifier-hint < 팝업 순서를 정한다.
+/// 같은 Foreground 안에서 배너 < 상태바·탭바 순서를 정한다.
 /// move_to_top만 반복하면 등록 순서가 남으므로 set_sublayer로 바로 위에 배치한다.
-/// 중첩은 한 단계만 지원해 두 그룹을 서로 연결하지 않는다. 배너와 modifier-hint 사이는
-/// 항상 먼저 등록되는 배너의 순서를 사용한다. 별도 OS 모달과 다른 Order 영역은 대상이 아니다.
+/// 별도 OS 모달과 다른 Order 영역은 대상이 아니다. 단축키 도움말처럼 포커스를 받지 않는 팝업을
+/// 다른 팝업 아래에 두는 일은 팝업 관리자가 한다.
 fn enforce_foreground_z_order(
     ctx: &egui::Context,
     banner_layer: Option<egui::LayerId>,
-    modifier_hint_layer: Option<egui::LayerId>,
-    popup_layers: &[egui::LayerId],
-    pane_rects: &[(u32, PhysicalRect)],
+    tab_bar_layers: &[egui::LayerId],
+    reopen_layers: &[egui::LayerId],
 ) {
-    if let Some(banner_layer) = banner_layer {
-        ctx.set_sublayer(banner_layer, ui::status_bar::status_bar_layer_id());
-        for (pane_id, _) in pane_rects {
-            ctx.set_sublayer(banner_layer, ui::tab_bar::pane_tab_bar_layer(*pane_id));
-        }
+    let Some(banner_layer) = banner_layer else {
+        return;
+    };
+    let status_bar = ui::status_bar::status_bar_layer_id();
+    ctx.set_sublayer(banner_layer, status_bar);
+    for &layer in tab_bar_layers {
+        ctx.set_sublayer(banner_layer, layer);
     }
-
-    if let Some(modifier_hint_layer) = modifier_hint_layer {
-        for popup_layer in popup_layers {
-            ctx.set_sublayer(modifier_hint_layer, *popup_layer);
+    if !reopen_layers.is_empty() {
+        // 하위 층끼리는 전체 순서를 따르고, 패스 끝에 함께 올라가는 층끼리는 지금 순서를 지킨다. 그래서 상태 바·탭 바를
+        // 한 줄로 이어 세우고 그린 다시 여는 탭 모두를 그 끝에 둔 뒤 올린다. 이 패스에 새로 나타난 탭 바가 함께 올라가도
+        // 탭이 위다. 묶음 안의 상태 바·탭 바·탭끼리는 서로 겹치지 않으므로 그 순서는 보이는 결과를 바꾸지 않는다.
+        for &reopen in reopen_layers {
+            ctx.move_to_top(reopen);
+            ctx.set_sublayer(banner_layer, reopen);
         }
-    }
-}
-
-/// host·plugin 팝업의 그룹 순서를 set_sublayer로 지정한다. 단순 그리기 호출 순서에 의존하지 않는다.
-/// 두 종류가 번갈아 겹치는 개별 순서는 지원하지 않고 그룹 전체를 위·아래로 배치한다.
-/// modifier-hint와 함께 있으면 같은 host 레이어가 두 부모에 속할 수 있어 최종 순서가 일정하지 않을 수 있다.
-fn enforce_host_plugin_popup_z_order(
-    ctx: &egui::Context,
-    host_popup_layers: &[egui::LayerId],
-    plugin_popup_layers: &[egui::LayerId],
-    host_popup_on_top: bool,
-) {
-    if host_popup_on_top {
-        for plugin_layer in plugin_popup_layers {
-            for host_layer in host_popup_layers {
-                ctx.set_sublayer(*plugin_layer, *host_layer);
+        ctx.memory_mut(|memory| {
+            let areas = memory.areas_mut();
+            let chain: Vec<egui::LayerId> = std::iter::once(status_bar)
+                .chain(tab_bar_layers.iter().copied())
+                .chain(reopen_layers.iter().copied())
+                .collect();
+            for pair in chain.windows(2) {
+                areas.place_above(pair[1], pair[0]);
             }
-        }
-    } else {
-        for host_layer in host_popup_layers {
-            for plugin_layer in plugin_popup_layers {
-                ctx.set_sublayer(*host_layer, *plugin_layer);
-            }
-        }
-    }
-}
-
-/// 양쪽 팝업 그룹의 최대 z_seq를 비교한다. 한쪽이 없으면 false다.
-/// 셸 정렬과 GPU 콘텐츠 합성은 같은 값을 사용한다. 그룹 전체를 정렬하므로
-/// host A < plugin B < host C처럼 종류가 섞인 개별 순서를 모두 재현하지는 못한다.
-pub(super) fn host_popup_should_render_on_top(
-    host_top_z_seq: Option<u64>,
-    plugin_top_z_seq: Option<u64>,
-) -> bool {
-    match (host_top_z_seq, plugin_top_z_seq) {
-        (Some(host), Some(plugin)) => host > plugin,
-        _ => false,
+        });
     }
 }
 
@@ -100,152 +114,229 @@ impl GpuState {
         dividers: &[PhysicalRect],
         terminal_rect: PhysicalRect,
         plugin_manager: Option<crate::app::plugin_display::PluginDisplay<'_>>,
-        host_popup_on_top: bool,
+        decoded_bodies: &[u64],
     ) -> egui::FullOutput {
-        let mut raw_input = self.egui_state.take_egui_input(window);
-        // 최소화 중 크기를 잘못 보고하는 것은 Windows 의 장식 없는 창이다. 다른 OS 는 그대로 둔다.
-        keep_screen_while_minimized(
-            &mut raw_input,
-            cfg!(windows) && window.is_minimized() == Some(true),
-        );
         self.egui_ctx.options_mut(|o| {
             o.line_scroll_speed = engine.settings.general.wheel_line_scroll;
         });
         let scale_factor = self.scale_factor;
-        let proxy = &self.proxy;
+        let proxy = self.proxy.clone();
+        let proxy = &proxy;
         // 직전 동기화가 지원 모드를 골랐으면 그 모드·그림 위치·페이지로 그림을 준비한다. 동기화는 이 그림이
         // present 된 프레임에만 페이지를 드러낸다.
         let has_overlay_surface = self.overlay_surface.is_some();
         let surface_size = [self.size.width, self.size.height];
 
-        self.egui_ctx.run(raw_input, |ctx| {
-            crate::state::webview_overlay::begin_frame(ctx, &mut state.webview_overlay);
-            // 타이틀바를 먼저 등록해 사이드바가 그 아래에서 시작하게 한다.
-            ui::titlebar::draw_titlebar(ctx, state, window, proxy);
-            let plugin_alert = plugin_manager.map_or(0, |m| m.attention_count());
-            // 닫힌 대상의 이동 대기 표시와 "이곳으로 이동" 메뉴가 남지 않게 한다.
-            ui::move_source::clear_if_target_closed(engine, &mut state.pending_move);
-            ui::draw_ui(ctx, state, engine, scale_factor, plugin_alert);
-            ui::draw_pane_dividers(ctx, dividers, scale_factor);
-            ui::draw_surface_highlights(ctx, state, engine, terminal_rect, scale_factor);
-            ui::draw_pane_tab_bars(ctx, state, engine, pane_rects, terminal_rect, scale_factor);
-            ui::draw_egui_panels(ctx, state, engine, pane_rects, scale_factor);
-            // 탭 바와 점유 테두리 뒤에 그려 대상 rect에서 가장 마지막에 둔다.
-            let move_mark = ui::move_source::resolve(
-                state.pending_move,
-                &state.navigation,
-                engine,
-                state.active_workspace_index(engine),
-                pane_rects,
-                state.tab_bar_height,
-                Some(&state.layout_previews),
-                scale_factor,
-            );
-            ui::move_source::draw_move_source_ring(ctx, move_mark, scale_factor);
-            ui::draw_status_bar(ctx, state, engine, terminal_rect, scale_factor);
-            // host 팝업을 먼저 그려 같은 프레임의 영역을 plugin hit-test에 전달한다.
-            // 반대로 host가 보는 plugin 영역은 직전 프레임 값이다.
-            // source_guards::frame_draw_order가 호출 순서를 검사한다.
-            crate::plugin_bridge::popup_scope::inherit_file_picker_scope(
-                state,
-                plugin_manager
-                    .into_iter()
-                    .flat_map(|mgr| mgr.popup_instances()),
-            );
-            let popup_layout =
-                ui::draw_popups(ctx, state, engine, pane_rects, terminal_rect, scale_factor);
-            crate::plugin_bridge::popup_render::draw_plugin_popups(
-                ctx,
-                state,
-                engine,
-                plugin_manager,
-                Some(&popup_layout),
-            );
-            enforce_foreground_z_order(
-                ctx,
-                state.banner_layer,
-                state.modifier_hint_layer,
-                &state.popup_layers,
-                pane_rects,
-            );
-            // 입력 영역 갱신 순서와 별개로 최종 레이어 순서를 명시한다.
-            enforce_host_plugin_popup_z_order(
-                ctx,
-                &state.popup_layers,
-                &state.plugin_popup_layers,
-                host_popup_on_top,
-            );
-            crate::plugin_bridge::banner_render::draw_plugin_banners(
-                ctx,
-                state,
-                engine,
-                plugin_manager,
-            );
-            ui::drop_overlay::draw_drop_overlay(ctx, state, engine, terminal_rect, scale_factor);
-            // 안내 열은 같은 프레임의 배너·검색 막대 아래에 놓고, attach 대기는 그 아래에 잇는다.
-            let mut obstacles = state.banners.window_scope_rects();
-            obstacles.extend(
+        // 최소화 중 크기를 잘못 보고하는 것은 Windows 의 장식 없는 창이다. 다른 OS 는 그대로 둔다.
+        let minimized = cfg!(windows) && window.is_minimized() == Some(true);
+        // 이번 프레임 팝업 본문을 egui 패스 전에 디코드해 띠 구멍과 합성이 같은 clip을 쓰게 한다. 대상은 직전
+        // 프레임에 합성 영역을 받은 팝업이다(접힌 팝업·배치되지 않은 팝업은 디코드하지 않는다).
+        let frame_popups: Vec<_> = plugin_manager
+            .into_iter()
+            .flat_map(|mgr| mgr.local_popups(&state.popups))
+            .map(|(id, inst, _, _)| (id, inst))
+            .collect();
+        let composed_popups = self.composed_popups();
+        // egui 내부 패스마다 패스 시작이 고를 창 덮개 후보의 입력. 보임은 이번 프레임 레이아웃으로 판정한다.
+        let cover_layout = ui::layout_context::build_layout_context(
+            state,
+            engine,
+            pane_rects,
+            terminal_rect,
+            scale_factor,
+        );
+        crate::plugin_bridge::window_covers::prepare(
+            state,
+            Some(cover_layout),
+            frame_popups.iter().copied(),
+        );
+        let output = self.run_main_pass(
+            window,
+            state,
+            |raw_input| keep_screen_while_minimized(raw_input, minimized),
+            |ctx, state| {
+                crate::state::webview_overlay::begin_frame(ctx, &mut state.webview_overlay);
+                // 팝업 층보다 먼저 그리는 화면. 창이 이번 프레임 키를 팝업 키 주인에 묶었으면 이 화면들은 그 키를 보지
+                // 않는다(팝업이 처리한 Esc 가 탐색기 찾기 입력란 등으로 새지 않는다).
+                let surfaces_take_keys = state.surfaces_take_keys();
+                let mut tab_bar_layers = Vec::new();
+                crate::adapters::ui::popup::body_keys::with_body_keys(
+                    ctx,
+                    surfaces_take_keys,
+                    || {
+                        // 타이틀바를 먼저 등록해 사이드바가 그 아래에서 시작하게 한다.
+                        ui::titlebar::draw_titlebar(ctx, state, window, proxy);
+                        let plugin_alert = plugin_manager.map_or(0, |m| m.attention_count());
+                        // 닫힌 대상의 이동 대기 표시와 "이곳으로 이동" 메뉴가 남지 않게 한다.
+                        ui::move_source::clear_if_target_closed(engine, &mut state.pending_move);
+                        ui::draw_ui(ctx, state, engine, scale_factor, plugin_alert);
+                        ui::draw_pane_dividers(ctx, dividers, scale_factor);
+                        tab_bar_layers = ui::draw_pane_tab_bars(
+                            ctx,
+                            state,
+                            engine,
+                            pane_rects,
+                            terminal_rect,
+                            scale_factor,
+                        );
+                        // 탭 바가 탭과 높이를 고친 뒤 띠 leaf를 모은다. 링 두 가지와 띠가 이 목록을 함께 읽는다.
+                        // attention 링은 층(Middle)으로 쌓이므로 탭 바 뒤에 그려도 순서는 그대로다.
+                        ui::surface_focus_edge::collect(state, engine, pane_rects, scale_factor);
+                        ui::draw_surface_highlights(
+                            ctx,
+                            state,
+                            engine,
+                            terminal_rect,
+                            scale_factor,
+                        );
+                        ui::draw_egui_panels(ctx, state, engine, pane_rects, scale_factor);
+                        // 탭 바와 점유 테두리 뒤에 그려 대상 rect에서 가장 마지막에 둔다.
+                        let move_mark = ui::move_source::resolve(
+                            state.pending_move,
+                            &state.navigation,
+                            engine,
+                            state.active_workspace_index(engine),
+                            pane_rects,
+                            state.tab_bar_height,
+                            Some(&state.layout_previews),
+                            scale_factor,
+                        );
+                        ui::move_source::draw_move_source_ring(ctx, move_mark, scale_factor);
+                        ui::draw_status_bar(ctx, state, engine, terminal_rect, scale_factor);
+                        ui::link_remote_tip::draw(ctx, state, scale_factor);
+                    },
+                );
+                // Publish this pass's plugin geometry before host pointer handling.
+                crate::plugin_bridge::popup_scope::sync_plugin_popup_scopes(
+                    state,
+                    frame_popups.iter().copied(),
+                );
+                let popup_layout = ui::layout_context::build_layout_context(
+                    state,
+                    engine,
+                    pane_rects,
+                    terminal_rect,
+                    scale_factor,
+                );
+                let prepared = crate::plugin_bridge::popup_render::prepare_plugin_popups(
+                    ctx,
+                    state,
+                    plugin_manager,
+                    Some(&popup_layout),
+                );
+                ui::draw_popups_in_layout(
+                    ctx,
+                    state,
+                    engine,
+                    &popup_layout,
+                    terminal_rect,
+                    scale_factor,
+                );
+                crate::plugin_bridge::popup_render::draw_prepared_plugin_popups(
+                    ctx,
+                    state,
+                    engine,
+                    plugin_manager,
+                    Some(&popup_layout),
+                    prepared,
+                );
+                // host·plugin 팝업을 모두 그린 뒤 창마다 한 번: 닫힌 인스턴스의 egui 포커스를 놓고 창 하한을 등록한다.
                 state
                     .popups
-                    .visible_rect(ui::search_bar::SEARCH_BAR_POPUP_ID),
-            );
-            let notice_column_occupied = ui::restore_notice::draw_notice_column(
-                ctx,
-                &mut state.restore_notices,
-                terminal_rect,
-                state.tab_bar_height,
-                scale_factor,
-                &obstacles,
-            );
-            ui::attach_loading::draw(
-                ctx,
-                state,
-                engine,
-                terminal_rect,
-                scale_factor,
-                notice_column_occupied,
-            );
+                    .finish_pass_focus(ctx, &state.plugin_drawn_covers);
+                // plugin 본문 영역이 정해진 뒤 띠를 칠한다. 쌓임은 층이 정하므로 늦게 칠해도 팝업 아래다.
+                ui::surface_focus_edge::paint(
+                    ctx,
+                    state,
+                    plugin_manager,
+                    &composed_popups,
+                    scale_factor,
+                );
+                // 배너 카드가 이번 프레임 자리를 정한 뒤 그린다. 카드와 겹치면 그리지 않는다.
+                let reopen_layers = ui::sidebar::reopen::draw_reopen_tabs(ctx, state, scale_factor);
+                enforce_foreground_z_order(
+                    ctx,
+                    state.banner_layer,
+                    &tab_bar_layers,
+                    &reopen_layers,
+                );
+                // 입력 영역 갱신 순서와 별개로 최종 레이어 순서를 명시한다.
+                crate::plugin_bridge::banner_render::draw_plugin_banners(
+                    ctx,
+                    state,
+                    engine,
+                    plugin_manager,
+                );
+                ui::drop_overlay::draw_drop_overlay(
+                    ctx,
+                    state,
+                    engine,
+                    terminal_rect,
+                    scale_factor,
+                );
+                // attach 대기는 이번 프레임에 그린 배너·검색 막대 아래의 안내 열에서,
+                // 그 열에 그린 안내 아래에 잇는다.
+                let notice_column = ui::attach_loading::NoticeColumnPlace {
+                    top: state.restore_notices.column_top,
+                    occupied: state.restore_notices.column,
+                };
+                ui::attach_loading::draw(
+                    ctx,
+                    state,
+                    engine,
+                    terminal_rect,
+                    scale_factor,
+                    notice_column,
+                );
 
-            crate::state::webview_overlay::end_frame(ctx, &mut state.webview_overlay);
-            crate::state::webview_overlay::prepare_paint_job(
-                &mut state.webview_overlay,
-                has_overlay_surface,
-                surface_size,
-                |targets, pages| {
-                    super::overlay_paint::overlay_shapes(ctx, targets, host_popup_on_top, pages)
-                },
+                crate::state::webview_overlay::end_frame(ctx, &mut state.webview_overlay);
+                ui::popup::order_drawn_popups(ctx, state);
+                crate::state::webview_overlay::prepare_paint_job(
+                    &mut state.webview_overlay,
+                    has_overlay_surface,
+                    surface_size,
+                    |targets, pages| super::overlay_paint::overlay_shapes(ctx, targets, pages),
+                );
+                // egui가 프레임마다 커서를 갱신하므로 저장된 창 리사이즈 방향도 여기서 반영한다.
+                if let Some(dir) = state.resize_cursor_for_frame() {
+                    ctx.set_cursor_icon(ui::titlebar::resize_cursor(dir));
+                }
+            },
+        );
+        // 합성 영역을 새로 받아 이번 프레임에 본문을 합성하지 못하는 팝업은 다음 프레임에 그린다.
+        if let Some(mgr) = plugin_manager {
+            crate::plugin_bridge::popup_scope::redraw_for_undecoded_bodies(
+                &self.egui_ctx,
+                decoded_bodies,
+                &state.plugin_mesh_popup_regions,
+                |id| mgr.popup_mesh_frame(id).is_some(),
             );
-            // egui가 프레임마다 커서를 갱신하므로 저장된 창 리사이즈 방향도 여기서 반영한다.
-            if let Some(dir) = state.pending_resize_cursor {
-                ctx.set_cursor_icon(ui::titlebar::resize_cursor(dir));
-            }
-        })
+        }
+        output
     }
 
-    pub(super) fn post_egui_update(
+    /// 메인 창의 egui 패스 하나. 패스 하나는 입력 몫 하나다. 창이 끊은 자리 하나(`InputCuts::split_pass`)로 이번
+    /// 패스 입력을 나누고, 그 몫의 결속·넘길 Esc·누름 스냅샷을 이 패스에서 쓴 뒤 닫는다
+    /// (`MainViewState::close_input_pass`). 그리기가 몫을 읽지 않는 패스(전체화면 무대)도 같은 함수로 열고 닫아,
+    /// 끊은 자리와 몫이 늘 하나씩 짝을 이룬다. 메인 창의 egui 패스는 모두 이 함수로 연다.
+    pub(super) fn run_main_pass(
         &mut self,
-        engine: &crate::runtime::engine_read::EngineRead<'_>,
-        _prev_theme: &str,
-    ) {
-        // 설정 변경은 App의 SettingsUpdated에서 전달받고, 여기서는 현재 Theme의 스타일을 다시 적용한다.
-        tasty_egui_theme::apply_theme_to_egui(&crate::theme::theme(), &self.egui_ctx);
+        window: &Window,
+        state: &mut MainViewState,
+        adjust: impl FnOnce(&mut egui::RawInput),
+        ui: impl FnMut(&egui::Context, &mut MainViewState),
+    ) -> egui::FullOutput {
+        self.set_plugin_paste_target(state.frame_plugin_key_target(None));
+        super::input_pass::run_input_pass(&mut MainPass { gpu: self, window }, state, adjust, ui)
+    }
 
-        let term_font = engine.settings.appearance.effective_terminal_font();
-        let effective_font_size = term_font.effective_font_size(self.scale_factor);
-        let new_sig = term_font_signature(&term_font, effective_font_size);
-        if new_sig != self.last_term_font_sig {
-            self.renderer.update_font(
-                &self.device,
-                &self.queue,
-                effective_font_size,
-                &term_font.font_family,
-                &term_font.custom_font_path,
-                term_font.line_height,
-            );
-            self.renderer
-                .resize(&self.queue, self.size.width, self.size.height);
-            self.last_term_font_sig = new_sig;
-        }
+    pub(super) fn apply_terminal_font(&mut self, term_font: &FontRequest) {
+        self.renderer
+            .update_font(&self.device, &self.queue, term_font);
+        self.renderer
+            .resize(&self.queue, self.size.width, self.size.height);
+        self.last_term_font_sig = term_font_signature(self.renderer.font_request());
+        self.layout_resweep_pending = true;
     }
 
     /// Apply the theme to the egui context.
@@ -259,11 +350,6 @@ impl GpuState {
         tasty_egui_theme::apply_theme_to_egui(&crate::theme::theme(), &self.egui_ctx);
     }
 
-    /// Take egui input from a window.
-    pub fn take_egui_input(&mut self, window: &Window) -> egui::RawInput {
-        self.egui_state.take_egui_input(window)
-    }
-
     /// Run an egui frame with a custom UI closure.
     pub fn run_egui(
         &self,
@@ -274,11 +360,11 @@ impl GpuState {
     }
 
     /// Finish an egui frame: tessellate, render, present.
-    pub fn finish_egui_frame(&mut self, window: &Window, full_output: egui::FullOutput) {
+    /// surface를 얻지 못해 present하지 않았으면 `false`다.
+    pub fn finish_egui_frame(&mut self, window: &Window, full_output: egui::FullOutput) -> bool {
         // egui의 비입력 프레임이 창 IME를 끄지 않게 한다.
         self.egui_state.set_allow_ime(false);
-        self.egui_state
-            .handle_platform_output(window, full_output.platform_output);
+        self.apply_egui_output(window, full_output.platform_output);
 
         let paint_jobs = self
             .egui_ctx
@@ -292,7 +378,7 @@ impl GpuState {
             Ok(o) => o,
             Err(e) => {
                 tracing::warn!("modal surface error: {e}");
-                return;
+                return false;
             }
         };
         let view = output
@@ -376,6 +462,60 @@ impl GpuState {
         }
 
         self.present_surface(output);
+        true
+    }
+}
+
+/// 메인 창 패스의 주체(`input_pass::run_input_pass`). 입력은 창 egui 입력에서 끊은 자리로 나눠 꺼낸다.
+struct MainPass<'a> {
+    gpu: &'a mut GpuState,
+    window: &'a Window,
+}
+
+impl super::input_pass::InputPassHost<MainViewState> for MainPass<'_> {
+    fn escape_held(&self) -> bool {
+        self.gpu.egui_escape_held()
+    }
+
+    fn held_pastes(&mut self) -> &mut super::text_selection::HeldPastes {
+        &mut self.gpu.held_pastes
+    }
+
+    fn take_input(&mut self) -> egui::RawInput {
+        self.gpu.take_pass_input(self.window, true)
+    }
+
+    fn egui_ctx(&self) -> &egui::Context {
+        &self.gpu.egui_ctx
+    }
+
+    fn input_dropped(&mut self) {
+        self.gpu.edit_keys.input_dropped();
+    }
+
+    fn focus_tag(&self) -> u64 {
+        self.gpu.focus_tag()
+    }
+
+    fn run(
+        &mut self,
+        raw_input: egui::RawInput,
+        state: &mut MainViewState,
+        mut ui: impl FnMut(&egui::Context, &mut MainViewState),
+    ) -> egui::FullOutput {
+        self.gpu.egui_ctx.run(raw_input, |ctx| {
+            super::ime_field::draw(&mut self.gpu.ime_field, ctx, state, &mut ui)
+        })
+    }
+
+    fn cuts_and_raw_left(
+        &mut self,
+    ) -> (
+        &mut crate::adapters::ui::popup::frame_keys::InputCuts,
+        usize,
+    ) {
+        let raw_left = self.gpu.egui_state.egui_input().events.len();
+        (&mut self.gpu.egui_input_cuts, raw_left)
     }
 }
 
@@ -403,18 +543,6 @@ mod tests {
         egui::LayerId::new(egui::Order::Foreground, egui::Id::new(name))
     }
 
-    fn dummy_pane_rect(pane_id: u32) -> (u32, PhysicalRect) {
-        (
-            pane_id,
-            PhysicalRect {
-                x: PhysicalPx(0.0),
-                y: PhysicalPx(0.0),
-                width: PhysicalPx(10.0),
-                height: PhysicalPx(10.0),
-            },
-        )
-    }
-
     /// 실제 등록 순서인 상태바·탭바→배너로 시작해 정렬 보정이 적용되는지 검사한다.
     #[test]
     fn banner_is_pinned_below_status_bar_and_tab_bar() {
@@ -433,9 +561,8 @@ mod tests {
             enforce_foreground_z_order(
                 ctx,
                 Some(layer_of("banner_layer")),
-                None,
+                &[ui::tab_bar::pane_tab_bar_layer(1)],
                 &[],
-                &[dummy_pane_rect(1)],
             );
         });
 
@@ -449,6 +576,220 @@ mod tests {
             Some(layer_of("pane_tabs_1")),
             "tab_bar 가 banner 위에 그려져야 한다"
         );
+    }
+
+    /// 다시 여는 탭은 배너 하위 층 묶음의 맨 위다. 탭 바·상태 바보다 먼저 등록돼도 그 둘과 배너 위에 선다.
+    #[test]
+    fn the_reopen_tab_stands_above_the_tab_bar_status_bar_and_banner() {
+        let ctx = egui::Context::default();
+        let point = egui::pos2(5.0, 5.0);
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0));
+        let reopen = ui::sidebar::reopen::reopen_layer_id(0);
+
+        drop(ctx.run(Default::default(), |ctx| {
+            register_area(ctx, "sidebar_reopen_tab", rect);
+            register_area(ctx, "workspace_status_bar", rect);
+            register_area(ctx, "pane_tabs_1", rect);
+            register_area(ctx, "banner_layer", rect);
+            enforce_foreground_z_order(
+                ctx,
+                Some(layer_of("banner_layer")),
+                &[ui::tab_bar::pane_tab_bar_layer(1)],
+                &[ui::sidebar::reopen::reopen_layer_id(0)],
+            );
+        }));
+        assert_eq!(reopen, layer_of("sidebar_reopen_tab"));
+        assert_eq!(ctx.layer_id_at(point), Some(reopen));
+
+        // 탭을 그리지 않은 프레임에는 묶지 않는다. 탭 바가 맨 위다.
+        drop(ctx.run(Default::default(), |ctx| {
+            register_area(ctx, "workspace_status_bar", rect);
+            register_area(ctx, "pane_tabs_1", rect);
+            register_area(ctx, "banner_layer", rect);
+            enforce_foreground_z_order(
+                ctx,
+                Some(layer_of("banner_layer")),
+                &[ui::tab_bar::pane_tab_bar_layer(1)],
+                &[],
+            );
+        }));
+        assert_eq!(ctx.layer_id_at(point), Some(layer_of("pane_tabs_1")));
+    }
+
+    /// 탭이 이미 서 있는 동안 새 pane 탭 바나 attach 대기 탭 바가 같은 자리에 처음 나타나도 탭이 위다. 처음 나타난
+    /// 층과 탭은 패스 끝에 함께 올라가며 지금 순서를 지킨다.
+    #[test]
+    fn a_tab_bar_that_appears_under_the_reopen_tab_stays_below_it() {
+        let ctx = egui::Context::default();
+        let point = egui::pos2(5.0, 5.0);
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0));
+        let reopen = ui::sidebar::reopen::reopen_layer_id(0);
+        let pending = ui::tab_bar::pending_pane_tab_bar_layer(9);
+
+        drop(ctx.run(Default::default(), |ctx| {
+            register_area(ctx, "workspace_status_bar", rect);
+            register_area(ctx, "banner_layer", rect);
+            register_area(ctx, "sidebar_reopen_tab", rect);
+            enforce_foreground_z_order(
+                ctx,
+                Some(layer_of("banner_layer")),
+                &[],
+                &[ui::sidebar::reopen::reopen_layer_id(0)],
+            );
+        }));
+        assert_eq!(ctx.layer_id_at(point), Some(reopen));
+
+        for (name, layer) in [
+            ("pane_tabs_2", ui::tab_bar::pane_tab_bar_layer(2)),
+            ("pending", pending),
+        ] {
+            drop(ctx.run(Default::default(), |ctx| {
+                register_area(ctx, "workspace_status_bar", rect);
+                register_area(ctx, "banner_layer", rect);
+                register_area(ctx, "sidebar_reopen_tab", rect);
+                egui::Area::new(layer.id)
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(rect.min)
+                    .sense(egui::Sense::hover())
+                    .show(ctx, |ui| {
+                        ui.allocate_exact_size(rect.size(), egui::Sense::hover());
+                    });
+                enforce_foreground_z_order(
+                    ctx,
+                    Some(layer_of("banner_layer")),
+                    &[layer],
+                    &[ui::sidebar::reopen::reopen_layer_id(0)],
+                );
+            }));
+            assert_eq!(ctx.layer_id_at(point), Some(reopen), "{name}");
+        }
+    }
+
+    /// 오른쪽 변의 사이드바를 `visible`로 두고 실제 프레임 순서(탭 바 → 배너 → 다시 여는 탭 → 층 정렬)로 한 패스를
+    /// 그린다. 그린 탭 바 층들을 돌려준다.
+    fn bay_pass(
+        ctx: &egui::Context,
+        state: &mut crate::state::MainViewState,
+        read: &crate::runtime::engine_read::EngineRead<'_>,
+        terminal: crate::model::PhysicalRect,
+        visible: bool,
+    ) -> Vec<egui::LayerId> {
+        let screen = egui::vec2(1280.0, 800.0);
+        let bars = crate::adapters::ui::bars::sidebar_on("right");
+        state.sidebar_visible = [visible; 2];
+        state.bay_layout =
+            ui::bay::main_layout(visible, &crate::adapters::ui::bay::with_bars(&bars));
+        state.banner_layer = Some(layer_of("banner_layer"));
+        let pane_rects = state.pane_rects(read, state.active_workspace(read), terminal, 1.0);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+            ..Default::default()
+        };
+        let mut layers = Vec::new();
+        drop(ctx.run(raw, |ctx| {
+            layers = ui::draw_pane_tab_bars(ctx, state, read, &pane_rects, terminal, 1.0);
+            let banner = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0));
+            register_area(ctx, "banner_layer", banner);
+            let reopen = ui::sidebar::reopen::draw_reopen_tabs(ctx, state, 1.0);
+            enforce_foreground_z_order(ctx, state.banner_layer, &layers, &reopen);
+        }));
+        layers
+    }
+
+    /// 실제 탭 바 그리기(`draw_pane_tab_bars`)가 attach 대기 pane의 탭 바를 숨긴 오른쪽 사이드바의 다시 여는 탭
+    /// 아래에 처음 그려도 탭이 위다. 같은 자리를 사이드바가 보이는 패스(탭을 그리지 않는다)에서 보면 대기 탭 바다.
+    #[test]
+    fn a_pending_tab_bar_drawn_under_the_right_reopen_tab_stays_below_it() {
+        let (mut state, mut session) = crate::state::tests::test_mirror_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let top = crate::theme::theme().titlebar_height.value();
+        let terminal = crate::model::PhysicalRect {
+            x: PhysicalPx(0.0),
+            y: PhysicalPx(top),
+            width: PhysicalPx(1280.0),
+            height: PhysicalPx(800.0 - top),
+        };
+        let ctx = egui::Context::default();
+        bay_pass(&ctx, &mut state, &read, terminal, false);
+        bay_pass(&ctx, &mut state, &read, terminal, false);
+        let tab = state.sidebar_reopen_shown[1].expect("the reopen tab is shown");
+
+        // mirror 장면의 surface는 하나다. 그리기 경로 파일이라 지금 포커스를 읽지 않고 살아 있는 surface에서 고른다.
+        let live = read.live_surface_ids();
+        assert_eq!(live.len(), 1, "{live:?}");
+        let anchor = live.into_iter().next().expect("one live surface");
+        let (sender, _queue) = tasty_remote::connection::channel();
+        let view = std::sync::Arc::new(());
+        state
+            .attach_pending
+            .begin(
+                &read,
+                &state.navigation,
+                &crate::ipc::stream::StructuralOp::SplitPane {
+                    anchor_surface_id: anchor,
+                    direction: crate::ipc::stream::SplitAxis::Vertical,
+                    surface_kind: "terminal".into(),
+                    params: serde_json::json!({}),
+                    inherit_cwd: None,
+                },
+                sender.epoch(),
+                std::sync::Arc::downgrade(&view),
+                std::time::Instant::now(),
+            )
+            .expect("the pending split begins");
+        let (id, pending, is_pane) = state.pending_regions(&read, terminal, 1.0)[0];
+        assert!(is_pane);
+        let pending = crate::adapters::ui::to_egui_rect(pending, 1.0);
+        assert_eq!(pending.right(), 1280.0, "{pending:?}");
+
+        let layers = bay_pass(&ctx, &mut state, &read, terminal, false);
+        let pending_layer = ui::tab_bar::pending_pane_tab_bar_layer(id.0);
+        assert!(layers.contains(&pending_layer), "{layers:?}");
+        let strip = egui::Rect::from_min_size(
+            pending.min,
+            egui::vec2(
+                pending.width(),
+                state.tab_bar_height.to_logical(1.0).value(),
+            ),
+        );
+        let overlap = tab.intersect(strip);
+        assert!(overlap.is_positive(), "{tab:?} and {strip:?}");
+        let point = overlap.center();
+        assert_eq!(state.sidebar_reopen_shown[1], Some(tab));
+        assert_eq!(
+            ctx.layer_id_at(point),
+            Some(ui::sidebar::reopen::reopen_layer_id(1))
+        );
+
+        bay_pass(&ctx, &mut state, &read, terminal, true);
+        assert_eq!(state.sidebar_reopen_shown[1], None);
+        assert_eq!(ctx.layer_id_at(point), Some(pending_layer));
+    }
+
+    /// 탭은 묶음 안에서만 맨 위다. 배너보다 늦게 연 팝업은 탭이 그 뒤에 처음 나타나도 탭 위에 남는다.
+    #[test]
+    fn a_popup_opened_after_the_banner_stays_above_the_reopen_tab() {
+        let ctx = egui::Context::default();
+        let point = egui::pos2(5.0, 5.0);
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0));
+
+        drop(ctx.run(Default::default(), |ctx| {
+            register_area(ctx, "banner_layer", rect);
+            register_area(ctx, "some_popup", rect);
+        }));
+        drop(ctx.run(Default::default(), |ctx| {
+            register_area(ctx, "banner_layer", rect);
+            register_area(ctx, "some_popup", rect);
+            register_area(ctx, "sidebar_reopen_tab", rect);
+            enforce_foreground_z_order(
+                ctx,
+                Some(layer_of("banner_layer")),
+                &[],
+                &[ui::sidebar::reopen::reopen_layer_id(0)],
+            );
+        }));
+        assert_eq!(ctx.layer_id_at(point), Some(layer_of("some_popup")));
     }
 
     /// 정렬 보정을 생략한 대조군에서는 뒤에 등록한 배너가 위에 남는다.
@@ -470,52 +811,6 @@ mod tests {
         );
     }
 
-    /// 먼저 연 팝업도 나중에 등록한 modifier-hint보다 위에 있어야 한다.
-    #[test]
-    fn modifier_hint_is_pinned_below_popup_even_when_popup_registers_first() {
-        let ctx = egui::Context::default();
-        let point = egui::pos2(5.0, 5.0);
-        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0));
-
-        let _ = ctx.run(Default::default(), |ctx| {
-            register_area(ctx, "popup_instance", rect);
-            register_area(ctx, "modhint_layer", rect);
-
-            enforce_foreground_z_order(
-                ctx,
-                None,
-                Some(layer_of("modhint_layer")),
-                &[layer_of("popup_instance")],
-                &[],
-            );
-        });
-
-        assert_eq!(
-            ctx.layer_id_at(point),
-            Some(layer_of("popup_instance")),
-            "popup 이 modifier-hint 위에 그려져야 한다(등록 순서가 반대여도)"
-        );
-    }
-
-    /// 정렬 보정이 없으면 뒤에 등록한 modifier-hint가 위에 남는 대조군.
-    #[test]
-    fn without_enforcement_later_popup_registration_order_flips_modifier_hint_on_top() {
-        let ctx = egui::Context::default();
-        let point = egui::pos2(5.0, 5.0);
-        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0));
-
-        let _ = ctx.run(Default::default(), |ctx| {
-            register_area(ctx, "popup_instance", rect);
-            register_area(ctx, "modhint_layer", rect);
-        });
-
-        assert_eq!(
-            ctx.layer_id_at(point),
-            Some(layer_of("modhint_layer")),
-            "강제 없이는 나중에 등록된 modifier-hint 가 popup 위로 올라간다"
-        );
-    }
-
     fn base_font() -> EffectiveFont {
         EffectiveFont {
             font_family: String::new(),
@@ -526,10 +821,88 @@ mod tests {
         }
     }
 
+    fn sig(font: &EffectiveFont) -> String {
+        term_font_signature(&terminal_font_request(font, 1.0))
+    }
+
+    /// 창을 만들 때 쓰는 값 묶음이 저장한 파일과 행간을 담는다. 빠지면 재시작과 새 창에서
+    /// 저장값이 적용되지 않는다.
+    #[test]
+    fn request_carries_every_saved_value() {
+        let mut f = base_font();
+        f.font_family = "Hack".into();
+        f.custom_font_path = "/tmp/x.ttf".into();
+        f.line_height = 1.5;
+        let request = terminal_font_request(&f, 2.0);
+        assert_eq!(request.size, PhysicalPx(28.0));
+        assert_eq!(request.family, "Hack");
+        assert_eq!(request.custom_font_path, "/tmp/x.ttf");
+        assert_eq!(request.line_height, 1.5);
+    }
+
+    /// family는 원본을 유지한다. 해석된 이름을 넣으면 빈 값이 매 프레임 재적용을 일으킨다.
+    #[test]
+    fn request_keeps_the_family_unresolved() {
+        assert_eq!(terminal_font_request(&base_font(), 1.0).family, "");
+    }
+
+    /// 묶음 D2Coding 의 unitsPerEm 을 절반으로 줄여 칸 폭이 14가 되는 파일. 시스템 글꼴과 겹치지
+    /// 않도록 family 이름도 바꾼다.
+    fn wide_renamed_font() -> Vec<u8> {
+        let mut font = tasty_font::D2CODING_REGULAR_TTF.to_vec();
+        let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+        let table = |font: &[u8], tag: &[u8; 4]| {
+            let r = (0..tables)
+                .map(|i| 12 + 16 * i)
+                .find(|&r| &font[r..r + 4] == tag)
+                .unwrap();
+            let word =
+                |at: usize| u32::from_be_bytes(font[at..at + 4].try_into().unwrap()) as usize;
+            (word(r + 8), word(r + 12))
+        };
+        let (head, _) = table(&font, b"head");
+        let units = u16::from_be_bytes([font[head + 18], font[head + 19]]);
+        font[head + 18..head + 20].copy_from_slice(&(units / 2).to_be_bytes());
+        let (name, len) = table(&font, b"name");
+        let from: Vec<u8> = "D2Coding"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        let to: Vec<u8> = "D2Codinh"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        for start in name..name + len - from.len() {
+            if font[start..start + from.len()] == from[..] {
+                font[start..start + to.len()].copy_from_slice(&to);
+            }
+        }
+        font
+    }
+
+    /// 저장 설정으로 창을 만들면 custom 파일과 줄 높이가 첫 프레임 전에 적용되고, 첫 프레임은
+    /// 글꼴을 다시 적용하지 않는다(`terminal_font_updates == 0`과 같은 판정).
+    #[test]
+    fn a_new_window_applies_the_saved_font_before_the_first_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.ttf");
+        std::fs::write(&path, wide_renamed_font()).unwrap();
+        let saved = format!(
+            "[default_font]\nfont_family = \"D2Codinh ligature\"\ncustom_font_path = {:?}\nline_height = 1.5\n",
+            path.display().to_string()
+        );
+        let appearance: crate::settings::AppearanceSettings = toml::from_str(&saved).unwrap();
+        let (config, signature) = boot_terminal_font(&appearance, 1.0);
+        assert_eq!(config.metrics.cell_height, 21.0);
+        assert_eq!(config.metrics.cell_width, 14.0);
+        assert_eq!(signature, term_font_signature(config.request()));
+        assert!(terminal_font_update(&signature, &appearance, 1.0).is_none());
+    }
+
     #[test]
     fn signature_stable_for_identical_input() {
         let f = base_font();
-        assert_eq!(term_font_signature(&f, 14.0), term_font_signature(&f, 14.0));
+        assert_eq!(sig(&f), sig(&f));
     }
 
     #[test]
@@ -537,7 +910,7 @@ mod tests {
         let a = base_font();
         let mut b = base_font();
         b.font_family = "Hack".into();
-        assert_ne!(term_font_signature(&a, 14.0), term_font_signature(&b, 14.0));
+        assert_ne!(sig(&a), sig(&b));
     }
 
     #[test]
@@ -545,7 +918,7 @@ mod tests {
         let a = base_font();
         let mut b = base_font();
         b.custom_font_path = "/tmp/x.ttf".into();
-        assert_ne!(term_font_signature(&a, 14.0), term_font_signature(&b, 14.0));
+        assert_ne!(sig(&a), sig(&b));
     }
 
     #[test]
@@ -553,38 +926,23 @@ mod tests {
         let a = base_font();
         let mut b = base_font();
         b.line_height = 1.25;
-        assert_ne!(term_font_signature(&a, 14.0), term_font_signature(&b, 14.0));
+        assert_ne!(sig(&a), sig(&b));
     }
 
     #[test]
     fn signature_differs_when_effective_size_changes() {
         let f = base_font();
-        assert_ne!(term_font_signature(&f, 14.0), term_font_signature(&f, 28.0));
-    }
-
-    #[test]
-    fn signature_collapses_empty_and_normalized_family() {
-        // 같은 원본 family는 같은 signature여야 한다.
-        let f = base_font();
-        let sig_empty = term_font_signature(&f, 14.0);
-        assert_eq!(sig_empty, term_font_signature(&f, 14.0));
-    }
-
-    /// 나중에 연 host 팝업이 plugin 팝업보다 위에 온다.
-    #[test]
-    fn host_popup_on_top_when_host_z_seq_is_higher() {
-        assert!(host_popup_should_render_on_top(Some(2), Some(1)));
-    }
-
-    #[test]
-    fn plugin_popup_stays_on_top_when_plugin_z_seq_is_higher() {
-        assert!(!host_popup_should_render_on_top(Some(1), Some(2)));
-    }
-
-    #[test]
-    fn no_contention_when_only_one_kind_open() {
-        assert!(!host_popup_should_render_on_top(Some(5), None));
-        assert!(!host_popup_should_render_on_top(None, Some(5)));
-        assert!(!host_popup_should_render_on_top(None, None));
+        assert_ne!(
+            term_font_signature(&terminal_font_request(&f, 1.0)),
+            term_font_signature(&terminal_font_request(&f, 2.0))
+        );
     }
 }
+
+#[cfg(test)]
+#[path = "egui_bridge_popup_order_tests.rs"]
+mod popup_order_tests;
+
+#[cfg(test)]
+#[path = "egui_bridge_cover_floor_tests.rs"]
+mod cover_floor_tests;

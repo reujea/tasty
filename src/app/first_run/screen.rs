@@ -1,0 +1,292 @@
+mod command_line;
+mod draw;
+
+use super::{
+    bundle::Bundle,
+    wizard::{
+        CommitError, CommitOutcome, CommitTicket, ExternalEffect, SettingsOwnerPort, SetupStep,
+        SetupWizard, WizardOrigin, WizardSaveResult,
+    },
+};
+use crate::{
+    app::{
+        services::AppServices,
+        settings_change::{self, SettingsOutcome, SettingsPoll, SettingsWait},
+    },
+    settings::Settings,
+};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use tasty_i18n::{t, t_fmt};
+use tasty_ui_widgets::SetupAction;
+
+type JobResult = Result<(Bundle, Option<ExternalEffect>), String>;
+
+pub(crate) struct Screen {
+    wizard: SetupWizard,
+    themes: Option<[tasty_type_appearance::theme::Theme; 2]>,
+    reviewing: Option<usize>,
+    settings_ui: Option<Box<crate::settings_ui::SettingsUiState>>,
+    original_language: &'static str,
+    choices: Vec<tasty_i18n::LanguageEntry>,
+    pub action: SetupAction,
+    wait: Option<(CommitTicket, SettingsWait)>,
+    error: Option<String>,
+    bundle: Option<Bundle>,
+    loading: Option<Receiver<JobResult>>,
+    cli: Option<command_line::Plan>,
+}
+
+struct Owner<'a> {
+    services: &'a mut AppServices,
+    base: Settings,
+    wait: Option<SettingsWait>,
+}
+impl SettingsOwnerPort for Owner<'_> {
+    fn latest(&self) -> Settings {
+        self.services
+            .latest_settings()
+            .cloned()
+            .unwrap_or_else(|| self.base.clone())
+    }
+    fn submit_wizard(&mut self, settings: Settings) -> Result<u64, String> {
+        let (done, wait) = settings_change::pair(self.services.reply_wake());
+        self.services
+            .submit_settings_save(settings, None, Some(done));
+        self.wait = Some(wait);
+        Ok(1)
+    }
+}
+
+impl Screen {
+    pub fn new(origin: WizardOrigin, base: Settings) -> Self {
+        Self {
+            wizard: SetupWizard::new(origin, base),
+            themes: None,
+            reviewing: None,
+            settings_ui: None,
+            original_language: tasty_i18n::current_language(),
+            choices: tasty_i18n::available_languages()
+                .into_iter()
+                .filter(|l| tasty_i18n::is_builtin_code(&l.code))
+                .collect(),
+            action: SetupAction::None,
+            wait: None,
+            error: None,
+            bundle: None,
+            loading: None,
+            cli: None,
+        }
+    }
+    pub(crate) fn installed_ids(&self) -> impl Iterator<Item = &String> {
+        self.wizard
+            .effects()
+            .iter()
+            .flat_map(|effect| match effect {
+                ExternalEffect::PluginsInstalled(ids) => ids.as_slice(),
+                _ => &[],
+            })
+    }
+    pub fn busy(&self) -> bool {
+        self.wizard.is_pending() || self.loading.is_some()
+    }
+    pub fn cancel(&mut self) {
+        let out = self.wizard.cancel();
+        if out.restore_language.is_some()
+            || self.original_language != tasty_i18n::current_language()
+        {
+            tasty_i18n::preview_language(self.original_language);
+        }
+    }
+    fn start_job(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync>, install: bool) {
+        let Some(home) = tasty_utils::path::tasty_home() else {
+            self.error = Some("plugin home unavailable".into());
+            return;
+        };
+        let root = tasty_host_plugin::bundle_root();
+        let bundle = if install { self.bundle.take() } else { None };
+
+        let (tx, rx) = mpsc::sync_channel(1);
+        let started = std::thread::Builder::new()
+            .name("setup-plugins".into())
+            .spawn(move || {
+                let result = (|| -> anyhow::Result<_> {
+                    match bundle {
+                        Some(mut bundle) => {
+                            let effect =
+                                bundle.apply(tasty_host_plugin::install_approval::os::authorize)?;
+                            Ok((bundle, effect))
+                        }
+                        None => Ok((Bundle::scan(home, root)?, None)),
+                    }
+                })()
+                .map_err(|e| e.to_string());
+                if tx.send(result).is_ok() {
+                    wake();
+                }
+            });
+        match started {
+            Ok(_) => self.loading = Some(rx),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    pub fn drive(&mut self, services: &mut AppServices) -> Option<Box<Settings>> {
+        let wake = services.reply_wake();
+        self.advance(Some(services), wake)
+    }
+    pub fn reopen(ctx: &egui::Context, base: Settings) -> Self {
+        ctx.request_repaint();
+        Self::new(WizardOrigin::Reopen, base)
+    }
+    pub fn advance_reopened(&mut self, ctx: &egui::Context) -> Option<Box<Settings>> {
+        let ctx = ctx.clone();
+        self.advance(None, std::sync::Arc::new(move || ctx.request_repaint()))
+    }
+    fn review_valid(&self) -> bool {
+        let Some(index) = self.reviewing else {
+            return true;
+        };
+        self.bundle.as_ref().is_some_and(|bundle| {
+            bundle.pages.get(index).is_some_and(|(id, _)| {
+                bundle.step.settings_drafts().get(id).is_some_and(|draft| {
+                    matches!(draft.verdict, super::plugins_step::DraftVerdict::Valid)
+                })
+            })
+        })
+    }
+
+    fn advance(
+        &mut self,
+        services: Option<&mut AppServices>,
+        wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<Box<Settings>> {
+        if let Some(rx) = &self.loading {
+            let result = match rx.try_recv() {
+                Ok(r) => r,
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => Err("plugin worker stopped".into()),
+            };
+            self.loading = None;
+            match result {
+                Ok((bundle, effect)) => {
+                    self.bundle = Some(bundle);
+                    if let Some(effect) = effect {
+                        self.wizard.record_effect(effect);
+                        if self.bundle.as_ref().is_some_and(|b| !b.pages.is_empty()) {
+                            self.reviewing = Some(0);
+                        } else {
+                            self.wizard.next();
+                        }
+                    }
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+        if let Some((ticket, wait)) = &mut self.wait {
+            let result = match wait.poll() {
+                SettingsPoll::Pending => return None,
+                SettingsPoll::Ready(SettingsOutcome::Applied { saved: Ok(()), .. }) => {
+                    WizardSaveResult::Replaced
+                }
+                SettingsPoll::Ready(
+                    SettingsOutcome::Applied { saved: Err(e), .. } | SettingsOutcome::Rejected(e),
+                ) => WizardSaveResult::Failed(e),
+                SettingsPoll::Ready(SettingsOutcome::Superseded) => WizardSaveResult::Superseded,
+                SettingsPoll::Dropped => WizardSaveResult::Failed("settings worker stopped".into()),
+            };
+            let result = self.wizard.on_commit_result(*ticket, result);
+            self.wait = None;
+            match result {
+                CommitOutcome::Committed(settings) => return Some(settings),
+                CommitOutcome::Failed(e) => self.error = Some(t_fmt("setup.save_failed", &e)),
+                CommitOutcome::Stale => {}
+            }
+        }
+        let action = std::mem::take(&mut self.action);
+        if action == SetupAction::None {
+            return None;
+        }
+        self.error = None;
+        if let Some(index) = self.reviewing {
+            match action {
+                SetupAction::Back => self.reviewing = index.checked_sub(1),
+                // The same frame may edit a setting and activate Next.
+                SetupAction::Next if !self.review_valid() => {}
+                SetupAction::Next
+                    if self
+                        .bundle
+                        .as_ref()
+                        .is_some_and(|b| index + 1 < b.pages.len()) =>
+                {
+                    self.reviewing = Some(index + 1)
+                }
+                SetupAction::Next => {
+                    self.reviewing = None;
+                    self.wizard.next();
+                }
+                _ => {}
+            }
+            return None;
+        }
+        match action {
+            SetupAction::Back => {
+                if self.wizard.step() == SetupStep::Done {
+                    self.reviewing = self
+                        .bundle
+                        .as_ref()
+                        .and_then(|b| b.pages.len().checked_sub(1));
+                }
+                self.wizard.back();
+            }
+            SetupAction::Skip => self.wizard.skip(),
+            SetupAction::Next => match self.wizard.step() {
+                SetupStep::Plugins
+                    if self
+                        .bundle
+                        .as_ref()
+                        .is_none_or(|b| !b.step.pending_ids().is_empty()) =>
+                {
+                    self.start_job(wake, self.bundle.is_some());
+                    return None;
+                }
+                SetupStep::Plugins if self.bundle.as_ref().is_some_and(|b| !b.pages.is_empty()) => {
+                    self.reviewing = Some(0);
+                }
+                SetupStep::Done => {
+                    let Some(services) = services else {
+                        let preview = self.wizard.preview();
+                        if let Err(err) = preview.validate_runtime() {
+                            self.error = Some(t_fmt("setup.save_failed", &err));
+                            return None;
+                        }
+                        return Some(Box::new(preview));
+                    };
+                    let mut owner = Owner {
+                        services,
+                        base: self.wizard.preview(),
+                        wait: None,
+                    };
+                    match self.wizard.commit(&mut owner) {
+                        Ok(ticket) => self.wait = owner.wait.map(|wait| (ticket, wait)),
+                        Err(CommitError::Invalid(reason) | CommitError::Rejected(reason)) => {
+                            self.error = Some(t_fmt("setup.save_failed", &reason))
+                        }
+                        Err(CommitError::Busy) => {}
+                    }
+                }
+                _ => self.wizard.next(),
+            },
+            _ => {}
+        }
+        match self.wizard.step() {
+            SetupStep::Plugins if self.bundle.is_none() => self.start_job(wake, false),
+            SetupStep::CliPath => {
+                self.cli = Some(command_line::Plan::detect(
+                    &self.wizard.preview().general.shell,
+                ))
+            }
+            _ => {}
+        }
+        None
+    }
+}

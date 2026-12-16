@@ -34,6 +34,8 @@ struct Harness {
     /// 마지막 프레임이 그린 글자 전부.
     texts: Vec<String>,
     cell: Rect,
+    /// 마지막 프레임이 칠한 사각형의 채움색.
+    fills: Vec<egui::Color32>,
 }
 
 impl Harness {
@@ -69,6 +71,7 @@ impl Harness {
             action: None,
             texts: Vec::new(),
             cell: CELL,
+            fills: Vec::new(),
         }
     }
 
@@ -84,8 +87,7 @@ impl Harness {
         };
         let shortcut_chars = HashSet::new();
         let input = super::ExplorerInput {
-            focused: self.focused,
-            overlay_open: false,
+            takes_keys: self.focused,
             shortcut_chars: &shortcut_chars,
         };
         let raw = RawInput {
@@ -115,6 +117,14 @@ impl Harness {
                     );
                 });
         });
+        self.fills = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) => Some(rect.fill),
+                _ => None,
+            })
+            .collect();
         self.texts = out
             .shapes
             .iter()
@@ -478,6 +488,9 @@ mod keyboard_select;
 
 #[path = "virtual_tests/empty_create.rs"]
 mod empty_create;
+
+#[path = "virtual_tests/drop_rows.rs"]
+mod drop_rows;
 
 #[test]
 fn internal_tabs_restore_scroll_in_all_three_views() {

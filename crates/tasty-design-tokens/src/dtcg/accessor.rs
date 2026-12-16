@@ -2,6 +2,8 @@
 //! 치수에는 UI 배율을 적용하고 시간에는 적용하지 않는다.
 //! 배율을 적용하지 않은 상수는 `super`에서 생성한다.
 
+use std::collections::BTreeSet;
+
 use super::{
     ThemeMode, Tier, Token, TokenSet, alias_target,
     duration_accessor::{emit_duration_accessor, resolve_duration_accessor},
@@ -20,6 +22,7 @@ pub const SEMANTIC_DIM_TO_THEME_FIELD: &[(&str, &str)] = &[
     // 보더/라운드
     ("semantic.border-width", "border_width"),
     ("semantic.focus-ring-width", "focus_ring_width"),
+    ("semantic.focus-ring-offset", "focus_ring_offset"),
     ("semantic.radius", "corner_radius"),
     ("semantic.radius-sm", "corner_radius_sm"),
     // 컨트롤 높이 / 탭
@@ -55,6 +58,7 @@ pub const SEMANTIC_DIM_TO_THEME_FIELD: &[(&str, &str)] = &[
     ("semantic.field-width-color", "field_width_color"),
     ("semantic.field-width-md", "field_width_md"),
     ("semantic.field-width-lg", "field_width_lg"),
+    ("semantic.field-width-xl", "field_width_xl"),
     // 세부 치수 (semantic)
     ("semantic.status-bar-height", "status_bar_height"),
     ("semantic.toolbar-height", "toolbar_height"),
@@ -99,6 +103,10 @@ pub const SEMANTIC_DIM_TO_THEME_FIELD: &[(&str, &str)] = &[
     ("component.titlebar-traffic-size", "traffic_size"),
     ("component.titlebar-caption-width", "caption_width"),
     (
+        "component.titlebar-caption-glyph-size",
+        "caption_glyph_size",
+    ),
+    (
         "component.titlebar-window-button-size",
         "window_button_size",
     ),
@@ -107,6 +115,13 @@ pub const SEMANTIC_DIM_TO_THEME_FIELD: &[(&str, &str)] = &[
     ("component.status-dot-size", "status_dot_size"),
     ("component.status-dot-ring-width", "status_dot_ring_width"),
     ("component.spinner-size", "spinner_size"),
+    ("component.settings-l1-height", "settings_l1_height"),
+    ("component.settings-window-width", "settings_window_width"),
+    ("component.settings-window-height", "settings_window_height"),
+    // 사이드바 폭 단계 — 배율 밖(zoom 제외) 필드에서 읽는다.
+    ("component.sidebar-width-narrow", "sidebar_width_narrow"),
+    ("component.sidebar-width-medium", "sidebar_width_medium"),
+    ("component.sidebar-width-wide", "sidebar_width_wide"),
     // 위의 배율 적용 필드가 먼저 선택된다. 아래 필드는 치수 검사에 필요하다.
     ("semantic.control-height-tab", "tab_bar_height"),
     ("semantic.font-size-body", "tab_bar_label_font_size"),
@@ -202,6 +217,14 @@ pub const SEMANTIC_COLOR_TO_THEME_ACCESSOR: &[(&str, &str)] = &[
         "semantic.search-match-active-unfocused-fg",
         "search_match_active_unfocused_fg()",
     ),
+    (
+        "semantic.search-match-selected-fg",
+        "search_match_selected_fg()",
+    ),
+    (
+        "semantic.search-match-active-selected-bg",
+        "search_match_active_selected_bg()",
+    ),
     ("semantic.surface-bed-focused", "surface_bed_focused()"),
     ("semantic.surface-bed-unfocused", "surface_bed_unfocused()"),
     (
@@ -293,6 +316,13 @@ pub const SEMANTIC_COLOR_TO_THEME_ACCESSOR: &[(&str, &str)] = &[
     ("semantic.tint-warning-bg", "tint_warning_bg()"),
     ("semantic.tint-danger-bg", "tint_danger_bg()"),
     ("semantic.tint-agent-bg", "tint_agent_bg()"),
+    ("semantic.tint-primary-border", "tint_primary_border()"),
+    ("semantic.tint-info-border", "tint_info_border()"),
+    ("semantic.tint-success-border", "tint_success_border()"),
+    ("semantic.tint-warning-border", "tint_warning_border()"),
+    ("semantic.tint-attention-border", "tint_attention_border()"),
+    ("semantic.tint-danger-border", "tint_danger_border()"),
+    ("semantic.tint-attached-border", "tint_attached_border()"),
     ("semantic.vi-cursor-fg", "vi_cursor_fg()"),
 ];
 
@@ -342,7 +372,7 @@ pub const SEMANTIC_COLOR_ACCESSOR_GEN: &[(&str, &str, &str)] = &[
     ("semantic.accent-attached", "border_attached", "lavender"),
     // 이동 대기 표시는 상태나 알림 종류가 아닌 별도 역할이다.
     ("semantic.accent-move", "accent_move", "pink"),
-    // DAG 입력 binding(값 전달)과 결과로 고른 전이 경로. 원격 연결·연결 표시와 색이 같아도 역할을 구분한다.
+    // workflow 입력 binding(값 전달)과 결과로 고른 전이 경로. 원격 연결·연결 표시와 색이 같아도 역할을 구분한다.
     ("semantic.accent-data", "accent_data", "teal"),
     ("semantic.accent-route", "accent_route", "lavender"),
     // 장식과 주의 환기는 색이 같아도 역할을 구분한다.
@@ -496,6 +526,14 @@ const SEMANTIC_COLOR_HAND_WRITTEN: &[(&str, &str)] = &[
         "Mocha=search-match-active-fg / Latte=primitive black 역할 분기",
     ),
     (
+        "semantic.search-match-selected-fg",
+        "Mocha=neutral-0 / Latte=primitive black 역할 분기",
+    ),
+    (
+        "semantic.search-match-active-selected-bg",
+        "Mocha=search-match-active-bg / Latte=yellow 80% 역할 분기",
+    ),
+    (
         "semantic.surface-bed-focused",
         "surface-terminal-focused-bg 체인, 테마의 surfaces.terminal 값",
     ),
@@ -548,6 +586,13 @@ const SEMANTIC_COLOR_HAND_WRITTEN: &[(&str, &str)] = &[
     ("semantic.tint-warning-bg", "state_ink.rs 수기 역할"),
     ("semantic.tint-danger-bg", "state_ink.rs 수기 역할"),
     ("semantic.tint-agent-bg", "state_ink.rs 수기 역할"),
+    ("semantic.tint-primary-border", "state_ink.rs 수기 역할"),
+    ("semantic.tint-info-border", "state_ink.rs 수기 역할"),
+    ("semantic.tint-success-border", "state_ink.rs 수기 역할"),
+    ("semantic.tint-warning-border", "state_ink.rs 수기 역할"),
+    ("semantic.tint-attention-border", "state_ink.rs 수기 역할"),
+    ("semantic.tint-danger-border", "state_ink.rs 수기 역할"),
+    ("semantic.tint-attached-border", "state_ink.rs 수기 역할"),
     ("semantic.vi-cursor-fg", "state_ink.rs 수기 역할"),
     ("semantic.accent-macos-close", "OS 리터럴 const"),
     ("semantic.accent-macos-min", "OS 리터럴 const"),
@@ -577,6 +622,9 @@ const EXISTING_THEME_ACCESSOR_NAMES: &[&str] = &[
     "modhint_role_bg",
     "modhint_role_fg",
     "modhint_empty_fg",
+    // 꺼진 스위치 트랙은 바탕이라 보정 전 정본 테두리로 칠한다(page RULES.md §11 Order).
+    "switch_track_bg",
+    "switch_track_raised_bg",
 ];
 
 /// theme.rs에 직접 구현한 치수 접근자. 같은 이름으로 생성하지 않는다.
@@ -695,7 +743,7 @@ pub const PREMULTIPLIED_SEMANTIC_COLORS: &[&str] = &[
 ];
 
 /// alias 체인이 premultiplied semantic 색에 닿는지.
-fn chain_reaches_premultiplied(set: &TokenSet, token: &Token) -> bool {
+pub(super) fn chain_reaches_premultiplied(set: &TokenSet, token: &Token) -> bool {
     let mut cur = token;
     // alias 체인은 짧다. 순환이 있어도 멈추도록 단계 수를 제한한다.
     for _ in 0..16 {
@@ -753,6 +801,19 @@ fn resolve_color_accessor(set: &TokenSet, token: &Token) -> Result<ColorAccessor
     }
 }
 
+/// 생성기가 만드는 component 색 접근자 이름. 바탕·잉크 칸 표가 이 접근자로 토큰을 읽는다.
+pub(super) fn generated_color_accessor_names(set: &TokenSet) -> BTreeSet<String> {
+    set.iter()
+        .filter(|t| t.tier == Tier::Component && t.ty == "color")
+        .map(|t| (t, accessor_fn_name(&t.name)))
+        .filter(|(t, f)| {
+            !EXISTING_THEME_ACCESSOR_NAMES.contains(&f.as_str())
+                && resolve_color_accessor(set, t).is_ok()
+        })
+        .map(|(_, f)| f)
+        .collect()
+}
+
 /// 치수 접근자 하나의 `impl Theme` 메서드 텍스트.
 fn emit_dim_accessor(set: &TokenSet, token: &Token, acc: &DimAccessor) -> String {
     let terminal = match acc {
@@ -777,18 +838,38 @@ fn emit_dim_accessor(set: &TokenSet, token: &Token, acc: &DimAccessor) -> String
         }
         DimAccessor::RawZoom(v) => format!("LogicalPx(({v:?} * self.ui_zoom).round())"),
         DimAccessor::Calc(parts, _) => {
-            let sum: Vec<String> = parts
-                .iter()
-                .map(|(coef, expr)| format!("{expr}.value() * {coef:?}"))
-                .collect();
+            // 음수 계수는 부호를 연산자로 뺀다. `x * -1.0` 은 clippy neg_multiply 에 걸린다.
+            let term = |coef: f32, expr: &str| {
+                if coef == -1.0 {
+                    format!("{expr}.value()")
+                } else {
+                    format!("{expr}.value() * {:?}", coef.abs())
+                }
+            };
+            let join = |sep_plus: &str, sep_minus: &str| {
+                let mut out = String::new();
+                for (i, (coef, expr)) in parts.iter().enumerate() {
+                    let body = term(*coef, expr);
+                    match (i, *coef < 0.0) {
+                        (0, true) => out.push_str(&format!("-{body}")),
+                        (0, false) => out.push_str(&body),
+                        (_, true) => out.push_str(&format!("{sep_minus}{body}")),
+                        (_, false) => out.push_str(&format!("{sep_plus}{body}")),
+                    }
+                }
+                out
+            };
             // 생성 파일도 rustfmt 대상이라 freshness 비교가 깨지지 않게 rustfmt 의 줄바꿈을 따른다.
-            let one_line = format!("LogicalPx({})", sum.join(" + "));
+            let flat = join(" + ", " - ");
+            let one_line = format!("LogicalPx({flat})");
             if 8 + one_line.len() <= 100 {
                 one_line
+            } else if 12 + flat.len() < 100 {
+                format!("LogicalPx(\n            {flat},\n        )")
             } else {
                 format!(
                     "LogicalPx(\n            {},\n        )",
-                    sum.join("\n                + ")
+                    join("\n                + ", "\n                - ")
                 )
             }
         }

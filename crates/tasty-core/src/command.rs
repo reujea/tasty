@@ -9,7 +9,6 @@ mod replacement;
 pub(crate) mod retirement;
 
 use serde::{Deserialize, Serialize};
-use tasty_model::WorkspaceAttachMapping;
 
 use crate::{DomainEvent, JournalModel, Ratio};
 
@@ -133,13 +132,18 @@ pub enum StructuralCommand {
         subtitle: Option<String>,
         description: Option<String>,
     },
-    SetWorkspaceAttachMapping {
-        workspace_id: u32,
-        mapping: Option<WorkspaceAttachMapping>,
-    },
     MoveWorkspace {
         workspace_id: u32,
         to_index: usize,
+    },
+    /// 저장된 원격 행을 만들거나 값을 바꾼다. 없는 카테고리는 기본 카테고리로 저장한다.
+    SetRemoteRow {
+        id: u32,
+        row: crate::model::RemoteRow,
+    },
+    /// 저장된 원격 행을 지운다. 없는 행이면 이벤트를 만들지 않는다.
+    RemoveRemoteRow {
+        id: u32,
     },
     RenameTab {
         tab_id: u32,
@@ -185,6 +189,10 @@ impl StructuralCommand {
 pub enum StructuralResult {
     Closed {
         closed: bool,
+        /// The committed close removed its workspace, including a surface close that widened to it.
+        /// Records written before this field read as false; false is not written.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        workspace_removed: bool,
     },
     EngineOpened {
         incarnation: u64,
@@ -278,7 +286,13 @@ pub fn decide_structure(
                     evidence: *evidence,
                 }],
                 effects: Vec::new(),
-                result: StructuralResult::Closed { closed: true },
+                result: StructuralResult::Closed {
+                    closed: true,
+                    workspace_removed: previous
+                        .retirement
+                        .as_ref()
+                        .is_some_and(crate::RetirementPlan::removes_workspace),
+                },
                 completed_command: Some(previous.command_id.clone()),
             }
         }

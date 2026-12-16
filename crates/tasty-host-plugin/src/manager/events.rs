@@ -5,77 +5,16 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use crate::process::RequestSendError;
 use crate::protocol;
 use tasty_plugin_manifest::EventHookDecl;
 
-use super::{PendingRequest, PendingRequestKind, PendingSurfacePopup, PluginManager};
-use tasty_plugin_manifest::PopupScopeDecl;
+use super::{PendingRequest, PendingRequestKind, PluginManager};
 
 impl PluginManager {
     pub fn publish_host_event(&mut self, envelope: tasty_plugin_protocol::EventEnvelope) {
-        let event_key = envelope.key.clone();
-        let payload = envelope.payload.clone();
-        let scope = envelope.meta.scope;
         let dispatches = self.event_bus.publish_from_host(envelope);
         self.send_event_dispatches(dispatches);
-        self.fire_popup_triggers(&event_key, &payload, None, scope);
-    }
-
-    /// 실행 중인 plugin이 이벤트 trigger로 선언한 popup을 열고 payload를 context로 전달한다.
-    /// surface 범위로 선언한 popup에 surface 이벤트 대상이 있으면 바로 열지 않고
-    /// 호스트의 소유 확인을 기다린다. `publisher`는 발행한 플러그인, 호스트 발행이면 None이다.
-    pub(super) fn fire_popup_triggers(
-        &mut self,
-        event_key: &str,
-        payload: &serde_json::Value,
-        publisher: Option<&str>,
-        scope: tasty_plugin_protocol::EventScope,
-    ) {
-        let target = surface_event_target(scope, payload);
-        let matches: Vec<(String, String, PopupScopeDecl)> = self
-            .packages
-            .iter()
-            .filter(|pkg| self.processes.contains_key(&pkg.manifest.id))
-            .flat_map(|pkg| {
-                let plugin_id = pkg.manifest.id.clone();
-                pkg.manifest.contributes.popup.iter().filter_map(move |p| {
-                    if let tasty_plugin_manifest::PopupTrigger::Event { event_key: ek } = &p.trigger
-                        && ek == event_key
-                    {
-                        return Some((plugin_id.clone(), p.id.clone(), p.scope));
-                    }
-                    None
-                })
-            })
-            .collect();
-        for (plugin_id, popup_id, decl) in matches {
-            // surface 팝업은 그 플러그인이 발행한 이벤트로만 연다. 대상이 없어 창 범위로
-            // 열리는 경우에도 같다. 발행 권한은 플러그인 ID 에 묶이지 않기 때문이다.
-            if decl == PopupScopeDecl::Surface
-                && let Some(publisher) = publisher
-                && publisher != plugin_id
-            {
-                tracing::warn!(
-                    "popup '{plugin_id}/{popup_id}' refused: event from plugin '{publisher}' \
-                     cannot open another plugin's surface popup"
-                );
-                continue;
-            }
-            match (decl, target) {
-                (PopupScopeDecl::Surface, Some(surface_id)) => {
-                    self.pending_surface_popups.push(PendingSurfacePopup {
-                        plugin_id,
-                        popup_id,
-                        context: payload.clone(),
-                        publisher: publisher.map(str::to_string),
-                        surface_id,
-                    });
-                }
-                _ => {
-                    self.open_popup_instance(&plugin_id, &popup_id, payload.clone());
-                }
-            }
-        }
     }
 
     /// `EventScope`/origin/trace_id를 호스트 기본값으로 채워 envelope을 만든다.
@@ -119,17 +58,29 @@ impl PluginManager {
         payload: &P,
         scope: tasty_plugin_protocol::EventScope,
     ) {
+        self.try_emit_host_event_to_plugin(plugin_id, key, payload, scope);
+    }
+
+    /// [`Self::emit_host_event_to_plugin`] 과 같이 보내고, 이벤트가 plugin 송신 큐에 들어갔는지 돌려준다.
+    /// 큐가 차서 버린 이벤트를 다시 보내야 하는 호출자가 쓴다.
+    pub fn try_emit_host_event_to_plugin<P: serde::Serialize>(
+        &mut self,
+        plugin_id: &str,
+        key: &str,
+        payload: &P,
+        scope: tasty_plugin_protocol::EventScope,
+    ) -> HostEventDelivery {
         if !self.processes.contains_key(plugin_id) {
             tracing::trace!(
                 "emit_host_event_to_plugin: plugin '{}' not running, dropping '{}'",
                 plugin_id,
                 key
             );
-            return;
+            return HostEventDelivery::Unreachable;
         }
         let envelope = self.build_host_envelope(key, payload, scope);
         let dispatch = self.event_bus.unicast_to_plugin(plugin_id, envelope);
-        self.send_event_dispatches(vec![dispatch]);
+        self.send_event_dispatch(dispatch)
     }
 
     /// plugin 이벤트를 검사하고 pre-event hook이 있으면 그 결과에 따라 전달한다.
@@ -166,12 +117,9 @@ impl PluginManager {
         envelope: tasty_plugin_protocol::EventEnvelope,
     ) {
         let key_for_log = envelope.key.clone();
-        let payload = envelope.payload.clone();
-        let scope = envelope.meta.scope;
         match self.event_bus.publish_from_plugin(plugin_id, envelope) {
             Ok(dispatches) => {
                 self.send_event_dispatches(dispatches);
-                self.fire_popup_triggers(&key_for_log, &payload, Some(plugin_id), scope);
             }
             Err(e) => {
                 tracing::warn!("plugin '{plugin_id}' publish '{key_for_log}' rejected: {e}");
@@ -311,8 +259,16 @@ impl PluginManager {
             json!(params),
             self.next_request_id.fetch_add(1, Ordering::Relaxed),
         );
+        let id = req.id;
         if let Err(e) = proc.try_send_request(req) {
             tracing::warn!("plugin '{plugin_id}' surface.set_context send failed: {e}");
+        } else {
+            self.note_mesh_input(
+                plugin_id,
+                id,
+                super::banner::InputOwner::Surface(params.surface_id),
+                &params.raw_input,
+            );
         }
     }
 
@@ -337,7 +293,7 @@ impl PluginManager {
 
     /// 첫 set_context보다 먼저 surface.create를 보내 생성 인자를 전달한다.
     /// 두 요청은 같은 plugin 채널의 FIFO 순서를 따른다. 응답은 별도로 기다리지 않는다.
-    /// 호출 순서는 src/source_guards/mesh_bootstrap_order.rs에서 검사한다.
+    /// 호출 순서는 crates/tasty-doc-guards/src/source_guards/mesh_bootstrap_order.rs에서 검사한다.
     pub fn needs_egui_mesh_bootstrap(
         &self,
         plugin_id: &str,
@@ -356,6 +312,7 @@ impl PluginManager {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // reason: 생성 메타데이터와 첫 입력 프레임의 포커스를 함께 보낸다.
     pub fn send_egui_mesh_surface_create(
         &self,
         plugin_id: &str,
@@ -363,6 +320,7 @@ impl PluginManager {
         kind: &str,
         file: Option<&str>,
         display_name: &str,
+        focused: bool,
         binding: &crate::host_cmd::MeshBinding,
     ) {
         let mut publication = binding.publication.lock().expect("mesh binding poisoned");
@@ -386,6 +344,7 @@ impl PluginManager {
                 "surface_id": surface_id,
                 "kind": kind,
                 "cwd": null,
+                "focused": focused,
                 "params": { "file": file, "display_name": display_name },
             }),
             request,
@@ -421,8 +380,16 @@ impl PluginManager {
             json!(params),
             self.next_request_id.fetch_add(1, Ordering::Relaxed),
         );
+        let id = req.id;
         if let Err(e) = proc.try_send_request(req) {
             tracing::warn!("plugin '{plugin_id}' popup.set_context send failed: {e}");
+        } else {
+            self.note_mesh_input(
+                plugin_id,
+                id,
+                super::banner::InputOwner::Popup(params.instance_id),
+                &params.raw_input,
+            );
         }
     }
 
@@ -440,8 +407,16 @@ impl PluginManager {
             json!(params),
             self.next_request_id.fetch_add(1, Ordering::Relaxed),
         );
+        let id = req.id;
         if let Err(e) = proc.try_send_request(req) {
             tracing::warn!("plugin '{plugin_id}' banner.set_context send failed: {e}");
+        } else {
+            self.note_mesh_input(
+                plugin_id,
+                id,
+                super::banner::InputOwner::Banner(params.instance_id),
+                &params.raw_input,
+            );
         }
     }
 
@@ -450,37 +425,56 @@ impl PluginManager {
         dispatches: Vec<crate::event_bus::PluginDispatch>,
     ) {
         for d in dispatches {
-            let mut req = crate::event_bus::EventBus::build_dispatch_request(&d);
-            req.id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
-            let request_id = req.id;
-            let Some(proc) = self.processes.get(&d.plugin_id) else {
-                continue;
-            };
-            match proc.try_send_request(req) {
-                // 응답 전 발행에 hop 하한을 적용할 수 있도록 보낸 dispatch를 기록한다.
-                Ok(()) => {
-                    self.event_bus
-                        .note_dispatch_sent(&d.plugin_id, request_id, d.envelope.meta.hop)
+            self.send_event_dispatch(d);
+        }
+    }
+
+    fn send_event_dispatch(&mut self, d: crate::event_bus::PluginDispatch) -> HostEventDelivery {
+        let mut req = crate::event_bus::EventBus::build_dispatch_request(&d);
+        req.id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
+        let request_id = req.id;
+        let Some(proc) = self.processes.get(&d.plugin_id) else {
+            return HostEventDelivery::Unreachable;
+        };
+        match proc.try_send_request(req) {
+            // 응답 전 발행에 hop 하한을 적용할 수 있도록 보낸 dispatch를 기록한다.
+            Ok(()) => {
+                if d.envelope.key == "command.invoked"
+                    && matches!(
+                        d.envelope.meta.origin,
+                        tasty_plugin_protocol::EventOrigin::Host
+                    )
+                    && d.envelope.payload.get("plugin_id").and_then(|v| v.as_str())
+                        == Some(d.plugin_id.as_str())
+                {
+                    self.note_banner_input(&d.plugin_id, request_id);
                 }
-                Err(e) => {
-                    tracing::warn!("plugin '{}' event.dispatch send failed: {}", d.plugin_id, e)
+                self.event_bus
+                    .note_dispatch_sent(&d.plugin_id, request_id, d.envelope.meta.hop);
+                HostEventDelivery::Queued
+            }
+            Err(e) => {
+                tracing::warn!("plugin '{}' event.dispatch send failed: {}", d.plugin_id, e);
+                match e {
+                    RequestSendError::Full | RequestSendError::OverBytes(_) => {
+                        HostEventDelivery::Refused
+                    }
+                    RequestSendError::Disconnected | RequestSendError::Encode => {
+                        HostEventDelivery::Unreachable
+                    }
                 }
             }
         }
     }
 }
 
-/// surface 이벤트의 대상. 프로토콜 규약대로 `EventScope::Surface` 이벤트의 payload
-/// `surface_id` 만 읽는다. 그 밖의 범위나 키는 대상이 아니다.
-fn surface_event_target(
-    scope: tasty_plugin_protocol::EventScope,
-    payload: &serde_json::Value,
-) -> Option<u32> {
-    if scope != tasty_plugin_protocol::EventScope::Surface {
-        return None;
-    }
-    payload
-        .get("surface_id")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|n| u32::try_from(n).ok())
+/// 호스트 이벤트 하나가 plugin 송신 큐에 들어갔는지.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostEventDelivery {
+    /// 큐에 들어갔다.
+    Queued,
+    /// 큐가 가득 찼거나 바이트 상한을 넘어 버렸다. 큐가 비면 다시 보낼 수 있다.
+    Refused,
+    /// 받을 plugin 프로세스가 없거나 끊겼거나 이벤트를 직렬화하지 못했다. 다시 보내도 받지 않는다.
+    Unreachable,
 }

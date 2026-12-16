@@ -21,7 +21,7 @@
 | `memory.*`·`memory.secret.*` IPC | 핸들러가 memory writer에 요청을 넣고 응답 continuation을 등록한 뒤 메인 루프가 다음 요청으로 넘어간다 | writer가 묶음으로 commit한다 | DB가 원본이므로 commit과 같다. `memory.changed`는 commit 뒤 변경 버퍼에 쌓였다가 GUI 이벤트 루프·headless 루프가 다음 회차에 발행한다 | 메인 루프가 회차마다 writer 결과를 거두어 원 호출자(IPC 연결·plugin 호출)에게 응답한다. 응답 시점에는 commit이 끝나 있다 |
 | `approval.*`·`surface.meta.*` IPC | `memory.*`와 같다 | `memory.*`와 같다 | `memory.*`와 같다 | `memory.*`와 같다. `approval.request`·`respond`·`cancel`은 기록 결과를 기다려 응답하되 기록 실패는 경고만 남기고 성공으로 답한다. 승인 응답의 권한 부여(`apply_elevation_grant_if_any`)는 `approval.respond`와 GUI 승인 팝업 응답 모두 전이 직후 기다리지 않는 writer 요청으로 넣고, 그 뒤에 기록 요청을 넣는다. 둘 뒤에 접수된 요청(그 agent의 다음 요청 게이트 포함)은 부여가 확정됐다면 그 권한을 본다. 두 요청은 같은 commit으로 합쳐질 수 있어 같은 묶음의 저장 실패에 함께 되돌려질 수 있으며, 서로 다른 commit에 들어간다는 보장은 없다. 부여가 실패해도(세션 없음·저장 실패) 승인 응답은 바뀌지 않고 경고만 남는다. GUI 승인 팝업 응답과 cap 승인 요청의 기록은 결과를 기다리지 않고 실패만 로그로 남긴다 |
 | `agent.barrier_*`·`agent.semaphore_*`·`agent.lease_*`·`agent.rate_limit_*` IPC | `memory.*`와 같다. 연산 하나가 writer 요청 하나다 | `memory.*`와 같다. 연산이 거절돼도 그 전에 쓴 내용은 남는다 | `memory.*`와 같다 | `memory.*`와 같다. barrier가 닫히면 `BarrierClosed` 이벤트는 commit 뒤 응답을 만들 때 넣는다 |
-| `agent.task_*`·`agent.task_graph_*`·`agent.dag_*`·`agent.report_append`·`agent.task_submit` IPC | `memory.*`와 같다. 연산의 판단과 쓰기가 writer 복합 연산 하나다(`TaskTx`) | `memory.*`와 같다. 연산이 거절돼도 그 전에 쓴 내용은 남는다 | `memory.*`와 같다 | `memory.*`와 같다. 그래프 활성화·취소·완료 보고의 대기자 깨우기, 지켜보는 runner가 없는 취소의 정리 시작, 삭제한 task의 부속 키 정리 제출은 메인 루프가 commit된 결과를 거둔 뒤 응답 전에 한다. `agent.task_submit`의 턴 판정은 writer가 읽은 task로 그때 한다. `agent.task_reduce`의 reducer 실행은 writer 밖(응답을 만들 때)이다 |
+| `agent.task_*`·`agent.task_graph_*`·`agent.workflow_*`·`agent.report_append`·`agent.task_submit` IPC | `memory.*`와 같다. 연산의 판단과 쓰기가 writer 복합 연산 하나다(`TaskTx`) | `memory.*`와 같다. 연산이 거절돼도 그 전에 쓴 내용은 남는다 | `memory.*`와 같다 | `memory.*`와 같다. 그래프 활성화·취소·완료 보고의 대기자 깨우기, 지켜보는 runner가 없는 취소의 정리 시작, 삭제한 task의 부속 키 정리 제출은 메인 루프가 commit된 결과를 거둔 뒤 응답 전에 한다. `agent.task_submit`의 턴 판정은 writer가 읽은 task로 그때 한다. `agent.task_reduce`의 reducer 실행은 writer 밖(응답을 만들 때)이다 |
 | telemetry 조회·cap 관리(`telemetry.summary`·`timeseries`·`top`·`session_summary`·`anomaly.list`·`cap.*`)와 감사 조회(`plugin.audit_query`·`audit_summary`, GUI 감사 화면의 follow·clear) IPC | `memory.*`와 같다. 조회와 cap 판정 읽기는 writer 요청 하나 안에서 한다 | `memory.*`와 같다 | `memory.*`와 같다 | `memory.*`와 같다 |
 | 세션 IPC(`session.issue`·`revoke`·`list`, `plugin.grant_agent_permission`·`revoke_agent_permission`·`list_agent_permissions`)와 명령 기록 조회(`surface.commands`·`last_command`·`command_at`) | `memory.*`와 같다. 세션의 찾기·변경은 writer 요청 하나 안에서 한다 | `memory.*`와 같다 | `memory.*`와 같다 | `memory.*`와 같다 |
 | 요청 게이트(세션 판정, plugin cap·`split` nickname 대상 조회, rate limit 소비·ipc_calls 기록·cap 재평가) | 진입 경로가 단계마다 writer 요청을 넣고 요청을 게이트 대기열에 보관한 뒤 다음 회차로 넘어간다([요청 게이트](#요청-게이트)) | writer가 commit한다 | `memory.*`와 같다 | 단계 결과가 모두 나온 뒤 같은 진입 함수로 다시 들어와 라우팅한다. 기록 단계의 cap 액션·이상 탐지는 결과를 거둔 회차에 실행한다 |
@@ -232,7 +232,7 @@ IPC 응답은 receipt 뒤에 한 번 보내며, 메모리 적용 후 저장 실�
 | 복합 읽기-판단-쓰기 | blackboard·plan·cache·goal·`memory.import`·command index·barrier·semaphore·lease·ratelimit IPC(각각 writer 요청 하나), session, 요청 게이트의 세션 판정과 기록 단계(rate limit 소비·ipc_calls 기록·cap 재평가), `telemetry.record`(기록·cap 재평가) | 메인 루프(IPC·PTY 출력 처리) | 읽고 판단한 뒤 여러 번 쓴다. writer 요청은 그 판단 전체가 한 요청이라 같은 묶음의 앞 요청 반영을 본다. command index는 한도 판정을 writer 요청 안에서 하고 행 수 캐시는 결과를 거둘 때 고치며, 한도 알림은 다음 PTY 출력 처리 회차에 결과를 거둘 때 낸다. semaphore·lease의 저장은 CAS 없이 writer의 직렬 실행에 의존한다. 여러 항목을 지우거나 되돌리는 연산은 원자적이지 않다 |
 | task | `TaskService`(생성·graph submit·삭제·purge. IPC는 writer 요청을 넣고 결과를 거둔 뒤 응답한다), 훅 완료 보고(기다리지 않는 writer 요청), runner tick | memory writer, `agent-runner-ws{N}`·부팅 정리 스레드(결과를 기다린다) | graph submit은 plan·stage·activate를 한 요청에서 한다. purge는 계획과 적용을 한 요청에서 한다. runner는 snapshot·점유 획득·상태 전이·완료를 각각 별도 요청으로 한다. 대기자 깨우기·정리 시작 같은 효과는 요청 본문이 모으고 commit된 결과를 받은 쪽이 실행한다. 본문은 다시 실행될 수 있어 효과를 직접 내지 않는다 |
 | background 쓰기 | observer memory sink·`approval.await` 결과·Run 결과·후처리·보고(writer 요청) | 각 전용 스레드 | observer는 채널에 쌓인 기록과 넘친 옛 키의 보존 삭제를 독립 요청 묶음 하나로 writer에 넣는다. 보존 삭제는 저장이 확정된 키만 센다 |
-| 읽기 | `memory.get`·`list`·`count`·`approval.history`·`approval.summary.get`·`surface.meta.get`·`list`, telemetry·감사·세션·명령 기록 조회(writer 요청), surface capture의 `restore.command`와 engine을 열 때의 surface ID 하한(journal worker가 writer 요청을 넣고 기다린다), 요청 게이트의 cap·nickname 대상 조회(강한 읽기 하나), DAG 화면, task 대기 | memory writer, `dag-read`, task 대기 worker | writer 요청 하나 안의 조회는 한 시점을 본다. 메인 루프는 writer 결과를 기다리지 않고 회차마다 확인한다. 직접 잠금 읽기가 느린 저장에서 수백 ms를 기다리던 측정은 [직접 잠금 읽기 측정](storage.md#직접-잠금-읽기-측정)에 있다. DAG 화면은 모든 대상 workspace의 목록을 writer 요청 하나로 읽고 10ms씩 나눠 기다리며, 종료하거나 요청이 버려지면 기다림을 그만둔다(읽기만 하므로 결과를 버려도 남는 것이 없다). task 대기는 대기자를 먼저 등록한 뒤 writer 요청으로 읽는다 |
+| 읽기 | `memory.get`·`list`·`count`·`approval.history`·`approval.summary.get`·`surface.meta.get`·`list`, telemetry·감사·세션·명령 기록 조회(writer 요청), surface capture의 `restore.command`와 engine을 열 때의 surface ID 하한(journal worker가 writer 요청을 넣고 기다린다), 요청 게이트의 cap·nickname 대상 조회(강한 읽기 하나), workflow 화면, task 대기 | memory writer, `workflow-read`, task 대기 worker | writer 요청 하나 안의 조회는 한 시점을 본다. 메인 루프는 writer 결과를 기다리지 않고 회차마다 확인한다. 직접 잠금 읽기가 느린 저장에서 수백 ms를 기다리던 측정은 [직접 잠금 읽기 측정](storage.md#직접-잠금-읽기-측정)에 있다. workflow 화면은 모든 대상 workspace의 목록을 writer 요청 하나로 읽고 10ms씩 나눠 기다리며, 종료하거나 요청이 버려지면 기다림을 그만둔다(읽기만 하므로 결과를 버려도 남는 것이 없다). task 대기는 대기자를 먼저 등록한 뒤 writer 요청으로 읽는다 |
 | 변경 구독 | `memory.changed` 발행 | GUI 이벤트 루프, headless 루프 | 두 루프가 회차마다 writer가 commit 뒤 옮겨 둔 변경 버퍼(`ChangeFeed`)를 꺼내 plugin에 발행한다. 저장소 잠금을 바로 얻을 때만 그 잠금 안에서 버퍼를 꺼내고 직접 잠금 소비자가 저장소 버퍼에 남긴 변경을 뒤에 붙인다. 잠금이 바쁘면 기다리지 않고 writer가 옮긴 변경만 꺼내며, 남은 변경은 writer의 다음 묶음 끝이나 다음 회차에 같은 순서로 나온다. plugin 매니저가 없으면 꺼낸 변경을 버려 버퍼가 쌓이지 않는다 |
 | 삭제 cleanup | surface·workspace 은퇴의 `purge_scope`(writer 요청 하나), 부팅 legacy 범위 밖 surface meta 정리(기다리지 않는 writer 요청), 범위 밖 surface meta 정리 | 메인 루프 | 대상이 다시 살아 있으면 정리를 넣지 않는다. 은퇴 정리는 결과를 다음 폴링 회차에 거두며, 같은 ID의 새 소유자가 쓰는 metadata는 정리 뒤에 접수되므로 지워지지 않는다 |
 | TTL 정리 | `Tick::LogPrune` 마다 `purge_expired`를 기다리지 않는 writer 요청 하나로 넣는다. `memory.gc`(Local 전용)도 같은 함수를 writer 요청으로 부른다 | 메인 루프(GUI·headless 같은 틱) | 판정은 만료 행을 이미 없는 것으로 보므로 정리는 디스크·quota 카운터 회수와 `expired` 발행이다. 로그 보존 정리와 별도 `Unit`으로 제출해도 writer 수집 묶음에 합쳐지면 transaction을 공유하고 저장 실패 시 함께 롤백될 수 있다. TTL 청소는 한 시간 claim과 관계없이 다음 `LogPrune` 틱에 다시 제출한다 |
@@ -285,6 +285,17 @@ writer를 거치는 IPC 요청은 결과가 나온 뒤 응답한다. 핸들러�
 - graph submit의 stage 실패는 롤백하고, activate 뒤 단계 실패는 `GraphPartiallyActivated`로 알린다.
 - in-memory 대체 상태의 쓰기 성공 응답은 `durable:false`를 더한다(이 문서).
 
+## 저장 시각
+
+저장하는 시각은 시간대가 바뀌어도 해석이 달라지지 않는 꼴로 둔다.
+
+- DB 열·TOML·JSON에 남기는 시각은 unix 정수(초나 밀리초)다. memory.db의 `created_at`·`updated_at`·`expires_at`, journal의 `recorded_at_ms`, state.db 최근 파일의 `opened_at`, `webhooks.toml`의 `deadline_unix`, agent task·lease의 시각이 이 꼴이다.
+- 문자열로 남기는 시각은 UTC이고 끝에 `Z`를 붙인다(RFC 3339 꼴). `known-plugins.toml`의 `trusted_at`·`accepted_at` 값과 진단 기록([로그 시각 규칙](../../dev-guide/crash-diagnostics.md#로그-시각-규칙))이 여기에 든다. `known-plugins.toml`의 두 값은 `src/clock.rs`의 `utc_now_rfc3339`가 만든다.
+- 파일 이름에 넣는 시각은 정수(`screenshot-<밀리초>.png` 등)이거나 UTC `Z` 문자열이다.
+- 이 컴퓨터의 시간대로 만든 오프셋 없는 문자열은 화면 표시와 사람이 고르는 기본 파일 이름에만 쓰고, 저장했다가 다시 읽어 해석하지 않는다. 키 바인딩 내보내기의 기본 이름 `tasty-keybindings-<로컬 날짜>.toml`은 사람이 저장 대화상자에서 고르는 이름이라 로컬 날짜를 쓴다. 같은 날 여러 번 내보내면 기본 이름이 같고, 시간대를 바꾸면 날짜가 하루 달라질 수 있다. 가져오기는 파일 내용만 읽는다.
+
+의존 크레이트가 OS 형식으로 쓰는 시각(휴지통 `.trashinfo`)과 컴퓨터 시계가 바뀔 때 저장된 기한의 동작은 [시각과 시간대](time.md)에 있다.
+
 ## writer 명부
 
 ### SQLite DB
@@ -293,7 +304,7 @@ writer를 거치는 IPC 요청은 결과가 나온 뒤 응답한다. 핸들러�
 |---|---|---|---|---|---|---|---|
 | `memory.db` | memory writer(`AppServices`의 writer가 저장소를 소유한다) | `memory-writer`. 메인 루프·runner·결과·보고 스레드·journal worker는 요청만 넣는다 | WAL·NORMAL, 되읽어 degraded 표시 | put·delete·secret·purge·prune은 명시 transaction, VACUUM은 자동 commit. 실행 단위·쓰기 묶음은 transaction 하나(memory writer가 사용) | `run_gui`가 열고 부팅 정비 후 `App::new`에 주입. 실패 시 in-memory 대체하고 첫 창 부팅 완료 때 경고 알림을 남긴다. writer는 `AppServices` 구성 때 시작 | `boot_memory`가 같은 절차로 열고, 대체했으면 첫 engine 준비 직후 경고 알림을 남긴다 | writer는 producer 정리 뒤 drain·join하고, worker가 끝날 때 소유한 연결을 명시 close·checkpoint 없이 drop으로 닫는다 |
 | `state.db` | state writer(`AppServices`의 writer가 연결을 소유한다) | `state-writer`. 메인 루프(최근 파일)와 View(튜토리얼)는 요청만 넣는다 | WAL·NORMAL | 스키마 생성과 부팅의 최근 목록 정리는 각각 transaction. 평상시 묶음 하나가 transaction 하나(최근 목록 저장, 튜토리얼 저장) | GUI 부팅의 `init_boot_db_and_theme`에서 실행당 한 번 열고 최근 목록을 읽은 뒤 writer를 시작한다. 열기나 writer 시작에 실패하면 경고 알림을 남기고 DB 없이 계속하며 새 창에서 다시 시도하지 않는다 | 열지 않는다. 최근 목록 저장을 건너뛴다 | writer는 producer 정리 뒤 drain·join하고, worker가 끝날 때 소유한 연결을 drop으로 닫는다 |
-| `structure/journal.db` | `JournalWorker`(App의 첫 필드) | 전용 `structure-journal` 스레드 | WAL·FULL이 아니면 열지 않는다([이벤트 저장소 (`tasty-event-store`)](../../architecture/event-store.md)) | 즉시 잠금 transaction과 writer 잠금·세대 검사. 준비된 순수 요청은 요청별 savepoint로 물리 transaction만 공유하고 논리 cut·ACK는 각각 유지. 예약·claim·capture 등은 barrier | 부팅 첫머리에 writer 잠금을 선점하고 `App::new`에서 worker를 만든다 | 선점 없이 `App::new_headless`에서 만든다 | stop 후 Drop에서 join. 확정 모델과 ACK된 cut이 같을 때만 checkpoint하며 publication halt 때는 생략한다 |
+| `structure/journal.db` | `JournalWorker`(App의 첫 필드) | 전용 `structure-journal` 스레드 | WAL·FULL이 아니면 열지 않는다([이벤트 저장소 (`tasty-event-store`)](../../architecture/event-store.md)) | 즉시 잠금 transaction과 writer 잠금·세대 검사. 준비된 순수 요청은 요청별 savepoint로 물리 transaction만 공유하고 논리 cut·ACK는 각각 유지. 예약·claim·capture 등은 barrier | 부팅 첫머리에 writer 잠금을 선점하고 `App::new`에서 worker를 만든다 | 부팅 첫머리에 writer 잠금을 선점하고 `App::new_headless`에서 worker를 만든다. 잠금이 잡혀 있으면 홈을 바꾸지 않고 종료 코드 1로 끝난다 | stop 후 Drop에서 join. 확정 모델과 ACK된 cut이 같을 때만 checkpoint하며 publication halt 때는 생략한다 |
 
 ### 파일
 
@@ -308,18 +319,19 @@ writer를 거치는 IPC 요청은 결과가 나온 뒤 응답한다. 핸들러�
 | `config.toml` | `SettingsStorage::save` → `Settings::save` | file writer(부팅 정규화·셸 확인·테마 조정 포함) | 예(공용 교체, fsync 없음). 해석하지 못한 원본은 저장 직전 백업 | 같은 대상 잠금과 원본 변경 관측 |
 | 사용자 선택 keybinding bundle(`tasty-keybindings-*.toml`) | Settings Export의 소유된 ordered command | 기존 file writer | 예(공용 교체, 기본 fsync 없음) | 대상 참여 잠금. 설정 snapshot과 병합하지 않음 |
 | `presets/**.toml` | `PresetStore`의 관측값 검사·공용 교체 | 실행 중 명령은 file worker, 초기 읽기·ID 보정은 load 호출 스레드 | 예(fsync 없음) | 저장 이름 선택의 참여자 잠금 + 대상 잠금·관측 충돌 검사 |
-| `port-favorites.toml`·`explorer-favorites.toml` | `SharedList::update`가 잠금 안에서 snapshot 접수, file writer가 교체 | file writer | 예(공용 교체, fsync 없음) | 참여자 잠금·원본 fingerprint/링크 대상 비교 |
+| `port-favorites.toml`·`explorer-favorites.toml`·`remote-force-detached.toml` | `SharedList::update`가 잠금 안에서 snapshot 접수, file writer가 교체 | file writer | 예(공용 교체, fsync 없음) | 참여자 잠금·원본 fingerprint/링크 대상 비교 |
 | `child-terminals.json` | engine의 변경 필드·예약·등록·슬롯 정리를 공용 ordered command로 접수 | file writer. 최초 읽기·정리는 부팅 worker/headless bootstrap barrier | 예(공용 교체, fsync 없음) | 참여자 잠금 안에서 최신 읽기·engine 소유 변경 필드 병합·교체 |
 | `tasty.port` | `publish_port_file_to` 완료 결과를 listener가 소유 | IPC 시작 완료 barrier | 예(공용 안전 교체, fsync 없음) | notify 정리 → 관측 원본/링크 비교·참여 잠금 → 완료 공개. 서버 Drop은 같은 잠금을 비차단 획득한 동안 열린 파일 identity·내용이 같은 공개 세대만 정리. 경합/identity 불명은 보존 |
-| 단일 실행 instance 파일 | `instance_file` | 메인 루프 | 예(sync 포함) | GUI만 쓴다 |
+| 연결 레코드 `tasty.port.record-v2`(포트 파일 경로 + `.record-v2`) | `PublishedRecord::publish`(`ConnectionRecord::publish`) 완료 결과를 listener가 소유 | IPC 시작, 숫자 포트 파일 직전 | 예(tasty-net-identity 권한 임시 파일 → 교체) | `<레코드>.lock` 배타 잠금. 서버 Drop이 숫자 포트 파일보다 먼저 `retire`로 정체성·내용이 같은 자기 게시분만 지움. 게시 실패는 경고 뒤 숫자 포트로 계속 |
+| 단일 실행 instance 파일 | 본체 `instance_file`이 소유한 기록을 `tasty_ipc::instance_file::write`로 교체 | 메인 루프 | 예(sync 포함) | GUI만 쓴다 |
 | `webhooks.toml` | 호스트 `webhook::persist::WriteRequest`, CLI `webhook_port_file` | runtime port·registry는 기존 file writer, CLI·초기 prepare는 동기 실행 | 예(공용 교체, fsync 없음) | host 배열 교체·CLI port 변경·옛 포트 마이그레이션이 같은 참여자 잠금 안에서 최신 TOML을 읽고 해당 절만 변경 |
 | `remote-profiles.toml` | `RemoteFileStore::profile`의 소유 Put/Insert/Patch/Remove/Rename | 실행 중 IPC·GUI·탐지 상태는 file worker, standalone CLI는 호출 스레드 | 예(공용 교체·sync) | 최신 TOML 참여 잠금·조건부 expected patch. 원 receipt 뒤 응답·SSH 효과, 서로 다른 파일의 transaction은 없음 |
 | `passkeys.toml`과 `passkeys/<이름>` | `RemoteFileStore` passkey/insert_passkey/rename_passkey | 실행 중 IPC·GUI는 file worker, standalone CLI는 호출 스레드 | 목록은 공용 교체·sync. inline은 private temp·권한/ACL 검증 뒤 write·sync·rename | 목록 → inline 고정 잠금. 새 이름 중복은 payload 전에 거절하며, 목록 저장 뒤 실제 관리파일 정리 결과와 부분 성공을 owned receipt로 구분함 |
-| `plugins.toml` | `ConfigUpdate::execute`가 비활성·제거 표시, 권한·단축키 변경을 병합 | 런타임은 공용 file worker; 동기 bootstrap·library 경계는 아래 설명 | 예(공용 안전 교체·sync) | 참여 잠금 안에서 최신 문서에 변경 의도를 반영하고 원본 fingerprint·링크 대상을 확인. receipt 뒤 cache·런타임 효과 적용 |
+| `plugins.toml` | `ConfigUpdate::execute`가 비활성·제거 표시, 단축키 변경을 병합 | 런타임은 공용 file worker; 동기 bootstrap·library 경계는 아래 설명 | 예(공용 안전 교체·sync) | 참여 잠금 안에서 최신 문서에 변경 의도를 반영하고 원본 fingerprint·링크 대상을 확인. receipt 뒤 cache·런타임 효과 적용 |
 | `hook-handlers.toml` | hook registry가 사용자 snapshot 접수, file writer가 교체 | file writer | 예(공용 교체, fsync 없음) | 참여자 잠금·원본 fingerprint/링크 대상 비교 |
 | `file-handlers.toml` | `FileRules::submit`이 합친 snapshot 접수, file writer가 교체 | file writer | 예(공용 교체, fsync 없음) | 참여자 잠금·원본 fingerprint/링크 대상 비교 |
 | `themes/mocha.toml`·`themes/latte.toml` | `ThemeFiles` 초기 seed·sync·명시 복구 | 첫 로딩 프레임 전 bootstrap barrier | 예(공용 안전 교체, fsync 없음) | 참여 잠금·관측한 원본/링크 비교. 읽기·UTF-8 실패 원본 보호. runtime fallback은 내장 색상만 적용 |
-| `known-plugins.toml` | `file_persistence::update_known`·`KnownPlugins::save` | 런타임 설치·신뢰·재승인·제거는 같은 file worker; 동기 경계는 아래 설명 | 예(공용 안전 교체·sync) | 참여 잠금 안에서 최신 신뢰 문서를 ID별 병합. 조건부 undo는 이후 선택을 보존하며 두 plugin 파일 사이 transaction은 없음 |
+| `known-plugins.toml` | `file_persistence::update_known`·`KnownPlugins::save` | 런타임 설치·신뢰·제거는 같은 file worker; 동기 경계는 아래 설명 | 예(공용 안전 교체·sync) | 참여 잠금 안에서 최신 신뢰 문서를 ID별 병합. 조건부 undo는 이후 선택을 보존하며 두 plugin 파일 사이 transaction은 없음 |
 | `debug.log`·crash/hang 보고·`launch.log`·observer file sink | 로그 기록 | 각 기록 스레드 | append | `launch.log`는 두 번째 프로세스가 파일 잠금 안에서 쓴다 |
 
 plugin 설정·신뢰 파일의 [런타임 저장](../../dev-guide/plugin-persistence.md)은 공용 writer의 실제 receipt 뒤 다음 효과로 이어진다. GUI boot worker와 headless pre-loop의 builtin 설치, 최초 headless attach 등을 위한 lazy builtin bootstrap 재시도, 기존 동기 library API는 같은 안전 backend의 파일 완료를 기다리는 lifecycle barrier로 남는다. 모든 동기 호출이 부팅 전에만 실행되거나 공용 writer로 이행된 것은 아니다.
@@ -388,7 +400,7 @@ port 변경과 형식 마이그레이션은 한 번에 교체해
 만들거나 열지 못해도 파일을 다시 읽어 최신 유효 문서의 포트만 메모리에서 해석하며, 잠금 밖에서
 저장하지 않는다. 최신 읽기에서 삭제·손상·읽기 불가를 확인하면 최초 읽기의 포트를 재사용하지 않는다.
 
-`notify/<surface>.log`는 호스트가 쓰지 않는다. 플러그인 프로세스가 쓰고 호스트는 IPC 시작 때 디렉터리를 정리한다.
+`notify/<surface>.log`의 완료 줄은 플러그인 프로세스가 쓴다. 호스트는 `message.send` 뒤 큐 도착 줄(`[queue]`)만 전용 스레드에서 쓰고, 종료 때 남은 큐 줄은 버린다. 호스트는 IPC 시작 때 디렉터리를 정리한다([큐 도착 줄](../../dev-guide/external-interaction.md#큐-도착-줄--queue)).
 
 Settings Keybindings Export는 현재 draft와 plugin override를 인코딩한 불변 text/path를 기존 file writer의 명령으로 접수한다. 항목·바이트 예산은 receipt 소비까지 유지하며 사용자 Export 명령을 snapshot으로 합치지 않는다. 원래 Settings View의 수명과 요청 identity, bundle draft 지문이 같은 경우에만 완료를 표시한다. Cancel·닫기·새 draft는 표시 observer만 버리고 접수된 쓰기는 취소하지 않는다. 일반 회차와 최종 file drain은 완료를 거두며, 결과 불명은 성공이나 알려진 실패로 바꾸지 않고 자동 재실행하지 않는다. 알려진 성공만 경로 토스트를 표시한다. 거절·저장 실패는 기존 행의 재시도/다른 위치 선택으로, 결과 불명은 대상 확인 안내로 구분한다. 명시적 재시도는 그때의 draft를 한 번 인코딩한다. Import의 파일 읽기·decode는 기존 동기 경로이며 이번 writer 명령이 아니다.
 

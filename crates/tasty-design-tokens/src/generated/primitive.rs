@@ -61,6 +61,9 @@ pub(crate) const FONT_SIZE_20: LogicalPx = LogicalPx(20.0);
 /// `primitive.font-size-30` = 30px
 pub(crate) const FONT_SIZE_30: LogicalPx = LogicalPx(30.0);
 
+/// `primitive.font-size-38` = 38px
+pub(crate) const FONT_SIZE_38: LogicalPx = LogicalPx(38.0);
+
 /// `primitive.font-weight-400` = 400
 pub(crate) const FONT_WEIGHT_400: u16 = 400;
 
@@ -130,6 +133,9 @@ pub(crate) const SCALE_120: f32 = 1.2;
 /// `primitive.scale-80` = 0.8
 pub(crate) const SCALE_80: f32 = 0.8;
 
+/// `primitive.scale-85` = 0.85
+pub(crate) const SCALE_85: f32 = 0.85;
+
 /// `primitive.size-0` = 0
 pub(crate) const SIZE_0: LogicalPx = LogicalPx(0.0);
 
@@ -141,6 +147,9 @@ pub(crate) const SIZE_1_5: LogicalPx = LogicalPx(1.5);
 
 /// `primitive.size-10` = 10px
 pub(crate) const SIZE_10: LogicalPx = LogicalPx(10.0);
+
+/// `primitive.size-108` = 108px
+pub(crate) const SIZE_108: LogicalPx = LogicalPx(108.0);
 
 /// `primitive.size-110` = 110px
 pub(crate) const SIZE_110: LogicalPx = LogicalPx(110.0);
@@ -156,6 +165,12 @@ pub(crate) const SIZE_12: LogicalPx = LogicalPx(12.0);
 
 /// `primitive.size-120` = 120px
 pub(crate) const SIZE_120: LogicalPx = LogicalPx(120.0);
+
+/// `primitive.size-13` = 13px
+pub(crate) const SIZE_13: LogicalPx = LogicalPx(13.0);
+
+/// `primitive.size-132` = 132px
+pub(crate) const SIZE_132: LogicalPx = LogicalPx(132.0);
 
 /// `primitive.size-14` = 14px
 pub(crate) const SIZE_14: LogicalPx = LogicalPx(14.0);
@@ -175,6 +190,9 @@ pub(crate) const SIZE_160: LogicalPx = LogicalPx(160.0);
 /// `primitive.size-168` = 168px
 pub(crate) const SIZE_168: LogicalPx = LogicalPx(168.0);
 
+/// `primitive.size-176` = 176px
+pub(crate) const SIZE_176: LogicalPx = LogicalPx(176.0);
+
 /// `primitive.size-180` = 180px
 pub(crate) const SIZE_180: LogicalPx = LogicalPx(180.0);
 
@@ -190,6 +208,9 @@ pub(crate) const SIZE_20: LogicalPx = LogicalPx(20.0);
 /// `primitive.size-200` = 200px
 pub(crate) const SIZE_200: LogicalPx = LogicalPx(200.0);
 
+/// `primitive.size-212` = 212px
+pub(crate) const SIZE_212: LogicalPx = LogicalPx(212.0);
+
 /// `primitive.size-22` = 22px
 pub(crate) const SIZE_22: LogicalPx = LogicalPx(22.0);
 
@@ -201,6 +222,15 @@ pub(crate) const SIZE_24: LogicalPx = LogicalPx(24.0);
 
 /// `primitive.size-240` = 240px
 pub(crate) const SIZE_240: LogicalPx = LogicalPx(240.0);
+
+/// `primitive.size-256` = 256px
+pub(crate) const SIZE_256: LogicalPx = LogicalPx(256.0);
+
+/// `primitive.size-26` = 26px
+pub(crate) const SIZE_26: LogicalPx = LogicalPx(26.0);
+
+/// `primitive.size-260` = 260px
+pub(crate) const SIZE_260: LogicalPx = LogicalPx(260.0);
 
 /// `primitive.size-28` = 28px
 pub(crate) const SIZE_28: LogicalPx = LogicalPx(28.0);
@@ -219,6 +249,9 @@ pub(crate) const SIZE_32: LogicalPx = LogicalPx(32.0);
 
 /// `primitive.size-320` = 320px
 pub(crate) const SIZE_320: LogicalPx = LogicalPx(320.0);
+
+/// `primitive.size-35` = 35px
+pub(crate) const SIZE_35: LogicalPx = LogicalPx(35.0);
 
 /// `primitive.size-352` = 352px
 pub(crate) const SIZE_352: LogicalPx = LogicalPx(352.0);
@@ -259,6 +292,9 @@ pub(crate) const SIZE_480: LogicalPx = LogicalPx(480.0);
 /// `primitive.size-52` = 52px
 pub(crate) const SIZE_52: LogicalPx = LogicalPx(52.0);
 
+/// `primitive.size-520` = 520px
+pub(crate) const SIZE_520: LogicalPx = LogicalPx(520.0);
+
 /// `primitive.size-540` = 540px
 pub(crate) const SIZE_540: LogicalPx = LogicalPx(540.0);
 
@@ -280,17 +316,50 @@ pub(crate) const SIZE_620: LogicalPx = LogicalPx(620.0);
 /// `primitive.size-64` = 64px
 pub(crate) const SIZE_64: LogicalPx = LogicalPx(64.0);
 
+/// `primitive.size-640` = 640px
+pub(crate) const SIZE_640: LogicalPx = LogicalPx(640.0);
+
+/// `primitive.size-660` = 660px
+pub(crate) const SIZE_660: LogicalPx = LogicalPx(660.0);
+
+/// `primitive.size-68` = 68px
+pub(crate) const SIZE_68: LogicalPx = LogicalPx(68.0);
+
+/// `primitive.size-680` = 680px
+pub(crate) const SIZE_680: LogicalPx = LogicalPx(680.0);
+
 /// `primitive.size-700` = 700px
 pub(crate) const SIZE_700: LogicalPx = LogicalPx(700.0);
+
+/// `primitive.size-76` = 76px
+pub(crate) const SIZE_76: LogicalPx = LogicalPx(76.0);
+
+/// `primitive.size-760` = 760px
+pub(crate) const SIZE_760: LogicalPx = LogicalPx(760.0);
 
 /// `primitive.size-8` = 8px
 pub(crate) const SIZE_8: LogicalPx = LogicalPx(8.0);
 
+/// `primitive.size-80` = 80px
+pub(crate) const SIZE_80: LogicalPx = LogicalPx(80.0);
+
+/// `primitive.size-84` = 84px
+pub(crate) const SIZE_84: LogicalPx = LogicalPx(84.0);
+
 /// `primitive.size-88` = 88px
 pub(crate) const SIZE_88: LogicalPx = LogicalPx(88.0);
+
+/// `primitive.size-880` = 880px
+pub(crate) const SIZE_880: LogicalPx = LogicalPx(880.0);
 
 /// `primitive.size-90` = 90px
 pub(crate) const SIZE_90: LogicalPx = LogicalPx(90.0);
 
+/// `primitive.size-92` = 92px
+pub(crate) const SIZE_92: LogicalPx = LogicalPx(92.0);
+
 /// `primitive.size-96` = 96px
 pub(crate) const SIZE_96: LogicalPx = LogicalPx(96.0);
+
+/// `primitive.size-960` = 960px
+pub(crate) const SIZE_960: LogicalPx = LogicalPx(960.0);

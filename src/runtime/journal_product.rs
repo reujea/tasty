@@ -163,6 +163,13 @@ pub(crate) enum Work {
     },
     #[cfg(any(feature = "gui", test))]
     RetireEngine(EngineBinding),
+    /// engine 없이 보관된 레이아웃 stream을 은퇴한다. stream이 없거나, 이미 은퇴했거나, incarnation이
+    /// 다르면 아무것도 기록하지 않고 [`ResultValue::RetirementRefused`]로 답한다.
+    #[cfg(feature = "gui")]
+    RetireKeptLayout {
+        stream: String,
+        incarnation: u64,
+    },
     OpenEngine {
         selection: EngineSelection,
         normal_category_name: String,
@@ -252,6 +259,9 @@ pub(crate) enum ResultValue {
     Bound(BoundEngine),
     /// engine을 열기 전 확인에 실패해 아무것도 기록하지 않았다.
     OpeningRefused(String),
+    /// 보관 레이아웃 은퇴를 확정 전에 거절했다. 아무것도 기록하지 않았으므로 다시 요청할 수 있다.
+    #[cfg(feature = "gui")]
+    RetirementRefused(String),
     NeedsResolution,
     JoinedAdmission {
         #[cfg(test)]
@@ -394,6 +404,11 @@ pub(crate) struct JournalWorker {
     /// 시험에서 응답하지 않는 worker를 흉내 낸다. 켜진 동안의 완료는 App에 보내지 않고 버린다.
     #[cfg(all(test, feature = "gui"))]
     pub(crate) mute_replies: Arc<AtomicBool>,
+    /// 시험이 설치 Publish의 전송을 확인한다. worker가 설치 이벤트가 든 Publish를 App 채널에 보내는
+    /// 데 성공할 때마다 그 batch의 설치 operation들로 바뀐다. 전송 성공만 말하고 아직 받지 않았다는
+    /// 뜻은 아니다.
+    #[cfg(all(test, unix))]
+    pub(crate) installs_sent: Arc<std::sync::Mutex<Vec<tasty_core::OperationId>>>,
     /// 시험의 정체 감지가 worker 스레드의 상태를 읽는다.
     #[cfg(test)]
     pub(crate) thread_probe: thread_probe::ThreadProbe,
@@ -433,6 +448,10 @@ impl JournalWorker {
         let mute_replies = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let muted = Arc::clone(&mute_replies);
+        #[cfg(all(test, unix))]
+        let installs_sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        #[cfg(all(test, unix))]
+        let sent_installs = Arc::clone(&installs_sent);
         #[cfg(test)]
         let thread_probe = thread_probe::ThreadProbe::default();
         #[cfg(test)]
@@ -457,6 +476,8 @@ impl JournalWorker {
                     publication_fault,
                     #[cfg(test)]
                     muted,
+                    #[cfg(all(test, unix))]
+                    sent_installs,
                 );
             })
             .map_err(|e| e.to_string())?;
@@ -476,6 +497,8 @@ impl JournalWorker {
             fail_next_publication,
             #[cfg(all(test, feature = "gui"))]
             mute_replies,
+            #[cfg(all(test, unix))]
+            installs_sent,
             #[cfg(test)]
             thread_probe,
         })
@@ -732,6 +755,8 @@ pub(crate) fn request_size(work: &Work) -> usize {
         ),
         #[cfg(any(feature = "gui", test))]
         Work::RetireEngine(binding) => binding.stream.len() + binding.journal_id.len() + 64,
+        #[cfg(feature = "gui")]
+        Work::RetireKeptLayout { stream, .. } => stream.len() + 64,
         #[cfg(feature = "gui")]
         Work::SaveView(view) => json_len(view),
         Work::OpenEngine {

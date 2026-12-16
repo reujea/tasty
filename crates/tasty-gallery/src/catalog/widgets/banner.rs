@@ -280,7 +280,14 @@ pub(super) fn mouse_capture_banner_body(
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         column_ui.spacing_mut().item_spacing.x = theme.banner_more_column_gap().value();
-        dismiss_x(&mut column_ui, theme);
+        if more == MoreTriggerState::Hovered {
+            dismiss_x(&mut column_ui, theme);
+        } else {
+            column_ui.allocate_exact_size(
+                egui::Vec2::splat(ControlSize::Sm.height(theme)),
+                egui::Sense::hover(),
+            );
+        }
         more_trigger(&mut column_ui, theme, more == MoreTriggerState::Open);
     }
 }
@@ -475,7 +482,7 @@ fn blacklist_editor(ui: &mut egui::Ui, theme: &Theme, empty: bool) {
 
             ui.label(
                 egui::RichText::new("MOUSE CAPTURE")
-                    .monospace()
+                    .family(tasty_ui_widgets::label_font_family())
                     .size(theme.font_size_micro.value())
                     .color(theme.text_muted().to_egui()),
             );
@@ -670,8 +677,8 @@ pub fn draw_lifetime(ui: &mut egui::Ui, theme: &Theme) {
          action (inline button or ⋯ menu row) has a TTL and closes on its own; a banner that \
          offers one has no TTL and stays until the action or ×. The × is not an action. \
          Host banners with a TTL: shell integration missing (10 s). Without a TTL: mouse \
-         capture (⋯ rows), auto-attach refused, attach size sync, HTML script notice, HTML \
-         mirror size / aggregate.",
+         capture (⋯ rows), attach size sync, HTML script notice, HTML mirror size / \
+         aggregate.",
     );
 }
 
@@ -742,7 +749,10 @@ pub fn draw_shell_integration(ui: &mut egui::Ui, theme: &Theme) {
             ("TTL", "10 s — fixed design constant, not a setting"),
             ("pause", "hover · scope backgrounded"),
             ("re-raise (shown)", "countdown resets to 10"),
-            ("text", "banner.shell_integration_missing.* (en/ko/ja)"),
+            (
+                "text",
+                "banner.shell_integration_missing.* (en/ko/ja/zh-Hans)",
+            ),
         ],
         &[
             TokenChip::new(

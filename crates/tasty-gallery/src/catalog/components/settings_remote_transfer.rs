@@ -78,7 +78,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
                                 .show(ui, theme, &mut st.max);
                             ui.label(
                                 egui::RichText::new("MiB")
-                                    .monospace()
+                                    .family(tasty_ui_widgets::label_font_family())
                                     .size(theme.font_size_caption.value())
                                     .color(theme.text_muted().to_egui()),
                             );
@@ -128,11 +128,11 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
     );
 }
 
-/// jsx `Mono` — mono 10 uppercase, text-muted (settings_handler `mono_head` 관례).
+/// jsx `Mono` — font-label 10 uppercase, text-muted (settings_handler `mono_head` 관례).
 fn mono_head(ui: &mut egui::Ui, theme: &Theme, text: &str) {
     ui.label(
         egui::RichText::new(text.to_uppercase())
-            .monospace()
+            .family(tasty_ui_widgets::label_font_family())
             .size(theme.font_size_micro.value())
             .color(theme.text_muted().to_egui()),
     );

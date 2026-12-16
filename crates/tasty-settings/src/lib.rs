@@ -1,11 +1,14 @@
+mod agent;
 mod anomaly_detection;
 mod appearance;
+mod bars;
 /// 단축키 설정 — `KeybindingSettings` 와 그 값의 해석 규칙([`keybindings::parse`]).
 pub mod keybindings;
 pub mod merge;
 mod persistence;
 mod port;
 mod port_impl;
+mod redraw_cap;
 mod remote_attach;
 mod scripts;
 pub mod shell_path;
@@ -19,15 +22,30 @@ pub mod webhook_port_file;
 
 use serde::{Deserialize, Serialize};
 
+pub use agent::{AgentSettings, MAX_BUDGET_CPU_MILLICORES, SessionBudget};
 pub use anomaly_detection::*;
 pub use persistence::FileObservation;
+pub use redraw_cap::*;
 pub use remote_attach::*;
 
 pub use appearance::{
     ActiveTabIndicator, AppearanceSettings, EffectiveFont, FontOverride, FontSettings, HexColor,
     PluginSettingValue, UI_SCALE_CHOICES,
 };
-pub use general::{DEFAULT_WHEEL_LINE_SCROLL, GeneralSettings, LinkModifier};
+pub use bars::{
+    APP_TOOLBAR_ITEMS, BandSettings, BarCorner, BarEdge, BarSettings, BarWidget, BarWidgetSettings,
+    BarsSettings, CornerSettings, LengthSetting, ResolvedBars, SIDEBAR_WIDTH_CHOICES,
+    TOOLBAR_NUMBER_MAX, WIDGET_KIND_CHOICES, WIDGET_LENGTH_MAX, WIDGET_LENGTH_MIN, WidgetKind,
+    WidgetLength, clamp_length, sidebar_width_for,
+};
+pub use bars::{
+    ContentLength, LengthChoice, PlaceRefusal, add_refusal, fixed_start, move_refusal, no_content,
+    start_length,
+};
+pub use general::{
+    DEFAULT_WHEEL_LINE_SCROLL, GeneralSettings, IntegratedShell, LinkModifier,
+    ShellIntegrationStatus,
+};
 pub use keybindings::crud::{SwitchAxis, SwitchStep};
 pub use keybindings::{KeybindingSettings, ScriptBinding};
 pub use port::SettingsStorage;
@@ -36,7 +54,7 @@ pub use scripts::{
     AUTO_TRIGGER_EVENTS, AutoTrigger, ScriptEntry, ScriptRegistry, hash_bytes, hash_file,
     is_auto_trigger_event,
 };
-pub use shell_path::ShellPathStatus;
+pub use shell_path::{BootShell, ResolvedShell, ShellPathStatus};
 pub use task_pipeline::{
     DEFAULT_REPORT_APPEND_BYTES, DEFAULT_REPORT_BLOCK_BYTES, REPORT_APPEND_BYTES_RANGE,
     REPORT_BLOCK_BYTES_RANGE, TaskPipelineSettings,
@@ -61,6 +79,12 @@ pub enum SettingsOrigin {
     ProtectedUnreadable,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ChildGraphSettings {
+    pub show_full_tree: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 #[derive(Default)]
@@ -83,11 +107,16 @@ pub struct Settings {
     pub remote_transfer: RemoteTransferSettings,
     /// 원격 attach 연결의 무응답 끊김 시간.
     pub remote_attach: RemoteAttachSettings,
+    /// 메인 창 바 배치. 네 변의 바와 위젯, 도구 모음 항목, 모서리를 둔다.
+    pub bars: BarsSettings,
     /// 웹훅 리스너의 외부 수신 허용. `#[serde(default)]`로 누락 시 loopback만 받는다.
     pub webhook: WebhookSettings,
     /// 작업 파이프라인의 report 상한. 누락 시 기본값이다.
     pub task_pipeline: TaskPipelineSettings,
+    /// agent 협업 설정(장비 예산). 누락 시 예산 없음(제한 없음)이다.
+    pub agent: AgentSettings,
     pub anomaly_detection: AnomalyDetectionSettings,
+    pub child_graph: ChildGraphSettings,
     /// Plugin-contributed settings page 의 generic 값 저장소.
     /// `plugin_settings[plugin_id][storage_key]` = `PluginSettingValue`.
     /// FontOverride(`appearance.plugin_font_overrides`)와 별개 네임스페이스.
@@ -111,6 +140,8 @@ impl Settings {
     /// Admission과 live 갱신에서 쓰는 backend 설정 검증. 파일 로드는 normalize로 복구한다.
     pub fn validate_runtime(&self) -> Result<(), String> {
         self.task_pipeline.validate()?;
+        self.agent.validate()?;
+        self.performance.validate()?;
         self.anomaly_detection.validate()?;
         self.remote_attach.validate()
     }
@@ -186,6 +217,22 @@ impl Settings {
             &mut report.changed,
         );
 
+        // 사이드바마다의 폭 단계.
+        for (label, width) in [
+            ("bars.left.width", &mut self.bars.left.width),
+            ("bars.right.width", &mut self.bars.right.width),
+        ] {
+            normalize_choice(
+                width,
+                SIDEBAR_WIDTH_CHOICES,
+                "medium",
+                label,
+                &mut report.changed,
+            );
+        }
+        // 네 변의 위젯 목록(종류·길이·한 번만 놓는 위젯·도구 모음 번호), 도구 모음 항목, 다음 번호, 모서리.
+        self.bars.normalize_bars(&mut report.changed);
+
         // appearance.default_font.font_scale_mode
         normalize_choice(
             &mut self.appearance.default_font.font_scale_mode,
@@ -226,16 +273,6 @@ impl Settings {
             );
         }
 
-        // shell_mode는 Windows 필드다. 다른 OS는 알 수 없는 키로 무시한다.
-        #[cfg(windows)]
-        normalize_choice(
-            &mut self.general.shell_mode,
-            &["default", "tasty"],
-            "default",
-            "shell_mode",
-            &mut report.changed,
-        );
-
         // general.close_behavior
         normalize_choice(
             &mut self.general.close_behavior,
@@ -245,10 +282,17 @@ impl Settings {
             &mut report.changed,
         );
 
+        normalize_choice(
+            &mut self.general.mac_alt_key,
+            &["command", "option"],
+            "command",
+            "mac_alt_key",
+            &mut report.changed,
+        );
         // general.link_click_modifier
         normalize_choice(
             &mut self.general.link_click_modifier,
-            &["ctrl", "alt", "none"],
+            &["ctrl", "alt", "super", "none"],
             "ctrl",
             "link_click_modifier",
             &mut report.changed,
@@ -288,6 +332,7 @@ impl Settings {
 
         self.performance.normalize(&mut report.changed);
         self.task_pipeline.normalize(&mut report.changed);
+        self.agent.normalize(&mut report.changed);
         self.anomaly_detection.normalize(&mut report.changed);
         self.remote_attach.normalize(&mut report.changed);
 
@@ -337,49 +382,223 @@ fn normalize_optional_font_scale_mode(opt: &mut Option<String>, label: &str, cha
 mod tests {
     use super::*;
 
+    /// 정수 변형 플러그인 설정은 파일에 TOML 정수로 적히고 그대로 읽힌다(2^53 밖·i64 양 끝 포함).
+    #[test]
+    fn integer_plugin_settings_round_trip_through_the_file_form() {
+        for stored in [12, 9_007_199_254_740_993, i64::MAX, i64::MIN] {
+            let mut settings = Settings::default();
+            settings.set_plugin_setting("com.example.p", "n", PluginSettingValue::Integer(stored));
+            let text = toml::to_string_pretty(&settings).unwrap();
+            assert!(text.contains(&format!("n = {stored}\n")), "{text}");
+            let back: Settings = toml::from_str(&text).unwrap();
+            assert_eq!(
+                back.plugin_setting("com.example.p", "n"),
+                Some(&PluginSettingValue::Integer(stored))
+            );
+        }
+    }
+
     #[test]
     fn default_settings_valid() {
         let settings = Settings::default();
         assert!(!settings.general.shell.is_empty());
         assert!(settings.appearance.default_font.font_size > 0.0);
-        assert!(
-            settings.appearance.scaled_sidebar_width()
-                > tasty_type_geometry::length::LogicalPx(0.0)
-        );
+        assert!(settings.bars.left.width_px() > tasty_type_geometry::length::LogicalPx(0.0));
     }
 
     #[test]
     fn retired_sidebar_width_is_read_without_error_and_dropped_on_save() {
         let contents = "[appearance]\nsidebar_width = 260.0\nui_scale = \"medium\"\n";
         let settings = Settings::parse_with_migration(contents).expect("old config still parses");
-        assert_eq!(
-            settings.appearance.scaled_sidebar_width(),
-            tasty_type_geometry::length::LogicalPx(180.0)
-        );
+        assert_eq!(settings.bars, BarsSettings::default());
         let raw: toml::Value = toml::from_str(contents).unwrap();
         assert_eq!(
             Settings::retired_keys_in(&raw),
             vec![(
                 "appearance.sidebar_width".to_string(),
-                "appearance.ui_scale"
+                "bars.left.width, bars.right.width"
             )]
         );
         let saved = toml::to_string_pretty(&settings).unwrap();
         assert!(!saved.contains("sidebar_width"), "got: {saved}");
     }
 
+    /// 없어진 shell_mode 키는 경고·정규화 없이 무시되고 저장 때 남지 않는다.
     #[test]
-    fn sidebar_width_follows_ui_scale_only() {
-        for (scale, width) in [("small", 150.0), ("medium", 180.0), ("large", 220.0)] {
-            let contents = format!("[appearance]\nui_scale = \"{scale}\"\n");
-            let settings = Settings::parse_with_migration(&contents).unwrap();
-            assert_eq!(
-                settings.appearance.scaled_sidebar_width(),
-                tasty_type_geometry::length::LogicalPx(width)
-            );
-            let raw: toml::Value = toml::from_str(&contents).unwrap();
-            assert!(Settings::retired_keys_in(&raw).is_empty());
+    fn a_legacy_shell_mode_key_loads_without_a_report_and_is_dropped_on_save() {
+        let contents = "[general]\nshell_mode = \"tasty\"\n";
+        let mut settings =
+            Settings::parse_with_migration(contents).expect("old config still parses");
+        let raw: toml::Value = toml::from_str(contents).unwrap();
+        assert!(Settings::retired_keys_in(&raw).is_empty());
+        assert!(!settings.normalize().changed);
+        let saved = toml::to_string_pretty(&settings).unwrap();
+        assert!(!saved.contains("shell_mode"), "got: {saved}");
+    }
+
+    /// 이 빌드가 모르는 키 바인딩 필드는 읽기를 막지 않고, 다른 바인딩은 그대로 두며,
+    /// 저장 때 남지 않는다.
+    #[test]
+    fn an_unknown_keybinding_field_loads_without_error_and_is_dropped_on_save() {
+        let contents = "[keybindings]\nnot_an_action_in_this_build = [\"ctrl+shift+l\"]\ncopy = [\"ctrl+alt+y\"]\n";
+        let settings = Settings::parse_with_migration(contents).expect("config still parses");
+        assert_eq!(settings.keybindings.copy, vec!["ctrl+alt+y".to_string()]);
+        let saved = toml::to_string_pretty(&settings).unwrap();
+        assert!(
+            !saved.contains("not_an_action_in_this_build"),
+            "got: {saved}"
+        );
+        assert!(saved.contains("ctrl+alt+y"), "got: {saved}");
+    }
+
+    /// 없어진 사이드바 접기 단축키(`toggle_sidebar_collapse`)가 남은 설정도 오류 없이 읽고, 사이드바 숨기기 키는
+    /// 그대로이며, 저장 때 그 키가 빠진다.
+    #[test]
+    fn a_stored_sidebar_collapse_binding_is_ignored_and_dropped_on_save() {
+        let contents = "[keybindings]\ntoggle_sidebar_collapse = [\"ctrl+b\"]\ntoggle_left_sidebar = [\"ctrl+alt+y\"]\n";
+        let settings = Settings::parse_with_migration(contents).expect("config still parses");
+        assert_eq!(
+            settings.keybindings.toggle_left_sidebar,
+            vec!["ctrl+alt+y".to_string()]
+        );
+        let saved = toml::to_string_pretty(&settings).unwrap();
+        assert!(!saved.contains("toggle_sidebar_collapse"), "got: {saved}");
+        assert!(!saved.contains("\"ctrl+b\""), "got: {saved}");
+    }
+
+    /// 이름을 바꾼 옛 사이드바 명령 키(`toggle_sidebar`)도 변환 없이 오류 없이 무시된다. 왼쪽 사이드바 명령은 기본
+    /// 키를 지키고, 저장 때 옛 키가 빠진다.
+    #[test]
+    fn a_stored_toggle_sidebar_binding_is_ignored_and_dropped_on_save() {
+        let contents = "[keybindings]\ntoggle_sidebar = [\"ctrl+alt+y\"]\n";
+        let settings = Settings::parse_with_migration(contents).expect("config still parses");
+        let defaults = Settings::default();
+        assert_eq!(
+            settings.keybindings.toggle_left_sidebar,
+            defaults.keybindings.toggle_left_sidebar
+        );
+        assert!(settings.keybindings.toggle_right_sidebar.is_empty());
+        let saved: toml::Value =
+            toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();
+        let keys = saved["keybindings"].as_table().expect("keybindings table");
+        assert!(keys.get("toggle_sidebar").is_none());
+        assert!(
+            keys.contains_key("toggle_left_sidebar") && keys.contains_key("toggle_right_sidebar")
+        );
+        assert!(!keys.values().any(|v| {
+            v.as_array()
+                .is_some_and(|a| a.iter().any(|b| b.as_str() == Some("ctrl+alt+y")))
+        }));
+    }
+
+    /// 사이드바 폭은 변의 단계 px이고 UI 배율과 관계없다.
+    #[test]
+    fn the_sidebar_width_is_the_step_whatever_the_ui_scale() {
+        for scale in UI_SCALE_CHOICES {
+            for (step, width) in [("narrow", 176.0), ("medium", 212.0), ("wide", 256.0)] {
+                let contents = format!(
+                    "[appearance]\nui_scale = \"{scale}\"\n[bars.left]\nwidth = \"{step}\"\n[bars.right]\nwidth = \"{step}\"\n"
+                );
+                let settings = Settings::parse_with_migration(&contents).unwrap();
+                let px = tasty_type_geometry::length::LogicalPx(width);
+                assert_eq!(settings.bars.left.width_px(), px, "{scale} {step}");
+                assert_eq!(settings.bars.right.width_px(), px, "{scale} {step}");
+                let raw: toml::Value = toml::from_str(&contents).unwrap();
+                assert!(Settings::retired_keys_in(&raw).is_empty());
+            }
         }
+    }
+
+    /// 키가 없거나 일부 표만 있으면 나머지는 그 변의 기본값이다. 좌·우 기본값은 다르다(정본 `DEFAULT_BARS`).
+    #[test]
+    fn missing_bars_keys_take_their_defaults() {
+        for contents in [
+            "",
+            "[bars]\n",
+            "[bars.left]\n",
+            "[bars.right]\nwidth = \"medium\"\n",
+        ] {
+            let settings = Settings::parse_with_migration(contents).unwrap();
+            assert_eq!(settings.bars, BarsSettings::default(), "{contents:?}");
+            assert!(settings.bars.left.on);
+            assert!(!settings.bars.right.on);
+            assert_eq!(settings.bars.left.width, "medium");
+            assert_eq!(settings.bars.right.width, "medium");
+        }
+        let settings = Settings::parse_with_migration("[bars.left]\nwidth = \"wide\"\n").unwrap();
+        assert_eq!(settings.bars.left.width, "wide");
+        assert_eq!(
+            settings.bars.left.widgets,
+            BarSettings::left_default().widgets
+        );
+        assert_eq!(settings.bars.right, BarSettings::right_default());
+        // 오른쪽만 켠 파일: 오른쪽은 빈 목록이고 왼쪽 기본 위젯을 받지 않는다.
+        let settings = Settings::parse_with_migration("[bars.right]\non = true\n").unwrap();
+        assert!(settings.bars.right.on);
+        assert!(settings.bars.right.widgets.is_empty());
+        assert_eq!(settings.bars.left, BarSettings::left_default());
+    }
+
+    /// 파일의 모르는 단계는 읽기를 막지 않는다. 읽는 쪽은 기본 단계로 읽고, 정규화는 기본값으로 고친다.
+    #[test]
+    fn an_unknown_bars_value_reads_as_the_default_and_normalize_fixes_it() {
+        let contents = "[bars.left]\nwidth = \"huge\"\n[bars.right]\nwidth = \"tiny\"\n";
+        let mut settings = Settings::parse_with_migration(contents).expect("still parses");
+        assert_eq!(settings.bars.left.width, "huge");
+        assert_eq!(
+            settings.bars.left.width_px(),
+            BarSettings::left_default().width_px()
+        );
+        let report = settings.normalize();
+        assert!(report.changed);
+        assert_eq!(settings.bars, BarsSettings::default());
+        assert!(!settings.normalize().changed);
+    }
+
+    /// 타입이 틀린 값은 지금처럼 역직렬화에서 거절된다(debug apply의 patch도 같은 타입을 거친다).
+    #[test]
+    fn a_bars_value_of_the_wrong_type_is_rejected() {
+        assert!(toml::from_str::<Settings>("[bars.left]\nwidth = 3\n").is_err());
+        assert!(toml::from_str::<Settings>("[bars.left]\non = 1\n").is_err());
+        assert!(toml::from_str::<Settings>("[bars]\nnext_toolbar = \"2\"\n").is_err());
+    }
+
+    /// 은퇴한 `bars.sidebar`는 경고만 남기고 읽히며(변환 없음) 다음 저장에서 빠진다.
+    #[test]
+    fn the_retired_bars_sidebar_key_is_read_without_error_and_dropped_on_save() {
+        let contents = "[bars]\nsidebar = \"right\"\n";
+        let settings = Settings::parse_with_migration(contents).expect("still parses");
+        assert_eq!(settings.bars, BarsSettings::default());
+        let raw: toml::Value = toml::from_str(contents).unwrap();
+        assert_eq!(
+            Settings::retired_keys_in(&raw),
+            vec![("bars.sidebar".to_string(), "bars.left.on, bars.right.on")]
+        );
+        let saved: toml::Value =
+            toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();
+        assert!(saved["bars"].get("sidebar").is_none(), "got: {saved}");
+        assert!(saved["bars"].get("left").is_some(), "got: {saved}");
+    }
+
+    #[test]
+    fn bars_survive_a_save_roundtrip() {
+        let mut settings = Settings::default();
+        settings.bars.left.on = false;
+        settings.bars.right.on = true;
+        settings.bars.left.width = "narrow".to_string();
+        settings.bars.right.width = "wide".to_string();
+        settings.bars.right.widgets = vec![
+            BarWidgetSettings::new(WidgetKind::Workspaces, WidgetLength::Fill),
+            BarWidgetSettings::toolbar(3, WidgetLength::Px(120)),
+        ];
+        settings.bars.toolbars.insert(
+            "3".to_string(),
+            vec!["collapse".to_string(), "git/x".to_string()],
+        );
+        settings.bars.next_toolbar = 4;
+        let saved = toml::to_string_pretty(&settings).unwrap();
+        let back = Settings::parse_with_migration(&saved).unwrap();
+        assert_eq!(back.bars, settings.bars);
     }
 
     #[test]
@@ -602,6 +821,27 @@ ui_scale = "large"
     }
 
     #[test]
+    fn redraw_fps_defaults_keep_valid_values_and_reset_invalid_ones() {
+        let parse =
+            |line: &str| -> Settings { toml::from_str(&format!("[performance]\n{line}")).unwrap() };
+        let defaults = Settings::default().performance;
+        assert_eq!(defaults.output_redraw_fps, 30);
+        assert_eq!(defaults.input_redraw_fps, 60);
+        assert_eq!(defaults.output_redraw_cap(), Some(30));
+        assert_eq!(defaults.input_redraw_cap(), Some(60));
+        let mut unlimited = parse("output_redraw_fps = -1\ninput_redraw_fps = 240");
+        assert!(!unlimited.normalize().changed);
+        assert_eq!(unlimited.performance.output_redraw_cap(), None);
+        assert_eq!(unlimited.performance.input_redraw_cap(), Some(240));
+        let mut invalid = parse("output_redraw_fps = 90\ninput_redraw_fps = 0");
+        assert!(invalid.validate_runtime().is_err());
+        assert!(invalid.normalize().changed);
+        assert_eq!(invalid.performance.output_redraw_fps, 30);
+        assert_eq!(invalid.performance.input_redraw_fps, 60);
+        assert!(invalid.validate_runtime().is_ok());
+    }
+
+    #[test]
     fn normalize_valid_settings_is_noop() {
         let mut settings = Settings::default();
         let report = settings.normalize();
@@ -646,12 +886,10 @@ ui_scale = "large"
     fn normalize_silent_enum_fields_get_fixed() {
         let mut settings = Settings::default();
         settings.appearance.ui_scale = "huge".to_string();
+        settings.bars.left.width = "huge".to_string();
+        settings.bars.right.width = "slim".to_string();
         settings.appearance.default_font.font_scale_mode = "bogus".to_string();
         settings.appearance.terminal_font.font_scale_mode = Some("nope".to_string());
-        #[cfg(windows)]
-        {
-            settings.general.shell_mode = "weird".to_string();
-        }
         settings.general.close_behavior = "explode".to_string();
         settings.general.link_click_modifier = "meta".to_string();
         settings.general.alt_display_style = "bogus".to_string();
@@ -662,26 +900,15 @@ ui_scale = "large"
         assert!(report.changed);
         assert!(report.invalid_theme_name.is_none());
         assert_eq!(settings.appearance.ui_scale, "medium");
+        assert_eq!(settings.bars.left.width, "medium");
+        assert_eq!(settings.bars.right.width, "medium");
         assert_eq!(settings.appearance.default_font.font_scale_mode, "auto");
         assert!(settings.appearance.terminal_font.font_scale_mode.is_none());
-        #[cfg(windows)]
-        assert_eq!(settings.general.shell_mode, "default");
         assert_eq!(settings.general.close_behavior, "ask");
         assert_eq!(settings.general.link_click_modifier, "ctrl");
         assert_eq!(settings.general.alt_display_style, "alt");
         assert_eq!(settings.general.option_display_style, "option");
         assert_eq!(settings.general.shift_display_style, "shift");
-    }
-
-    /// Windows의 알 수 없는 shell_mode를 default로 바꾼다.
-    #[cfg(windows)]
-    #[test]
-    fn custom_mode_no_longer_exists() {
-        let mut settings = Settings::default();
-        settings.general.shell_mode = "custom".to_string();
-        let report = settings.normalize();
-        assert!(report.changed);
-        assert_eq!(settings.general.shell_mode, "default");
     }
 
     #[test]

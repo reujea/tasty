@@ -302,7 +302,23 @@ pub(crate) mod tests {
 
     fn engine() -> crate::runtime::engine_session::EngineSession {
         let waker: tasty_terminal::Waker = std::sync::Arc::new(|| {});
-        crate::runtime::engine_session::EngineSession::new(80, 24, waker).expect("engine")
+        let mut session =
+            crate::runtime::engine_session::EngineSession::new(80, 24, waker).expect("engine");
+        isolate_shell(&mut session);
+        session
+    }
+
+    /// 호스트 로그인 셸에 기대지 않게 시험 셸을 고정한다(docs/dev-guide/unit-test-isolation.md).
+    fn isolate_shell(session: &mut crate::runtime::engine_session::EngineSession) {
+        #[cfg(unix)]
+        {
+            session.runtime.settings.general.shell = "/bin/sh".into();
+        }
+        #[cfg(not(unix))]
+        {
+            // Windows 탐지는 Git Bash 후보만 보고 호스트 로그인 셸에 기대지 않으므로 고정하지 않는다.
+            let _ = session;
+        }
     }
 
     // Clock이 포함된 Core를 준비하고 TempDir을 호출자에게 넘겨 시험 동안 유지한다.
@@ -380,26 +396,25 @@ pub(crate) mod tests {
     /// Drive the same nonblocking owner poll as the host; no detached waiter owns the child.
     fn wait_for_exit(engine: &mut EngineMut<'_>, pty_id: u32, sent: &str) -> Value {
         let started = Instant::now();
-        loop {
-            let result = ok(handle_wait(engine, json!(1), &json!({"id": pty_id})));
-            if result["exited"] == true {
-                return result;
-            }
-            let elapsed = started.elapsed();
-            if elapsed >= EXIT_WAIT_BUDGET {
-                panic!(
-                    "{}",
-                    exit_wait_failure(
-                        pty_id,
-                        elapsed,
-                        EXIT_WAIT_BUDGET,
-                        engine.runtime.terminals.is_standalone(pty_id),
-                        &observed_pty_state(&engine.as_ref(), pty_id, sent)
-                    )
-                );
-            }
-            std::thread::sleep(Duration::from_millis(5));
+        let mut result = Value::Null;
+        // 종료는 handle_wait 호출로만 관측되므로 기한 뒤의 마지막 읽기에서도 그대로 부른다. 기한 안에
+        // 끝났는데 검사 스레드가 밀려 놓친 종료를 그 읽기가 받는다.
+        if tasty_utils::test_wait::holds_by(started + EXIT_WAIT_BUDGET, || {
+            result = ok(handle_wait(engine, json!(1), &json!({"id": pty_id})));
+            result["exited"] == true
+        }) {
+            return result;
         }
+        panic!(
+            "{}",
+            exit_wait_failure(
+                pty_id,
+                started.elapsed(),
+                EXIT_WAIT_BUDGET,
+                engine.runtime.terminals.is_standalone(pty_id),
+                &observed_pty_state(&engine.as_ref(), pty_id, sent)
+            )
+        );
     }
 
     fn owner_phase_note(phase: PtyPhase) -> &'static str {
@@ -937,9 +952,10 @@ pub(crate) mod tests {
     #[test]
     fn an_idle_timeout_reclaim_warns_and_answers_with_its_reason() {
         let (_state, mut session) = crate::state::tests::test_state();
+        isolate_shell(&mut session);
         let mut e = session.borrow_mut();
         let (mut c, _home) = core();
-        let ws = e.workspace_at(0).expect("fixture workspace").id;
+
         // spawn and list sweep against the real clock from the fake clock's fixed start, so the
         // limit must be out of reach of real time. The reclaim below alone decides the expiry:
         // last_activity is not later than now, so now + limit is at least the limit past it.
@@ -974,7 +990,7 @@ pub(crate) mod tests {
             notice.level,
             crate::notification::NotificationLevel::Warning
         );
-        assert_eq!(notice.source_workspace, ws);
+        assert_eq!(notice.source, crate::notification::NotificationSource::Host);
         assert_eq!(
             notice.title,
             crate::i18n::t("notification.pty_idle_timeout_title")
@@ -999,6 +1015,7 @@ pub(crate) mod tests {
     #[test]
     fn exited_entry_cleanup_informs_and_answers_with_the_exit_code() {
         let (_state, mut session) = crate::state::tests::test_state();
+        isolate_shell(&mut session);
         let mut e = session.borrow_mut();
         let (mut c, _home) = core();
         let pty_id = spawn_with(&mut c, &mut e, json!({ "command": ["exit", "7"] }));

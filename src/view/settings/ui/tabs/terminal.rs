@@ -5,6 +5,33 @@ use crate::adapters::ui::icons;
 use crate::i18n::t;
 use crate::settings::Settings;
 use tasty_settings::ShellPathStatus;
+#[cfg(target_os = "macos")]
+pub(crate) fn draw_alt_key(ui: &mut egui::Ui, settings: &mut Settings) {
+    let th = crate::theme::theme();
+    vspace(ui, th.spacing_sm);
+    let row = SettingsRow::new(t("settings.keybindings.alt_key_label"))
+        .caption(t("settings.keybindings.alt_key_desc"));
+    let col = settings_label_column(ui, &th, [&row]);
+    row.show(ui, &th, col, |ui| {
+        choice_select(
+            ui,
+            &th,
+            "mac_alt_key",
+            &mut settings.general.mac_alt_key,
+            &[
+                Choice {
+                    value: "command",
+                    label: t("settings.keybindings.alt_key_cmd"),
+                },
+                Choice {
+                    value: "option",
+                    label: t("settings.keybindings.alt_key_option"),
+                },
+            ],
+            th.field_width_md,
+        );
+    });
+}
 use tasty_ui_widgets::{SettingsRow, settings_label_column, vspace};
 
 pub fn draw_terminal_tab(ui: &mut egui::Ui, settings: &mut Settings) {
@@ -23,14 +50,12 @@ pub fn draw_terminal_tab(ui: &mut egui::Ui, settings: &mut Settings) {
     }
 
     let shell = SettingsRow::new(t("settings.terminal.shell_label"));
-    #[cfg(windows)]
-    let shell_mode = SettingsRow::new(t("settings.terminal.shell_mode_label"));
     let startup = SettingsRow::new(t("settings.terminal.startup_command_label"));
     let scrollback_row = SettingsRow::new(t("settings.terminal.scrollback_lines_label"));
     let confirm_close = SettingsRow::new(t("settings.terminal.confirm_close_label"));
     let inherit_cwd = SettingsRow::new(t("settings.terminal.inherit_cwd_label"));
     let reverse_screen = SettingsRow::new(t("settings.terminal.reverse_screen_label"));
-    let bell = SettingsRow::new(t("settings.terminal.bell_notification_label"));
+    let bell_sound = SettingsRow::new(t("settings.terminal.bell_sound_label"));
     let link_modifier = SettingsRow::new(t("settings.terminal.link_modifier_label"));
     #[cfg(target_os = "macos")]
     let option_as_meta = SettingsRow::new(t("settings.terminal.option_as_meta_label"));
@@ -39,14 +64,12 @@ pub fn draw_terminal_tab(ui: &mut egui::Ui, settings: &mut Settings) {
         &th,
         [
             &shell,
-            #[cfg(windows)]
-            &shell_mode,
             &startup,
             &scrollback_row,
             &confirm_close,
             &inherit_cwd,
             &reverse_screen,
-            &bell,
+            &bell_sound,
             &link_modifier,
             #[cfg(target_os = "macos")]
             &option_as_meta,
@@ -57,29 +80,6 @@ pub fn draw_terminal_tab(ui: &mut egui::Ui, settings: &mut Settings) {
     // 쓸 수 없는 경로도 사용자가 고칠 때까지 그대로 보여 준다. 실행 시 대체 셸은 ShellConfig가 고른다.
     shell.show(ui, &th, col, |ui| {
         ui.text_edit_singleline(&mut settings.general.shell);
-    });
-
-    // 셸 모드는 Windows 전용 — OSC7/MSYS PATH 빌트인 적용 여부 결정.
-    // 비-Windows 에서는 의미가 없어 UI 에서도 노출하지 않는다.
-    #[cfg(windows)]
-    shell_mode.show(ui, &th, col, |ui| {
-        choice_select(
-            ui,
-            &th,
-            "shell_mode",
-            &mut settings.general.shell_mode,
-            &[
-                Choice {
-                    value: "default",
-                    label: t("settings.terminal.shell_mode_default"),
-                },
-                Choice {
-                    value: "tasty",
-                    label: t("settings.terminal.shell_mode_tasty"),
-                },
-            ],
-            th.field_width_lg,
-        );
     });
 
     startup.show(ui, &th, col, |ui| {
@@ -127,9 +127,9 @@ pub fn draw_terminal_tab(ui: &mut egui::Ui, settings: &mut Settings) {
         );
     });
 
-    // BEL 토스트·소리를 꺼도 사용자가 등록한 bell 훅은 계속 실행한다.
-    bell.show(ui, &th, col, |ui| {
-        tasty_ui_widgets::switch(ui, &th, &mut settings.general.bell_notification, None, true);
+    // 보고 있는 터미널의 BEL만 소리를 낸다. 벨 알림과 알림음 설정과는 따로다.
+    bell_sound.show(ui, &th, col, |ui| {
+        tasty_ui_widgets::switch(ui, &th, &mut settings.general.bell_sound, None, true);
     });
 
     link_modifier.show(ui, &th, col, |ui| {
@@ -145,7 +145,16 @@ pub fn draw_terminal_tab(ui: &mut egui::Ui, settings: &mut Settings) {
                 },
                 Choice {
                     value: "alt",
-                    label: t("settings.terminal.link_modifier_alt"),
+                    label: t(if cfg!(target_os = "macos") {
+                        "settings.terminal.link_modifier_option"
+                    } else {
+                        "settings.terminal.link_modifier_alt"
+                    }),
+                },
+                #[cfg(target_os = "macos")]
+                Choice {
+                    value: "super",
+                    label: t("settings.terminal.link_modifier_cmd"),
                 },
                 Choice {
                     value: "none",
@@ -417,13 +426,22 @@ pub fn draw_terminal_mouse_capture_tab(ui: &mut egui::Ui, settings: &mut Setting
     );
 }
 
-/// 설정한 셸을 쓸 수 없을 때의 안내. Windows 는 Git Bash 를, 다른 OS 는 로그인 셸 등을 대신 쓴다.
 /// 셸 경로 판정에 맞는 안내와, 새 터미널이 실패하는 판정인지. 쓸 수 있는 셸이면 `None`.
+/// macOS·Linux 는 로그인 셸 등을 대신 쓴다. Windows 는 빈 값일 때만 탐지한 Git Bash 를 대신 쓴다.
 fn shell_notice(status: ShellPathStatus) -> Option<(&'static str, bool)> {
     match status {
         ShellPathStatus::Usable => None,
         ShellPathStatus::Directory => Some((t("settings.terminal.shell_is_directory"), true)),
         ShellPathStatus::NotExecutable => Some((t("settings.terminal.shell_not_executable"), true)),
+        #[cfg(windows)]
+        ShellPathStatus::Missing => Some((t("settings.terminal.shell_missing_windows"), true)),
+        #[cfg(windows)]
+        ShellPathStatus::NotShell => Some((t("settings.terminal.shell_not_git_bash"), true)),
+        #[cfg(windows)]
+        ShellPathStatus::Empty => crate::settings::GeneralSettings::detect_bash()
+            .is_none()
+            .then(|| (shell_not_found_notice(), true)),
+        #[cfg(not(windows))]
         ShellPathStatus::Empty | ShellPathStatus::Missing | ShellPathStatus::NotShell => {
             Some((shell_not_found_notice(), false))
         }
@@ -449,7 +467,27 @@ mod tests {
         assert_eq!(notice.contains("Git Bash"), cfg!(windows), "{notice}");
     }
 
+    /// Windows 는 빈 값 말고는 대체하지 않는다. 판정마다 원인을 말하는 실패 안내다.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_shell_notice_reports_the_cause_as_a_failure() {
+        assert_eq!(shell_notice(ShellPathStatus::Usable), None);
+        assert_eq!(
+            shell_notice(ShellPathStatus::Missing),
+            Some((t("settings.terminal.shell_missing_windows"), true))
+        );
+        assert_eq!(
+            shell_notice(ShellPathStatus::NotShell),
+            Some((t("settings.terminal.shell_not_git_bash"), true))
+        );
+        let empty = crate::settings::GeneralSettings::detect_bash()
+            .is_none()
+            .then(|| (shell_not_found_notice(), true));
+        assert_eq!(shell_notice(ShellPathStatus::Empty), empty);
+    }
+
     /// 대체 셸로 열리는 판정은 경고, 실행할 수 없는 경로는 원인별 실패 안내다.
+    #[cfg(not(windows))]
     #[test]
     fn the_shell_notice_tells_a_fallback_from_a_failure() {
         assert_eq!(shell_notice(ShellPathStatus::Usable), None);
@@ -510,11 +548,19 @@ mod tests {
             ),
             (
                 t("settings.terminal.link_modifier_ctrl"),
-                "settings.terminal.link_modifier_alt",
+                if cfg!(target_os = "macos") {
+                    "settings.terminal.link_modifier_option"
+                } else {
+                    "settings.terminal.link_modifier_alt"
+                },
                 "alt",
             ),
             (
-                t("settings.terminal.link_modifier_alt"),
+                t(if cfg!(target_os = "macos") {
+                    "settings.terminal.link_modifier_option"
+                } else {
+                    "settings.terminal.link_modifier_alt"
+                }),
                 "settings.terminal.link_modifier_none",
                 "none",
             ),
@@ -522,27 +568,5 @@ mod tests {
             probe::pick(&ctx, &mut draw(&mut settings), from, t(to));
             assert_eq!(settings.general.link_click_modifier, stored);
         }
-    }
-
-    /// Windows 셸 모드 트리거는 Select 상자(폭 field-width-lg)이고 기존 문자열로 저장한다.
-    #[cfg(windows)]
-    #[test]
-    fn shell_mode_trigger_is_a_large_select() {
-        let th = crate::theme::theme();
-        let ctx = egui::Context::default();
-        let mut settings = Settings::default();
-        settings.general.shell_mode = "default".into();
-        let out = probe::frame(&ctx, &mut draw(&mut settings));
-        let mode = probe::trigger_around(&out, t("settings.terminal.shell_mode_default"))
-            .expect("shell mode is drawn as a Select trigger");
-        assert_eq!(mode.height(), th.select_height().value());
-        assert_eq!(mode.width(), th.field_width_lg.value());
-        probe::pick(
-            &ctx,
-            &mut draw(&mut settings),
-            t("settings.terminal.shell_mode_default"),
-            t("settings.terminal.shell_mode_tasty"),
-        );
-        assert_eq!(settings.general.shell_mode, "tasty");
     }
 }

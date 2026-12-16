@@ -4,7 +4,7 @@
 - **주체**: 로컬 사용자 (단축키 트리거)
 - **설계**: 없음 (기존 [원격 접속 프로필 + Passkey (remote_tool)](../remote-profiles/index.md) attach 채널을 그대로 재사용, 신규 프로토콜/enum 없음)
 - **코드**: `crates/tasty-platform/src/screen_capture.rs`(OS 캡처 + `CaptureError`), `crates/tasty-platform/src/macos_permissions.rs`(화면 기록 권한 preflight), `src/app/screenshot_capture.rs`(폴링/스레드·결과 안내), `crates/tasty-settings/src/keybindings.rs`(`screenshot_to_clipboard`), `src/adapters/ui/input/shortcuts/keybinding.rs`(`match_capture_bindings`), `src/app/attach_client/bulk.rs`(원격 전송), `src/app/attach_client/output.rs`(`capture_result` 안내), `src/remote/capture_upload.rs` + `src/remote/server.rs`(`admit_capture_upload`·`prepare_capture`·`publish_capture`·`push_capture_result`, 서버측 수신) + `src/app/image_jobs/capture.rs`(GUI 서버의 worker 실행), `crates/tasty-ipc/src/stream_hub.rs`(`CaptureUploadMsg`), `crates/tasty-ipc/src/method_meta.rs`(`clipboard.set_text`), `src/app/ipc/app_methods.rs`(`ipc_handle_clipboard_set_text`)
-- **화면**: 없음 — 트리거는 단축키, 피드백은 요청한 윈도우의 결과 토스트(아래 "결과 안내"; 기존 [토스트](../../design/systems/toast.md) 재사용)
+- **화면**: Windows에서는 단축키로 영역 선택 창을 연다. 결과는 요청한 윈도우의 토스트(아래 "결과 안내"; 기존 [토스트](../../design/systems/toast.md) 재사용)
 
 ## 목적
 
@@ -22,7 +22,7 @@
 
 - **macOS**: `screencapture -i` (사용자가 영역 선택, Esc 로 취소 가능).
 - **Linux**: Wayland 는 `grim`+`slurp` → `gnome-screenshot -a` 순, X11 은 `gnome-screenshot -a` → `scrot -s` → ImageMagick `import` 순으로 시도한다. 후보는 `PATH` 에서 실행 가능한 파일을 찾아 고른다. `grim`+`slurp` 는 둘 다 있을 때만 후보가 되므로 `slurp` 만 있으면 선택 UI를 열지 않고 다음 후보로 넘어간다.
-- **Windows**: 인터랙티브 영역선택에 쓸 만한 OS 표준 동기 CLI 가 없어(Snipping Tool `ms-screenclip:` 은 파일이 아니라 클립보드 이미지로만 출력) PowerShell + `System.Drawing`/`System.Windows.Forms.SystemInformation.VirtualScreen` 로 **전체 가상화면**을 캡처한다(알려진 한계, 인터랙티브 영역선택 아님).
+- **Windows**에서는 PowerShell의 별도 STA에서 WinForms 선택 창을 띄운다. 가상 화면을 메모리로 복사하고 창보다 큰 그림은 비율을 유지해 축소한다. 선택 전과 한 축이라도 최소 거리보다 짧은 동안에는 그림 전체를 어둡게 표시한다. 두 축 모두 최소 거리 이상이면 선택 영역의 원래 색과 흰색·검은색 이중 테두리를 표시한다. 안내 띠에는 저장될 원본 픽셀 크기가 나온다. 두 축 모두 4 논리 픽셀 이상 끌고 놓으면 선택 영역만 원본 해상도로 저장한다. Esc, 창 닫기, 클릭, 기준보다 짧은 끌기는 클립보드와 파일을 바꾸지 않는다.
 - 저장 위치: `~/.tasty/screenshots/screenshot-<epoch_ms>.png`.
 
 ### 결과 분류
@@ -52,7 +52,7 @@
 | `gnome-screenshot -a` | 없음 | 정상 종료인데 파일 없음 | gnome-screenshot 41.0 실측: Esc 에 종료 코드 0과 파일 없음. 종료 상태로 취소와 실패를 구별할 수 없다 |
 | `import` | 없음 | 정상 종료인데 파일 없음 | 설치되지 않은 환경이라 실제 실행은 하지 않았다 |
 | `screencapture -i` (macOS) | 없음 | 파일 없음(종료 상태와 무관) | 취소의 종료 코드가 macOS 버전마다 달라 파일이 없으면 출력 없음으로 둔다. 실 기기 측정은 하지 않았다 |
-| PowerShell (Windows) | 없음(선택 UI 없음) | 없음 | 비정상 종료, 그리고 정상 종료인데 파일 없음은 모두 도구 실패다. 실 기기 측정은 하지 않았다 |
+| PowerShell (Windows) | 선택 창 종료 코드 20 | 없음 | 그 밖의 비정상 종료와 정상 종료 뒤 파일이 없는 경우는 도구 실패다. |
 
 ### 화면 기록 권한 (macOS)
 
@@ -76,7 +76,7 @@ preflight 는 **캡처 직전**에 부른다 — 부팅 시점 값을 캐시해�
 
 | OS | 올리는 형식 |
 |---|---|
-| Linux (X11·XWayland) | 한 CLIPBOARD 소유자가 `image/png`(저장 파일과 같은 바이트), `UTF8_STRING`, `text/plain;charset=utf-8` 를 함께 제공한다. PNG 가 X11 요청 하나(`maximum_request_bytes` − 64)를 넘으면 소유하지 않고 실패한다(INCR 로 나눠 보내지 않는다) |
+| Linux (X11·XWayland) | 한 CLIPBOARD 소유자가 `image/png`(저장 파일과 같은 바이트), `UTF8_STRING`, `text/plain;charset=utf-8` 를 함께 제공한다. 한 요청보다 큰 PNG는 INCR로 나눠 내준다. |
 | Windows | 클립보드를 한 번 열어 `CF_UNICODETEXT`, 등록 형식 `PNG`, `CF_DIB`(32비트 BGRA, 아래 행부터)를 올린다 |
 | macOS | 일반 pasteboard 를 비운 뒤 `NSPasteboardTypeString` 과 `NSPasteboardTypePNG` 를 올린다(`tasty-platform::pasteboard`) |
 
@@ -84,9 +84,8 @@ preflight 는 **캡처 직전**에 부른다 — 부팅 시점 값을 캐시해�
 - 헤드리스 빌드의 클립보드 어댑터는 이미지를 지원하지 않고 텍스트 쓰기도 실패하므로 `Failed` 다. 성공을 가장하지 않는다.
 - 터미널 붙여넣기는 텍스트 형식을 먼저 읽으므로(`ClipboardContext::read_paste`) 저장 경로가 들어가고, 이미지 붙여넣기를 받는 앱은 이미지 형식을 읽는다. 원격(mirror) 터미널의 예외는 아래 "mirror 터미널에 붙여넣기"에 있다. Clipboard Viewer 는 열 때 읽는 snapshot 에 Text 와 Image 를 함께 보인다.
 - 클립보드 소유는 다른 앱이 복사하거나 Tasty 가 다른 내용을 쓸 때까지 이어진다. Linux 는 그동안 소유 스레드가 PNG 바이트를 들고 있다.
-- 디코딩 비용: 3840×2160 PNG(무작위 픽셀, 33MB)에 약 26~30ms(이 저장소의 dev 프로필은 의존 크레이트를 최적화한다). 로컬은 캡처 워커에서 디코딩한다. GUI 원격 서버는 저장·재읽기·PNG 디코딩을 App 의 이미지 worker(`src/app/image_jobs.rs`, 아래 "서버측 처리")에서 하므로 서버 화면이 그동안 멈추지 않는다. 클립보드 게시는 macOS·Linux 는 worker 에서, Windows 는 이벤트 루프에서 한다(아래 "스레드 제약"). 헤드리스 서버는 이미지를 디코딩하지 않고 저장까지 그 자리에서 끝낸다.
-- 스레드 제약: Windows 의 클립보드 소유 창은 호출 스레드마다 만드는 메시지 전용 창(`thread_local`)이다. 다른 프로그램이 `EmptyClipboard` 하면 소유 창에 `WM_DESTROYCLIPBOARD` 가 가는데, worker 스레드는 작업을 기다리며 막혀 창 메시지를 처리하지 않으므로 소유자가 되면 그 프로그램의 복사가 늦어지거나 멈출 수 있다. 그래서 Windows 는 worker 가 저장·디코딩만 하고, 게시는 완료를 받은 이벤트 루프(메시지를 처리하는 스레드)가 한다(`image_jobs::capture::PUBLISH_ON_EVENT_LOOP`). macOS 는 `objc2-app-kit` 이 `NSPasteboard` 를 main thread 전용으로 표시하지 않고, Linux X11 은 선택 소유를 별도 스레드가 맡으므로 worker 에서 게시한다. Windows 의 이벤트 루프 게시와 macOS 의 worker 게시는 실 기기에서 재지 않았다.
-- X11 은 한 요청에 담기는 크기(약 16 MiB)를 넘는 PNG 를 올리지 못해 경로만 올린다(`TextOnly`).
+- 디코딩 비용: 3840×2160 PNG(무작위 픽셀, 33MB)에 약 26~30ms(이 저장소의 dev 프로필은 의존 크레이트를 최적화한다). 로컬은 캡처 워커에서 디코딩한다. GUI 원격 서버는 저장·재읽기·PNG 디코딩을 App 의 이미지 worker(`src/app/image_jobs.rs`, 아래 "서버측 처리")에서 하므로 서버 화면이 그동안 멈추지 않는다. 클립보드 게시는 macOS·Linux 는 worker 에서, Windows 와 네이티브 Wayland 로 시작한 Linux 는 이벤트 루프에서 한다(아래 "스레드 제약"). 헤드리스 서버는 이미지를 디코딩하지 않고 저장까지 그 자리에서 끝낸다.
+- 스레드 제약: Windows 의 클립보드 소유 창은 호출 스레드마다 만드는 메시지 전용 창(`thread_local`)이다. 다른 프로그램이 `EmptyClipboard` 하면 소유 창에 `WM_DESTROYCLIPBOARD` 가 가는데, worker 스레드는 작업을 기다리며 막혀 창 메시지를 처리하지 않으므로 소유자가 되면 그 프로그램의 복사가 늦어지거나 멈출 수 있다. 그래서 Windows 는 worker 가 저장·디코딩만 하고, 게시는 완료를 받은 이벤트 루프(메시지를 처리하는 스레드)가 한다(`image_jobs::capture::PUBLISH_ON_EVENT_LOOP`). macOS 는 `objc2-app-kit` 이 `NSPasteboard` 를 main thread 전용으로 표시하지 않고, Linux X11 은 선택 소유를 별도 스레드가 맡으므로 worker 에서 게시한다. 네이티브 Wayland 로 시작한 Linux 는 선택 소유자가 이벤트 루프 스레드에만 있어([데이터 장치](../../design/systems/linux-display-backend.md#네이티브-wayland의-데이터-장치)) Windows 처럼 이벤트 루프가 게시한다. Windows 의 이벤트 루프 게시와 macOS 의 worker 게시는 실 기기에서 재지 않았다.
 
 ### 원격(mirror) 케이스 — 기존 attach 채널 확장 (신규 프로토콜 없음)
 
@@ -99,7 +98,7 @@ preflight 는 **캡처 직전**에 부른다 — 부팅 시점 값을 캐시해�
 
 client 측(`src/app/attach_client/bulk.rs::forward_capture_to_remote_clipboard`)은 로컬 워크스페이스 id 로 해당 attach 세션을 찾아 청크+커밋을 순서대로 보낸다. 서버(원격 인스턴스) 측은 `stream_hub.rs::pump_inbound` 가 `StreamControl` 파싱 실패 시 `CaptureUploadMsg` 로 재시도해 분류하고, `CaptureUploadRegistry`(`(client_id, upload_id)` 키)에 청크를 누적한다. 커밋을 받으면 GUI 서버는 `src/app/event_handler.rs::apply_capture_upload_msg` 에서 `src/remote/server.rs::admit_capture_upload` 로 접수한 뒤 `src/app/image_jobs/capture.rs` 의 `store_capture_off_thread` 로 worker 에 넘기고, 헤드리스 서버는 `src/remote/server.rs::finalize_capture_upload`(헤드리스 전용)로 그 자리에서 끝낸다.
 
-**서버측 처리**: 접수(`admit_capture_upload`)는 이벤트 루프에서, 저장·디코딩(`prepare_capture`)은 GUI 서버에서 App 이미지 worker 로, 게시(`publish_capture`)는 macOS·Linux 는 worker, Windows 는 이벤트 루프에서, 회신은 `push_capture_result` 가 한다. 헤드리스 서버는 `finalize_capture_upload` 가 모든 단계를 이어서 부른다.
+**서버측 처리**: 접수(`admit_capture_upload`)는 이벤트 루프에서, 저장·디코딩(`prepare_capture`)은 GUI 서버에서 App 이미지 worker 로, 게시(`publish_capture`)는 macOS·Linux 는 worker, Windows 와 네이티브 Wayland 로 시작한 Linux 는 이벤트 루프에서, 회신은 `push_capture_result` 가 한다. 헤드리스 서버는 `finalize_capture_upload` 가 모든 단계를 이어서 부른다.
 1. 그 client 가 해당 engine의 workspace를 hard 점유 중인지(`OccupancyRegistry::client_holds_workspace`) 확인 — attach 연결 자체가 이미 권한 경계이므로 별도 인증 계층을 새로 만들지 않는다(구조 변경 forward 와 동일한 신뢰 모델).
 2. `file_name` 을 **basename 만** 취해(path traversal 방지) `~/.tasty/screenshots/<name>` 에 저장.
 3. 저장 파일을 디코딩해 `publish_text_with_image` 로 **원격 인스턴스의** 클립보드에 경로 텍스트와 이미지를 올린다(위 "클립보드 게시"). 텍스트 쓰기는 `clipboard.set_text` IPC 와 같은 `ClipboardSystem` 을 쓰지만, attach 미니 프로토콜은 이 IPC 를 거치지 않고 같은 프로세스 안에서 직접 호출한다(JSON-RPC 왕복이 불필요).
@@ -117,8 +116,8 @@ Tasty 의 붙여넣기 단축키는 항상 로컬 클립보드를 읽고, 그 �
 
 - **원격으로 보낸 캡처**: 캡처 워커는 화면을 찍기 전에 로컬 클립보드 내용의 지문(`clipboard::context::paste_fingerprint`)을 구한다. 업로드를 보내면 mirror workspace 별 기록(`RemoteState.mirror_capture_pastes`)에 지문을 남기고, 회신에 저장 경로가 있으면 기록에 더한다. 클립보드 쓰기만 실패한 회신(`ok:false`)에도 경로가 있으면 쓴다.
 - **판정**: 그 mirror 의 터미널에 붙여넣을 때 지금 로컬 클립보드의 지문이 기록과 같으면 로컬 내용 대신 원격 경로를 bracketed paste 규칙대로 입력한다. 다르면 사용자가 캡처 뒤에 새로 복사한 것이므로 로컬 내용을 쓴다. 기록은 새 캡처가 덮어쓰고 mirror 를 제거할 때 지운다. 같은 캡처를 여러 번 붙여넣을 수 있다.
-- **로컬에서 찍은 캡처**: 로컬 캡처는 이 머신의 저장 경로를 텍스트로 올리므로 원격은 그 경로를 읽지 못한다. mirror 터미널에 붙여넣을 때 텍스트가 이 머신의 캡처 저장 폴더 바로 아래 경로이고 이미지를 읽을 수 있으면, 이미지 붙여넣기와 같이 업로드해 원격 경로를 입력한다.
-- **한계**: 내용 지문이라 캡처 전과 같은 내용을 다시 복사하면 바뀌지 않은 것으로 본다. 캡처 전에 로컬 클립보드를 읽지 못하면 그 캡처는 기록하지 않는다. RDP 처럼 원격 클립보드를 로컬로 옮기는 프로그램이 있으면 지문이 달라져 옮겨 온 로컬 내용을 쓴다.
+- **로컬에서 찍은 캡처**: 로컬 캡처는 이 머신의 저장 경로를 텍스트로 올리므로 원격은 그 경로를 읽지 못한다. mirror 터미널에 붙여넣을 때 텍스트가 이 머신의 캡처 저장 폴더 바로 아래 경로이고 이미지를 읽을 수 있으면, 이미지 붙여넣기와 같이 업로드해 원격 경로를 입력한다. 네이티브 Wayland 로 시작한 Linux 에서는 이 프로세스가 캡처와 함께 게시한 선택의 PNG 를 기다리지 않고 꺼내 같은 업로드 경로를 탄다(`TerminalClipboard::get_image`). 다른 앱이 가진 선택의 이미지는 여기서 읽지 않으므로 그때는 경로 텍스트를 그대로 보낸다.
+- **한계**: 내용 지문이라 캡처 전과 같은 내용을 다시 복사하면 바뀌지 않은 것으로 본다. 캡처 전에 로컬 클립보드를 읽지 못하면 그 캡처는 기록하지 않는다. RDP 처럼 원격 클립보드를 로컬로 옮기는 프로그램이 있으면 지문이 달라져 옮겨 온 로컬 내용을 쓴다. 네이티브 Wayland 로 시작한 Linux 에서는 지문을 arboard 로 읽는데 arboard 가 Wayland 선택을 읽지 못해 지문을 구하지 못한다. 그래서 원격으로 보낸 캡처는 기록되지 않고, mirror 터미널에 붙여넣으면 원격 경로로 바뀌지 않는다. 이 실패는 예상된 분기라 debug 로그만 남긴다(X11·XWayland 의 지문 실패는 warn).
 
 ### 결과 안내 (토스트)
 
@@ -129,7 +128,7 @@ Tasty 의 붙여넣기 단축키는 항상 로컬 클립보드를 읽고, 그 �
 | 로컬: 경로와 이미지 게시 | Success | `toast.screenshot_copied` |
 | 로컬: 경로만 게시(`TextOnly`) | Warning | `toast.screenshot_path_only`(이미지 실패 사유) |
 | 로컬: 저장했지만 클립보드 게시 실패(`Failed`) | Error | `toast.screenshot_copy_failed`(저장 경로) |
-| 사용자 취소(`Cancelled`) | 없음 | — |
+| 사용자 취소(`Cancelled`) | Info | `toast.screenshot_cancelled` |
 | 파일 없이 끝남(`NoOutput`, 취소일 수 있음) | Info | `toast.screenshot_not_taken` |
 | 권한 거절(`PermissionDenied`, macOS) | Warning | `toast.screen_recording_permission_required` |
 | 도구 없음(`Unavailable`) · 도구 실패(`Tool`) · 저장 실패(`Storage`) | Error | `toast.screenshot_tool_unavailable` · `toast.screenshot_tool_failed` · `toast.screenshot_save_failed`(사유) |
@@ -147,7 +146,7 @@ mirror 캡처는 전송을 접수한 것만으로 성공을 알리지 않는다.
 ## 인터페이스
 
 - **사용자 트리거**: `screenshot_to_clipboard` 키바인딩(`KeybindingSettings`, 기본 `ctrl+alt+s`, 전 프리셋 동일값). Settings → Keybindings → Clipboard 탭에서 편집.
-- **AI Agent (IPC/CLI)**: `clipboard.set_text` — 로컬 클립보드에 텍스트를 쓴다. IPC `{"method":"clipboard.set_text","params":{"text":"..."}}`(plugin 은 `Permission::ClipboardWrite` 필요 — plugin 호출은 App 층 IPC 분기를 거치지 않으므로 GUI · 헤드리스가 함께 쓰는 engine 라우터가 같은 처리로 답한다) / CLI `tasty clipboard set-text <text>`. 원격 mirror 캡처 전송 경로가 원격 인스턴스에서 최종적으로 클립보드에 반영하는 것과 동일한 하부 동작(`ClipboardSystem::write_text`)을 노출한 것 — attach 미니 프로토콜 자체는 이 IPC 를 경유하지 않는다(위 참고).
+- **AI Agent (IPC/CLI)**: `clipboard.set_text` — 로컬 클립보드에 텍스트를 쓴다. IPC `{"method":"clipboard.set_text","params":{"text":"..."}}`(Agent 는 `Permission::ClipboardWrite` 필요, plugin 은 권한 토큰 없이 부른다) / CLI `tasty clipboard set-text <text>`. 원격 mirror 캡처 전송 경로가 원격 인스턴스에서 최종적으로 클립보드에 반영하는 것과 동일한 하부 동작(`ClipboardSystem::write_text`)을 노출한 것 — attach 미니 프로토콜 자체는 이 IPC 를 경유하지 않는다(위 참고).
 - **원격 / 점유**: mirror 워크스페이스에 대해서만 원격 전송이 발생한다. 대상 attach 세션이 이미 그 워크스페이스를 점유하고 있어야 하며(mirror 존재의 전제조건), 점유가 아니면(이론상 불가능한 상태) 서버가 거부한다.
 
 ## 비-목표 (Out of scope)
@@ -173,13 +172,12 @@ mirror 캡처는 전송을 접수한 것만으로 성공을 알리지 않는다.
 - Given 캡처 도구가 잘린 PNG 를 남김 When 캡처 트리거 Then 그 파일을 지우고 다음 후보를 시도한다.
 - Given macOS 에서 화면 기록 권한이 미승인 When 캡처 트리거 Then 취소와 구분되는 권한 안내 토스트가 뜬다(클립보드는 바뀌지 않는다).
 - Given 로컬 캡처가 경로와 이미지를 함께 게시 When 결과를 처리 Then 요청한 윈도우에 성공 토스트가 한 번 뜬다. 경로만 게시했으면 성공이 아니라 경고 토스트다.
-- Given 캡처 도구가 없거나 실패하거나 저장에 실패 When 캡처 트리거 Then 요청한 윈도우에 사유가 담긴 오류 토스트가 뜨고, 사용자 취소에는 토스트가 없다.
+- Given 캡처 도구가 없거나 실패하거나 저장에 실패 When 캡처 트리거 Then 요청한 윈도우에 사유가 담긴 오류 토스트가 뜨고, 확인된 사용자 취소에는 정보 토스트가 뜬다.
 - Given 캡처를 기다리는 동안 다른 윈도우로 포커스를 옮김 When 결과가 도착 Then 토스트는 요청한 윈도우에 뜬다. 요청한 윈도우가 닫혔으면 어느 윈도우에도 뜨지 않는다.
 - Given 동시에 올린 두 mirror 캡처 When 회신이 역순으로 오거나 같은 upload_id 의 회신이 두 번 옴 Then 각 요청은 자기 회신으로 한 번만 안내되고 기다리지 않는 회신은 안내되지 않는다.
 - Given mirror 업로드를 보낸 뒤 회신 전에 연결이 끊김 Then 요청한 윈도우에 복사가 확인되지 않았다는 안내가 뜬다.
 - Given `clipboard.set_text` IPC 호출(text 파라미터 포함) Then 로컬 클립보드가 그 텍스트로 바뀐다.
-- Given plugin 이 `ClipboardWrite` 권한 없이 `clipboard.set_text` 호출 Then permission_denied.
-- Given `ClipboardWrite` 권한을 가진 plugin 의 `clipboard.set_text` 호출 Then 호스트 클립보드가 그 텍스트로 바뀌고 plugin 은 `{"ok": true}` 를 받는다.
+- Given Agent 세션이 `clipboard.write` 권한 없이 `clipboard.set_text` 호출 Then permission_denied.
 
 ### 검증 범위
 
@@ -189,10 +187,7 @@ mirror 캡처는 전송을 접수한 것만으로 성공을 알리지 않는다.
 
 로컬 캡처와 취소는 Xvfb 환경에서 입력을 주입하고 X11 클립보드를 읽어 확인했다.
 당시 GNOME 캡처 포털이 없어 테스트용 shim과 `scrot`으로 성공·파일 미생성을 재현했으므로,
-이 결과가 네이티브 영역 선택 UI의 검증을 뜻하지는 않는다. `clipboard.set_text`는 실제 CLI로,
-권한 거절은 `plugin_missing_clipboard_write_denied_for_clipboard_set_text` 단위 시험으로 확인했다.
-plugin 호출 경로는 헤드리스 dispatch 시험(`a_plugin_clipboard_write_reaches_the_host_clipboard`, 가짜 클립보드)과
-macOS 가상머신의 GUI 인스턴스에서 에이전트 세션 상태줄 복사 뒤 `pbpaste` 로 확인했다.
+이 결과가 네이티브 영역 선택 UI의 검증을 뜻하지는 않는다. `clipboard.set_text`는 실제 CLI로 확인했다.
 
 결과 분류의 후보 순서·폴백·멈춤은 임시 `PATH` 의 도구 shim 으로 단위 시험한다
 (`crates/tasty-platform/src/screen_capture/linux_tests.rs`). shim 결과는 OS 네이티브 취소의 검증이 아니다.
@@ -207,7 +202,7 @@ Windows client 에서 Xvfb 디스플레이의 Linux GUI 서버로 SSH 터널을 
 - 캡처: `crates/tasty-platform/src/screen_capture.rs`(`capture_interactive`, 플랫폼별 `capture_to_path`, `validate_png`, Linux 후보 실행 `linux::run_candidates`).
 - App 폴링/스레딩: `src/app/screenshot_capture.rs`(`poll_screenshot_captures`/`trigger_pending_screenshot_captures`/`drain_screenshot_capture_results`), `src/app.rs`(`screenshot_capture_tx/rx`), `src/app/event.rs`(`AppEvent::ScreenshotCaptureReady`).
 - 큐: `src/remote/state.rs`의 `RemoteState.pending_screenshot_captures` — 원 mirror workspace와 View를 보관하며 `src/app/engine_action.rs`에서 채운다.
-- mirror 붙여넣기: `src/view/main/clipboard.rs`(`paste_to_terminal`, `replace_local_capture_path`), `src/clipboard/context.rs`(`paste_fingerprint`), `src/remote/state.rs`(`MirrorCapturePaste`), `src/app/screenshot_capture.rs`(`remember_mirror_capture`), `src/app/attach_client/output.rs`(`apply_capture_result`).
+- mirror 붙여넣기: `src/view/main/clipboard.rs`(`paste_to_terminal_on`, `replace_local_capture_path`), `src/clipboard/context.rs`(`paste_fingerprint`), `src/remote/state.rs`(`MirrorCapturePaste`), `src/app/screenshot_capture.rs`(`remember_mirror_capture`), `src/app/attach_client/output.rs`(`apply_capture_result`).
 - 키바인딩: `crates/tasty-settings/src/keybindings.rs`(`screenshot_to_clipboard` 필드 + `default_screenshot_to_clipboard`), `presets.rs`(4 프리셋 공통값), `crud.rs`(`GENERAL_BINDING_FIELDS`/`get_bindings(_mut)`), 매치는 `src/adapters/ui/input/shortcuts/keybinding.rs`(`match_capture_bindings`). Settings UI: `src/view/settings/ui/keybindings_tab.rs`(Clipboard 서브탭).
 - 클립보드 게시: `src/ports/clipboard.rs`(`ClipboardImage`, `CaptureCopy`, `publish_text_with_image`), `src/clipboard/capture_image.rs`(`decode_png`), `src/clipboard/files.rs`(`write_text_and_image`)와 `files/x11.rs`·`files/windows.rs`·`files/format.rs`(`dib`, `unicode_text`), `crates/tasty-platform/src/pasteboard.rs`(macOS), `src/adapters/production/arboard_clip.rs`.
 - 원격 전송(client): `src/app/attach_client/bulk.rs`(`forward_capture_to_remote_clipboard`), `src/app/attach_client/wire.rs`(`send_control_frame`, `parse_capture_result`), `src/app/attach_client/output/apply_event.rs`(`MirrorEvent::CaptureResult`).

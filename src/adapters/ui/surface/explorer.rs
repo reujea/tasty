@@ -32,12 +32,11 @@ pub(crate) use crate::core::file_kind::is_image_ext;
 use crate::i18n::{t, t_fmt};
 use crate::settings::EffectiveFont;
 use crate::theme;
+pub(crate) use enclosing::EnclosingRow;
 pub(crate) use kind::{file_kind_word, kind_word};
 use view::{DirEntryInfo, ExplorerView, LoadState, human_size};
 use visible_rows::{GridMetrics, grid_metrics, open_span, scroll_target};
 
-/// grid 셀 폭.
-const CELL_W: LogicalPx = LogicalPx(80.0);
 /// 사이드바 폭 (logical px — design `ExpSidebar` width 196).
 const SIDEBAR_W: LogicalPx = LogicalPx(196.0);
 
@@ -111,13 +110,10 @@ pub enum ExplorerMenuTarget {
 /// 넘긴다. `egui_panels`에서 즐겨찾기와 잘라내기 목록을 미리 꺼내 두는 것과 같은
 /// 이유다.
 pub struct ExplorerInput<'a> {
-    /// 이 surface가 현재 포커스를 가지고 있는지. egui 이벤트 큐는 전역이라, 이 조건이
-    /// 없으면 한 번의 입력이 열려 있는 모든 탐색기의 선택을 동시에 움직인다.
-    pub focused: bool,
-    /// 팝업·모달·입력 다이얼로그가 떠 있는지. 그런 상태에서도 키 입력은 egui로 들어오므로
-    /// (`view::main`의 전달 조건이 `overlay_open || egui_surface`다) 여기서 막지 않으면
-    /// 뒤에 있는 탐색기의 선택이 사용자 모르게 움직인다.
-    pub overlay_open: bool,
+    /// 지금 그리는 입력 몫의 키를 이 surface 가 받는지(`MainViewState::pass_key_node` 가 이 surface 노드). egui 이벤트 큐는
+    /// 전역이라, 이 조건이 없으면 한 번의 입력이 열려 있는 모든 탐색기의 선택을 동시에 움직이고, 팝업·무대가
+    /// 받은 키로 뒤에 있는 탐색기의 선택이 사용자 모르게 움직인다.
+    pub takes_keys: bool,
     /// 수식 키 없이 단축키로 등록된 영숫자. 그 글자는 단축키가 가져간다
     /// (`type_ahead::unmodified_binding_chars`).
     pub shortcut_chars: &'a HashSet<char>,
@@ -200,8 +196,8 @@ pub fn draw_explorer(
     });
 
     // 탐색기 빈 영역에서도 탐색기 메뉴를 사용한다. 하위 위젯이 처리한 클릭은 건드리지 않는다.
-    // 권한 거부 경로는 붙여넣을 수 없어 제외한다.
-    if action.is_none() && !matches!(view.state, LoadState::NoPermission) {
+    // 빈 영역 메뉴를 열지 않는 폴더는 `ExplorerView::opens_empty_area_menu` 가 정한다.
+    if action.is_none() && view.opens_empty_area_menu() {
         let pos = ui.input(|i| {
             if i.pointer.secondary_clicked() {
                 i.pointer.interact_pos()
@@ -466,7 +462,7 @@ fn seg_toggle_width(theme: &Theme) -> f32 {
 }
 
 /// grid/list/detail 아이콘 토글 (design `SegToggle`): 컨테이너 surface-raised +
-/// border-default 1px + radius, active 세그먼트 = segtoggle-on-bg 채움 + segtoggle-on-fg,
+/// border-strong 1px + radius, active 세그먼트 = segtoggle-on-bg 채움 + segtoggle-on-fg,
 /// inactive = text-muted. tooltip 은 i18n 라벨(텍스트 라벨 제거 대신 aria/tooltip 유지).
 fn seg_toggle(
     ui: &mut egui::Ui,
@@ -486,7 +482,7 @@ fn seg_toggle(
         rect,
         theme.corner_radius.value(),
         theme.surface_raised().to_egui(),
-        egui::Stroke::new(theme.border_width.value(), theme.border_default().to_egui()),
+        egui::Stroke::new(theme.border_width.value(), theme.border_strong().to_egui()),
         egui::StrokeKind::Inside,
     );
     let segs = [
@@ -560,6 +556,7 @@ fn sidebar(
         0.0,
         theme.bg_sidebar().to_egui(),
     );
+    view.ops.drag.reserve_sidebar(ui);
     ui.spacing_mut().item_spacing.y = 0.0;
 
     let current = panel.current_root().to_path_buf();
@@ -642,17 +639,9 @@ fn favorites_empty(ui: &mut egui::Ui, theme: &Theme) {
         ui.spacing_mut().item_spacing.x = theme.spacing_xs.value();
         let sz = theme.icon_glyph_size_sm.value();
         let (r, _) = ui.allocate_exact_size(egui::vec2(sz, sz), egui::Sense::hover());
-        // 즐겨찾기 별 아이콘 톤. 대응 토큰 없음 — 같은 아이콘이 두 곳에서
-        // 서로 다른 값을 쓴다(수렴은 디자인 판단).
-        const FAV_STAR_ICON_OPACITY: f32 = 0.55;
+        // 빈 즐겨찾기 별은 포트 창 빈 별과 같은 물러나는 글리프 역할이다.
         icons::STAR
-            .image(
-                sz,
-                theme
-                    .text_muted()
-                    .to_egui()
-                    .gamma_multiply(FAV_STAR_ICON_OPACITY),
-            )
+            .image(sz, theme.glyph_dim().to_egui())
             .paint_at(ui, r);
         ui.label(
             egui::RichText::new(t("explorer.sidebar.favorites_empty"))
@@ -695,7 +684,8 @@ fn favorites_empty(ui: &mut egui::Ui, theme: &Theme) {
 }
 
 /// 즐겨찾기 한 행. 클릭 → 해당 경로로 이동, 우클릭 → 컨텍스트 메뉴.
-/// 별은 채운 별(STAR_FILL) + accent-warning(골드), 현재 폴더면 surface-active 하이라이트.
+/// 별은 채운 별(STAR_FILL)이고 색이 뜻을 담는 글리프다. 쉴 때 accent-warning-glyph, 현재 폴더면
+/// surface-active 하이라이트 위에서 accent-warning-on-active.
 fn favorite_row(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -704,8 +694,13 @@ fn favorite_row(
     action: &mut Option<ExplorerAction>,
 ) {
     let star = icons::STAR_FILL;
-    let star_color = theme.accent_warning_glyph().to_egui();
     let selected = fav.path == current;
+    let star_color = if selected {
+        theme.accent_warning_on_active()
+    } else {
+        theme.accent_warning_glyph()
+    }
+    .to_egui();
     let resp = tree_row(
         ui,
         theme,
@@ -742,7 +737,7 @@ fn sidebar_caption(ui: &mut egui::Ui, theme: &Theme, text: &str) {
         ui.add_space(theme.spacing_sm.value());
         ui.label(
             egui::RichText::new(text.to_uppercase())
-                .font(egui::FontId::monospace(theme.font_size_micro.value()))
+                .font(tasty_ui_widgets::label_font(theme.font_size_micro.value()))
                 .color(theme.text_muted().to_egui()),
         );
     });
@@ -769,15 +764,20 @@ fn tree_node(
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| dir.to_string_lossy().to_string());
     let folder = icons::FOLDER;
-    let folder_color = theme.text_muted().to_egui();
     let selected = dir == current;
+    // 폴더는 모양 글리프라 선택 행에서는 행 잉크(text-on-active)를 쓴다. tree_row 가 선택 행에 넘기는
+    // 아이콘 잉크는 선택 표지 강조색이라 쓰지 않고, 쉴 때·hover 는 tree_row 가 넘기는 잉크를 쓴다.
+    let selected_ink = theme.text_on_active().to_egui();
     let resp = tree_row(
         ui,
         theme,
         depth,
         has_children,
         open,
-        Some(&|ui, rect, _c| folder.image(rect.height(), folder_color).paint_at(ui, rect)),
+        Some(&|ui, rect, c| {
+            let ink = if selected { selected_ink } else { c };
+            folder.image(rect.height(), ink).paint_at(ui, rect)
+        }),
         &name,
         None,
         selected,
@@ -855,6 +855,9 @@ fn content(
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
             let ui = &mut preview::split(ui, theme, view, id_suffix);
+            let bed = tasty_ui_widgets::surface_bed(theme, view.bed_focused);
+            ui.painter().rect_filled(ui.max_rect(), 0.0, bed);
+            view.ops.drag.reserve_files(ui);
             if state_screen::show_for(ui, theme, view, &root, action)
                 || state_screen::show_find(ui, theme, view, action)
             {
@@ -897,8 +900,8 @@ fn content(
         },
     );
 
-    // 빈 영역 우클릭 → cwd 메뉴 (권한 거부 상태는 제외 — 붙여넣기 불가).
-    if !matches!(view.state, LoadState::NoPermission) {
+    // 빈 영역 우클릭 → cwd 메뉴(열 수 있는 폴더만, `ExplorerView::opens_empty_area_menu`).
+    if view.opens_empty_area_menu() {
         handle_background_context(ui, view, body.response.rect, &root, action);
     }
     self::view::ops::footer(ui, theme, view, body.response.rect, action, status_line);
@@ -1041,8 +1044,7 @@ fn apply_type_ahead(ui: &egui::Ui, view: &mut ExplorerView, input: &ExplorerInpu
     // 휠로 다른 곳을 보는 동안에도 화면이 끌려간다. 방금 만든 항목은 목록에 나타난 프레임에 한 번 스크롤한다.
     view.scroll_to = view.take_reveal();
 
-    if !input.focused
-        || input.overlay_open
+    if !input.takes_keys
         || view.text_input_active()
         || !matches!(view.state, LoadState::Ok)
         || view.entries.is_empty()
@@ -1101,6 +1103,7 @@ struct EntryCtx<'a> {
     query: &'a str,
     root: &'a Path,
     metrics: GridMetrics,
+    parent: tasty_ui_widgets::RowParent,
 }
 
 /// 첫 줄(`..`·이름 입력 칸과 그 뒤 항목)은 늘 그리고, 그 아래 줄은 화면에 걸친 줄만 그린다.
@@ -1122,23 +1125,26 @@ fn grid_view(
         query: &query,
         root,
         metrics: grid_metrics(theme, font),
+        parent: tasty_ui_widgets::RowParent::bed(view.bed_focused),
     };
     let parent = parent_nav_target(root).filter(|_| view.search_root().is_none());
     let lead = usize::from(parent.is_some());
     let at = create::place::slot_index(view);
     let count = view.shown_count() + usize::from(at.is_some());
-    let cols = (((ui.available_width() + gap) / (CELL_W.value() + gap)).floor() as usize).max(1);
+    let cell_w = theme.explorer_grid_cell_width().value();
+    let cols = (((ui.available_width() + gap) / (cell_w + gap)).floor() as usize).max(1);
     let in_first = cols.saturating_sub(lead).min(count);
     let rest_lines = (count - in_first).div_ceil(cols);
     let target = scroll_target(view).map(|t| create::place::virtual_index(at, t));
     ui.spacing_mut().item_spacing = egui::vec2(gap, 0.0);
-    view.note_grid(ui, (CELL_W.value(), ctx.metrics.cell_h), gap, (cols, lead));
+    view.note_grid(ui, (cell_w, ctx.metrics.cell_h), gap, (cols, lead));
     create::place::fit_layout(view, at, |l| l.lead += 1);
 
     ui.horizontal(|ui| {
         if let Some(p) = &parent {
             let (dd, up) = (dotdot_entry(p.clone()), EntryCtx { query: "", ..ctx });
-            let resp = grid_cell(ui, &up, &dd, (false, false), None);
+            let tinted = view.ops.drag.drops_on(&dd.path);
+            let resp = grid_cell(ui, &up, &dd, (false, false, tinted), None);
             if resp.double_clicked() && action.is_none() {
                 *action = Some(ExplorerAction::Navigate(p.clone()));
             }
@@ -1169,7 +1175,8 @@ fn grid_entry(
     action: &mut Option<ExplorerAction>,
 ) {
     let cut = ctx.cut_pending.contains(&e.path);
-    let state = (view.selected.contains(&e.path), cut);
+    let under_drop = view.ops.drag.drops_on(&e.path);
+    let state = (view.selected.contains(&e.path), cut, under_drop);
     let thumb = view.thumbs.texture(ui.ctx(), e, view.is_remote());
     // 보이는 칸만 그리므로 칸의 위젯 id 를 화면 위치가 아니라 항목 경로에 묶는다.
     // 그래야 스크롤해도 누름·hover 상태가 같은 항목에 남는다.
@@ -1194,19 +1201,22 @@ fn grid_cell(
     ui: &mut egui::Ui,
     ctx: &EntryCtx<'_>,
     e: &DirEntryInfo,
-    (selected, cut): (bool, bool),
+    (selected, cut, under_drop): (bool, bool, bool),
     thumb: Option<&egui::TextureHandle>,
 ) -> egui::Response {
     let EntryCtx { theme, query, .. } = *ctx;
     let GridMetrics { slot, cell_h, .. } = ctx.metrics;
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(CELL_W.value(), cell_h), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(theme.explorer_grid_cell_width().value(), cell_h),
+        egui::Sense::click(),
+    );
     let p = ui.painter_at(rect);
 
     let state = tasty_ui_widgets::RowState::from_response(selected, &resp);
     state.paint_fill(&p, rect, theme.corner_radius.value(), theme);
 
-    let (icon, glyph_color) = entry_style::entry_icon(theme, e, selected);
+    let ink = entry_style::RowInk::of(state.under_drop(under_drop), ctx.parent, cut);
+    let (icon, glyph_color) = entry_style::entry_icon(theme, e, selected, ink.tinted());
     // 선택 행의 모양 글리프만 hover·press 잉크로 바꾼다. hue 글리프는 on-active 띠를 유지한다.
     let glyph_color = if glyph_color == theme.text_on_active().to_egui() {
         state.glyph(theme).to_egui()
@@ -1223,18 +1233,7 @@ fn grid_cell(
     thumbs::paint_slot(ui, theme, glyph_rect, thumb, icon, glyph_color);
 
     // 이름은 위에서부터 최대 세 줄로 표시하고 넘치면 끝을 줄인다.
-    let parent = tasty_ui_widgets::RowParent::Base;
-    let rest_ink = if cut {
-        theme.cut_pending_fg()
-    } else {
-        theme.text_secondary()
-    };
-    let rest = state.label(theme, parent, rest_ink).to_egui();
-    let label_color = if state.is_selected() || cut {
-        rest
-    } else {
-        entry_style::name_fg(theme, e, selected, rest)
-    };
+    let label_color = ink.name(theme, e, theme.text_secondary());
     let mut job = find::name_job(
         theme,
         &e.name,
@@ -1251,7 +1250,8 @@ fn grid_cell(
     // 링크는 마지막 줄 끝에 link 글리프가 들어갈 폭을 남긴다.
     let tail = link::has_tail(e).then(|| link::tail_width(theme, e));
     job.wrap = egui::text::TextWrapping {
-        max_width: (CELL_W - theme.spacing_xs.scaled(2.0)).value() - tail.unwrap_or(0.0),
+        max_width: (theme.explorer_grid_cell_width() - theme.spacing_xs.scaled(2.0)).value()
+            - tail.unwrap_or(0.0),
         max_rows: 3,
         overflow_character: Some('…'),
         ..Default::default()
@@ -1283,16 +1283,17 @@ fn list_view(
     let query = view.find_query().to_owned();
     if let Some(p) = parent_nav_target(root).filter(|_| view.search_root().is_none()) {
         let up = icons::FOLDER;
-        let resp = tree_row(
+        let dd = dotdot_entry(p.clone());
+        let rest = entry_style::RowInk::at_rest(view, &dd, false);
+        let (resp, _) = tree_row_with_tail_fg(
             ui,
             theme,
-            0,
-            false,
-            false,
             Some(&|ui, rect, c| up.image(rect.height(), c).paint_at(ui, rect)),
             "..",
-            None,
+            "",
             false,
+            0.0,
+            Some(rest.name(theme, &dd, theme.tree_row_fg())),
         );
         if resp.double_clicked() && action.is_none() {
             *action = Some(ExplorerAction::Navigate(p));
@@ -1313,8 +1314,15 @@ fn list_view(
             create::name_row(ui, theme, view, create::Slot::List, action);
         }
         let selected = view.selected.contains(&e.path);
-        let (icon, glyph_color) = entry_style::entry_icon(theme, e, selected);
         let cut = cut_pending.contains(&e.path);
+        let ink = entry_style::RowInk::at_rest(view, e, cut);
+        let row = egui::vec2(ui.available_width(), row_h);
+        // 행 상태는 행 위젯이 고른다. 누른 동안이 아니면 포인터 아래 행은 쉬는 행이 아니다.
+        let resting = ui.input(|i| i.pointer.any_down())
+            || !ui.rect_contains_pointer(egui::Rect::from_min_size(ui.cursor().min, row));
+        let tinted = ink.tinted() && resting;
+        let (icon, glyph_color) = entry_style::entry_icon(theme, e, selected, tinted);
+        let rest = ink.name(theme, e, theme.tree_row_fg());
         // 보이는 줄만 그리므로 줄의 위젯 id 를 화면 위치가 아니라 항목 경로에 묶는다.
         let resp = ui
             .push_id(&e.path, |ui| {
@@ -1331,9 +1339,9 @@ fn list_view(
                         &query,
                         selected,
                         tail,
+                        rest,
                     )
                 } else {
-                    let rest = entry_style::rest_fg(theme, e);
                     tree_row_with_tail_fg(
                         ui,
                         theme,
@@ -1342,7 +1350,7 @@ fn list_view(
                         &query,
                         selected,
                         tail,
-                        rest,
+                        Some(rest),
                     )
                 };
                 if tail > 0.0 {
@@ -1439,6 +1447,7 @@ fn detail_view(
                 }
                 let cut = cut_pending.contains(&row.path);
                 let sel = row.name != ".." && view.selected.contains(&row.path);
+                let ink = entry_style::RowInk::in_table(ui, view, row, cut, sel);
                 // 하위 폴더 검색은 Name 뒤에 Folder 를 두고 Type 을 뺀다. 열 번호를 평소 배치로 옮긴다.
                 let col = match (&search_root, col) {
                     (Some(_), 1) => 4,
@@ -1456,13 +1465,9 @@ fn detail_view(
                             let sz = th.icon_glyph_size_md.value();
                             let (rect, _) =
                                 ui.allocate_exact_size(egui::vec2(sz, sz), egui::Sense::hover());
-                            let (icon, c) = entry_style::entry_icon(th, row, sel);
+                            let (icon, c) = entry_style::entry_icon(th, row, sel, ink.tinted());
                             icon.image(sz, c).paint_at(ui, rect);
-                            let name_fg = if cut && !sel {
-                                th.cut_pending_fg().to_egui()
-                            } else {
-                                entry_style::name_fg(th, row, sel, th.table_row_fg().to_egui())
-                            };
+                            let name_fg = ink.name(th, row, th.table_row_fg());
                             let mut job = find::name_job(
                                 th,
                                 &row.name,
@@ -1508,11 +1513,7 @@ fn detail_view(
                 // Type 열만 본문 글꼴 크기로, 나머지 값은 고정폭으로 쓴다.
                 let text =
                     egui::RichText::new(display_text::nfc(&text.unwrap_or_default()).into_owned())
-                        .color(if sel {
-                            th.table_row_fg_selected().to_egui()
-                        } else {
-                            th.text_muted().to_egui()
-                        });
+                        .color(ink.meta(th));
                 let size = th.font_size_caption.value();
                 // Type 열은 좁아 낱말을 말줄임하고, 줄였으면 호버에 전체 낱말이 보인다.
                 if col == 3 {
@@ -1603,7 +1604,12 @@ fn tool_icon(ui: &mut egui::Ui, theme: &Theme, icon: Icon, enabled: bool, tip: &
 }
 
 #[cfg(test)]
+mod grid_zoom_tests;
+#[cfg(test)]
 mod virtual_tests;
+
+#[cfg(test)]
+mod seg_toggle_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1642,8 +1648,7 @@ mod tests {
         };
         let shortcut_chars = std::collections::HashSet::new();
         let input = super::ExplorerInput {
-            focused: false,
-            overlay_open: false,
+            takes_keys: false,
             shortcut_chars: &shortcut_chars,
         };
         let out = ctx.run(
@@ -1697,6 +1702,154 @@ mod tests {
                     rect.max.y <= cell_h && clip.contains_rect(rect),
                     "{label}: 상태줄이 칸 밖에 있거나 잘린다: {rect:?} clip {clip:?}"
                 );
+            }
+        }
+    }
+
+    /// 즐겨찾기 빈 상태를 그리고 안내 글자 앞 별 글리프의 사각형과 tint 를 돌려준다.
+    fn favorites_empty_star(theme: &super::Theme) -> (egui::Rect, egui::Color32) {
+        crate::i18n::init("en");
+        let ctx = egui::Context::default();
+        // 글리프는 SVG 그림이다. 로더가 없으면 칠해지지 않는다.
+        egui_extras::install_image_loaders(&ctx);
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| super::favorites_empty(ui, theme));
+            });
+            shapes = out.shapes.into_iter().map(|c| c.shape).collect::<Vec<_>>();
+        }
+        let label = crate::i18n::t("explorer.sidebar.favorites_empty");
+        let line = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+            .expect("빈 즐겨찾기 안내 글자가 없다");
+        let sz = theme.icon_glyph_size_sm.value();
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Mesh(m) => {
+                    Some((m.calc_bounds(), m.vertices.first().map(|v| v.color)?))
+                }
+                egui::Shape::Rect(r) if r.brush.is_some() => Some((r.rect, r.fill)),
+                _ => None,
+            })
+            .find(|(r, _)| {
+                (r.width() - sz).abs() < 0.5
+                    && r.right() <= line.left()
+                    && r.center().y > line.top()
+                    && r.center().y < line.bottom()
+            })
+            .expect("빈 즐겨찾기 안내 앞 별 글리프가 없다")
+    }
+
+    /// 빈 즐겨찾기 별은 투명도 배수 없이 glyph_dim 으로 칠한다(포트 창 빈 별과 같은 역할).
+    #[test]
+    fn the_empty_favorites_star_is_glyph_dim_without_an_opacity_factor() {
+        let file = tasty_themes::ThemeFile::parse(tasty_themes::LATTE_TOML_TEXT).expect("latte");
+        let (partial, is_light) = file.to_partial();
+        let mut colors = tasty_themes::mocha_fallback_colors();
+        colors.apply_partial(&partial);
+        let latte = super::Theme::with_colors(colors, is_light.unwrap_or(true));
+        for (name, theme) in [("mocha", tasty_themes::mocha_fallback()), ("latte", latte)] {
+            let (rect, tint) = favorites_empty_star(&theme);
+            assert_eq!(
+                tint,
+                theme.glyph_dim().to_egui(),
+                "{name}: 빈 즐겨찾기 별 {rect:?} 의 tint 가 glyph_dim 이 아니다"
+            );
+        }
+    }
+
+    /// Mocha 와 Latte 기본 테마.
+    fn mocha_and_latte() -> [(&'static str, super::Theme); 2] {
+        let file = tasty_themes::ThemeFile::parse(tasty_themes::LATTE_TOML_TEXT).expect("latte");
+        let (partial, is_light) = file.to_partial();
+        let mut colors = tasty_themes::mocha_fallback_colors();
+        colors.apply_partial(&partial);
+        let latte = super::Theme::with_colors(colors, is_light.unwrap_or(true));
+        [("mocha", tasty_themes::mocha_fallback()), ("latte", latte)]
+    }
+
+    /// 사이드바 행 하나를 포인터 없이 그리고, 행 안에 칠한 글리프 하나의 tint 를 돌려준다.
+    fn row_glyph_tint(mut draw: impl FnMut(&mut egui::Ui)) -> egui::Color32 {
+        let ctx = egui::Context::default();
+        // 글리프는 SVG 그림이다. 로더가 없으면 칠해지지 않는다.
+        egui_extras::install_image_loaders(&ctx);
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| draw(ui));
+            });
+            shapes = out.shapes.into_iter().map(|c| c.shape).collect::<Vec<_>>();
+        }
+        let glyphs: Vec<_> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    m.vertices.first().map(|v| v.color)
+                }
+                egui::Shape::Rect(r) if r.brush.is_some() => Some(r.fill),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            glyphs.len(),
+            1,
+            "행 안의 글리프가 하나가 아니다: {glyphs:?}"
+        );
+        glyphs[0]
+    }
+
+    /// 트리 폴더 글리프는 선택 행에서 text_on_active, 쉴 때 tree_row 가 넘기는 잉크로 칠한다.
+    #[test]
+    fn the_tree_folder_glyph_takes_text_on_active_on_the_selected_row() {
+        let dir = PathBuf::from("/tasty-test-no-such-dir/tree");
+        let other = PathBuf::from("/tasty-test-no-such-dir/other");
+        for (name, theme) in mocha_and_latte() {
+            for (current, want, state) in [
+                (&dir, theme.text_on_active().to_egui(), "선택"),
+                (
+                    &other,
+                    tasty_ui_widgets::RowState::Rest.glyph(&theme).to_egui(),
+                    "쉼",
+                ),
+            ] {
+                let mut view = super::ExplorerView::new();
+                let tint = row_glyph_tint(|ui| {
+                    let mut action = None;
+                    super::tree_node(ui, &theme, &mut view, &dir, 0, current, &mut action, None);
+                });
+                assert_eq!(tint, want, "{name} {state} 행: 폴더 글리프 잉크");
+            }
+        }
+    }
+
+    /// 즐겨찾기 별은 선택 행에서 accent_warning_on_active, 쉴 때 accent_warning_glyph 로 칠한다.
+    #[test]
+    fn the_favorite_star_takes_accent_warning_on_active_on_the_selected_row() {
+        let fav = crate::core::explorer_favorites::ExplorerFavorite {
+            label: "tree".into(),
+            path: PathBuf::from("/tasty-test-no-such-dir/tree"),
+        };
+        let other = PathBuf::from("/tasty-test-no-such-dir/other");
+        for (name, theme) in mocha_and_latte() {
+            for (current, want, state) in [
+                (
+                    &fav.path,
+                    theme.accent_warning_on_active().to_egui(),
+                    "선택",
+                ),
+                (&other, theme.accent_warning_glyph().to_egui(), "쉼"),
+            ] {
+                let tint = row_glyph_tint(|ui| {
+                    let mut action = None;
+                    super::favorite_row(ui, &theme, &fav, current, &mut action);
+                });
+                assert_eq!(tint, want, "{name} {state} 행: 즐겨찾기 별 잉크");
             }
         }
     }

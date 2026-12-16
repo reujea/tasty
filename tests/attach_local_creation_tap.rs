@@ -75,3 +75,50 @@ fn a_refused_pty_adopt_leaves_the_pty_headless_for_an_unheld_workspace() {
         "점유되지 않은 workspace 의 surface 는 attach 멤버가 아니다: {entry}"
     );
 }
+
+/// A single-surface holder keeps its connection when the server replaces the PTY.
+#[test]
+fn a_single_surface_respawn_resumes_output_and_refreshes_the_paste_target() {
+    use attach_common::{
+        TAG_DATA, open_surface_attach, read_frame, wait_for_control_event, write_control_frame,
+    };
+
+    let server = common::shared();
+    let ws = server.create_workspace("single-surface-respawn");
+    let sid = ws.surface_id;
+    let (mut stream, attached) = open_surface_attach(server.port(), sid);
+    assert_eq!(attached["event"], "attached");
+    write_control_frame(&mut stream, &json!({"event":"input_receipt_opt_in"}));
+    let old = wait_for_control_event(&mut stream, "input_target");
+    assert_eq!(old["surface_id"], sid);
+    server.call("surface.respawn_terminal", json!({"surface_id":sid}));
+    let fresh = wait_for_control_event(&mut stream, "input_target");
+    assert_eq!(fresh["surface_id"], sid);
+    assert_ne!(old["token"], fresh["token"]);
+    for (sequence, target, accepted) in [(1, old, false), (2, fresh, true)] {
+        write_control_frame(
+            &mut stream,
+            &json!({
+                "event":"receipted_paste", "epoch":1, "sequence":sequence,
+                "surface_id":sid, "target_token":target["token"], "path":"retap_marker"
+            }),
+        );
+        let receipt = wait_for_control_event(&mut stream, "input_receipt");
+        assert_eq!(receipt["sequence"], sequence);
+        assert_eq!(receipt["accepted"], accepted, "{receipt}");
+    }
+    // Ask for fresh output after the receipt, which can itself follow the echoed paste.
+    attach_common::write_surface_input(&mut stream, b"retap_live_output");
+    let mut output = Vec::new();
+    let marker = b"retap_live_output";
+    while output.len() < 65536 {
+        let (tag, data) = read_frame(&mut stream);
+        if tag == TAG_DATA {
+            output.extend(data);
+            if output.windows(marker.len()).any(|s| s == marker) {
+                return;
+            }
+        }
+    }
+    panic!("no output from the replacement terminal");
+}

@@ -34,7 +34,7 @@ fn disable_text() -> (&'static str, &'static str) {
         crate::i18n::t("popup.mouse_capture_banner_menu.disable_suffix"),
     )
 }
-/// `code`(en·ko·ja) 로케일의 두 행 고정 문구(앞, 뒤). 본체 `row_labels` 와 같은 키 쌍을 그 언어의
+/// 내장 언어 `code` 로케일의 두 행 고정 문구(앞, 뒤). 본체 `row_labels` 와 같은 키 쌍을 그 언어의
 /// `lang/{code}.toml` 에서 읽으므로 번역이 바뀌면 예제도 따라 바뀐다. en 은 갤러리 기본 언어다.
 fn locale_texts(code: &str) -> [(&'static str, &'static str); 2] {
     use crate::i18n::t_lang;
@@ -273,8 +273,9 @@ pub fn draw_elastic(ui: &mut egui::Ui, theme: &Theme) {
     );
 }
 
-/// 시안 "Row copy — en / ko / ja". 세 언어의 두 행을 본체와 같은 키로 그린다.
-/// en 은 앞 문구만, ko·ja 는 뒤 문구만 쓴다. 긴 이름 예제는 288 상한에서 이름만 줄어드는지 보인다.
+/// 시안 "Row copy — en / ko / ja / zh-Hans". en·ko·ja 예제 메뉴와 모든 내장 언어의 두 행 문구 표를
+/// 본체와 같은 키로 그린다. en 은 앞 문구만, ko·ja 는 뒤 문구만, zh-Hans 는 앞뒤 문구를 모두 쓴다.
+/// 긴 이름 예제는 288 상한에서 이름만 줄어드는지 보인다.
 pub fn draw_row_copy(ui: &mut egui::Ui, theme: &Theme) {
     spec::stage(ui, theme, StageVariant::Tight, |ui| {
         egui::Frame::new()
@@ -333,7 +334,7 @@ pub fn draw_row_copy(ui: &mut egui::Ui, theme: &Theme) {
     );
 }
 
-/// `code`(en·ko·ja) 로케일의 이름 미상 문구. 본체 `unknown_copy` 와 같은 키를 그 언어 파일에서 읽는다.
+/// 내장 언어 `code` 로케일의 이름 미상 문구. 본체 `unknown_copy` 와 같은 키를 그 언어 파일에서 읽는다.
 fn unknown_texts(code: &str) -> BannerMoreUnknownCopy<'static> {
     use crate::i18n::t_lang;
     BannerMoreUnknownCopy {
@@ -375,8 +376,8 @@ fn unknown_menu(ui: &mut egui::Ui, theme: &Theme, copy: BannerMoreUnknownCopy<'_
 }
 
 /// 시안 "Program name unknown — rows shown disabled". 이름을 모를 때도 ⋯ 는 그대로 그리고(예약 56),
-/// 메뉴는 사유 줄 + 구분선 + 비활성 두 행이다. 원격 mirror 는 이름이 늘 미상이라 이 메뉴가 곧 mirror 의
-/// 메뉴다(별도 예제 없음).
+/// 메뉴는 사유 줄 + 구분선 + 비활성 두 행이다. 원격 mirror 는 서버가 보낸 이름을 쓰므로 첫 값 수신 전과
+/// 이름을 보내지 않는 구버전 서버에서만 이 메뉴다(별도 예제 없음).
 pub fn draw_unknown_name(ui: &mut egui::Ui, theme: &Theme) {
     app_stage(ui, theme, |ui| {
         card_slot(ui, theme, "name unknown — menu open (en)", |ui| {
@@ -421,7 +422,7 @@ pub fn draw_unknown_name(ui: &mut egui::Ui, theme: &Theme) {
         &[
             (
                 "unknown when",
-                "remote mirror · before first poll · lookup failed",
+                "before first poll/push · lookup failed · old server",
             ),
             ("⋯ trigger", "always drawn — same as known name"),
             ("body reserve", "56 (unchanged)"),
@@ -605,11 +606,17 @@ mod tests {
         }
     }
 
-    /// 시안 "Row copy": 언어마다 프로그램 이름이 문장의 어느 쪽에 오는지 정해져 있다.
-    /// 언어를 등록하면 시안의 어순을 확인해 이 표에 더한다.
-    const NAME_FIRST: &[(&str, bool)] = &[("en", false), ("ko", true), ("ja", true)];
+    /// 시안 "Row copy": 언어마다 프로그램 이름의 앞(prefix)과 뒤(suffix) 중 어느 쪽에 문구가 붙는지
+    /// 정해져 있다. 값은 (prefix 있음, suffix 있음)이다. 언어를 등록하면 시안의 어순을 확인해 이 표에 더한다.
+    const NAME_FIRST: &[(&str, (bool, bool))] = &[
+        ("en", (true, false)),
+        ("ko", (false, true)),
+        ("ja", (false, true)),
+        ("zh-Hans", (true, true)),
+    ];
 
-    /// 문장은 이름 한쪽에만 붙는다. 어느 언어도 이름 앞뒤에 문구를 함께 두지 않는다.
+    /// 문구는 시안이 정한 쪽에만 붙고, 양쪽이 모두 빈 언어는 없다. 앞 문구는 이름 앞에 공백 하나를 두며,
+    /// 양쪽에 문구가 있는 언어는 이름과 뒤 문구 사이에도 공백 하나를 둔다.
     #[test]
     fn each_language_names_the_program_on_its_designed_side() {
         let listed: Vec<&str> = NAME_FIRST.iter().map(|(code, _)| *code).collect();
@@ -618,15 +625,24 @@ mod tests {
             tasty_i18n::BUILTIN_CODES,
             "NAME_FIRST에 내장 언어의 어순을 빠짐없이 적어야 한다"
         );
-        for (code, name_first) in NAME_FIRST {
+        for (code, (has_prefix, has_suffix)) in NAME_FIRST {
+            assert!(*has_prefix || *has_suffix, "{code}: 양쪽이 모두 비었다");
             for (prefix, suffix) in locale_texts(code) {
-                if *name_first {
-                    assert!(prefix.is_empty() && !suffix.is_empty(), "{code} {suffix:?}");
-                } else {
+                if *has_prefix {
                     assert!(
-                        prefix.ends_with(' ') && suffix.is_empty(),
+                        prefix.ends_with(' ') && prefix.trim() != "",
                         "{code} {prefix:?}"
                     );
+                } else {
+                    assert!(prefix.is_empty(), "{code} {prefix:?}");
+                }
+                if *has_suffix {
+                    assert!(!suffix.trim().is_empty(), "{code} {suffix:?}");
+                } else {
+                    assert!(suffix.is_empty(), "{code} {suffix:?}");
+                }
+                if *has_prefix && *has_suffix {
+                    assert!(suffix.starts_with(' '), "{code} {suffix:?}");
                 }
             }
         }

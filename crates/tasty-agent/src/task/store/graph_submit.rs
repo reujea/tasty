@@ -20,6 +20,7 @@ use super::super::postprocess::PostprocessSpec;
 use super::super::record_limit;
 use super::super::route::{self, Transitions};
 use super::super::types::TypeSchema;
+use super::super::workflow::run as workflow_run;
 use super::super::{
     OnFailure, TASK_GRAPH_KEY_PREFIX, TASK_GRAPH_RECORD_FORMAT, Task, TaskCommand, TaskGraph,
     TaskId, TaskState, typed_task_key,
@@ -30,6 +31,11 @@ use crate::{AgentError, Result};
 /// 그래프 하나에 담을 수 있는 task 수의 상한. 제출은 memory 잠금을 쥔 채 활성화하고
 /// 활성화 비용이 task 수의 제곱으로 늘어난다. 측정값과 근거는 docs/dev-guide/agent-runner.md.
 pub const MAX_GRAPH_TASKS: usize = 1000;
+
+/// 제출 그래프를 한 표시 그룹으로 묶는 metadata 키. 도출 그룹이 읽는다.
+const GROUP_KEY: &str = "workflow";
+/// inline fallback 이 만든 task 에 엔진이 넣는 main id 키.
+const FALLBACK_OF_KEY: &str = "fallback_of";
 
 #[cfg(test)]
 thread_local! {
@@ -48,6 +54,10 @@ pub struct TaskGraphSpec {
     /// 재시작 뒤에도 이어서 실행돼야 하는가. 저장소가 영속이 아닐 때 활성화할지를 정한다.
     #[serde(default)]
     pub durability: GraphDurability,
+    /// 그래프를 제출한 surface. 그래프 JSON 으로는 받지 않고(모르는 키로 거절) 호스트가
+    /// 요청의 `caller_surface_id` 로 채운다. 그래프의 모든 task 에 [`Task::created_by_surface`] 로 남는다.
+    #[serde(skip)]
+    pub created_by_surface: Option<u32>,
 }
 
 /// 그래프가 요구하는 영속성.
@@ -89,6 +99,8 @@ pub struct GraphTaskSpec {
     #[serde(default)]
     pub merge_conflict: Option<MergeConflict>,
     #[serde(default)]
+    pub preprocess: Option<super::super::preprocess::PreprocessSpec>,
+    #[serde(default)]
     pub postprocess: Option<PostprocessSpec>,
     #[serde(default)]
     pub transitions: Option<Transitions>,
@@ -110,6 +122,27 @@ fn graph_error(message: impl Into<String>, location: impl Into<String>) -> Agent
     }))
 }
 
+/// 그래프 검증의 문맥. 독립 그래프 제출은 workspace 의 task 전체를 참조할 수 있고, workflow job 의
+/// 그래프는 같은 job 의 task 만 참조한다.
+pub(crate) struct PlanScope<'s> {
+    /// workspace 에 이미 저장된 task.
+    pub existing: &'s [Task],
+    /// 같은 제출에서 먼저 계획한 다른 job 의 task id. id 가 겹치면 거절한다.
+    pub taken: &'s HashSet<TaskId>,
+    /// workflow job 의 그래프면 그 소속.
+    pub member: Option<JobMember<'s>>,
+}
+
+/// workflow job 그래프의 소속과 `from_job` 타입 문맥.
+pub(crate) struct JobMember<'s> {
+    pub run_id: &'s str,
+    pub job_id: &'s str,
+    /// 이 job 의 `needs` 에 있는 job 의 결과 문서 타입.
+    pub jobs: &'s super::super::binding::JobDocTypes,
+    /// workflow 입력의 타입(object).
+    pub inputs: &'s super::super::types::TypeSchema,
+}
+
 impl TaskStore<'_> {
     /// 그래프 전체를 검증하고 저장할 task 를 만든다. 저장소는 바꾸지 않는다.
     pub fn plan_graph(
@@ -117,6 +150,24 @@ impl TaskStore<'_> {
         workspace_id: WorkspaceId,
         spec: TaskGraphSpec,
         now_ms: u64,
+    ) -> Result<GraphPlan> {
+        let existing = self.list(workspace_id)?;
+        let taken = HashSet::new();
+        let scope = PlanScope {
+            existing: &existing,
+            taken: &taken,
+            member: None,
+        };
+        self.plan_graph_in(workspace_id, spec, now_ms, &scope)
+    }
+
+    /// [`Self::plan_graph`] 를 주어진 문맥에서 한다. workflow 제출은 job 마다 이것을 부른다.
+    pub(crate) fn plan_graph_in(
+        &self,
+        workspace_id: WorkspaceId,
+        spec: TaskGraphSpec,
+        now_ms: u64,
+        scope: &PlanScope<'_>,
     ) -> Result<GraphPlan> {
         if spec.contract_version != contract::TASK_CONTRACT_V2 {
             return Err(graph_error(
@@ -143,7 +194,7 @@ impl TaskStore<'_> {
                 "/tasks",
             ));
         }
-        let existing = self.list(workspace_id)?;
+        let existing = scope.existing;
         // task ID 와 같은 이유로, 살아 있는 그래프가 이미 쓰는 ID 는 건너뛴다.
         let graph_id = loop {
             let id = format!(
@@ -174,9 +225,35 @@ impl TaskStore<'_> {
                     format!("{at}/id"),
                 ));
             }
+            // 지운 task 를 가리키던 참조는 저장된 task 에 남는다. 실행 task 가 그 id 를 쓰면 실행 밖의
+            // 참조가 새 task 에 다시 붙어 실행·job 경계를 넘으므로 거절한다.
+            if let Some(member) = &scope.member
+                && let Some(by) = existing.iter().find(|e| {
+                    super::super::graph::referenced_task_ids(e).contains(&t.id)
+                        || workflow_run::inline_referenced_task_ids(&e.on_failure).contains(&t.id)
+                })
+            {
+                return Err(graph_error(
+                    format!(
+                        "task id {} is still referenced by task {} outside workflow run {}; \
+                         a run task cannot take over that reference",
+                        t.id, by.id, member.run_id
+                    ),
+                    format!("{at}/id"),
+                ));
+            }
             if planned.iter().any(|p| p.id == t.id) {
                 return Err(graph_error(
                     format!("task id {} appears more than once in the graph", t.id),
+                    format!("{at}/id"),
+                ));
+            }
+            if scope.taken.contains(&t.id) {
+                return Err(graph_error(
+                    format!(
+                        "task id {} is already used by another job of this workflow",
+                        t.id
+                    ),
                     format!("{at}/id"),
                 ));
             }
@@ -190,10 +267,59 @@ impl TaskStore<'_> {
                     ));
                 }
             };
-            // 제출한 그래프를 한 표시 그룹으로 묶는다. 호출자가 정한 그룹은 그대로 둔다.
+            if let Some(key) = workflow_run::reserved_key_in(&metadata) {
+                return Err(graph_error(
+                    workflow_run::reserved_key_message(key),
+                    format!("{at}/metadata/{key}"),
+                ));
+            }
+            // inline fallback 정의는 실패 때 task 가 되므로 그 metadata 도 지금 거절한다.
+            if let Some((key, inline_at)) = workflow_run::reserved_inline_key(&t.on_failure) {
+                return Err(graph_error(
+                    workflow_run::reserved_key_message(key),
+                    format!("{at}{inline_at}"),
+                ));
+            }
             if let Some(m) = metadata.as_object_mut() {
-                m.entry("dag")
-                    .or_insert_with(|| Value::String(graph_id.clone()));
+                match &scope.member {
+                    // 실행에 속한 task 는 실행으로 묶이므로 표시 그룹 키를 받지도 넣지도 않는다.
+                    // 받으면 도출 그룹이 그 값으로 실행 task 를 다른 그룹에 넣는다.
+                    Some(_) if m.contains_key(GROUP_KEY) => {
+                        return Err(graph_error(
+                            format!(
+                                "metadata.{GROUP_KEY} groups tasks outside a workflow run; tasks \
+                                 of a run are grouped by the run"
+                            ),
+                            format!("{at}/metadata/{GROUP_KEY}"),
+                        ));
+                    }
+                    // fallback_of 는 엔진이 inline fallback 에 넣는 main 표지다. 실행 task 가 이것을
+                    // 가지면 실행 밖 main 의 fallback 으로 읽혀 실행 경계를 넘는다.
+                    Some(_) if m.contains_key(FALLBACK_OF_KEY) => {
+                        return Err(graph_error(
+                            format!(
+                                "metadata.{FALLBACK_OF_KEY} is set by the engine for inline \
+                                 fallbacks; a task of a workflow run cannot declare it"
+                            ),
+                            format!("{at}/metadata/{FALLBACK_OF_KEY}"),
+                        ));
+                    }
+                    Some(member) => {
+                        m.insert(
+                            workflow_run::META_RUN.into(),
+                            Value::String(member.run_id.to_string()),
+                        );
+                        m.insert(
+                            workflow_run::META_JOB.into(),
+                            Value::String(member.job_id.to_string()),
+                        );
+                    }
+                    // 제출한 그래프를 한 표시 그룹으로 묶는다. 호출자가 정한 그룹은 그대로 둔다.
+                    None => {
+                        m.entry(GROUP_KEY)
+                            .or_insert_with(|| Value::String(graph_id.clone()));
+                    }
+                }
             }
             planned.push(Task {
                 name: t.name.unwrap_or_else(|| t.id.clone()),
@@ -209,6 +335,7 @@ impl TaskStore<'_> {
                 on_failure: t.on_failure,
                 metadata,
                 reserved_for_fallback: false,
+                created_by_surface: spec.created_by_surface,
                 contract: Some(TaskContract {
                     contract_version: spec.contract_version,
                     types: spec.types.clone(),
@@ -218,6 +345,7 @@ impl TaskStore<'_> {
                     merge_conflict: t.merge_conflict,
                     bindings: t.bindings,
                     input_mapping: t.input_mapping,
+                    preprocess: t.preprocess,
                     postprocess: t.postprocess,
                     transitions: t.transitions,
                 }),
@@ -232,18 +360,33 @@ impl TaskStore<'_> {
             });
         }
 
+        // workflow job 은 같은 job 의 task 만 참조한다. 다른 job 의 값은 from_job 으로만 받는다.
+        let visible: &[Task] = if scope.member.is_some() {
+            &[]
+        } else {
+            existing
+        };
         let lookup = |id: &TaskId| {
             planned
                 .iter()
                 .find(|t| &t.id == id)
-                .or_else(|| existing.iter().find(|t| &t.id == id))
+                .or_else(|| visible.iter().find(|t| &t.id == id))
+        };
+        let not_found = |what: &str, id: &TaskId| match &scope.member {
+            Some(member) if scope.taken.contains(id) || existing.iter().any(|t| &t.id == id) => {
+                format!(
+                    "{what} {id} is outside job {}; a job reads other jobs only through from_job",
+                    member.job_id
+                )
+            }
+            _ => format!("{what} not found: {id}"),
         };
         for (i, t) in planned.iter().enumerate() {
             let at = format!("/tasks/{i}");
             for (j, dep) in t.depends_on.iter().enumerate() {
                 if lookup(dep).is_none() {
                     return Err(graph_error(
-                        format!("task {}: depends_on task not found: {dep}", t.id),
+                        format!("task {}: {}", t.id, not_found("depends_on task", dep)),
                         format!("{at}/depends_on/{j}"),
                     ));
                 }
@@ -252,33 +395,93 @@ impl TaskStore<'_> {
                 for (j, input) in inputs.iter().enumerate() {
                     if lookup(input).is_none() {
                         return Err(graph_error(
-                            format!("task {}: reduce input task not found: {input}", t.id),
+                            format!("task {}: {}", t.id, not_found("reduce input task", input)),
                             format!("{at}/command/inputs/{j}"),
                         ));
                     }
+                }
+            }
+            if let TaskCommand::Agent {
+                session: super::super::agent::AgentSession::FromTask { task: source },
+                ..
+            } = &t.command
+            {
+                let found = lookup(source);
+                let checked = match found {
+                    None if source != &t.id => Err(not_found("session source task", source)),
+                    _ => super::super::agent::check_session_source(t, found),
+                };
+                if let Err(message) = checked {
+                    return Err(graph_error(
+                        format!("task {}: {message}", t.id),
+                        format!("{at}/command/session/task"),
+                    ));
                 }
             }
             if let OnFailure::Fallback { task: Some(fb), .. } = &t.on_failure
                 && lookup(fb).is_none()
             {
                 return Err(graph_error(
-                    format!("task {}: fallback task not found: {fb}", t.id),
+                    format!("task {}: {}", t.id, not_found("fallback task", fb)),
                     format!("{at}/on_failure/task"),
                 ));
+            }
+            if scope.member.is_some() {
+                // inline fallback 정의의 참조도 같은 job 안이어야 한다.
+                for id in workflow_run::inline_referenced_task_ids(&t.on_failure) {
+                    if lookup(&id).is_none() {
+                        return Err(graph_error(
+                            format!(
+                                "task {}: {}",
+                                t.id,
+                                not_found("inline fallback reference", &id)
+                            ),
+                            format!("{at}/on_failure/inline"),
+                        ));
+                    }
+                }
+                for (field, b) in t.contract.iter().flat_map(|c| c.bindings.iter()) {
+                    for s in b.sources() {
+                        if lookup(&s.from_task).is_none() {
+                            return Err(graph_error(
+                                format!(
+                                    "task {}: {}",
+                                    t.id,
+                                    not_found("binding source task", &s.from_task)
+                                ),
+                                format!("{at}/bindings/{field}"),
+                            ));
+                        }
+                    }
+                }
+            } else {
+                workflow_run::reject_run_references(t, existing)
+                    .map_err(|message| graph_error(message, at.clone()))?;
             }
             if let Err(message) = record_limit::check(t, "the definition", self.record_limit()) {
                 return Err(graph_error(message, at));
             }
-            contract::check_task(t, &at, lookup)
-                .map_err(|f| AgentError::TypeContract(Box::new(f)))?;
+            contract::check_task_in(
+                t,
+                &at,
+                lookup,
+                scope
+                    .member
+                    .as_ref()
+                    .map(|m| super::super::binding::RunTypes {
+                        jobs: m.jobs,
+                        inputs: m.inputs,
+                    }),
+            )
+            .map_err(|f| AgentError::TypeContract(Box::new(f)))?;
             route::check_transitions(t, &at, &planned, &lookup)
                 .map_err(|f| AgentError::TypeContract(Box::new(f)))?;
         }
-        let everything: Vec<&Task> = existing.iter().chain(planned.iter()).collect();
+        let everything: Vec<&Task> = visible.iter().chain(planned.iter()).collect();
         route::check_route_inputs(&planned, &everything)
             .map_err(|f| AgentError::TypeContract(Box::new(f)))?;
 
-        let mut all = existing.clone();
+        let mut all = visible.to_vec();
         all.extend(planned.iter().cloned());
         if let Err(AgentError::DependencyCycle(cycle)) = TaskGraph::build(&all).detect_cycles() {
             return Err(graph_error(
@@ -354,23 +557,30 @@ impl TaskStore<'_> {
     /// 활성화 3단계. 그래프 task 의 readiness 를 평가해 저장하고 하류로 전파한다.
     fn apply_graph_readiness(&mut self, plan: &GraphPlan, now_ms: u64) -> Result<Vec<Task>> {
         let ws = plan.workspace_id;
-        let mut all = self.list(ws)?;
         let ids: Vec<TaskId> = plan.tasks.iter().map(|t| t.id.clone()).collect();
-        let settled: Vec<TaskId> = self
-            .settle_waiting(ws, &mut all, &ids, now_ms)?
-            .into_iter()
-            .filter(|t| t.state.is_terminal())
-            .map(|t| t.id)
-            .collect();
-        for id in settled {
-            self.cascade_downstream(ws, &id, now_ms)?;
-        }
+        self.settle_graph_tasks(ws, &ids, now_ms)?;
         let ids: HashSet<&TaskId> = plan.tasks.iter().map(|t| &t.id).collect();
         Ok(self
             .list(ws)?
             .into_iter()
             .filter(|t| ids.contains(&t.id))
             .collect())
+    }
+
+    /// 막 활성화한 그래프 task 의 readiness 를 평가해 저장하고 하류로 전파한다. 바뀐 task 를 돌려준다.
+    pub(super) fn settle_graph_tasks(
+        &mut self,
+        ws: WorkspaceId,
+        ids: &[TaskId],
+        now_ms: u64,
+    ) -> Result<Vec<Task>> {
+        let mut all = self.list(ws)?;
+        let settled = self.settle_waiting(ws, &mut all, ids, now_ms)?;
+        let mut changed = settled.clone();
+        for t in settled.iter().filter(|t| t.state.is_terminal()) {
+            changed.extend(self.cascade_downstream(ws, &t.id, now_ms)?);
+        }
+        Ok(changed)
     }
 
     /// 검증, 저장, 활성화를 한 번에 한다.

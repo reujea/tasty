@@ -51,7 +51,7 @@ impl ResourceRetirement {
             {
                 return Err("retirement descriptor differs from the committed old owner".into());
             }
-            if !session.runtime.surfaces.contains_key(&target.id) {
+            if !session.has_surface_object(target.id) {
                 return Err("retirement runtime owner missing".into());
             }
         }
@@ -66,9 +66,7 @@ impl ResourceRetirement {
                     .map(str::to_owned);
                 RemovedOwner {
                     surface: session
-                        .runtime
-                        .surfaces
-                        .remove(&target.id)
+                        .take_surface_object(target.id)
                         .expect("preflight retained the owner"),
                     pair: session.runtime.terminals.remove(target.id),
                     scrollback,
@@ -519,6 +517,25 @@ impl EngineRelease {
         !self.spawns.is_empty()
     }
     #[cfg(all(test, unix))]
+    pub(crate) fn unreturned_pty_generations(&self) -> Vec<tasty_terminal::ResourceGeneration> {
+        self.unreturned
+            .iter()
+            .map(|kept| kept.pty.generation())
+            .collect()
+    }
+    #[cfg(all(test, unix))]
+    pub(crate) fn retained_pty_receipts(
+        &self,
+    ) -> Vec<(
+        tasty_terminal::ResourceGeneration,
+        tasty_terminal::PtyObservation,
+    )> {
+        self.ptys
+            .iter()
+            .map(|receipt| (receipt.generation(), receipt.observation()))
+            .collect()
+    }
+    #[cfg(all(test, unix))]
     pub(crate) fn retained_pty_generations(&self) -> Vec<tasty_terminal::ResourceGeneration> {
         self.ptys.iter().map(PtyRetirement::generation).collect()
     }
@@ -594,8 +611,9 @@ impl EngineRelease {
             }
             // TaskScope Drop remains non-cancelling. Hooks/observers retain their existing owner
             // lifetime until this exact terminal retirement finishes; no runner stop is synthesized.
+            self.owners.extend(session.take_all_surface_objects());
             self.owners
-                .extend(session.runtime.surfaces.drain().map(|(_, surface)| surface));
+                .extend(std::mem::take(&mut session.runtime.orphan_objects));
             let ids: Vec<_> = session.runtime.terminals.iter().map(|(id, _)| id).collect();
             for id in ids {
                 session.observer_router.drop_surface(id);

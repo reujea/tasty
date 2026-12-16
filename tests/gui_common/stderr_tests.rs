@@ -7,7 +7,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 struct Fixture {
     instance: GuiTestInstance,
     output: BufReader<std::process::ChildStdout>,
-    _root: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -42,11 +41,10 @@ impl Fixture {
                 stderr,
                 port: 0,
                 port_file,
-                isolated_home,
                 enigo,
+                root,
             },
             output,
-            _root: root,
         }
     }
 
@@ -61,10 +59,12 @@ impl Fixture {
         assert_eq!(ack, "ack\n");
         // stdout ACK 는 stderr drain의 스케줄을 보장하지 않는다. 수집된 줄로 동기화한다.
         let deadline = Instant::now() + Duration::from_secs(5);
-        while self.instance.stderr.find(|line| line == text).is_none() {
-            assert!(Instant::now() < deadline, "stderr was not captured");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        assert!(
+            tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(5), |_| {
+                self.instance.stderr.find(|line| line == text).is_some()
+            }),
+            "stderr was not captured"
+        );
     }
 
     fn reply_once(&mut self, response: &'static str) -> std::thread::JoinHandle<()> {
@@ -110,12 +110,11 @@ fn post_boot_ipc_failure_keeps_stderr_and_drop_reaps_child() {
     assert!(text.contains("last 30 lines"), "{text}");
 
     let pid = fixture.instance.process.id();
-    let home = fixture.instance.isolated_home.clone();
+    let home = fixture.instance.root.path().join("home");
     let port_file = fixture.instance.port_file.clone();
     let Fixture {
         instance,
         output: _output,
-        _root,
     } = fixture;
     drop(instance);
     // SAFETY: 직접 spawn한 자식 PID만 조회하며 시그널은 보내지 않는다.

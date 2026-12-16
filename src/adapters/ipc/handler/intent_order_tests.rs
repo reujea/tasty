@@ -30,13 +30,27 @@ fn label(intent: &DispatchedIntent) -> String {
             format!("PushNotification:{source}")
         }
         Intent::Domain(DomainIntent::SetTerminalMark { .. }) => "SetTerminalMark".into(),
-        Intent::RestoreClosedItem => "RestoreClosedItem".into(),
+        Intent::RestoreClosedItem { .. } => "RestoreClosedItem".into(),
         other => format!("{:?}", std::mem::discriminant(other)),
     }
 }
 
 fn labels(state: &crate::state::RequestContext) -> Vec<String> {
     state.pending_intents.iter().map(label).collect()
+}
+
+/// 큐에 든 알림 intent의 소속.
+fn belongings(
+    state: &crate::state::RequestContext,
+) -> Vec<crate::app::command::NotificationBelonging> {
+    state
+        .pending_intents
+        .iter()
+        .filter_map(|intent| match &intent.body {
+            Intent::Domain(DomainIntent::PushNotification { belonging, .. }) => Some(*belonging),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -46,7 +60,7 @@ fn handler_intents_append_after_the_queue_in_request_order() {
     let (mut state, mut engine_session) = crate::state::tests::test_state();
     let mut engine = engine_session.borrow_mut();
     let sid = state.focused_surface_id(&engine).expect("focused surface");
-    state.dispatch_intent(Intent::RestoreClosedItem.from_user_shortcut("sentinel"));
+    state.dispatch_intent(Intent::RestoreClosedItem { pane: None }.from_user_shortcut("sentinel"));
 
     for req in [
         request(
@@ -78,6 +92,10 @@ fn handler_intents_append_after_the_queue_in_request_order() {
             "SetTerminalMark"
         ],
         "요청이 낸 intent 는 기존 큐 뒤에 요청 순서대로 쌓여야 한다"
+    );
+    assert_eq!(
+        belongings(&state),
+        [crate::app::command::NotificationBelonging::Workspace]
     );
 }
 
@@ -137,7 +155,7 @@ fn a_rejected_request_leaves_the_queue_untouched() {
     let mut core = super::cli_entry_tests::test_core();
     let (mut state, mut engine_session) = crate::state::tests::test_state();
     let mut engine = engine_session.borrow_mut();
-    state.dispatch_intent(Intent::RestoreClosedItem.from_user_shortcut("sentinel"));
+    state.dispatch_intent(Intent::RestoreClosedItem { pane: None }.from_user_shortcut("sentinel"));
 
     let resp = super::handle_with_caller(
         &mut core,
@@ -151,7 +169,9 @@ fn a_rejected_request_leaves_the_queue_untouched() {
 }
 
 // 상한 승인 알림과 핸들러 알림은 source가 같으므로 제목도 구분한다.
-fn detailed_labels(state: &crate::state::RequestContext) -> Vec<String> {
+// 승인 알림 제목은 제품과 같은 키·metric으로 만든 승인 제목으로 끝난다(앞의 심각도 접두는 승인 팝업이 붙인다).
+fn detailed_labels(state: &crate::state::RequestContext, cap_metric: &str) -> Vec<String> {
+    let approval_title = crate::i18n::t_args("telemetry_notice.cap_approval_title", &[cap_metric]);
     state
         .pending_intents
         .iter()
@@ -159,14 +179,14 @@ fn detailed_labels(state: &crate::state::RequestContext) -> Vec<String> {
             Intent::Domain(DomainIntent::PushNotification { source, title, .. })
                 if source == "host" =>
             {
-                if title.contains("승인 필요") {
+                if title.ends_with(&approval_title) {
                     format!("PushNotification:{source}:approval")
                 } else {
                     format!("PushNotification:{source}:{title}")
                 }
             }
             #[cfg(feature = "gui")]
-            Intent::Ui(crate::intent::UiIntent::OpenPopup { .. }) => "OpenPopup".into(),
+            Intent::Ui(crate::intent::UiIntent::OpenPopup(_)) => "OpenPopup".into(),
             _ => label(intent),
         })
         .collect()
@@ -255,7 +275,7 @@ fn a_notify_cap_precedes_the_approval_popup_fired_by_the_same_gate() {
     .as_slice();
     #[cfg(not(feature = "gui"))]
     let expected = ["PushNotification:telemetry.cap", "PushNotification:host:t"].as_slice();
-    assert_eq!(detailed_labels(&state), expected);
+    assert_eq!(detailed_labels(&state, "ipc_calls"), expected);
 }
 
 #[test]
@@ -289,7 +309,13 @@ fn a_notify_cap_precedes_the_approval_popup_fired_by_a_telemetry_record() {
     .as_slice();
     #[cfg(not(feature = "gui"))]
     let expected = ["PushNotification:telemetry.cap"].as_slice();
-    assert_eq!(detailed_labels(&state), expected);
+    assert_eq!(detailed_labels(&state, "tokens"), expected);
+    // cap 임계 알림과 승인 알림 모두 활성 workspace에 놓일 뿐이다.
+    let placed = crate::app::command::NotificationBelonging::Placed;
+    #[cfg(feature = "gui")]
+    assert_eq!(belongings(&state), [placed, placed]);
+    #[cfg(not(feature = "gui"))]
+    assert_eq!(belongings(&state), [placed]);
 }
 
 // 이벤트마다 상한이 하나이므로 저장소 순서와 무관하게 배치 순서를 따라야 한다.
@@ -333,6 +359,7 @@ fn intents_in_one_outbox_arrive_in_the_order_they_were_pushed() {
     assert!(resp.error.is_none(), "{:?}", resp.error);
     super::telemetry_follow_up::run(&mut core, &mut state, &mut engine);
 
+    let cap_title = |metric: &str| crate::i18n::t_args("telemetry_notice.cap_title", &[metric]);
     let titles: Vec<&str> = state
         .pending_intents
         .iter()
@@ -343,7 +370,7 @@ fn intents_in_one_outbox_arrive_in_the_order_they_were_pushed() {
         .collect();
     assert_eq!(
         titles,
-        ["Cap 'm_b' 임계 도달", "Cap 'm_a' 임계 도달"],
+        [cap_title("m_b"), cap_title("m_a")],
         "같은 큐에 넣은 intent는 배치 순서를 유지해야 한다"
     );
 }

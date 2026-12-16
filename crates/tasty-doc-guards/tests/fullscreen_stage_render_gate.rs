@@ -44,18 +44,23 @@ fn fn_body<'a>(src: &'a str, header: &str) -> &'a str {
 #[test]
 fn stage_branch_sits_between_offscreen_capture_and_layout() {
     let src = read("src/gfx/gpu.rs");
-    let screenshot = only_at(
-        &src,
-        "self.handle_pending_surface_screenshot(state, &engine.as_ref());",
+    let frame = read("src/app/view_frame.rs");
+    let body = fn_body(&frame, "fn redraw_main_window(");
+    let capture = only_at(
+        body,
+        "main.base.gpu.capture_surface(capture)",
         "offscreen 캡처",
     );
-    let branch = only_at(&src, "if state.fullscreen_stage_active() {", "무대 분기");
-    let resize = only_at(&src, "self.prepare_layout(", "배경 레이아웃 계산");
-    assert!(
-        screenshot < branch,
-        "무대 분기가 offscreen surface 스크린샷보다 앞에 있다 — \
-         `ui.screenshot --surface <id>` 가 무대 중 영구 대기하게 된다."
+    let prepare = only_at(
+        body,
+        "view.prepare_surface_frame(",
+        "무대 및 일반 프레임 준비",
     );
+    assert!(capture < prepare);
+    // 무대 분기는 지금 무대 상태로 고른다(`MainViewState::pass_draws_stage`). 몫 노드가 그 화면에 없는 패스의 입력은 패스 입력을 꺼낸 자리에서 뺀다
+    // (`MainViewState::drop_input_without_its_node`).
+    let branch = only_at(&src, "if state.pass_draws_stage() {", "무대 분기");
+    let resize = only_at(&src, "self.prepare_layout(", "배경 레이아웃 계산");
     assert!(
         branch < resize,
         "무대 분기가 배경 레이아웃 계산 뒤로 밀렸다."
@@ -65,22 +70,26 @@ fn stage_branch_sits_between_offscreen_capture_and_layout() {
 #[test]
 fn stage_frame_keeps_window_capture_and_present() {
     let src = read("src/gfx/gpu.rs");
-    let body = fn_body(&src, "fn render_fullscreen_stage(");
+    assert!(fn_body(&src, "fn render_fullscreen_stage(").contains("surfaces: None"));
+    assert!(fn_body(&src, "fn submit_frame(").contains("MainView::paint("));
+    let composition = read("crates/tasty-view/src/composition.rs");
+    let stage = fn_body(&composition, "fn paint<")
+        .split("return None;")
+        .next()
+        .unwrap();
+    assert!(stage.contains("layers.capture_and_present(output, true);"));
+    let adapter = read("src/gfx/gpu/window_layers.rs");
+    let present = fn_body(&adapter, "fn capture_and_present(");
     assert!(
-        body.contains("self.pending_screenshot.take()"),
-        "무대 프레임이 window 스크린샷 캡처를 건너뛴다 — `ui.screenshot` 요청이 \
-         영구 대기하고, 무대 검증 수단이 사라진다."
-    );
-    assert!(
-        body.contains("output.present()"),
-        "무대 프레임이 present 를 건너뛴다 — 화면에 아무것도 올라가지 않는다."
+        present.contains("pending_screenshot.take()")
+            && present.contains("self.gpu.present_surface(output)")
     );
 }
 
 #[test]
 fn render_if_dirty_has_no_stage_early_return() {
     let src = read("src/view/main/redraw.rs");
-    let body = fn_body(&src, "fn render_if_dirty(");
+    let body = fn_body(&src, "fn prepare_surface_frame(");
     assert!(
         !body.contains("fullscreen_stage"),
         "render_if_dirty가 무대를 참조한다. attach 중계를 중단하지 않도록 무대 렌더 분기는 Gpu::render에 둔다."
@@ -116,7 +125,7 @@ fn the_modal_open_latch_is_cleared_before_the_pass_that_sets_it() {
     );
     let frame = read("src/app/view_frame.rs");
     let prepare = only_at(&frame, "view.prepare_redraw(", "입력/레이아웃 준비");
-    let render = only_at(&frame, "view.render_if_dirty(", "렌더 호출");
+    let render = only_at(&frame, "view.prepare_surface_frame(", "렌더 호출");
     assert!(
         prepare < render,
         "모달 열기 요청 처리가 render_if_dirty 뒤에 있다. 같은 redraw에서 요청 설정과 해제가 끝나면 다른 입력 이벤트가 요청 상태를 볼 수 없다. 순서를 복원하거나 요청 상태를 읽는 경로와 계약을 함께 재검토한다."
@@ -126,27 +135,21 @@ fn the_modal_open_latch_is_cleared_before_the_pass_that_sets_it() {
 #[test]
 fn window_resize_does_not_touch_the_grid_during_a_stage() {
     let src = read("src/view/main.rs");
-    let arm_head = "WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {";
-    let start = only_at(&src, arm_head, "resize 이벤트 arm");
-    let rest = &src[start..];
-    let end = rest
-        .find("\n            WindowEvent::")
-        .unwrap_or(rest.len());
-    let arm = &rest[..end];
-
-    let gate = arm
-        .find("if self.state.fullscreen_stage_active() {")
-        .expect(
-            "resize 이벤트 arm 에 무대 게이트가 없다 — 무대 중 창 크기가 바뀌면 grid 가 \
-             즉시 따라가 '진입 시점 값 유지' 계약이 깨진다.",
-        );
-    let gpu_resize = arm
-        .find("self.base.gpu.resize(new_size);")
-        .expect("resize 이벤트 arm 에 gpu.resize 가 없다");
+    let classification = read("crates/tasty-view/src/main_input.rs");
+    assert!(fn_body(&classification, "fn run_receiver(").contains("ViewAction::ResizeSurface"));
+    assert!(fn_body(&src, "fn handle_engine_event(").contains("MainView::handle_event("));
+    let app = read("src/app/view_frame.rs");
+    let resize = fn_body(&app, "fn resize_main_surface(");
     assert!(
-        gpu_resize < gate,
-        "gpu.resize 가 무대 게이트 안으로 들어갔다 — GPU 서페이스 크기는 무대 여부와 \
-         무관하게 창을 따라가야 한다."
+        only_at(resize, "resize_native_surface", "VM GPU resize")
+            < only_at(resize, "apply_window_geometry", "terminal geometry")
+    );
+    assert!(fn_body(&src, "fn resize_native_surface(").contains("self.base.gpu.resize(new_size);"));
+    let arm = fn_body(&src, "fn apply_window_geometry(");
+    let gate = only_at(
+        arm,
+        "if self.state.fullscreen_stage_active() {",
+        "stage grid hold",
     );
     for after_gate in ["GeometryEffect::DefaultGrid {", ".resize_all("] {
         let at = arm
@@ -210,13 +213,8 @@ fn stage_state_is_not_persisted() {
 
 #[test]
 fn the_persistence_scan_reacts_to_a_planted_reference() {
-    // 플랫폼마다 다른 시각 해상도에 의존하지 않도록 임시 경로는 PID와 단조 카운터로 구별한다.
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let base = std::env::temp_dir().join(format!(
-        "tasty-stage-persist-probe-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let scratch = tasty_doc_guards::temp_scratch::Scratch::new("persistence-scan");
+    let base = scratch.path().to_path_buf();
     let module_dir = base.join("src/core/layout_persistence");
     std::fs::create_dir_all(&module_dir).expect("픽스처 디렉토리");
 
@@ -271,9 +269,59 @@ fn the_persistence_scan_reacts_to_a_planted_reference() {
         vec!["src/core/layout_persistence/restore.rs".to_string()],
         "합성 입력에 추가한 무대 참조를 검출하지 못했다"
     );
+}
 
-    // 이유: 검사 후 임시 경로 정리 실패는 판정 결과에 영향을 주지 않는다.
-    let _ = std::fs::remove_dir_all(&base);
+/// 프레임 안 배치 확정(R9): 일반 프레임은 배치·기본 격자 단계(`settle_frame_grid`, 배치를 먼저 정한다)를 PTY 격자
+/// 스윕(`resize_all`)보다 앞에 둔다. halt 화면은 `prepare_redraw` 없이 배치만 정하고 그 뒤에 렌더를 준비하며, PTY
+/// 격자·기본 격자는 건드리지 않는다. 배치·격자 계산 자체는 `src/state/frame_layout_tests.rs`가 본다.
+#[test]
+fn the_frame_settles_the_bay_layout_before_the_grids_and_the_halted_frame_only_the_layout() {
+    let redraw = read("src/view/main/redraw.rs");
+    let prepare = tasty_doc_guards::source_text::mask_non_code_aligned(fn_body(
+        &redraw,
+        "fn prepare_redraw(",
+    ));
+    let grid = only_at(
+        &prepare,
+        "self.resync_default_grid(engine, rescaled);",
+        "배치·기본 격자",
+    );
+    let sweep = only_at(&prepare, ".resize_all(", "PTY 격자 스윕");
+    assert!(
+        grid < sweep,
+        "배치·기본 격자 단계가 PTY 격자 스윕 뒤로 밀렸다."
+    );
+    assert!(!prepare.contains("settle_bay_layout("));
+    let resync = fn_body(&redraw, "fn resync_default_grid(");
+    only_at(resync, ".settle_frame_grid(", "배치·기본 격자 단계");
+
+    let halt = read("src/app/halt_frame.rs");
+    let halted = tasty_doc_guards::source_text::mask_non_code_aligned(fn_body(
+        &halt,
+        "fn handle_halted_window_event(",
+    ));
+    let settle = only_at(
+        &halted,
+        "main.state.settle_bay_layout(engine.settings);",
+        "halt 화면 배치 확정",
+    );
+    let render = only_at(
+        &halted,
+        "main.prepare_surface_frame(",
+        "halt 화면 렌더 준비",
+    );
+    assert!(settle < render, "halt 화면이 배치를 렌더 준비 뒤에 정한다.");
+    for grid in [
+        "prepare_redraw(",
+        "settle_frame_grid(",
+        "resize_all(",
+        "DefaultGrid",
+    ] {
+        assert!(
+            !halted.contains(grid),
+            "halt 화면이 격자를 건드린다: {grid}"
+        );
+    }
 }
 
 #[test]

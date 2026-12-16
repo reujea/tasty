@@ -40,8 +40,7 @@ pub(in crate::app::attach_client) fn synchronize(
     sess: &mut AttachClientSession,
     engine: &mut EngineMut<'_>,
 ) -> bool {
-    let live = !sess.transport.disconnected.load(Ordering::Acquire)
-        && sess.transport.frame_tx.epoch().is_active();
+    let live = !sess.transport.end.is_ending() && sess.transport.frame_tx.epoch().is_active();
     let available = live
         && sess.transport.html.server_entry
         && sess.transport.html.server_transfer
@@ -180,7 +179,7 @@ pub(in crate::app::attach_client) fn synchronize(
                 .state
                 .remote_to_local
                 .get(&remote)
-                .and_then(|local| engine.runtime.surfaces.get(local))
+                .and_then(|local| engine.surface_object(*local))
                 .and_then(|surface| surface.as_any().downcast_ref::<RemoteSurface>())
         {
             // HTTP presentation belongs to its actual native/model session. The legacy file
@@ -216,14 +215,12 @@ fn bind_mirrors(
     let mut current = std::collections::HashSet::new();
     for (&remote, &local) in &sess.state.remote_to_local {
         let Some(surface) = engine
-            .runtime
-            .surfaces
-            .get_mut(&local)
+            .surface_object_mut(local)
             .and_then(|surface| surface.as_any_mut().downcast_mut::<RemoteSurface>())
         else {
             continue;
         };
-        if surface.kind_static != "html" || surface.plugin_id != "com.tasty.html" {
+        if !surface.capabilities.mirror_viewer {
             continue;
         }
         if live

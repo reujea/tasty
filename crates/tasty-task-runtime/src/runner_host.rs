@@ -5,6 +5,7 @@ mod acquire;
 mod agent;
 mod agent_spawn;
 mod attempt_record;
+pub(crate) mod budget_gate;
 mod child_env;
 mod clock;
 mod command_inputs;
@@ -12,8 +13,10 @@ mod dispatch;
 pub(crate) mod holding_warning;
 mod holdings;
 mod late_answer;
+mod network;
 mod poll;
 mod postprocess;
+mod preprocess;
 mod record_room;
 mod report;
 mod run_group;
@@ -34,11 +37,14 @@ use run_result::{drain_capped, drain_capped_observed, summarize_poll_response};
 
 pub(crate) use attempt_record::{HANDLE_ATTEMPT_FIELD, dispatch_attempt, handle_value};
 pub(crate) use clock::HoldingClock;
-use clock::now_ms;
+pub(crate) use clock::now_ms;
 use command_inputs::{substitute_lease_resource, substitute_task_outputs};
 use dispatch::DispatchFailure;
 pub(crate) use holding_warning::current_holding_warnings;
-pub(crate) use holdings::{own_lease, own_semaphore, release_own_holdings, resumes_after_restart};
+pub(crate) use holdings::{
+    BudgetResume, budget_resumes_after_restart, own_lease, own_semaphore, release_own_holdings,
+    resumes_after_restart,
+};
 pub(crate) use late_answer::DISPATCH_OUTCOME_UNKNOWN;
 #[cfg(all(test, unix))]
 pub(crate) use postprocess::postprocess_result_key;
@@ -49,7 +55,7 @@ pub(crate) use run_stop::{RunProc, process_of_record, stored_process};
 pub(crate) use ttl_renewal::MIN_HOLDING_TTL_MS;
 pub(crate) use ttl_renewal::check_holding_ttls;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -68,7 +74,7 @@ pub(crate) use store_keys::{
 use tasty_ipc::host_call::{HostIpcInjector, InjectError, LateAnswer, LateDispatch};
 
 /// 최초 IPC 요청과 후속 poll 요청에 공통으로 사용하는 응답 대기 시간.
-const HOST_DISPATCH_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const HOST_DISPATCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// injector 미준비 오류의 문구. agent 회차의 오류도 같은 문구를 쓴다.
 pub(crate) const INJECTOR_UNINIT_MSG: &str = "host IPC injector not initialized";
@@ -90,6 +96,10 @@ pub(crate) struct RunnerContext {
     pub(crate) completion: Arc<dyn crate::completion::CompletionResolver>,
     /// 설정이 정하는 report 상한.
     pub(crate) report_limits: Arc<SharedReportLimits>,
+    /// 설정이 정하는 장비 예산과 메모리 측정기.
+    pub(crate) budget: Arc<crate::budget::BudgetRuntime>,
+    /// host IPC 요청 하나의 응답 대기 상한. 제품 경로는 [`HOST_DISPATCH_TIMEOUT`]이고 시험만 바꾼다.
+    pub(crate) host_dispatch_timeout: Duration,
 }
 
 static RUN_RESULT_POISON_REPORTED: std::sync::atomic::AtomicBool =
@@ -140,7 +150,7 @@ impl RunnerContext {
         params: serde_json::Value,
     ) -> Result<serde_json::Value, PluginCallError> {
         let inj = self.host_ipc.get().ok_or(PluginCallError::Uninitialized)?;
-        inj.dispatch(method, params, HOST_DISPATCH_TIMEOUT)
+        inj.dispatch(method, params, self.host_dispatch_timeout)
             .map_err(PluginCallError::Inject)
     }
 
@@ -154,7 +164,7 @@ impl RunnerContext {
             .host_ipc
             .get()
             .ok_or(LateCall::Failed(PluginCallError::Uninitialized))?;
-        inj.dispatch_keeping_late_answer(method, params, HOST_DISPATCH_TIMEOUT)
+        inj.dispatch_keeping_late_answer(method, params, self.host_dispatch_timeout)
             .map_err(|e| match e {
                 LateDispatch::Failed(e) => LateCall::Failed(PluginCallError::Inject(e)),
                 LateDispatch::Pending(late) => LateCall::Pending(late),
@@ -208,6 +218,12 @@ pub(crate) struct HostExecutor {
     ctx: RunnerContext,
     /// Child는 watcher가 소유하고 Clone 가능한 DispatchHandle에는 PID만 남긴다.
     shell_children: HashMap<u32, ShellChildEntry>,
+    /// 머신 네트워크에 배치를 맡긴 task 의 진행.
+    placements: HashMap<TaskId, network::Flight>,
+    /// task 가 끝나면 닫을 agent 세션.
+    closing: agent_spawn::ClosingSessions,
+    /// 실행 중인 전처리. 끝나면 본 작업을 시작한다.
+    preprocesses: HashMap<TaskId, preprocess::Flight>,
     /// 이 executor가 얻은 permit. 재시작 시 메모리 기록은 없어져 러너 시작 단계에서 저장된 holder를 정리한다.
     held_permits: HashMap<TaskId, (u32, String, String)>,
     /// 이 executor가 얻은 lease. 재시작 정리는 metadata.resource와 task ID holder로 찾은 Running 작업에 한정된다.
@@ -216,6 +232,10 @@ pub(crate) struct HostExecutor {
     held_handles: HashMap<TaskId, u32>,
     /// 이 executor가 턴 표에 묶은 agent 회차의 workspace. 턴 표는 workspace 사이에 공유된다.
     held_turns: HashMap<TaskId, u32>,
+    /// 이 executor가 장비 예산에서 승인받은 회차의 workspace. 장부는 인스턴스 하나다.
+    held_budget: HashMap<TaskId, u32>,
+    /// 반환을 저장하지 못해 다음 tick 에 다시 반환할 예산 기록.
+    budget_release_due: HashSet<TaskId>,
     /// workspace executor의 모든 PolledDispatch가 공유한다. 한 poll이라도 성공하면 유예를 초기화한다.
     injector_grace_deadline_ms: Option<u64>,
     postprocess: postprocess::PostprocessRuns,
@@ -231,6 +251,8 @@ pub(crate) struct HostExecutor {
     late: late_answer::LateAnswers,
     /// task별 마지막 조회가 끝난 뒤의 다음 조회 시각. 결과나 응답은 공유하지 않는다.
     next_poll_ms: HashMap<TaskId, u64>,
+    /// 이 executor를 돌리는 러너의 정지 요청. tick이 dispatch 사이마다 읽는다.
+    stop_signal: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl HostExecutor {
@@ -238,10 +260,15 @@ impl HostExecutor {
         Self {
             ctx,
             shell_children: HashMap::new(),
+            placements: HashMap::new(),
+            preprocesses: HashMap::new(),
+            closing: Default::default(),
             held_permits: HashMap::new(),
             held_leases: HashMap::new(),
             held_handles: HashMap::new(),
             held_turns: HashMap::new(),
+            held_budget: HashMap::new(),
+            budget_release_due: HashSet::new(),
             injector_grace_deadline_ms: None,
             postprocess: Default::default(),
             run_procs: HashMap::new(),
@@ -250,7 +277,14 @@ impl HostExecutor {
             holding_clock: HoldingClock::system(),
             late: Default::default(),
             next_poll_ms: HashMap::new(),
+            stop_signal: None,
         }
+    }
+
+    /// 러너의 정지 요청을 `signal` 로 받는다. 정지가 요청되면 같은 tick에서 남은 Ready 작업을 보내지 않는다.
+    pub(crate) fn with_stop_signal(mut self, signal: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.stop_signal = Some(signal);
+        self
     }
 
     /// TTL 점유와 task 조회 간격·기한의 시각을 `clock` 으로 정한다.
@@ -385,7 +419,10 @@ impl TaskExecutor for HostExecutor {
         match self.try_acquire_lease(task) {
             Ok(None) => {}
             Ok(Some(true)) => {}
-            Ok(Some(false)) => return DispatchOutcome::Deferred,
+            Ok(Some(false)) => {
+                self.note_front_gate_deferred(task);
+                return DispatchOutcome::Deferred;
+            }
             Err(e) => return DispatchOutcome::PermanentFail(format!("lease: {e}")),
         }
         match self.try_acquire_semaphore(task) {
@@ -393,12 +430,17 @@ impl TaskExecutor for HostExecutor {
             Ok(Some(true)) => {}
             Ok(Some(false)) => {
                 self.release_lease(&task.id);
+                self.note_front_gate_deferred(task);
                 return DispatchOutcome::Deferred;
             }
             Err(e) => {
                 self.release_lease(&task.id);
                 return DispatchOutcome::PermanentFail(format!("semaphore: {e}"));
             }
+        }
+        // 예산은 마지막 게이트다. 모자라면 앞의 두 점유를 돌려줘 기다리는 동안 쥐고 있지 않는다.
+        if let Err(outcome) = self.pass_budget_gate(task) {
+            return outcome;
         }
         // lease를 먼저, 선행 작업 출력을 나중에 치환한다.
         // 출력 데이터 안의 lease 표식을 다시 해석하지 않기 위한 순서다.
@@ -427,7 +469,19 @@ impl TaskExecutor for HostExecutor {
                 // v2 입력은 치환을 마친 뒤 해석해 값이 다시 해석되지 않게 한다.
                 self.resolve_typed_inputs(&mut substituted)
                     .map_err(DispatchFailure::from)
-                    .and_then(|()| self.dispatch_command(&substituted))
+                    .and_then(|()| {
+                        // 전처리가 있으면 그것부터 실행하고, 끝난 뒤 본 작업을 시작한다.
+                        let pre = substituted
+                            .contract
+                            .as_ref()
+                            .and_then(|c| c.preprocess.clone());
+                        match pre {
+                            Some(spec) => self
+                                .start_preprocess(&substituted, &spec)
+                                .map_err(DispatchFailure::from),
+                            None => self.dispatch_command(&substituted),
+                        }
+                    })
             }
             Err(e) => Err(format!("task output substitution: {e}").into()),
         };
@@ -444,6 +498,12 @@ impl TaskExecutor for HostExecutor {
 
     fn release_permit(&mut self, task_id: &TaskId) {
         self.next_poll_ms.remove(task_id);
+        if let Some(flight) = self.placements.remove(task_id) {
+            flight.cancel();
+        }
+        if let Some(flight) = self.preprocesses.remove(task_id) {
+            flight.cancel();
+        }
         // 실행 중인 후처리·Run 은 끝내고, 종료를 확인한 뒤(maintain)에야 자원을 놓는다.
         if !self.postprocess.cancel(task_id) && !self.stop_run(task_id) {
             self.release_resources(task_id);
@@ -461,7 +521,17 @@ impl TaskExecutor for HostExecutor {
         for task_id in self.stopped_runs() {
             self.release_resources(&task_id);
         }
+        self.retry_budget_releases();
         self.renew_holdings();
+    }
+
+    fn stop_requested(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        self.ctx.scope_stopping.load(Ordering::Acquire)
+            || self
+                .stop_signal
+                .as_ref()
+                .is_some_and(|signal| signal.load(Ordering::Acquire))
     }
 }
 
@@ -491,6 +561,18 @@ mod acquire_unknown_tests;
 mod same_batch_acquire_tests;
 
 #[cfg(test)]
+#[path = "runner_host/budget_gate_tests.rs"]
+mod budget_gate_tests;
+
+#[cfg(test)]
+#[path = "runner_host/budget_gate_writer_tests.rs"]
+mod budget_gate_writer_tests;
+
+#[cfg(test)]
+#[path = "runner_host/scripted_ipc_tests.rs"]
+mod scripted_ipc;
+
+#[cfg(test)]
 // 이유: 시험의 반환값 무시는 허용하되 제품 코드의 검사는 유지한다.
 #[allow(clippy::let_underscore_must_use)]
 mod tests {
@@ -510,6 +592,8 @@ mod tests {
             agent_turns: Default::default(),
             completion: Arc::new(crate::completion::fixture::Resolver::default()),
             report_limits: Default::default(),
+            budget: Default::default(),
+            host_dispatch_timeout: crate::runner_host::HOST_DISPATCH_TIMEOUT,
         };
         (td, ctx)
     }
@@ -676,6 +760,7 @@ mod tests {
             on_failure: OnFailure::Abort,
             metadata: serde_json::Value::Null,
             reserved_for_fallback: false,
+            created_by_surface: None,
             contract: None,
             typed_result: None,
             graph_id: None,
@@ -708,6 +793,10 @@ mod tests {
                     break;
                 }
             }
+        }
+        // 마지막 sleep 뒤 한 번 더 거둔다. poll 은 끝난 watcher 의 결과를 거두기만 한다.
+        if final_outcome.is_none() {
+            final_outcome = Some(exec.poll(&handle)).filter(|o| !matches!(o, PollOutcome::Active));
         }
         let outcome = final_outcome.expect("watcher should have completed");
         match outcome {
@@ -794,6 +883,7 @@ mod tests {
             on_failure: OnFailure::Abort,
             metadata: serde_json::Value::Null,
             reserved_for_fallback: false,
+            created_by_surface: None,
             contract: None,
             typed_result: None,
             graph_id: None,
@@ -822,6 +912,11 @@ mod tests {
                 PollOutcome::Active => std::thread::sleep(Duration::from_millis(50)),
                 other => return other,
             }
+        }
+        // 마지막 sleep 뒤 한 번 더 거둔다. poll 은 끝난 task 의 결과를 거두기만 한다.
+        let last = exec.poll(handle);
+        if !matches!(last, PollOutcome::Active) {
+            return last;
         }
         panic!(
             "task did not reach a terminal state; nominal polling sleep budget: {}ms",
@@ -967,33 +1062,16 @@ mod tests {
         }
     }
 
-    /// 지정한 응답을 요청 순서대로 보내는 모의 IPC. 호출자는 반환한 워커를 join한다.
-    fn spawn_fake_injector(
+    /// 지정한 응답을 요청 순서대로 보내는 모의 IPC. 호출자는 끝에서 단계 소진을 확인한다.
+    fn script_replies(
         ctx: &RunnerContext,
         responses: Vec<serde_json::Value>,
-    ) -> std::thread::JoinHandle<()> {
-        use std::sync::mpsc;
-        use tasty_ipc::host_call::HostIpcInjector;
-        use tasty_ipc::protocol::JsonRpcResponse;
-        use tasty_ipc::server::IpcCommand;
-
-        let (tx, rx) = mpsc::channel::<IpcCommand>();
-        let waker = std::sync::Arc::new(|| {});
-        ctx.host_ipc
-            .set(HostIpcInjector::new(tx, waker))
-            .ok()
-            .expect("set once");
-        std::thread::spawn(move || {
-            for resp in responses {
-                let cmd = rx.recv().expect("recv poll request");
-                cmd.response_tx
-                    .send(JsonRpcResponse::success(
-                        cmd.request.id.clone().unwrap_or(serde_json::Value::Null),
-                        resp,
-                    ))
-                    .expect("send poll response");
-            }
-        })
+    ) -> scripted_ipc::Scripted {
+        let steps = responses
+            .into_iter()
+            .map(scripted_ipc::Step::answer)
+            .collect();
+        scripted_ipc::install(ctx, steps, false)
     }
 
     fn mk_polled_with_states(method: &str, terminal: &[&str], failure: &[&str]) -> DispatchHandle {
@@ -1012,7 +1090,7 @@ mod tests {
     #[test]
     fn polled_dispatch_failure_state_yields_failed_not_done() {
         let (_td, ctx) = fresh_ctx();
-        let worker = spawn_fake_injector(&ctx, vec![json!({ "state": "exited", "why": "killed" })]);
+        let ipc = script_replies(&ctx, vec![json!({ "state": "exited", "why": "killed" })]);
         let mut exec = HostExecutor::new(ctx);
         let handle = mk_polled_with_states("fake.poll", &["idle"], &["exited"]);
         match exec.poll(&handle) {
@@ -1022,28 +1100,28 @@ mod tests {
             }
             other => panic!("expected Failed, got {other:?}"),
         }
-        worker.join().unwrap();
+        ipc.assert_all_steps_used();
     }
 
     /// 성공·실패 목록이 겹치면 실패를 우선한다.
     #[test]
     fn polled_dispatch_failure_states_take_precedence_over_terminal() {
         let (_td, ctx) = fresh_ctx();
-        let worker = spawn_fake_injector(&ctx, vec![json!({ "state": "exited" })]);
+        let ipc = script_replies(&ctx, vec![json!({ "state": "exited" })]);
         let mut exec = HostExecutor::new(ctx);
         let handle = mk_polled_with_states("fake.poll", &["idle", "exited"], &["exited"]);
         assert!(matches!(exec.poll(&handle), PollOutcome::Failed(_)));
-        worker.join().unwrap();
+        ipc.assert_all_steps_used();
     }
 
     #[test]
     fn polled_dispatch_without_failure_states_still_succeeds_on_terminal() {
         let (_td, ctx) = fresh_ctx();
-        let worker = spawn_fake_injector(&ctx, vec![json!({ "state": "exited" })]);
+        let ipc = script_replies(&ctx, vec![json!({ "state": "exited" })]);
         let mut exec = HostExecutor::new(ctx);
         let handle = mk_polled_with_states("fake.poll", &["idle", "exited"], &[]);
         assert!(matches!(exec.poll(&handle), PollOutcome::Done(_)));
-        worker.join().unwrap();
+        ipc.assert_all_steps_used();
     }
 
     #[test]
@@ -1101,11 +1179,6 @@ mod tests {
 
     #[test]
     fn polled_dispatch_recovers_after_injector_ready() {
-        use std::sync::mpsc;
-        use tasty_ipc::host_call::HostIpcInjector;
-        use tasty_ipc::protocol::JsonRpcResponse;
-        use tasty_ipc::server::IpcCommand;
-
         let (_td, ctx) = fresh_ctx();
         let mut exec = HostExecutor::new(ctx.clone());
         let handle = mk_polled("fake.poll");
@@ -1113,21 +1186,16 @@ mod tests {
         assert!(matches!(outcome1, PollOutcome::Active));
         assert!(exec.injector_grace_deadline_ms.is_some());
 
-        let (tx, rx) = mpsc::channel::<IpcCommand>();
-        let waker = std::sync::Arc::new(|| {});
-        let injector = HostIpcInjector::new(tx, waker);
-        ctx.host_ipc.set(injector).ok().expect("set once");
-        let worker = std::thread::spawn(move || {
-            let cmd = rx.recv().expect("recv fake.poll");
-            assert_eq!(cmd.request.method, "fake.poll");
-            let resp = JsonRpcResponse::success(
-                cmd.request.id.clone().unwrap_or(serde_json::Value::Null),
-                serde_json::json!({ "state": "done" }),
-            );
-            cmd.response_tx.send(resp).expect("send resp");
-        });
+        let ipc = scripted_ipc::install(
+            &ctx,
+            vec![scripted_ipc::Step::Reply(Box::new(|cmd| {
+                assert_eq!(cmd.request.method, "fake.poll");
+                json!({ "state": "done" })
+            }))],
+            false,
+        );
         let outcome2 = exec.poll(&handle);
-        worker.join().unwrap();
+        ipc.assert_all_steps_used();
         match outcome2 {
             PollOutcome::Done(_) => {}
             other => panic!("expected Done, got {other:?}"),
@@ -1174,53 +1242,28 @@ mod tests {
     #[test]
     fn custom_with_poll_maps_params_and_polls_to_done() {
         use std::collections::HashMap;
-        use std::sync::mpsc;
         use tasty_agent::{OnFailure, PollSpec, PollSpecRef};
-        use tasty_ipc::host_call::HostIpcInjector;
-        use tasty_ipc::protocol::JsonRpcResponse;
-        use tasty_ipc::server::IpcCommand;
 
         let (_td, ctx) = fresh_ctx();
         let mut exec = HostExecutor::new(ctx.clone());
 
-        let (tx, rx) = mpsc::channel::<IpcCommand>();
-        let waker = std::sync::Arc::new(|| {});
-        ctx.host_ipc
-            .set(HostIpcInjector::new(tx, waker))
-            .ok()
-            .expect("set once");
-        let worker = std::thread::spawn(move || {
-            let start = rx.recv().expect("recv fake.start");
-            assert_eq!(start.request.method, "fake.start");
-            start
-                .response_tx
-                .send(JsonRpcResponse::success(
-                    start.request.id.clone().unwrap_or(serde_json::Value::Null),
-                    serde_json::json!({ "job": "J1" }),
-                ))
-                .expect("send start resp");
-
-            let poll1 = rx.recv().expect("recv fake.poll 1");
-            assert_eq!(poll1.request.method, "fake.poll");
-            assert_eq!(poll1.request.params.get("surface_id"), Some(&json!(7)));
-            assert_eq!(poll1.request.params.get("job"), Some(&json!("J1")));
-            poll1
-                .response_tx
-                .send(JsonRpcResponse::success(
-                    poll1.request.id.clone().unwrap_or(serde_json::Value::Null),
-                    serde_json::json!({ "state": "running" }),
-                ))
-                .expect("send poll1 resp");
-
-            let poll2 = rx.recv().expect("recv fake.poll 2");
-            poll2
-                .response_tx
-                .send(JsonRpcResponse::success(
-                    poll2.request.id.clone().unwrap_or(serde_json::Value::Null),
-                    serde_json::json!({ "state": "done" }),
-                ))
-                .expect("send poll2 resp");
-        });
+        let ipc = scripted_ipc::install(
+            &ctx,
+            vec![
+                scripted_ipc::Step::Reply(Box::new(|start| {
+                    assert_eq!(start.request.method, "fake.start");
+                    json!({ "job": "J1" })
+                })),
+                scripted_ipc::Step::Reply(Box::new(|poll1| {
+                    assert_eq!(poll1.request.method, "fake.poll");
+                    assert_eq!(poll1.request.params.get("surface_id"), Some(&json!(7)));
+                    assert_eq!(poll1.request.params.get("job"), Some(&json!("J1")));
+                    json!({ "state": "running" })
+                })),
+                scripted_ipc::Step::answer(json!({ "state": "done" })),
+            ],
+            false,
+        );
 
         let mut map_from_request = HashMap::new();
         map_from_request.insert("surface_id".to_string(), "surface_id".to_string());
@@ -1249,6 +1292,7 @@ mod tests {
             on_failure: OnFailure::Abort,
             metadata: serde_json::Value::Null,
             reserved_for_fallback: false,
+            created_by_surface: None,
             contract: None,
             typed_result: None,
             graph_id: None,
@@ -1287,34 +1331,20 @@ mod tests {
             }
             other => panic!("expected Done, got {other:?}"),
         }
-        worker.join().unwrap();
+        ipc.assert_all_steps_used();
     }
 
     #[test]
     fn custom_without_poll_is_immediate() {
-        use std::sync::mpsc;
         use tasty_agent::OnFailure;
-        use tasty_ipc::host_call::HostIpcInjector;
-        use tasty_ipc::protocol::JsonRpcResponse;
-        use tasty_ipc::server::IpcCommand;
 
         let (_td, ctx) = fresh_ctx();
         let mut exec = HostExecutor::new(ctx.clone());
-        let (tx, rx) = mpsc::channel::<IpcCommand>();
-        let waker = std::sync::Arc::new(|| {});
-        ctx.host_ipc
-            .set(HostIpcInjector::new(tx, waker))
-            .ok()
-            .expect("set once");
-        let worker = std::thread::spawn(move || {
-            let cmd = rx.recv().expect("recv fake.do");
-            cmd.response_tx
-                .send(JsonRpcResponse::success(
-                    cmd.request.id.clone().unwrap_or(serde_json::Value::Null),
-                    serde_json::json!({ "ok": true }),
-                ))
-                .expect("send resp");
-        });
+        let ipc = scripted_ipc::install(
+            &ctx,
+            vec![scripted_ipc::Step::answer(json!({ "ok": true }))],
+            false,
+        );
         let task = Task {
             id: "t-imm".to_string(),
             workspace_id: 1,
@@ -1329,6 +1359,7 @@ mod tests {
             on_failure: OnFailure::Abort,
             metadata: serde_json::Value::Null,
             reserved_for_fallback: false,
+            created_by_surface: None,
             contract: None,
             typed_result: None,
             graph_id: None,
@@ -1347,7 +1378,7 @@ mod tests {
             DispatchOutcome::Started(h) => h,
             other => panic!("expected Started, got {other:?}"),
         };
-        worker.join().unwrap();
+        ipc.assert_all_steps_used();
         match handle {
             DispatchHandle::CustomImmediate(r) => {
                 assert_eq!(r.output, Some(json!({ "ok": true })));
@@ -1358,11 +1389,7 @@ mod tests {
 
     #[test]
     fn custom_with_named_poll_strategy_resolves_and_polls() {
-        use std::sync::mpsc;
         use tasty_agent::{OnFailure, PollSpecRef};
-        use tasty_ipc::host_call::HostIpcInjector;
-        use tasty_ipc::protocol::JsonRpcResponse;
-        use tasty_ipc::server::IpcCommand;
 
         let (_td, mut ctx) = fresh_ctx();
         ctx.completion = Arc::new(crate::completion::fixture::Resolver {
@@ -1381,29 +1408,14 @@ mod tests {
             default_method: None,
         });
         let mut exec = HostExecutor::new(ctx.clone());
-        let (tx, rx) = mpsc::channel::<IpcCommand>();
-        let waker = std::sync::Arc::new(|| {});
-        ctx.host_ipc
-            .set(HostIpcInjector::new(tx, waker))
-            .ok()
-            .expect("set once");
-        let worker = std::thread::spawn(move || {
-            let start = rx.recv().expect("recv rhtest1.start");
-            start
-                .response_tx
-                .send(JsonRpcResponse::success(
-                    start.request.id.clone().unwrap_or(serde_json::Value::Null),
-                    serde_json::json!({}),
-                ))
-                .expect("send start resp");
-            let poll = rx.recv().expect("recv rhtest1.poll");
-            poll.response_tx
-                .send(JsonRpcResponse::success(
-                    poll.request.id.clone().unwrap_or(serde_json::Value::Null),
-                    serde_json::json!({ "state": "done" }),
-                ))
-                .expect("send poll resp");
-        });
+        let ipc = scripted_ipc::install(
+            &ctx,
+            vec![
+                scripted_ipc::Step::answer(json!({})),
+                scripted_ipc::Step::answer(json!({ "state": "done" })),
+            ],
+            false,
+        );
         let task = Task {
             id: "t-named".to_string(),
             workspace_id: 1,
@@ -1420,6 +1432,7 @@ mod tests {
             on_failure: OnFailure::Abort,
             metadata: serde_json::Value::Null,
             reserved_for_fallback: false,
+            created_by_surface: None,
             contract: None,
             typed_result: None,
             graph_id: None,
@@ -1442,16 +1455,12 @@ mod tests {
             PollOutcome::Done(r) => assert_eq!(r.output, Some(json!({ "state": "done" }))),
             other => panic!("expected Done, got {other:?}"),
         }
-        worker.join().unwrap();
+        ipc.assert_all_steps_used();
     }
 
     #[test]
     fn custom_with_named_push_strategy_registers_hook_and_awaits_external() {
-        use std::sync::mpsc;
         use tasty_agent::{OnFailure, PollSpecRef};
-        use tasty_ipc::host_call::HostIpcInjector;
-        use tasty_ipc::protocol::JsonRpcResponse;
-        use tasty_ipc::server::IpcCommand;
 
         let (_td, mut ctx) = fresh_ctx();
         ctx.completion = Arc::new(crate::completion::fixture::Resolver {
@@ -1465,45 +1474,27 @@ mod tests {
             default_method: None,
         });
         let mut exec = HostExecutor::new(ctx.clone());
-        let (tx, rx) = mpsc::channel::<IpcCommand>();
-        let waker = std::sync::Arc::new(|| {});
-        ctx.host_ipc
-            .set(HostIpcInjector::new(tx, waker))
-            .ok()
-            .expect("set once");
-        let worker = std::thread::spawn(move || {
-            let start = rx.recv().expect("recv rhtest-push.start");
-            start
-                .response_tx
-                .send(JsonRpcResponse::success(
-                    start.request.id.clone().unwrap_or(serde_json::Value::Null),
-                    serde_json::json!({}),
-                ))
-                .expect("send start resp");
-            let hook_set = rx.recv().expect("recv hook.set");
-            assert_eq!(hook_set.request.method, "hook.set");
-            assert_eq!(hook_set.request.params.get("surface_id"), Some(&json!(7)));
-            assert_eq!(
-                hook_set.request.params.get("event"),
-                Some(&json!("command-completed"))
-            );
-            assert_eq!(
-                hook_set.request.params.get("handler"),
-                Some(&json!("rhtest-push/notify"))
-            );
-            assert_eq!(hook_set.request.params.get("once"), Some(&json!(true)));
-            hook_set
-                .response_tx
-                .send(JsonRpcResponse::success(
-                    hook_set
-                        .request
-                        .id
-                        .clone()
-                        .unwrap_or(serde_json::Value::Null),
-                    serde_json::json!({ "hook_id": 999 }),
-                ))
-                .expect("send hook.set resp");
-        });
+        let ipc = scripted_ipc::install(
+            &ctx,
+            vec![
+                scripted_ipc::Step::answer(json!({})),
+                scripted_ipc::Step::Reply(Box::new(|hook_set| {
+                    assert_eq!(hook_set.request.method, "hook.set");
+                    assert_eq!(hook_set.request.params.get("surface_id"), Some(&json!(7)));
+                    assert_eq!(
+                        hook_set.request.params.get("event"),
+                        Some(&json!("command-completed"))
+                    );
+                    assert_eq!(
+                        hook_set.request.params.get("handler"),
+                        Some(&json!("rhtest-push/notify"))
+                    );
+                    assert_eq!(hook_set.request.params.get("once"), Some(&json!(true)));
+                    json!({ "hook_id": 999 })
+                })),
+            ],
+            false,
+        );
         let task = Task {
             id: "t-push".to_string(),
             workspace_id: 1,
@@ -1520,6 +1511,7 @@ mod tests {
             on_failure: OnFailure::Abort,
             metadata: serde_json::Value::Null,
             reserved_for_fallback: false,
+            created_by_surface: None,
             contract: None,
             typed_result: None,
             graph_id: None,
@@ -1538,7 +1530,7 @@ mod tests {
             DispatchOutcome::Started(h) => h,
             other => panic!("expected Started, got {other:?}"),
         };
-        worker.join().unwrap();
+        ipc.assert_all_steps_used();
         match &handle {
             DispatchHandle::AwaitExternal {
                 wait_key,
@@ -1561,11 +1553,7 @@ mod tests {
 
     #[test]
     fn custom_with_push_strategy_missing_surface_id_fails_dispatch() {
-        use std::sync::mpsc;
         use tasty_agent::{OnFailure, PollSpecRef};
-        use tasty_ipc::host_call::HostIpcInjector;
-        use tasty_ipc::protocol::JsonRpcResponse;
-        use tasty_ipc::server::IpcCommand;
 
         let (_td, mut ctx) = fresh_ctx();
         ctx.completion = Arc::new(crate::completion::fixture::Resolver {
@@ -1579,22 +1567,7 @@ mod tests {
             default_method: None,
         });
         let mut exec = HostExecutor::new(ctx.clone());
-        let (tx, rx) = mpsc::channel::<IpcCommand>();
-        let waker = std::sync::Arc::new(|| {});
-        ctx.host_ipc
-            .set(HostIpcInjector::new(tx, waker))
-            .ok()
-            .expect("set once");
-        let worker = std::thread::spawn(move || {
-            let start = rx.recv().expect("recv rhtest-push2.start");
-            start
-                .response_tx
-                .send(JsonRpcResponse::success(
-                    start.request.id.clone().unwrap_or(serde_json::Value::Null),
-                    serde_json::json!({}),
-                ))
-                .expect("send start resp");
-        });
+        let ipc = scripted_ipc::install(&ctx, vec![scripted_ipc::Step::answer(json!({}))], false);
         let task = Task {
             id: "t-push-no-surface".to_string(),
             workspace_id: 1,
@@ -1611,6 +1584,7 @@ mod tests {
             on_failure: OnFailure::Abort,
             metadata: serde_json::Value::Null,
             reserved_for_fallback: false,
+            created_by_surface: None,
             contract: None,
             typed_result: None,
             graph_id: None,
@@ -1629,36 +1603,17 @@ mod tests {
             DispatchOutcome::PermanentFail(e) => assert!(e.contains("surface_id")),
             other => panic!("expected PermanentFail, got {other:?}"),
         }
-        worker.join().unwrap();
+        ipc.assert_all_steps_used();
     }
 
     /// 미등록 전략 오류 전에 원래 IPC는 이미 실행된다. 응답 뒤 전략 해석에서 실패하는 순서를 확인한다.
     #[test]
     fn custom_with_unknown_named_poll_strategy_fails_dispatch() {
-        use std::sync::mpsc;
         use tasty_agent::{OnFailure, PollSpecRef};
-        use tasty_ipc::host_call::HostIpcInjector;
-        use tasty_ipc::protocol::JsonRpcResponse;
-        use tasty_ipc::server::IpcCommand;
 
         let (_td, ctx) = fresh_ctx();
         let mut exec = HostExecutor::new(ctx.clone());
-        let (tx, rx) = mpsc::channel::<IpcCommand>();
-        let waker = std::sync::Arc::new(|| {});
-        ctx.host_ipc
-            .set(HostIpcInjector::new(tx, waker))
-            .ok()
-            .expect("set once");
-        let worker = std::thread::spawn(move || {
-            let start = rx.recv().expect("recv rhtest2.start");
-            start
-                .response_tx
-                .send(JsonRpcResponse::success(
-                    start.request.id.clone().unwrap_or(serde_json::Value::Null),
-                    serde_json::json!({}),
-                ))
-                .expect("send start resp");
-        });
+        let ipc = scripted_ipc::install(&ctx, vec![scripted_ipc::Step::answer(json!({}))], false);
         let task = Task {
             id: "t-named-missing".to_string(),
             workspace_id: 1,
@@ -1675,6 +1630,7 @@ mod tests {
             on_failure: OnFailure::Abort,
             metadata: serde_json::Value::Null,
             reserved_for_fallback: false,
+            created_by_surface: None,
             contract: None,
             typed_result: None,
             graph_id: None,
@@ -1693,16 +1649,12 @@ mod tests {
             DispatchOutcome::PermanentFail(e) => assert!(e.contains("rhtest2/does-not-exist")),
             other => panic!("expected PermanentFail, got {other:?}"),
         }
-        worker.join().unwrap();
+        ipc.assert_all_steps_used();
     }
 
     #[test]
     fn custom_without_poll_uses_default_for_method_strategy() {
-        use std::sync::mpsc;
         use tasty_agent::OnFailure;
-        use tasty_ipc::host_call::HostIpcInjector;
-        use tasty_ipc::protocol::JsonRpcResponse;
-        use tasty_ipc::server::IpcCommand;
 
         let (_td, mut ctx) = fresh_ctx();
         ctx.completion = Arc::new(crate::completion::fixture::Resolver {
@@ -1721,29 +1673,14 @@ mod tests {
             default_method: Some("rhtest3.start".into()),
         });
         let mut exec = HostExecutor::new(ctx.clone());
-        let (tx, rx) = mpsc::channel::<IpcCommand>();
-        let waker = std::sync::Arc::new(|| {});
-        ctx.host_ipc
-            .set(HostIpcInjector::new(tx, waker))
-            .ok()
-            .expect("set once");
-        let worker = std::thread::spawn(move || {
-            let start = rx.recv().expect("recv rhtest3.start");
-            start
-                .response_tx
-                .send(JsonRpcResponse::success(
-                    start.request.id.clone().unwrap_or(serde_json::Value::Null),
-                    serde_json::json!({}),
-                ))
-                .expect("send start resp");
-            let poll = rx.recv().expect("recv rhtest3.poll");
-            poll.response_tx
-                .send(JsonRpcResponse::success(
-                    poll.request.id.clone().unwrap_or(serde_json::Value::Null),
-                    serde_json::json!({ "state": "done" }),
-                ))
-                .expect("send poll resp");
-        });
+        let ipc = scripted_ipc::install(
+            &ctx,
+            vec![
+                scripted_ipc::Step::answer(json!({})),
+                scripted_ipc::Step::answer(json!({ "state": "done" })),
+            ],
+            false,
+        );
         let task = Task {
             id: "t-default".to_string(),
             workspace_id: 1,
@@ -1758,6 +1695,7 @@ mod tests {
             on_failure: OnFailure::Abort,
             metadata: serde_json::Value::Null,
             reserved_for_fallback: false,
+            created_by_surface: None,
             contract: None,
             typed_result: None,
             graph_id: None,
@@ -1781,7 +1719,7 @@ mod tests {
             PollOutcome::Done(r) => assert_eq!(r.output, Some(json!({ "state": "done" }))),
             other => panic!("expected Done, got {other:?}"),
         }
-        worker.join().unwrap();
+        ipc.assert_all_steps_used();
     }
 
     #[test]
@@ -2050,7 +1988,7 @@ mod tests {
 
     #[test]
     fn task_output_substitution_interpolates_within_string() {
-        let outputs = outputs_of(&[("t-a", json!({ "pr_number": 42, "who": "zilhak" }))]);
+        let outputs = outputs_of(&[("t-a", json!({ "pr_number": 42, "who": "user" }))]);
         let mut cmd = custom_params(json!({
             "prompt": "review PR ${task.t-a.output/pr_number}",
             "two": "${task.t-a.output/who} opened #${task.t-a.output/pr_number}",
@@ -2061,7 +1999,7 @@ mod tests {
             panic!("expected Custom");
         };
         assert_eq!(params["prompt"], json!("review PR 42"));
-        assert_eq!(params["two"], json!("zilhak opened #42"));
+        assert_eq!(params["two"], json!("user opened #42"));
     }
 
     #[test]
@@ -2256,6 +2194,7 @@ mod tests {
             started_at: None,
             finished_at: None,
             reserved_for_fallback: false,
+            created_by_surface: None,
             contract: None,
             typed_result: None,
             graph_id: None,
@@ -2292,30 +2231,18 @@ mod tests {
 
     #[test]
     fn dispatch_substitutes_lease_placeholder_in_custom_params() {
-        use std::sync::mpsc;
         use tasty_agent::OnFailure;
-        use tasty_ipc::host_call::HostIpcInjector;
-        use tasty_ipc::protocol::JsonRpcResponse;
-        use tasty_ipc::server::IpcCommand;
 
         let (_td, ctx) = fresh_ctx();
         let mut exec = HostExecutor::new(ctx.clone());
-        let (tx, rx) = mpsc::channel::<IpcCommand>();
-        let waker = std::sync::Arc::new(|| {});
-        ctx.host_ipc
-            .set(HostIpcInjector::new(tx, waker))
-            .ok()
-            .expect("set once");
-        let worker = std::thread::spawn(move || {
-            let cmd = rx.recv().expect("recv fake.spawn");
-            assert_eq!(cmd.request.params.get("cwd"), Some(&json!("wt-1")));
-            cmd.response_tx
-                .send(JsonRpcResponse::success(
-                    cmd.request.id.clone().unwrap_or(serde_json::Value::Null),
-                    json!({ "ok": true }),
-                ))
-                .expect("send resp");
-        });
+        let ipc = scripted_ipc::install(
+            &ctx,
+            vec![scripted_ipc::Step::Reply(Box::new(|cmd| {
+                assert_eq!(cmd.request.params.get("cwd"), Some(&json!("wt-1")));
+                json!({ "ok": true })
+            }))],
+            false,
+        );
         let task = Task {
             id: "t-custom-lease".to_string(),
             workspace_id: 1,
@@ -2334,6 +2261,7 @@ mod tests {
             started_at: None,
             finished_at: None,
             reserved_for_fallback: false,
+            created_by_surface: None,
             contract: None,
             typed_result: None,
             graph_id: None,
@@ -2348,7 +2276,7 @@ mod tests {
             DispatchOutcome::Started(h) => h,
             other => panic!("expected Started, got {other:?}"),
         };
-        worker.join().unwrap();
+        ipc.assert_all_steps_used();
         assert!(matches!(handle, DispatchHandle::CustomImmediate(_)));
     }
 

@@ -23,7 +23,7 @@ pub(crate) struct AppState {
     #[cfg(not(feature = "gui"))]
     pub(crate) stopping: bool,
     #[cfg(feature = "gui")]
-    pub(crate) boot: Option<BootProgress>,
+    pub(crate) boot: Option<super::boot_machine::BootWork>,
 
     /// 종료를 시작한 뒤 이벤트 루프를 나갈 때까지 보유한다.
     #[cfg(feature = "gui")]
@@ -32,6 +32,8 @@ pub(crate) struct AppState {
     pub(crate) shell_setup_mode: bool,
     #[cfg(feature = "gui")]
     pub(crate) shell_setup_path: String,
+    #[cfg(feature = "gui")]
+    pub(crate) shell_setup_notice: Option<String>,
     // 엔진 생성 실패 시 창과 GPU가 남아 있으면 종료 버튼이 있는 오류 화면을 유지한다.
     // 창이나 GPU도 없으면 이 경로로 화면을 표시할 수 없다.
     #[cfg(feature = "gui")]

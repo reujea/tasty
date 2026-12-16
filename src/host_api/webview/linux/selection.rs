@@ -29,6 +29,38 @@ const ARM_NAME: &str = "tasty-edit-arm";
 const UNCLAIM_NAME: &str = "tasty-edit-unclaim";
 const KEY_NAME: &str = "tasty-edit-key";
 const READY_NAME: &str = "tasty-edit-ready";
+const REOPEN_NAME: &str = "tasty-edit-reopen";
+/// 넘친 page를 다시 여는 키의 code point 범위. 닫힘 회차마다 `REOPEN_BASE + 회차 % REOPEN_SPAN`의 사용 영역
+/// 문자에 Ctrl·Shift·Alt·Meta를 붙인다. keyCode가 없어 확장은 keyIdentifier code point로 알아본다. 확장의
+/// `edit_arms_reopen_code`와 같은 키다.
+const REOPEN_BASE: u32 = 0xE000;
+const REOPEN_SPAN: u32 = 0x1000;
+/// Unicode 문자의 GDK keyval 표지.
+const UNICODE_KEYVAL: u32 = 0x0100_0000;
+
+/// 닫힘 회차 `closure`를 다시 여는 키의 keyval.
+pub(super) fn reopen_keyval(closure: u32) -> u32 {
+    UNICODE_KEYVAL | (REOPEN_BASE + closure % REOPEN_SPAN)
+}
+
+/// 다시 여는 키의 수정자. 확장의 `EDIT_ARMS_REOPEN_MODS`(Ctrl·Shift·Alt·Meta)와 같다.
+pub(super) fn reopen_state() -> gtk::gdk::ModifierType {
+    use gtk::gdk::ModifierType as M;
+    M::CONTROL_MASK | M::SHIFT_MASK | M::MOD1_MASK | M::META_MASK
+}
+
+/// Tasty가 넣은 다시 여는 키와 그 반송이면 true다. 넣는 키는 X keycode가 0이다. 사용 영역 문자를 내는 실제 키는
+/// keycode가 있어 여기에 들지 않고 평소 판정으로 간다.
+pub(super) fn is_reopen_key(
+    keyval: u32,
+    state: gtk::gdk::ModifierType,
+    hardware_keycode: u16,
+) -> bool {
+    hardware_keycode == 0
+        && state.contains(reopen_state())
+        && (UNICODE_KEYVAL | REOPEN_BASE..UNICODE_KEYVAL | (REOPEN_BASE + REOPEN_SPAN))
+            .contains(&keyval)
+}
 /// 확장과 같은 수정자 비트. 확장은 네 비트를 모두 정확히 비교한다.
 const MOD_CTRL: u32 = 1;
 const MOD_SHIFT: u32 = 2;
@@ -50,8 +82,11 @@ pub(super) enum QueryError {
     Cancelled,
     /// 다른 질의나 다른 page의 응답이다.
     Mismatch,
-    /// 기다리는 무장이 상한을 넘어 확장이 이 page의 순서 경로를 닫았다. 소유한 키는 명령 없이 막힌다.
-    Overflow,
+    /// 기다리는 무장이 상한을 넘어 확장이 이 page의 순서 경로를 닫았다(`closure`번째 닫힘). 그 회차의 다시
+    /// 여는 키가 확장에 닿을 때까지 소유한 키는 명령 없이 막힌다.
+    Overflow {
+        closure: u32,
+    },
     Failed(glib::Error),
 }
 
@@ -62,7 +97,7 @@ impl std::fmt::Display for QueryError {
             Self::TimedOut => write!(f, "no reply within {} ms", REPLY_TIMEOUT.as_millis()),
             Self::Cancelled => f.write_str("query cancelled"),
             Self::Mismatch => f.write_str("reply for another query or page"),
-            Self::Overflow => f.write_str("more than 64 edit keys waited"),
+            Self::Overflow { .. } => f.write_str("more than 64 edit keys waited"),
             Self::Failed(e) => write!(f, "query failed: {e}"),
         }
     }
@@ -224,20 +259,35 @@ pub(super) fn query(
 
 /// 키 누름을 확장에 무장한다. 그 키가 입력 순서대로 문서에 도착하면 확장이 [`ViewMessage::Key`]로
 /// 답한다. 무장 메시지가 키보다 먼저 가도 무장만 하므로 순서와 무관하다. `done`은 무장 실패만 알린다.
+/// `needs_range`(Copy·Cut)이면 확장은 범위 선택이 없을 때 그 키를 막지 않고 엔진·페이지로 보낸다.
 pub(super) fn arm(
     webview: &WebView,
     nonce: u64,
     key: ArmKey,
+    needs_range: bool,
+    needs_editor: bool,
     done: impl FnOnce(Result<(), QueryError>) + 'static,
 ) {
     let page = webview.page_id();
-    let message = UserMessage::new(ARM_NAME, Some(&(nonce, key.code, key.mods).to_variant()));
+    let message = UserMessage::new(
+        ARM_NAME,
+        Some(&(nonce, key.code, key.mods, needs_range, needs_editor).to_variant()),
+    );
     let target = webview.clone();
     webview.send_message_to_page(&message, None::<&Cancellable>, move |result| {
         let armed = match result {
-            Ok(reply) => match reply.parameters().and_then(|p| p.get::<(u64, u64, bool)>()) {
-                Some((n, p, false)) if n == nonce && p == page => Err(QueryError::Overflow),
-                Some((n, p, true)) if n == nonce && p == page && target.page_id() == page => Ok(()),
+            Ok(reply) => match reply
+                .parameters()
+                .and_then(|p| p.get::<(u64, u64, bool, u32)>())
+            {
+                Some((n, p, false, closure))
+                    if n == nonce && p == page && target.page_id() == page =>
+                {
+                    Err(QueryError::Overflow { closure })
+                }
+                Some((n, p, true, _)) if n == nonce && p == page && target.page_id() == page => {
+                    Ok(())
+                }
                 _ => Err(QueryError::Mismatch),
             },
             Err(e) if e.matches(UserMessageError::Message) => Err(QueryError::Unavailable),
@@ -245,6 +295,35 @@ pub(super) fn arm(
         };
         done(armed);
     });
+}
+
+/// 닫힘 회차 `closure`의 다시 여는 키를 WebKit 입력 큐에 넣는다. 그 전에 넘긴 키 뒤에 확장에 닿으므로, 그 키가 닿으면
+/// 큐에 남은 옛 키가 없다. `template`은 이 WebView가 받은 키 누름이며 창·장치·시각만 빌린다. 페이지의 window
+/// capture 처리기는 이 keydown을 보지만 확장이 기본 동작과 이후 전파를 막는다.
+pub(super) fn send_reopen_key(webview: &WebView, template: &gtk::gdk::EventKey, closure: u32) {
+    // 다음 루프 전에 WebView가 내려갔으면 넣을 곳이 없다. 그 page는 닫힌 채이고 다음 누름이 다시 보낸다.
+    if !webview.is_realized() {
+        return;
+    }
+    webview.event(&reopen_event(template, closure));
+}
+
+/// `template`을 복사해 닫힘 회차 `closure`의 다시 여는 키 누름으로 바꾼다. 창·장치·시각은 `template`의 것이다.
+fn reopen_event(template: &gtk::gdk::EventKey, closure: u32) -> gtk::gdk::Event {
+    let event: gtk::gdk::Event = (**template).clone();
+    let raw: *const gtk::gdk::ffi::GdkEvent = glib::translate::ToGlibPtr::to_glib_none(&event).0;
+    let raw = raw.cast_mut().cast::<gtk::gdk::ffi::GdkEventKey>();
+    // SAFETY: 위에서 복사해 이 함수만 가진 키 이벤트다(GdkEvent 공용체의 키 이벤트).
+    become_reopen_key(unsafe { &mut *raw }, closure);
+    event
+}
+
+/// 키 이벤트 `key`의 정수 필드를 닫힘 회차 `closure`의 다시 여는 키로 바꾼다. 나머지 필드는 그대로 둔다.
+fn become_reopen_key(key: &mut gtk::gdk::ffi::GdkEventKey, closure: u32) {
+    key.keyval = reopen_keyval(closure);
+    key.state = reopen_state().bits();
+    key.hardware_keycode = 0;
+    key.is_modifier = 0;
 }
 
 /// 바인딩에서 빠진 조합을 확장의 소유 목록에서 지운다. 그 키보다 먼저 도착하므로 그 키는 엔진 기본
@@ -387,19 +466,54 @@ fn windows_key_code(keyval: u32) -> Option<u32> {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ViewMessage {
     /// 이 page의 새 문서에 리스너를 붙였다.
-    Ready { page: u64 },
-    /// 무장한 키가 입력 순서대로 문서에 도착했다. `range`는 그 시점 그 문서의 범위 선택 여부다.
-    Key { nonce: u64, page: u64, range: bool },
+    Ready {
+        page: u64,
+        document: u64,
+    },
+    Clipboard {
+        page: u64,
+        document: u64,
+        cut: bool,
+    },
+    /// The ordered key reached the document and the listener determined whether it can act.
+    Key {
+        nonce: u64,
+        page: u64,
+        applicable: bool,
+    },
+    /// 넘쳐 닫혔던 이 page에 `closure`번째 닫힘의 다시 여는 키가 닿아 무장을 다시 받는다.
+    Reopen {
+        page: u64,
+        closure: u32,
+    },
 }
 
 impl ViewMessage {
     pub(super) fn parse(message: &UserMessage) -> Option<Self> {
         let params = message.parameters();
         match message.name()?.as_str() {
-            READY_NAME => params?.get::<(u64,)>().map(|(page,)| Self::Ready { page }),
+            READY_NAME => params?
+                .get::<(u64, u64)>()
+                .map(|(page, document)| Self::Ready { page, document }),
+            "tasty-copy-observed" => {
+                params?
+                    .get::<(u64, u64, bool)>()
+                    .map(|(page, document, cut)| Self::Clipboard {
+                        page,
+                        document,
+                        cut,
+                    })
+            }
             KEY_NAME => params?
                 .get::<(u64, u64, bool)>()
-                .map(|(nonce, page, range)| Self::Key { nonce, page, range }),
+                .map(|(nonce, page, applicable)| Self::Key {
+                    nonce,
+                    page,
+                    applicable,
+                }),
+            REOPEN_NAME => params?
+                .get::<(u64, u32)>()
+                .map(|(page, closure)| Self::Reopen { page, closure }),
             _ => None,
         }
     }
@@ -447,6 +561,10 @@ fn accept(
     }
     Ok(range)
 }
+
+#[cfg(test)]
+#[path = "edit_arms_tests.rs"]
+mod edit_arms_tests;
 
 #[cfg(test)]
 mod tests {
@@ -659,24 +777,20 @@ mod tests {
         ));
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        // 같은 프로세스의 다른 시험과 겹치지 않도록 호출마다 번호를 붙인다.
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "tasty-selection-ext-{name}-{}-{n}",
-            std::process::id()
-        ));
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).expect("clear scratch");
-        }
-        dir
+    /// 아직 없는 시험 루트와 그 상위 임시 폴더. 앞 값이 drop될 때(단언 실패·panic 포함) 지워진다.
+    fn scratch(name: &str) -> (tempfile::TempDir, PathBuf) {
+        let owned = tempfile::Builder::new()
+            .prefix(&format!("tasty-selection-ext-{name}-"))
+            .tempdir()
+            .expect("scratch");
+        let dir = owned.path().join("root");
+        (owned, dir)
     }
 
     /// 꺼낸 모듈은 사용자 전용 디렉터리에 하나만 있고, 내용이 바뀌면 다른 디렉터리를 쓴다.
     #[test]
     fn the_module_is_extracted_alone_into_a_private_directory() {
-        let root = scratch("extract");
+        let (_owned, root) = scratch("extract");
         let dir = prepare(&root, b"module one").expect("prepare");
         let names: Vec<_> = std::fs::read_dir(&dir)
             .expect("read")
@@ -699,13 +813,12 @@ mod tests {
             b"module one",
             "바뀐 모듈은 내장본으로 되돌린다"
         );
-        std::fs::remove_dir_all(&root).expect("cleanup");
     }
 
     /// WebKit이 함께 불러올 다른 항목이 있거나 다른 사용자가 쓸 수 있는 디렉터리는 쓰지 않는다.
     #[test]
     fn a_directory_with_foreign_entries_or_loose_permissions_is_refused() {
-        let root = scratch("refuse");
+        let (_owned, root) = scratch("refuse");
         let dir = prepare(&root, b"module").expect("prepare");
         std::fs::write(dir.join("other.so"), b"x").expect("plant");
         assert!(prepare(&root, b"module").is_err());
@@ -715,6 +828,5 @@ mod tests {
                 .expect("chmod");
             assert!(prepare(&root, b"module").is_err(), "mode {mode:o}");
         }
-        std::fs::remove_dir_all(&root).expect("cleanup");
     }
 }

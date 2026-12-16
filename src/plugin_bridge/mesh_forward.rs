@@ -27,7 +27,7 @@ pub(crate) fn forward_mesh_frames_for_engine(
             engine.remote.mesh_mirror.remove(sid);
             continue;
         }
-        let Some(ms) = engine.runtime.surfaces.get(&sid).and_then(|surface| {
+        let Some(ms) = engine.surface_object(sid).and_then(|surface| {
             surface
                 .as_any()
                 .downcast_ref::<crate::runtime::egui_mesh_surface::EguiMeshSurface>()
@@ -66,6 +66,7 @@ pub(crate) fn forward_mesh_frames_for_engine(
                     kind,
                     file.as_deref(),
                     &display_name,
+                    focused,
                     &retirement_binding,
                 );
             }
@@ -75,7 +76,7 @@ pub(crate) fn forward_mesh_frames_for_engine(
                 height_px,
                 pixels_per_point,
                 raw_input: tasty_plugin_protocol::RawInputWire {
-                    time: None,
+                    time: Some(crate::plugin_bridge::mesh_time_now()),
                     focused,
                     modifiers,
                     events,
@@ -114,6 +115,18 @@ pub(crate) fn relay_mesh_frame_if_new(
     else {
         return;
     };
+    let plugin = engine
+        .surface_object(sid)
+        .and_then(|s| {
+            s.as_any()
+                .downcast_ref::<crate::runtime::egui_mesh_surface::EguiMeshSurface>()
+        })
+        .map(|s| s.plugin_id.clone());
+    engine.remote.mesh_mirror.offer_edits(
+        sid,
+        plugin.filter(|id| mgr.supports_edit_outcome(id)),
+        stream_hub,
+    );
     let Some(frame) = mgr.egui_mesh_frame(sid) else {
         return;
     };
@@ -157,6 +170,35 @@ pub(crate) fn relay_mesh_frame_if_new(
     else {
         return;
     };
+    // 같은 구독·세대에서만 후보창 위치를 보낸다. 위치가 없으면 client가 새 프레임에서 지운다.
+    if engine
+        .remote
+        .mesh_mirror
+        .get(sid)
+        .is_some_and(|c| c.ime_cursor && c.focused)
+        && let Some(ime) = frame.ime_cursor.as_ref()
+    {
+        let r = &ime.cursor_rect;
+        let msg = crate::ipc::stream::StreamControl::MeshImeCursor {
+            surface_id: sid,
+            frame_id,
+            generation: frame.generation,
+            frame_seq: frame.frame_seq,
+            cursor_rect: [r.x, r.y, r.width, r.height],
+        };
+        if let Ok(payload) = serde_json::to_vec(&msg) {
+            let _result = stream_hub.push_bound(
+                client_id,
+                &binding,
+                StreamFrame::new(StreamTag::Control, payload),
+            );
+        }
+    }
+    let compact = tasty_plugin_protocol::mesh_clip::compact_paint(
+        bytes,
+        tasty_ipc::stream::MAX_FRAME_LEN as usize,
+    );
+    let bytes = compact.as_deref().unwrap_or(bytes);
     for payload in tasty_ipc::mesh_stream::split_mesh_frame(
         sid,
         frame_id,
@@ -178,14 +220,14 @@ pub(crate) fn relay_mesh_frame_if_new(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::runtime::egui_mesh_surface::EguiMeshSurface;
     use std::sync::Arc;
     use tasty_terminal::waker_factory::NoopWakerFactory;
 
     /// 터미널 대신 mesh surface를 만들고 client가 hard 점유·구독한 engine을 준비한다.
-    fn make_parked_engine(
+    pub(crate) fn make_parked_engine(
         client_id: AttachClientId,
         hub: &StreamHub,
     ) -> (crate::runtime::engine_session::EngineSession, u32) {
@@ -211,19 +253,19 @@ mod tests {
                 name: "mesh".into(),
                 surface: SurfaceSpec {
                     id: surface_id,
-                    kind: "mesh_demo".into(),
+                    kind: "demo".into(),
                     data: None,
                 },
             },
         ]);
         let (_, mut engine_session) = crate::state::tests::test_state_from_model(model);
-        let engine = engine_session.borrow_mut();
-        engine.runtime.surfaces.insert(
+        let mut engine = engine_session.borrow_mut();
+        engine.install_surface_object(
             surface_id,
             Box::new(EguiMeshSurface::new(
                 surface_id,
-                "mesh_demo",
-                "com.tasty.mesh-demo".into(),
+                "demo",
+                "com.example.demo".into(),
                 "Demo".into(),
                 None,
             )),
@@ -292,5 +334,54 @@ mod tests {
             );
             assert!(engine.live.occupancy.is_hard_occupied(*sid));
         }
+    }
+
+    /// stub 이 지금까지 받은 `surface.set_context` 의 `raw_input.time` 을 받은 순서대로.
+    fn sent_context_times(stub: &tasty_host_plugin::manager::CallerStub) -> Vec<Option<f64>> {
+        stub.drain_requests()
+            .into_iter()
+            .filter(|(method, _)| method == tasty_plugin_protocol::METHOD_SURFACE_SET_CONTEXT)
+            .map(|(_, params)| {
+                serde_json::from_value::<tasty_plugin_protocol::SurfaceSetContextParams>(params)
+                    .expect("surface.set_context params")
+                    .raw_input
+                    .time
+            })
+            .collect()
+    }
+
+    // 창 없는 엔진이 attach 미러에 보내는 context 가 host 시각을 싣고, 연속 context 의 시각이 줄지 않는지 검사한다.
+    #[test]
+    fn parked_engine_mirror_context_carries_nondecreasing_host_time() {
+        let stream_hub = StreamHub::new();
+        let _receiver = stream_hub.register(101);
+        let (mut session, sid) = make_parked_engine(101, &stream_hub);
+        let mut mgr = PluginManager::with_registries(
+            Arc::new(NoopWakerFactory),
+            session.runtime.file_format.clone(),
+            session.runtime.file_handler.clone(),
+        );
+        let stub = mgr.attach_caller_stub_for_test("com.example.demo");
+
+        forward_mesh_frames_for_engine(&mut session.borrow_mut(), &mgr, &stream_hub);
+        assert!(session.remote.mesh_mirror.push_input(
+            sid,
+            tasty_plugin_protocol::RawInputWire {
+                time: None,
+                focused: true,
+                modifiers: Default::default(),
+                events: vec![tasty_plugin_protocol::RawInputEventWire::PointerMoved {
+                    x: 1.0,
+                    y: 2.0,
+                }],
+            },
+        ));
+        forward_mesh_frames_for_engine(&mut session.borrow_mut(), &mgr, &stream_hub);
+
+        let times = sent_context_times(&stub);
+        let [Some(first), Some(second)] = times[..] else {
+            panic!("mirror context must carry host time: {times:?}");
+        };
+        assert!(second >= first, "{times:?}");
     }
 }

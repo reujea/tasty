@@ -53,7 +53,7 @@ pub fn draw_preview(ui: &mut egui::Ui, theme: &Theme) {
             ("group header", "spans all columns, on surface-raised"),
             (
                 "group content",
-                "select-all · name (mono 10 caps) · counts · chevron",
+                "select-all · name (font-label 10 caps) · counts · chevron",
             ),
             (
                 "groups",
@@ -75,9 +75,9 @@ pub fn draw_preview(ui: &mut egui::Ui, theme: &Theme) {
                 theme.surface_raised().to_egui(),
             ),
             TokenChip::new(
-                "accent-primary",
+                "accent-primary-raised",
                 "changed imported value",
-                theme.accent_primary().to_egui(),
+                theme.accent_primary_raised().to_egui(),
             ),
             TokenChip::new("accent-agent", "plugin dot", theme.accent_agent().to_egui()),
             TokenChip::without_color("separator", "cell rules"),
@@ -117,7 +117,7 @@ fn diff_table(ui: &mut egui::Ui, theme: &Theme, st: &mut State) {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
 
-        let head_font = egui::FontId::monospace(theme.font_size_micro.value());
+        let head_font = tasty_ui_widgets::label_font(theme.font_size_micro.value());
         let head_h = ui.fonts(|f| f.row_height(&head_font)) + pad_y;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(w, head_h), egui::Sense::hover());
         let caps = theme.letter_spacing_caps(theme.font_size_micro);
@@ -198,11 +198,7 @@ fn diff_table(ui: &mut egui::Ui, theme: &Theme, st: &mut State) {
                     mono.clone(),
                     theme.text_muted().to_egui(),
                 );
-                let fg = if r.cur != r.next {
-                    theme.accent_primary()
-                } else {
-                    theme.text_muted()
-                };
+                let fg = imported_value_color(theme, r.cur != r.next);
                 value_cell(
                     ui,
                     rect,
@@ -210,7 +206,7 @@ fn diff_table(ui: &mut egui::Ui, theme: &Theme, st: &mut State) {
                     col_w[3] - pad_x * 2.0,
                     r.next,
                     mono,
-                    fg.to_egui(),
+                    fg,
                 );
                 ui.painter().hline(
                     rect.x_range(),
@@ -274,7 +270,7 @@ fn group_header(
             let galley = truncated_tracked(
                 ui,
                 &g.label.to_uppercase(),
-                egui::FontId::monospace(theme.font_size_micro.value()),
+                tasty_ui_widgets::label_font(theme.font_size_micro.value()),
                 theme.text_secondary_raised().to_egui(),
                 f32::INFINITY,
                 theme.letter_spacing_caps(theme.font_size_micro),
@@ -312,7 +308,7 @@ fn group_header(
             let changed = g.rows.iter().filter(|r| r.cur != r.next).count();
             ui.label(
                 egui::RichText::new(format!("{changed} changed · {} total", g.rows.len()))
-                    .monospace()
+                    .family(tasty_ui_widgets::label_font_family())
                     .size(theme.font_size_caption.value())
                     .color(theme.text_muted_raised().to_egui()),
             );
@@ -321,10 +317,7 @@ fn group_header(
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - theme.border_width.value() * 0.5,
-        egui::Stroke::new(
-            theme.border_width.value(),
-            theme.separator.to_egui_premultiplied(),
-        ),
+        egui::Stroke::new(theme.border_width.value(), theme.border_strong().to_egui()),
     );
 }
 
@@ -407,4 +400,87 @@ fn value_cell(
     let g = truncated(ui, text, font, fg, max_w);
     let pos = egui::pos2(rect.left() + x, rect.center().y - g.rect.height() * 0.5);
     ui.painter().galley(pos, g, egui::Color32::PLACEHOLDER);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::catalog::components::painted::paint;
+
+    /// 그룹 머리(raised) 아래선은 border-strong, base 위의 열 머리·행 선은 separator다.
+    #[test]
+    fn the_group_header_rule_is_border_strong_and_cell_rules_stay_separator() {
+        for theme in [
+            tasty_themes::mocha_fallback(),
+            crate::host_shell::latte_theme(),
+        ] {
+            let strong = theme.border_strong().to_egui();
+            let sep = theme.separator.to_egui_premultiplied();
+            assert_ne!(strong, sep);
+            let p = paint(|ui| {
+                let mut st = State {
+                    changed_only: false,
+                    collapsed: BTreeSet::new(),
+                    deselected: BTreeSet::new(),
+                    l2_filter_active: false,
+                    notices_expanded: false,
+                    export_failed: false,
+                };
+                diff_table(ui, &theme, &mut st);
+            });
+            let raised = theme.surface_raised().to_egui();
+            let beds: Vec<egui::Rect> = p
+                .shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r) if r.fill == raised && r.stroke.width == 0.0 => {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(beds.len(), GROUPS.len(), "그룹 머리마다 raised 바탕");
+            let bw = theme.border_width.value();
+            let rules: Vec<_> = p
+                .segments()
+                .into_iter()
+                .filter(|(a, b, _)| a.y == b.y && a.x != b.x)
+                .collect();
+            let rows: usize = GROUPS.iter().map(|g| g.rows.len()).sum();
+            assert_eq!(
+                rules.len(),
+                1 + GROUPS.len() + rows,
+                "열 머리·그룹 머리·행 선"
+            );
+            for (a, _, color) in rules {
+                let under_bed = beds.iter().any(|r| a.y == r.bottom() - bw * 0.5);
+                let want = if under_bed { strong } else { sep };
+                assert_eq!(color, want, "y={}", a.y);
+            }
+        }
+    }
+}
+
+fn imported_value_color(theme: &Theme, changed: bool) -> egui::Color32 {
+    if changed {
+        theme.accent_primary_raised()
+    } else {
+        theme.text_muted()
+    }
+    .to_egui()
+}
+#[test]
+fn only_changed_imports_use_the_raised_accent() {
+    for th in [
+        tasty_themes::mocha_fallback(),
+        crate::host_shell::latte_theme(),
+    ] {
+        assert_eq!(
+            imported_value_color(&th, true),
+            th.accent_primary_raised().to_egui()
+        );
+        assert_eq!(imported_value_color(&th, false), th.text_muted().to_egui());
+    }
 }

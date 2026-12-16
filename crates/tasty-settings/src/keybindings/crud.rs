@@ -36,8 +36,12 @@ impl KeybindingSettings {
             "settings.keybindings.toggle_notifications_label",
         ),
         (
-            "toggle_dag_list",
-            "settings.keybindings.toggle_dag_list_label",
+            "toggle_child_graph",
+            "settings.keybindings.toggle_child_graph_label",
+        ),
+        (
+            "toggle_workflow_list",
+            "settings.keybindings.toggle_workflow_list_label",
         ),
         (
             "open_port_scanner",
@@ -67,12 +71,20 @@ impl KeybindingSettings {
             "settings.keybindings.close_workspace_label",
         ),
         (
-            "toggle_sidebar",
-            "settings.keybindings.toggle_sidebar_label",
+            "toggle_left_sidebar",
+            "settings.keybindings.toggle_left_sidebar_label",
         ),
         (
-            "toggle_sidebar_collapse",
-            "settings.keybindings.toggle_sidebar_collapse_label",
+            "toggle_right_sidebar",
+            "settings.keybindings.toggle_right_sidebar_label",
+        ),
+        (
+            "toggle_top_bar",
+            "settings.keybindings.toggle_top_bar_label",
+        ),
+        (
+            "toggle_bottom_bar",
+            "settings.keybindings.toggle_bottom_bar_label",
         ),
         (
             "toggle_categories_collapsed",
@@ -108,15 +120,10 @@ impl KeybindingSettings {
             "settings.keybindings.quit_immediate_label",
         ),
         ("quit_minimize", "settings.keybindings.quit_minimize_label"),
-        ("open_markdown", "settings.keybindings.open_markdown_label"),
         ("open_explorer", "settings.keybindings.open_explorer_label"),
         (
             "convert_surface",
             "settings.keybindings.convert_surface_label",
-        ),
-        (
-            "convert_to_markdown",
-            "settings.keybindings.convert_to_markdown_label",
         ),
         (
             "convert_to_explorer",
@@ -129,7 +136,6 @@ impl KeybindingSettings {
         ("find", "settings.keybindings.find_label"),
         ("copy", "settings.keybindings.copy_label"),
         ("copy_path", "settings.keybindings.copy_path_label"),
-        ("copy_link", "settings.keybindings.copy_link_label"),
         ("cut", "settings.keybindings.cut_label"),
         ("select_all", "settings.keybindings.select_all_label"),
         (
@@ -361,7 +367,8 @@ impl KeybindingSettings {
             "split_surface_horizontal" => self.split_surface_horizontal.as_slice(),
             "toggle_settings" => self.toggle_settings.as_slice(),
             "toggle_notifications" => self.toggle_notifications.as_slice(),
-            "toggle_dag_list" => self.toggle_dag_list.as_slice(),
+            "toggle_child_graph" => self.toggle_child_graph.as_slice(),
+            "toggle_workflow_list" => self.toggle_workflow_list.as_slice(),
             "open_port_scanner" => self.open_port_scanner.as_slice(),
             "open_remote_tool" => self.open_remote_tool.as_slice(),
             "open_preset_window" => self.open_preset_window.as_slice(),
@@ -375,18 +382,18 @@ impl KeybindingSettings {
             "focus_surface_next" => self.focus_surface_next.as_slice(),
             "focus_surface_prev" => self.focus_surface_prev.as_slice(),
             "fullscreen_stage_exit" => self.fullscreen_stage_exit.as_slice(),
-            "toggle_sidebar" => self.toggle_sidebar.as_slice(),
-            "toggle_sidebar_collapse" => self.toggle_sidebar_collapse.as_slice(),
+            "toggle_left_sidebar" => self.toggle_left_sidebar.as_slice(),
+            "toggle_right_sidebar" => self.toggle_right_sidebar.as_slice(),
+            "toggle_top_bar" => self.toggle_top_bar.as_slice(),
+            "toggle_bottom_bar" => self.toggle_bottom_bar.as_slice(),
             "toggle_categories_collapsed" => self.toggle_categories_collapsed.as_slice(),
             "restore_closed" => self.restore_closed.as_slice(),
             "screenshot_to_clipboard" => self.screenshot_to_clipboard.as_slice(),
             "quit" => self.quit.as_slice(),
             "quit_immediate" => self.quit_immediate.as_slice(),
             "quit_minimize" => self.quit_minimize.as_slice(),
-            "open_markdown" => self.open_markdown.as_slice(),
             "open_explorer" => self.open_explorer.as_slice(),
             "convert_surface" => self.convert_surface.as_slice(),
-            "convert_to_markdown" => self.convert_to_markdown.as_slice(),
             "convert_to_explorer" => self.convert_to_explorer.as_slice(),
             "new_window" => self.new_window.as_slice(),
             "close_active" => self.close_active.as_slice(),
@@ -395,7 +402,6 @@ impl KeybindingSettings {
             "find" => self.find.as_slice(),
             "copy" => self.copy.as_slice(),
             "copy_path" => self.copy_path.as_slice(),
-            "copy_link" => self.copy_link.as_slice(),
             "cut" => self.cut.as_slice(),
             "select_all" => self.select_all.as_slice(),
             "enter_copy_mode" => self.enter_copy_mode.as_slice(),
@@ -464,7 +470,8 @@ impl KeybindingSettings {
             "split_surface_horizontal" => &mut self.split_surface_horizontal,
             "toggle_settings" => &mut self.toggle_settings,
             "toggle_notifications" => &mut self.toggle_notifications,
-            "toggle_dag_list" => &mut self.toggle_dag_list,
+            "toggle_child_graph" => &mut self.toggle_child_graph,
+            "toggle_workflow_list" => &mut self.toggle_workflow_list,
             "open_port_scanner" => &mut self.open_port_scanner,
             "open_remote_tool" => &mut self.open_remote_tool,
             "open_preset_window" => &mut self.open_preset_window,
@@ -478,18 +485,18 @@ impl KeybindingSettings {
             "focus_surface_next" => &mut self.focus_surface_next,
             "focus_surface_prev" => &mut self.focus_surface_prev,
             "fullscreen_stage_exit" => &mut self.fullscreen_stage_exit,
-            "toggle_sidebar" => &mut self.toggle_sidebar,
-            "toggle_sidebar_collapse" => &mut self.toggle_sidebar_collapse,
+            "toggle_left_sidebar" => &mut self.toggle_left_sidebar,
+            "toggle_right_sidebar" => &mut self.toggle_right_sidebar,
+            "toggle_top_bar" => &mut self.toggle_top_bar,
+            "toggle_bottom_bar" => &mut self.toggle_bottom_bar,
             "toggle_categories_collapsed" => &mut self.toggle_categories_collapsed,
             "restore_closed" => &mut self.restore_closed,
             "screenshot_to_clipboard" => &mut self.screenshot_to_clipboard,
             "quit" => &mut self.quit,
             "quit_immediate" => &mut self.quit_immediate,
             "quit_minimize" => &mut self.quit_minimize,
-            "open_markdown" => &mut self.open_markdown,
             "open_explorer" => &mut self.open_explorer,
             "convert_surface" => &mut self.convert_surface,
-            "convert_to_markdown" => &mut self.convert_to_markdown,
             "convert_to_explorer" => &mut self.convert_to_explorer,
             "new_window" => &mut self.new_window,
             "close_active" => &mut self.close_active,
@@ -498,7 +505,6 @@ impl KeybindingSettings {
             "find" => &mut self.find,
             "copy" => &mut self.copy,
             "copy_path" => &mut self.copy_path,
-            "copy_link" => &mut self.copy_link,
             "cut" => &mut self.cut,
             "select_all" => &mut self.select_all,
             "enter_copy_mode" => &mut self.enter_copy_mode,
@@ -903,6 +909,12 @@ impl KeybindingSettings {
             _ => "Alt",
         };
         let option_text = Self::option_display_text(general);
+        let (alt_text, option_text) =
+            if cfg!(target_os = "macos") && general.mac_alt_key == "option" {
+                (option_text, alt_text)
+            } else {
+                (alt_text, option_text)
+            };
         let shift_text = match general.shift_display_style.as_str() {
             "symbol" => "⇧",
             _ => "Shift",
@@ -910,7 +922,7 @@ impl KeybindingSettings {
 
         let mut parts: Vec<String> = Vec::new();
         let mut rest = binding;
-        let (mut ctrl, mut shift, mut alt, mut option) = (false, false, false, false);
+        let (mut ctrl, mut shift, mut alt, mut extra) = (false, false, false, false);
         loop {
             let lower = rest.to_ascii_lowercase();
             if !ctrl && lower.starts_with("ctrl+") {
@@ -925,10 +937,10 @@ impl KeybindingSettings {
                 alt = true;
                 parts.push(alt_text.into());
                 rest = &rest[4..];
-            } else if !option && lower.starts_with("option+") {
-                option = true;
+            } else if !extra && lower.starts_with("extra+") {
+                extra = true;
                 parts.push(option_text.into());
-                rest = &rest[7..];
+                rest = &rest[6..];
             } else {
                 break;
             }
@@ -941,7 +953,7 @@ impl KeybindingSettings {
         parts
     }
 
-    /// `option` 토큰의 표시 문자열. macOS 는 표시 방식 설정(Option·⌥)을 따르고, 다른 OS 는 같은
+    /// `extra` 토큰의 표시 문자열. macOS 는 표시 방식 설정(Option·⌥)을 따르고, 다른 OS 는 같은
     /// 위치의 키 이름(Windows `Win`, 그 밖 `Super`)을 쓴다. 표시 방식 설정은 macOS 에만 노출된다.
     pub fn option_display_text(general: &GeneralSettings) -> &'static str {
         if cfg!(target_os = "macos") {

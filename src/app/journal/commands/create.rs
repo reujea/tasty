@@ -1,6 +1,7 @@
 //! Creation inputs are fixed only after the original key misses. Factories run after effect commit.
 use super::*;
 use crate::runtime::journal_product::{EngineBinding, PreparationInput, ShellRecipe};
+use crate::runtime::pending_submit::ChildInput;
 use tasty_core::{CreationDestination, CreationPlan, IdKind, SurfaceSpec};
 
 pub(super) struct Request {
@@ -13,13 +14,13 @@ pub(super) struct Request {
     pub renamed_description: Option<String>,
     pub shape: Shape,
     pub activate: bool,
-    pub one_shot_input: Option<String>,
+    pub one_shot_input: Option<ChildInput>,
     pub recent: Option<(String, String)>,
 }
 
 pub(super) enum Shape {
     Wake,
-    Image { path: String },
+    File { path: String },
     ChildRespawn { index: u32 },
     Child { index: u32, workspace: u32 },
     Adopt,
@@ -41,11 +42,6 @@ impl Request {
         let id = serde_json::Value::Null;
         let bad = |message| JsonRpcResponse::invalid_params(id.clone(), message);
         let internal = |message: String| JsonRpcResponse::internal_error(id.clone(), message);
-        #[cfg(not(debug_assertions))]
-        if let Some(response) = crate::ipc::handler::workspace::reject_loopback_attach(params, &id)
-        {
-            return Err(response);
-        }
         let kind = params
             .get("type")
             .and_then(|v| v.as_str())
@@ -60,8 +56,6 @@ impl Request {
         let category = crate::ipc::handler::workspace::resolve_category_param(core, params)
             .map_err(&bad)?
             .unwrap_or(0);
-        let attach_mapping =
-            crate::ipc::handler::workspace::parse_attach_mapping(params).map_err(&bad)?;
         if kind == "empty" {
             return Err(internal(
                 "Cannot create workspace with empty surface kind".into(),
@@ -69,13 +63,10 @@ impl Request {
         }
         let mut request = Self::base(session, kind, params, cwd)?;
         if let CreationDestination::Workspace {
-            category: current,
-            attach_mapping: current_mapping,
-            ..
+            category: current, ..
         } = &mut request.plan.destination
         {
             *current = category;
-            *current_mapping = attach_mapping;
         }
         Ok(request)
     }
@@ -90,7 +81,6 @@ impl Request {
         let internal =
             |message: String| JsonRpcResponse::internal_error(serde_json::Value::Null, message);
         let category = 0;
-        let attach_mapping = None;
         let shell = crate::core::state::ShellConfig::from_settings(&session.runtime.settings);
         let display_index = core.workspaces().len();
         let tab_name = if kind == "terminal" {
@@ -156,7 +146,6 @@ impl Request {
                         .and_then(|v| v.as_str())
                         .unwrap_or_default()
                         .into(),
-                    attach_mapping,
                 },
                 surface: SurfaceSpec {
                     id: 0,
@@ -433,9 +422,9 @@ impl Request {
                     serde_json::json!({"woke":true,"surface_id":self.plan.surface.id,"pty_ready":true}),
                 ))
             }
-            CreationDestination::Convert { .. } if matches!(self.shape, Shape::Image { .. }) => {
-                let Shape::Image { path } = &self.shape else {
-                    unreachable!("image response")
+            CreationDestination::Convert { .. } if matches!(self.shape, Shape::File { .. }) => {
+                let Shape::File { path } = &self.shape else {
+                    unreachable!("file response")
                 };
                 ResponsePlan::Fixed(JsonRpcResponse::success(
                     serde_json::Value::Null,
@@ -517,7 +506,7 @@ impl Request {
             &self.renamed_name,
             &self.renamed_subtitle,
             &self.renamed_description,
-            if let Shape::Image { path } = &self.shape {
+            if let Shape::File { path } = &self.shape {
                 Some(path)
             } else {
                 None
@@ -526,7 +515,11 @@ impl Request {
         ))
         .expect("creation input serializes")
         .len()
-        .saturating_add(self.one_shot_input.as_ref().map_or(0, String::len))
+        .saturating_add(
+            self.one_shot_input
+                .as_ref()
+                .map_or(0, |input| input.body.len()),
+        )
     }
 }
 
@@ -579,22 +572,33 @@ impl JournalApplication {
         } else if pending.request.method == "terminal.respawn" {
             super::child::resolve_respawn(&pending.request, session)
         } else {
-            super::create_spec::Spec::from_public(&pending.request, &session.as_ref(), &view)
-                .and_then(|spec| Request::from_spec(spec, session))
-                .and_then(|request| {
-                    hold_explorer_floor(
-                        request,
-                        session,
-                        self.split_geometries
-                            .get(&session.id)
-                            .map_or(&[], Vec::as_slice),
-                    )
-                })
+            let source = match &pending.reply {
+                super::Reply::Remote(remote) => {
+                    super::create_spec::CwdSource::of_remote(remote.inherit_cwd.as_ref())
+                }
+                _ => super::create_spec::CwdSource::View,
+            };
+            super::create_spec::Spec::from_public(
+                &pending.request,
+                &session.as_ref(),
+                &view,
+                source,
+            )
+            .and_then(|spec| Request::from_spec(spec, session))
+            .and_then(|request| {
+                hold_explorer_floor(
+                    request,
+                    session,
+                    self.split_geometries
+                        .get(&session.id)
+                        .map_or(&[], Vec::as_slice),
+                )
+            })
         };
         match resolved {
             Ok(mut resource) => {
-                if pending.request.method == "image.open" {
-                    resource.shape = Shape::Image {
+                if pending.request.method == "surface.file.open" {
+                    resource.shape = Shape::File {
                         path: pending.request.params["path"]
                             .as_str()
                             .unwrap_or_default()
@@ -738,39 +742,9 @@ impl JournalApplication {
     }
 }
 
-#[cfg(feature = "gui")]
-#[derive(Clone)]
-pub(crate) enum TutorialCreated {
-    Tab { pane: u32, tab: u32 },
-    Pane { target: u32, pane: u32 },
-    Surface { surface: u32 },
-}
-#[cfg(feature = "gui")]
-impl TutorialCreated {
-    #[cfg(feature = "gui")]
-    pub fn observe(&self, state: &mut crate::state::MainViewState, core: &crate::core::CoreState) {
-        match *self {
-            Self::Tab { pane, tab } => state.observe_tutorial_tab_created(core, pane, tab),
-            Self::Pane { target, pane } => {
-                if let Some(workspace) = core
-                    .find_workspace_index_for_pane(pane)
-                    .and_then(|index| core.workspace_at(index))
-                {
-                    state.observe_tutorial_pane_split(workspace.id, target, pane);
-                }
-            }
-            Self::Surface { surface } => {
-                if let Some((index, pane)) = core.find_workspace_index_for_surface(surface) {
-                    state.observe_tutorial_surface_split(core, index, pane, surface);
-                }
-            }
-        }
-    }
-}
-
 pub(super) struct Completed {
     #[cfg(feature = "gui")]
-    pub tutorial: Option<TutorialCreated>,
+    pub created_structure: Option<super::CreatedStructure>,
     pub engine: EngineId,
     pub surface: u32,
     pub destination: CreationDestination,
@@ -784,21 +758,21 @@ impl Completed {
     pub fn from_request(request: &Request) -> Self {
         Self {
             #[cfg(feature = "gui")]
-            tutorial: match (&request.shape, &request.plan.destination) {
+            created_structure: match (&request.shape, &request.plan.destination) {
                 (Shape::Tab, CreationDestination::Tab { pane, tab, .. }) => {
-                    Some(TutorialCreated::Tab {
+                    Some(super::CreatedStructure::Tab {
                         pane: *pane,
                         tab: *tab,
                     })
                 }
                 (Shape::Pane, CreationDestination::Pane { target, pane, .. }) => {
-                    Some(TutorialCreated::Pane {
+                    Some(super::CreatedStructure::Pane {
                         target: *target,
                         pane: *pane,
                     })
                 }
                 (Shape::Surface, CreationDestination::Split { .. }) => {
-                    Some(TutorialCreated::Surface {
+                    Some(super::CreatedStructure::Surface {
                         surface: request.plan.surface.id,
                     })
                 }

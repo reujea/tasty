@@ -11,8 +11,7 @@ use termwiz::surface::Surface;
 #[cfg(windows)]
 use crate::CURSOR_OUTPUT_SUPPRESS_WINDOW;
 use crate::{
-    BUSY_LATCH_NONE, BUSY_OUTPUT_WINDOW, INPUT_ECHO_WINDOW, Terminal, TerminalEvent, TerminalState,
-    foreground_process,
+    BUSY_LATCH_NONE, BUSY_OUTPUT_WINDOW, Terminal, TerminalEvent, TerminalState, foreground_process,
 };
 
 impl TerminalState {
@@ -53,8 +52,11 @@ impl TerminalState {
         self.output.renew_stream();
     }
 
-    pub(crate) fn take_since_output_scan_mark(&mut self, strip_ansi: bool) -> String {
-        self.output.take_since_scan_mark(strip_ansi)
+    pub(crate) fn take_output_scan_snapshot(
+        &mut self,
+        with_origins: bool,
+    ) -> crate::output_buffer::ScanSnapshot {
+        self.output.take_scan_snapshot(with_origins)
     }
 
     pub(crate) fn read_since_mark(&self, strip_ansi: bool) -> String {
@@ -113,23 +115,36 @@ impl Terminal {
                 &crate::STATE_POISON_REPORTED,
             ),
         };
-        if st.last_activity_at.elapsed() >= BUSY_OUTPUT_WINDOW {
+        if st.last_activity_echo.is_none() || st.last_activity_at.elapsed() >= BUSY_OUTPUT_WINDOW {
             self.clear_busy_latch();
             return false;
         }
         let latch = u64::from(info.pid);
-        if self.busy_latch.load(Ordering::Relaxed) != latch {
-            // Echo must come *after* the input it echoes: output that predates the
-            // last keystroke is never suppressed.
-            let is_echo = st.last_input_at <= st.last_activity_at
-                && st.last_activity_at <= st.last_input_at + INPUT_ECHO_WINDOW;
-            if is_echo {
-                self.clear_busy_latch();
-                return false;
-            }
+        // 입력 에코와 OS 크기 통지 뒤 재그리기는 새 busy를 켜지 않는다. 이미 busy(latch)면 유지한다.
+        if self.busy_latch.load(Ordering::Relaxed) != latch
+            && (st.last_activity_echo == Some(true) || st.last_activity_is_resize_redraw())
+        {
+            self.clear_busy_latch();
+            return false;
         }
         self.busy_latch.store(latch, Ordering::Relaxed);
         true
+    }
+
+    /// 마지막 활동 출력이 도착했을 때 입력 에코였는가. busy 판정의 에코 규칙과 같은 술어다.
+    /// 화면 갱신 빈도 상한이 입력 에코를 입력 기인 프레임으로 분류할 때 쓴다.
+    /// 락이 사용 중이면 판정하지 않고 `false`(에코 아님)를 반환한다.
+    pub fn last_output_is_input_echo(&self) -> bool {
+        let st = match self.state.try_lock() {
+            Ok(st) => st,
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+            Err(std::sync::TryLockError::Poisoned(p)) => tasty_utils::poison::recover_poisoned(
+                p,
+                crate::STATE_WHAT,
+                &crate::STATE_POISON_REPORTED,
+            ),
+        };
+        st.last_activity_echo == Some(true)
     }
 
     fn clear_busy_latch(&self) {
@@ -216,6 +231,11 @@ impl Terminal {
         self.lock_state().take_events()
     }
 
+    /// Events wait for the next poll. A terminal fed without a PTY reader uses this to wake it.
+    pub fn has_pending_events(&self) -> bool {
+        !self.lock_state().events.is_empty()
+    }
+
     /// Take buffered events without waiting for the state lock. On contention, return None
     /// and leave them for a later poll. Parsing wakes the loop after each ingest.
     pub fn try_take_events(&mut self) -> Option<Vec<TerminalEvent>> {
@@ -250,9 +270,16 @@ impl Terminal {
 
     /// Return the output accumulated since the previous scan-cursor read and
     /// advance that cursor past it. Serves `surface.read_since_scan_mark`; see
-    /// `OutputBuffer::take_since_scan_mark` for why the two steps are one call.
-    pub fn take_since_output_scan_mark(&mut self, strip_ansi: bool) -> String {
-        self.lock_state().take_since_output_scan_mark(strip_ansi)
+    /// `OutputBuffer::take_scan_snapshot` for why the two steps are one call.
+    /// Only the copy and the cursor move happen under the state lock; decoding and
+    /// the origin mapping (`with_origins`) run after it is released.
+    pub fn take_since_output_scan_mark(
+        &mut self,
+        strip_ansi: bool,
+        with_origins: bool,
+    ) -> crate::ScanRead {
+        let snapshot = self.lock_state().take_output_scan_snapshot(with_origins);
+        snapshot.finish(strip_ansi)
     }
 
     /// Read output since the last mark. If no mark was set, reads from the beginning.

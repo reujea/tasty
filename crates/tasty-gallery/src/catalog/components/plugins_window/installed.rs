@@ -11,7 +11,7 @@ use tasty_ui_widgets::{
     paint_plugin_avatar, plugin_command_row, plugin_detail_bar, plugin_detail_bar_height,
     plugin_detail_description, plugin_detail_identity, plugin_detail_section,
     plugin_detail_section_gap, plugin_install_paths, plugin_uninstall_confirm_bar,
-    plugin_uninstall_confirm_bar_height, tag,
+    plugin_uninstall_confirm_bar_height, tag_mono,
 };
 
 /// 상세 컬럼이 그릴 것 — 본체는 선택 상태와 uninstall 확인 상태로 갈린다.
@@ -48,7 +48,6 @@ pub(super) struct Row {
     authors: &'static str,
     homepage: &'static str,
     surface_kinds: &'static [&'static str],
-    permissions: &'static [&'static str],
     commands: &'static [(&'static str, &'static str)],
     install_dir: &'static str,
     log_path: &'static str,
@@ -65,9 +64,8 @@ pub(super) const ROWS: &[Row] = &[
         id: "com.tasty.clipboard-viewer",
         description: "Shows the clipboard history in a popup, grouped by content type.",
         authors: "tasty",
-        homepage: "https://github.com/zilhak/tasty",
+        homepage: "https://github.com/tasty-terminal/tasty",
         surface_kinds: &["clipboard-viewer"],
-        permissions: &["clipboard", "surface:read"],
         // 매니페스트 원문 그대로. 키캡은 `Ctrl` `Shift` `V` 로 다듬어 그린다.
         commands: &[("Open clipboard viewer", "ctrl + shift + v")],
         install_dir: "~/.tasty/plugins/com.tasty.clipboard-viewer",
@@ -85,7 +83,6 @@ pub(super) const ROWS: &[Row] = &[
         authors: "tasty",
         homepage: "",
         surface_kinds: &[],
-        permissions: &["fs:read", "process:read"],
         commands: &[],
         install_dir: "~/.tasty/plugins/com.tasty.git-viewer",
         log_path: "~/.tasty/logs/com.tasty.git-viewer.log",
@@ -102,7 +99,6 @@ pub(super) const ROWS: &[Row] = &[
         authors: "tasty",
         homepage: "",
         surface_kinds: &["markdown"],
-        permissions: &["fs:read"],
         commands: &[],
         install_dir: "~/.tasty/plugins/com.tasty.markdown",
         log_path: "~/.tasty/logs/com.tasty.markdown.log",
@@ -188,7 +184,8 @@ pub(super) fn list_pane(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect, deta
                 theme.accent_danger().to_egui(),
             );
         }
-        y += row_h + STRUCT_GAP_2.value();
+        // 본체 목록과 같은 행 사이 간격이다.
+        y += row_h + theme.plugins_list_row_gap().value();
     }
 }
 
@@ -243,7 +240,7 @@ fn tag_section(ui: &mut egui::Ui, theme: &Theme, label: &str, values: &[&str]) {
         } else {
             ui.horizontal_wrapped(|ui| {
                 for v in values {
-                    tag(ui, theme, v, TagVariant::Default, false);
+                    tag_mono(ui, theme, v, TagVariant::Default, false);
                 }
             });
         }
@@ -346,10 +343,7 @@ pub(super) fn detail_pane(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect, de
         health_box(&mut child, theme);
     }
 
-    // 디자인 순서: Permissions → Command → Surface kinds(있을 때만) → Install path.
-    plugin_detail_section_gap(&mut child, theme);
-    tag_section(&mut child, theme, "Permissions", row.permissions);
-
+    // 디자인 순서: Command(있을 때만) → Surface kinds(있을 때만) → Install path.
     commands(&mut child, theme, row);
 
     if !row.surface_kinds.is_empty() {
@@ -410,13 +404,10 @@ pub fn draw_install_paths(ui: &mut egui::Ui, theme: &Theme) {
         ui,
         theme,
         &[
-            (
-                "order",
-                "… Permissions · Command · Surface kinds · Install path",
-            ),
+            ("order", "… Command · Surface kinds · Install path"),
             (
                 "caption row",
-                "INSTALL PATH (mono 10 caps) · flex · Open folder",
+                "INSTALL PATH (font-label 10 caps) · flex · Open folder",
             ),
             (
                 "Open folder",

@@ -6,6 +6,9 @@ use crate::intent::{Intent, UiIntent};
 use crate::model::{PhysicalPx, PhysicalRect};
 use tasty_approval::{ApprovalChoice, ApprovalId, ApprovalRequest, ApprovalState, Requester};
 
+const OWNED: crate::app::command::NotificationBelonging =
+    crate::app::command::NotificationBelonging::Workspace;
+
 fn record(id: &str) -> ApprovalRecord {
     ApprovalRecord {
         request: ApprovalRequest {
@@ -87,7 +90,7 @@ fn drain_popup_intents(
     for d in state.take_pending_intents() {
         if matches!(
             d.body,
-            Intent::Ui(UiIntent::OpenPopup { .. } | UiIntent::ClosePopup { .. })
+            Intent::Ui(UiIntent::OpenPopup(_) | UiIntent::ClosePopup { .. })
         ) {
             crate::intent::popup::handle(state, engine, &d);
         } else {
@@ -109,7 +112,7 @@ fn queued_approval_opens_without_taking_keyboard_focus() {
     let (mut state, mut engine_session) = crate::state::tests::test_state();
     let mut engine = engine_session.borrow_mut();
     let core = crate::core::CoreState::new_base();
-    enqueue_approval(&mut state, &core, &record("req-1"));
+    enqueue_approval(&mut state, &core, &record("req-1"), OWNED);
     drain_popup_intents(&mut state, &mut engine);
 
     assert!(state.popups.is_open(APPROVAL_POPUP_ID));
@@ -141,12 +144,12 @@ fn digit_on_an_unfocused_popup_does_not_answer() {
     let (mut state, mut engine_session) = crate::state::tests::test_state();
     let mut engine = engine_session.borrow_mut();
     let core = crate::core::CoreState::new_base();
-    enqueue_approval(&mut state, &core, &record("req-1"));
+    enqueue_approval(&mut state, &core, &record("req-1"), OWNED);
     drain_popup_intents(&mut state, &mut engine);
     let ctx = egui::Context::default();
     frame(&ctx, raw(vec![]), &mut state, &mut engine);
 
-    // explorer·dag_graph처럼 egui 입력을 받는 surface에 포커스가 있으면 숫자 키가 egui에 온다.
+    // explorer·workflow_graph처럼 egui 입력을 받는 surface에 포커스가 있으면 숫자 키가 egui에 온다.
     frame(
         &ctx,
         raw(vec![key(egui::Key::Num1)]),
@@ -155,7 +158,7 @@ fn digit_on_an_unfocused_popup_does_not_answer() {
     );
 
     assert_eq!(responded(&state.take_pending_intents()), None);
-    assert_eq!(state.dialogs.pending_approval_ids.len(), 1);
+    assert_eq!(state.approval_inbox.len(), 1);
 }
 
 #[test]
@@ -163,7 +166,7 @@ fn clicking_the_popup_gives_focus_and_then_digit_answers() {
     let (mut state, mut engine_session) = crate::state::tests::test_state();
     let mut engine = engine_session.borrow_mut();
     let core = crate::core::CoreState::new_base();
-    enqueue_approval(&mut state, &core, &record("req-1"));
+    enqueue_approval(&mut state, &core, &record("req-1"), OWNED);
     drain_popup_intents(&mut state, &mut engine);
     let ctx = egui::Context::default();
     frame(&ctx, raw(vec![]), &mut state, &mut engine);
@@ -197,24 +200,122 @@ fn next_request_reopens_without_inheriting_the_users_focus() {
     let (mut state, mut engine_session) = crate::state::tests::test_state();
     let mut engine = engine_session.borrow_mut();
     let core = crate::core::CoreState::new_base();
-    enqueue_approval(&mut state, &core, &record("req-1"));
-    enqueue_approval(&mut state, &core, &record("req-2"));
+    enqueue_approval(&mut state, &core, &record("req-1"), OWNED);
+    enqueue_approval(&mut state, &core, &record("req-2"), OWNED);
     drain_popup_intents(&mut state, &mut engine);
     // 사용자가 첫 요청에 답하려고 팝업에 포커스를 준 상태.
     state.popups.set_focused(APPROVAL_POPUP_ID, true);
     let mut answered = record("req-1");
     answered.state = ApprovalState::Cancelled { at: 2 };
-    state
-        .dialogs
-        .approval_records
-        .insert(answered.request.id.clone(), answered);
+    state.approval_inbox.update(answered);
 
     let ctx = egui::Context::default();
     frame(&ctx, raw(vec![]), &mut state, &mut engine);
     drain_popup_intents(&mut state, &mut engine);
 
-    assert_eq!(state.dialogs.pending_approval_ids.len(), 1);
+    assert_eq!(state.approval_inbox.len(), 1);
     assert!(state.popups.is_open(APPROVAL_POPUP_ID));
     assert!(!state.popups.is_focused(APPROVAL_POPUP_ID));
     assert!(!state.popups.has_focused());
+}
+
+/// Given 코멘트를 쓰던 승인 req-1이 보임, When 두 번째 승인 req-2가 들어와 팝업을 다시 열면, Then 열린
+/// 인스턴스는 req-1과 그 코멘트를 그대로 보이고 req-2는 inbox에서 차례를 기다린다.
+#[test]
+fn a_second_approval_keeps_the_shown_one_and_its_comment() {
+    let (mut state, mut engine_session) = crate::state::tests::test_state();
+    let mut engine = engine_session.borrow_mut();
+    let core = crate::core::CoreState::new_base();
+    enqueue_approval(&mut state, &core, &record("req-1"), OWNED);
+    drain_popup_intents(&mut state, &mut engine);
+    let iid = state
+        .popups
+        .instance_for(
+            APPROVAL_POPUP_ID,
+            &crate::adapters::ui::popup::PopupScope::Window,
+        )
+        .expect("approval popup is open");
+    if let Some(p) = state.popups.instance_mut(iid)
+        && let PopupPayload::Approval(shown) = &mut p.payload
+    {
+        shown.comment = "draft".to_string();
+    }
+
+    enqueue_approval(&mut state, &core, &record("req-2"), OWNED);
+    drain_popup_intents(&mut state, &mut engine);
+
+    assert_eq!(state.popups.instances_of(APPROVAL_POPUP_ID).count(), 1);
+    let shown = state
+        .popups
+        .topmost_payload(APPROVAL_POPUP_ID)
+        .and_then(ShownApproval::of)
+        .expect("the instance keeps its approval");
+    assert_eq!(shown.id, ApprovalId("req-1".into()));
+    assert_eq!(shown.comment, "draft");
+    assert_eq!(state.approval_inbox.len(), 2);
+}
+
+/// 승인 본문을 관리자 없이 바로 한 프레임 부른다. 호출마다 자기 상태·payload·Num2 프레임을 쓰고, 그 호출이 낸
+/// 인텐트만 꺼내 첫 응답과 본문 반환값을 돌려준다.
+fn draw_directly(receives: bool) -> (Option<String>, bool) {
+    let (mut state, _session) = crate::state::tests::test_state();
+    assert!(state.approval_inbox.push(record("req-1")));
+    assert_eq!(
+        state.approval_inbox.front().map(|r| r.request.id.clone()),
+        Some(ApprovalId("req-1".into())),
+        "받은 편지함 맨 앞이 그 요청이다"
+    );
+    let mut payload = PopupPayload::None;
+    let mut action = PopupAction::Close;
+    let mut digit = false;
+    let ctx = egui::Context::default();
+    drop(ctx.run(raw(vec![key(egui::Key::Num2)]), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            digit = ui.input(|i| i.key_pressed(egui::Key::Num2));
+            assert!(
+                ShownApproval::of(&payload).is_none_or(|s| !s.submitting),
+                "부르기 전 payload는 응답을 보낸 상태가 아니다"
+            );
+            let keys = if receives {
+                crate::adapters::ui::popup::keys::PopupKeys::new(
+                    ctx,
+                    true,
+                    crate::adapters::ui::popup::PopupKeyboard::Text,
+                    &crate::adapters::ui::input::edit_key::EditBindings::default(),
+                )
+            } else {
+                crate::adapters::ui::popup::keys::PopupKeys::none(ctx)
+            };
+            let mut cx = crate::adapters::ui::popup::PopupCx {
+                id: APPROVAL_POPUP_ID,
+                instance: crate::adapters::ui::popup::PopupInstanceId::NONE,
+                focused: receives,
+                keys,
+                payload: &mut payload,
+            };
+            action = draw_approval_popup(
+                ui,
+                state.approval_inbox.front().cloned(),
+                |intent| state.dispatch_intent(intent),
+                &mut cx,
+            );
+        });
+    }));
+    assert!(digit, "그 프레임에 Num2가 눌렸다");
+    let shown = ShownApproval::of(&payload).expect("본문이 같은 요청의 승인 표시를 만든다");
+    assert_eq!(shown.id, ApprovalId("req-1".into()));
+    let answer = responded(&state.take_pending_intents());
+    (answer, matches!(action, PopupAction::None))
+}
+
+/// Given 승인 요청 하나를 본문에 바로 넘길 때, When 키를 주는 통로로 Num2를 넣으면, Then `deny`로 답한다. When 빈
+/// 통로로 같은 키를 넣으면, Then 답하지 않는다. 관리자 문이 키를 가리지 않는 경로라 본문 게이트만 본다.
+#[test]
+fn the_body_answers_a_digit_only_through_a_receiving_key_passage() {
+    let (answer, none) = draw_directly(true);
+    assert_eq!(answer.as_deref(), Some("deny"), "키를 주는 통로는 답한다");
+    assert!(none);
+    let (answer, none) = draw_directly(false);
+    assert_eq!(answer, None, "빈 통로로는 답하지 않는다");
+    assert!(none, "빈 통로의 반환값은 PopupAction::None이다");
 }

@@ -213,7 +213,7 @@ fn draw_preset_diff_table(
         ui.spacing_mut().item_spacing.y = 0.0;
 
         // ── 헤더 행 (padding: 0 space-md space-sm) ──
-        let head_font = egui::FontId::monospace(th.font_size_micro.value());
+        let head_font = tasty_ui_widgets::label_font(th.font_size_micro.value());
         let head_h = ui.fonts(|f| f.row_height(&head_font)) + pad_y;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(w, head_h), egui::Sense::hover());
         let headers = [
@@ -250,7 +250,7 @@ fn draw_preset_diff_table(
             let cur_raw = current.get_bindings(field_id).unwrap_or(&[]);
             let next_raw = preset.get_bindings(field_id).unwrap_or(&[]);
             let changed = cur_raw != next_raw;
-            let action = t(label_key).trim_end_matches(':').trim().to_string();
+            let action = crate::i18n::command_label(t(label_key));
 
             let next_fg = if changed {
                 th.accent_primary_raised().to_egui()

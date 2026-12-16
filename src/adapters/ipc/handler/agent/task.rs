@@ -17,7 +17,7 @@ use tasty_ipc::protocol::JsonRpcResponse;
 use tasty_task_runtime::task::{task_phase, task_phase_with_handle};
 
 use super::super::memory::mark_durability;
-use super::task_graph_view::{dag_response, dag_summary_json, graph_response};
+use super::task_graph_view::{graph_response, workflow_response, workflow_summary_json};
 use super::{agent_err_to_response, now_ms, reply_task, task_id_param, workspace_id_param};
 
 pub fn handle_task_create(
@@ -72,6 +72,8 @@ pub fn handle_task_create(
     }
 
     let opts = TaskCreateOpts {
+        // 만든 surface 는 기록용 부가 정보다. 없거나 틀린 값이면 기록하지 않고 요청은 받는다.
+        created_by_surface: crate::adapters::ipc::handler::caller_surface_id(params),
         workspace_id,
         name,
         command,
@@ -249,11 +251,15 @@ pub fn handle_task_list(
             let list = tx.task_list(&scope, workspace_id)?;
             let handles = tx.stored_handle_ids(workspace_id);
             let runner = tx.runner_status(&scope, workspace_id);
-            Ok((list, handles, runner))
+            let runs = tx.task_run_memberships(&scope, workspace_id, &list)?;
+            Ok((list, handles, runner, runs))
         },
-        move |_, id, (mut tasks, handles, runner)| {
+        move |_, id, (mut tasks, handles, runner, runs)| {
             retain_by_state(&mut tasks, state_filter.as_deref());
-            let rows: Vec<Value> = tasks.iter().map(|t| task_with_phase(t, &handles)).collect();
+            let rows: Vec<Value> = tasks
+                .iter()
+                .map(|t| with_run_membership(task_with_phase(t, &handles), runs.get(&t.id)))
+                .collect();
             JsonRpcResponse::success(
                 id,
                 json!({
@@ -272,16 +278,43 @@ fn task_with_phase(task: &Task, handles: &std::collections::HashSet<TaskId>) -> 
     if let (Some(phase), Some(obj)) = (task_phase(task, handles), v.as_object_mut()) {
         obj.insert("phase".to_string(), Value::from(phase));
     }
+    with_task_status(&mut v, task);
+    v
+}
+
+/// 입력을 기다리는 task 면 기다리는 내용과 답할 명령(`awaiting_input`)을 싣는다.
+pub(super) fn with_task_status(v: &mut Value, task: &Task) {
+    if let (Some(view), Some(obj)) = (
+        tasty_agent::task::input_wait::awaiting_view(task, now_ms()),
+        v.as_object_mut(),
+    ) {
+        obj.insert("awaiting_input".to_string(), view);
+    }
+}
+
+/// 실행에 속한 task 면 소속과 job 상태(`workflow_run: {run_id, job_id, job_state}`)를 싣는다.
+/// 실행 밖 task 는 키를 싣지 않는다.
+fn with_run_membership(
+    mut v: Value,
+    membership: Option<&tasty_agent::task::RunMembership>,
+) -> Value {
+    if let (Some(m), Some(obj)) = (membership, v.as_object_mut()) {
+        obj.insert(
+            "workflow_run".to_string(),
+            serde_json::to_value(m).unwrap_or(Value::Null),
+        );
+    }
     v
 }
 
 /// 러너가 꺼져 있어도 저장소를 조회해 실제 작업 수를 반환한다.
 /// 조회 실패 시 카운트는 0이 아니라 null이며 store_error에 원인이 담긴다.
 /// list_failures는 러너의 연속 조회 실패 횟수다. 스레드가 살아 있어도 작업이 진행되지 않을 수 있다.
-fn runner_status_value(status: &tasty_task_runtime::RunnerStatus) -> Value {
+pub(super) fn runner_status_value(status: &tasty_task_runtime::RunnerStatus) -> Value {
     json!({
         "running": status.running,
         "crashed": status.crashed,
+        "state": status.state(),
         "ready_count": status.ready_count,
         "running_count": status.running_count,
         "store_error": status.store_error,
@@ -335,12 +368,16 @@ pub fn handle_task_get(
             } else {
                 None
             };
+            let run = tx
+                .task_run_memberships(&scope, workspace_id, std::slice::from_ref(&t))?
+                .remove(&t.id);
             Ok(Ok(StoredTask {
                 task: t,
                 revision,
                 has_handle,
                 holding_warnings,
                 handle,
+                run,
             }))
         },
         |_, id, found| match found {
@@ -359,6 +396,7 @@ struct StoredTask {
     has_handle: bool,
     holding_warnings: Vec<Value>,
     handle: Option<DispatchHandle>,
+    run: Option<tasty_agent::task::RunMembership>,
 }
 
 fn stored_task_response(id: Value, stored: StoredTask) -> JsonRpcResponse {
@@ -368,11 +406,13 @@ fn stored_task_response(id: Value, stored: StoredTask) -> JsonRpcResponse {
         has_handle,
         holding_warnings,
         handle,
+        run,
     } = stored;
     {
         {
             let phase = task_phase_with_handle(&t, has_handle);
-            let mut v = serde_json::to_value(t).unwrap_or(Value::Null);
+            let mut v = serde_json::to_value(&t).unwrap_or(Value::Null);
+            with_task_status(&mut v, &t);
             // 러너가 TTL 을 갱신하지 못해 lease·permit 을 잃은 기록. 없으면 키를 싣지 않는다.
             if !holding_warnings.is_empty()
                 && let Some(obj) = v.as_object_mut()
@@ -393,6 +433,7 @@ fn stored_task_response(id: Value, stored: StoredTask) -> JsonRpcResponse {
             {
                 obj.insert("awaiting_external".to_string(), info);
             }
+            let v = with_run_membership(v, run.as_ref());
             JsonRpcResponse::success(id, v)
         }
     }
@@ -591,7 +632,7 @@ fn optional_workspace_id_param(params: &Value, id: &Value) -> Result<Option<u32>
     crate::adapters::ipc::handler::params::optional_u32(params, "workspace_id", id)
 }
 
-pub fn handle_dag_list(
+pub fn handle_workflow_list(
     core: &AppServices,
     engine: &mut EngineMut<'_>,
     _caller: &CallerContext,
@@ -606,30 +647,66 @@ pub fn handle_dag_list(
         .get("include_tasks")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    // 주면 그 surface 가 만든 task 가 있는 workflow 만 낸다.
+    let created_by = match crate::adapters::ipc::handler::params::optional_u32(
+        params,
+        "created_by_surface",
+        &id,
+    ) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
 
     let scope = engine.task_scope.clone();
-    let workspaces = crate::app::task_completion::dag_workspaces(
+    let workspaces = crate::app::task_completion::workflow_workspaces(
         engine
             .workspaces()
             .into_iter()
             .map(|workspace| workspace.id),
         workspace_id,
     );
+    // 멱등 키로 접수한 실행을 찾는다(제출 응답을 잃은 호출자). 없거나 null 이면 키 필터 없이
+    // 목록을 낸다. 문자열이 아닌 값을 무시하면 거르지 않은 목록이 나가므로 거절한다.
+    let request_key = match params.get("request_key") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(key)) => Some(key.clone()),
+        Some(_) => {
+            return JsonRpcResponse::invalid_params(id, "'request_key' must be a string");
+        }
+    };
+    if let Some(key) = request_key {
+        return super::workflow_run::reply_runs_by_key(
+            core,
+            engine,
+            id,
+            params,
+            super::workflow_run::RunKeyQuery {
+                workspaces,
+                key,
+                include_tasks,
+                created_by,
+            },
+        );
+    }
     reply_task(
         core,
         id,
         params,
-        move |tx| tx.dag_list(&scope, &workspaces),
-        move |_, id, dags: Vec<tasty_agent::DagSummary>| {
-            let rendered: Vec<Value> = dags
+        move |tx| tx.workflow_list(&scope, &workspaces),
+        move |_, id, workflows: Vec<tasty_agent::WorkflowSummary>| {
+            let workflows = match created_by {
+                Some(surface) => tasty_agent::workflows_created_by(workflows, surface),
+                None => workflows,
+            };
+            let rendered: Vec<Value> = workflows
                 .iter()
-                .map(|d| dag_summary_json(d, include_tasks))
+                .map(|d| workflow_summary_json(d, include_tasks))
                 .collect();
             JsonRpcResponse::success(
                 id,
                 json!({
                     "total": rendered.len(),
-                    "dags": rendered,
+                    "workflows": rendered,
                     // 삭제된 workspace에 남은 작업은 이 목록에 포함되지 않는다.
                     "scope": "live_workspaces",
                 }),
@@ -638,7 +715,7 @@ pub fn handle_dag_list(
     )
 }
 
-pub fn handle_dag_get(
+pub fn handle_workflow_get(
     core: &AppServices,
     engine: &mut EngineMut<'_>,
     _caller: &CallerContext,
@@ -649,9 +726,9 @@ pub fn handle_dag_get(
         Ok(w) => w,
         Err(e) => return e,
     };
-    let dag_id = match params.get("id").and_then(|v| v.as_str()) {
+    let workflow_id = match params.get("id").and_then(|v| v.as_str()) {
         Some(s) => s.to_string(),
-        None => return JsonRpcResponse::invalid_params(id, "Missing required 'id' (dag id)"),
+        None => return JsonRpcResponse::invalid_params(id, "Missing required 'id' (workflow id)"),
     };
     let format = params
         .get("format")
@@ -660,30 +737,38 @@ pub fn handle_dag_get(
         .to_string();
 
     let scope = engine.task_scope.clone();
-    let workspaces = crate::app::task_completion::dag_workspaces(
+    let workspaces = crate::app::task_completion::workflow_workspaces(
         engine
             .workspaces()
             .into_iter()
             .map(|workspace| workspace.id),
         workspace_id,
     );
+    if let Some(run_id) = workflow_id.strip_prefix("w:") {
+        let run_id = run_id.to_string();
+        return super::workflow_run::reply_run_get(
+            core, engine, id, params, workspaces, run_id, format,
+        );
+    }
     reply_task(
         core,
         id,
         params,
         move |tx| {
-            Ok(match tx.dag_get(&scope, &workspaces, &dag_id)? {
-                Some((dag, list)) => {
-                    let runner = tx.runner_status(&scope, dag.workspace_id);
-                    Ok((dag, list, runner))
+            Ok(match tx.workflow_get(&scope, &workspaces, &workflow_id)? {
+                Some((workflow, list)) => {
+                    let runner = tx.runner_status(&scope, workflow.workspace_id);
+                    Ok((workflow, list, runner))
                 }
-                None => Err(dag_id.clone()),
+                None => Err(workflow_id.clone()),
             })
         },
         move |_, id, found| match found {
-            Err(dag_id) => JsonRpcResponse::invalid_params(id, format!("unknown dag id: {dag_id}")),
-            Ok((dag, tasks, runner)) => {
-                dag_response(id, &format, &dag, &tasks, runner_status_value(&runner))
+            Err(workflow_id) => {
+                JsonRpcResponse::invalid_params(id, format!("unknown workflow id: {workflow_id}"))
+            }
+            Ok((workflow, tasks, runner)) => {
+                workflow_response(id, &format, &workflow, &tasks, runner_status_value(&runner))
             }
         },
     )
@@ -750,6 +835,7 @@ pub fn handle_task_reduce(
 }
 
 /// workspace 러너를 시작·중지하거나 상태를 조회한다. 이미 시작/중지된 경우는 그대로 둔다.
+/// stop 은 정지를 요청하고 바로 응답한다. 러너가 아직 끝나지 않았으면 `state` 가 `stopping` 이다.
 /// 상태 조회 실패 시 카운트는 null이고 store_error에 원인을 담는다.
 pub fn handle_task_run(
     core: &AppServices,
@@ -771,8 +857,13 @@ pub fn handle_task_run(
             core.tasks.runner_start(engine.task_scope, workspace_id);
         }
         "stop" => {
+            // 메인 스레드에서 러너 join 을 기다리지 않는다. 러너 tick 은 Custom dispatch 마다 메인 스레드의
+            // 응답을 기다리므로, 여기서 기다리면 서로를 기다린다. poll 은 끝난 worker 만 join 하는
+            // 비차단 확인이라, 이미 끝난 worker(crash 포함)는 여기서 회수되어 응답이 stopped 가 된다.
+            // 아직 도는 worker 는 끝날 때까지 state "stopping" 이고 메인 루프의 poll_runner_stops 가 회수한다.
             core.tasks
-                .runner_stop_scoped(engine.task_scope, workspace_id);
+                .request_stop_workspace(engine.task_scope, workspace_id)
+                .poll();
         }
         "status" => {}
         other => {
@@ -973,6 +1064,7 @@ pub fn handle_task_purge(
                         "retained": plan.retained,
                         "skipped_count": plan.skipped.len(),
                         "skipped": plan.skipped,
+                        "runs": plan.runs,
                         "dry_run": dry_run,
                     }),
                 ),
@@ -1210,6 +1302,7 @@ mod graph_edge_tests {
             on_failure: OnFailure::Abort,
             metadata: Value::Null,
             reserved_for_fallback: false,
+            created_by_surface: None,
             contract: None,
             typed_result: None,
             graph_id: None,
@@ -1222,7 +1315,7 @@ mod graph_edge_tests {
         }
     }
 
-    // 그룹 밖 의존성은 DAG의 사이클이 아니다. has_cycle과 cycle 응답이 일치해야 한다.
+    // 그룹 밖 의존성은 workflow의 사이클이 아니다. has_cycle과 cycle 응답이 일치해야 한다.
     #[test]
     fn subset_cycle_ignores_dependency_pointing_outside_the_subset() {
         let mut inside = task("t-in", "in", TaskState::Waiting);
@@ -1512,6 +1605,7 @@ mod state_filter_tests {
             on_failure: OnFailure::Abort,
             metadata: Value::Null,
             reserved_for_fallback: false,
+            created_by_surface: None,
             contract: None,
             typed_result: None,
             graph_id: None,
@@ -1616,6 +1710,7 @@ mod purge_state_filter_tests {
         for name in ["a", "b"] {
             store
                 .create(TaskCreateOpts {
+                    created_by_surface: None,
                     workspace_id: 1,
                     name: name.to_string(),
                     command: TaskCommand::Run {

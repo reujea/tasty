@@ -9,26 +9,26 @@
 | 디자인 토큰 | tasty Theme | mocha hex | 비고 |
 |---|---|---|---|
 | `bg-sidebar` | `mantle` | `#181825` | 사이드바·**탭 바** 등 한 단계 더 어두운 면 |
-| `bg-panel` | `base` | `#1e1e2e` | 패널형 팝업 본문 (remote_tool / port_scanner / file_handler_picker / file picker / 탐색기 Properties / 전송 진행·실패 / DAG 목록). DAG 목록의 검색 칸은 이 바탕 위 기본 바탕 Input 이다(시안 `DagWindow`). 실제 배경 선택은 다음 함수가 정한다: `popup::draw::popup_bg_fill` |
+| `bg-panel` | `base` | `#1e1e2e` | 패널형 팝업 본문 (remote_tool / port_scanner / file_handler_picker / file picker / 탐색기 Properties / 전송 진행·실패 / workflow 목록). workflow 목록의 검색 칸은 이 바탕 위 기본 바탕 Input 이다(시안 `WorkflowWindow`). 팝업마다 배경은 정의의 `decl.shell`(셸 묶음)이 정하고 색은 `popup::draw::shell_colors`가 고른다 |
 | `surface-raised` | `surface0` | `#313244` | 카드·입력·메뉴·command_palette 본문, secondary 버튼 fill |
 | `border-default` | `surface0` | `#313244` | |
 | `border-strong` | `surface1` | `#45475a` | 팝업 외곽선·강한 구분 |
-| `separator` | 흰색 8% 알파 | — | **구역 bg 위 블렌드.** premultiplied `Theme.separator`를 `to_egui_premultiplied()`로 그린다. 예: bg-panel(base) 위 (48,48,62), 대비 1.264:1. 카드 안 구획선 전용이며 팝업 바깥 경계는 `border-strong`이다 |
-| `text-primary` | `text` | `#cdd6f4` | |
+| `separator` | 흰색 8% 알파 | — | **구역 bg 위 블렌드.** premultiplied `Theme.separator`를 `to_egui_premultiplied()`로 그린다. 예: bg-panel(base) 위 (48,48,62), 대비 1.264:1. crust·mantle·base 위 구획선 전용이며(surface-raised 띠 위 선은 `border-strong`) 팝업 바깥 경계는 `border-strong`이다 |
+| `text-primary` | `text` | `#cdd6f4` | 터미널 일반 찾기 매치 안의 기본 글자 셀도 이 값을 쓴다 |
 | `text-secondary` | `subtext1` | `#bac2de` | |
 | `text-muted` | `subtext0` | `#a6adc8` | |
 | `text-disabled` | `overlay1` | `#7f849c` | **비활성 상태의 글자·아이콘 색.** 모든 disabled 라벨·글리프가 이 role 을 읽는다 |
 | `state-disabled-fg` | `state_disabled_fg()` → `text-disabled` | `#7f849c` | disabled 컨트롤의 잉크(라벨·아이콘·체크·thumb). component `button-disabled-fg` 가 가리킨다 |
 | `state-disabled-fill` | `state_disabled_fill()` → `surface-raised` | `#313244` | disabled 컨트롤의 박스 채움. 모든 Button 변형(ghost 제외)·solid IconButton·Input·Select 트리거·Checkbox 박스·Switch 트랙이 같은 채움을 쓴다. component `button-disabled-bg` |
 | `state-disabled-border` | `state_disabled_border()` → `border-default` | — | disabled 컨트롤의 박스 테두리. component `button-disabled-border` |
-| `glyph-dim` | `overlay0` | `#6c7086` | 덜 강조할 창 아이콘(사이드바 dim chevron·dim 아이콘·상태바 글리프). `text-placeholder` 와 값만 같고 role 이 다르다 — **disabled 용이 아니다** |
-| `border-frame` | `surface2` | `#585b70` | 틀의 선 **넷**(popup 프레임 · titlebar 아래 선 · pane divider · GPU 비활성 보더). popup **내부** 구분선은 `border-strong` 에 남는다. 시안이 메뉴형으로 그리는 host 팝업(Tools 메뉴 · 레일 카테고리 메뉴 · 검색 바 · 마우스 캡처 배너 더보기 메뉴)의 셸 테두리도 `border-strong` 이다(`popup/draw.rs` 의 `popup_border`). `surface-active` 와 값만 같다 |
+| `glyph-dim` | `overlay0` | `#6c7086` | 덜 강조할 창 아이콘(사이드바 dim chevron·dim 아이콘·상태바 글리프)과 workflow 빈 상태 글리프. `text-placeholder` 와 값만 같고 role 이 다르다 — **disabled 용이 아니다** |
+| `border-frame` | `surface2` | `#585b70` | 틀의 선 **넷**(popup 프레임 · titlebar 아래 선 · pane divider · GPU 비활성 보더). popup **내부** 구분선은 `border-strong` 에 남는다. 시안이 메뉴형으로 그리는 host 팝업(Tools 메뉴 · 검색 바 · 마우스 캡처 배너 더보기 메뉴)의 셸 테두리도 `border-strong` 이다(셸 묶음 `Menu`·`SearchBar`·`BannerMenu`, `popup/draw.rs` 의 `shell_colors`). `surface-active` 와 값만 같다 |
 | `accent-decorative` | `peach` | `#fab387` | 헤더 장식 accent(Plugins 창 헤더 glyph). `accent-attention`(주의 환기)과 값만 같다 |
 | `accent-primary` | `accent_primary()` | `#89b4fa` | primary 버튼·포커스·활성 탭 언더라인 |
 | `accent-danger` | `accent_danger()` | — | |
 | `accent-move` | `pink` | `#f5c2e7` | 이동 대기 대상 표시(`move-source-ring`·`move-source-glyph`). 상태나 알림 종류가 아닌 대기 중 동작 표시라 다른 accent와 겹치지 않는 색을 쓴다. Latte `#ea76cb` |
-| `accent-data` | `teal` | `#94e2d5` | DAG 입력 binding 엣지(`dag-edge-binding`). 한 task 의 값이 다른 task 로 넘어간다는 데이터 흐름 표시이며 상태색이 아니다 |
-| `accent-route` | `lavender` | `#b4befe` | DAG 전이 엣지(`dag-edge-transition`). 결과로 고른 경로 표시. `accent-attached`(`border_attached()`)와 primitive 가 같아도 역할이 다르다 |
+| `accent-data` | `teal` | `#94e2d5` | workflow 입력 binding 엣지(`workflow-edge-binding`). 한 task 의 값이 다른 task 로 넘어간다는 데이터 흐름 표시이며 상태색이 아니다 |
+| `accent-route` | `lavender` | `#b4befe` | workflow 전이 엣지(`workflow-edge-transition`). 결과로 고른 경로 표시. `accent-attached`(`border_attached()`)와 primitive 가 같아도 역할이 다르다 |
 | `os-macos-close` | `accent_macos_close()` | `#ec6a5e` | macOS 신호등 close (테마 불변 OS 리터럴, const `OS_MACOS_CLOSE`) |
 | `os-macos-min` | `accent_macos_min()` | `#f4bf4f` | macOS 신호등 minimize (const `OS_MACOS_MIN`) |
 | `os-macos-zoom` | `accent_macos_zoom()` | `#61c554` | macOS 신호등 zoom (const `OS_MACOS_ZOOM`) |
@@ -39,7 +39,9 @@
 
 | 역할 | 값 | 쓰는 자리 |
 |---|---|---|
-| `text-on-active` · `text-on-active-hover` | Mocha `text-primary`·white, Latte neutral-1100을 검정 쪽으로 혼합 | `surface-active`와 그 hover·press 위 글자와 모양 글리프 |
+| `text-on-active` · `text-on-active-hover` | Mocha `text-primary`·white, Latte neutral-1100을 검정 쪽으로 혼합 | `surface-active`와 그 hover·press 위 글자와 모양 글리프. 터미널 선택 칸과 포인터 아래 링크의 기본 글자도 이 값이다 |
+| `search-match-selected-fg` | Mocha neutral-0, Latte black | 터미널 선택과 매치가 겹친 칸, 현재 매치 안 커서 칸의 글자 |
+| `search-match-active-selected-bg` | Mocha `search-match-active-bg`, Latte yellow 80% | 터미널 선택 위 현재 매치 바탕. 테마 키가 없어 다크 테마는 자기 `search_match_active_bg`를, 라이트 테마는 자기 yellow로 `color-mix(yellow 80%, transparent)`(yellow 알파 × 80%)를 쓴다 |
 | `accent-primary-on-active` | blue와 white 혼합, Latte는 blue를 검정 쪽으로 혼합 | `surface-active` 위 선택 표지와 일반 강조 글리프, 쉬는 일치 구간 |
 | `accent-warning-on-active` · `accent-success-on-active` · `accent-info-on-active` · `accent-remote-on-active` | Mocha 각 accent, Latte 각 hue를 검정 쪽으로 혼합. remote는 info를 따른다 | `surface-active` 위 경고·성공·이미지·원격 글리프 |
 | `accent-danger-on-active` · `accent-agent-on-active` · `accent-attached-on-active` | hue와 white 혼합, Latte는 검정 쪽으로 혼합 | `surface-active` 위 오류·plugin·점유 글리프 |
@@ -52,7 +54,7 @@
 | `border-control` · `border-control-raised` | Mocha neutral-600·700, Latte neutral-800 혼합·neutral-900 | 컨트롤 테두리. 3:1 |
 | `control-thumb` · `control-thumb-raised` | Mocha neutral-1100·white, Latte white | Switch thumb |
 | `scrollbar-thumb` · `-raised` · `-hover` | `border-control` · `border-control-raised` · `text-muted-raised` | 스크롤바 thumb |
-| `accent-success-fill` · `attention-needs-input-fill` · `tint-*-bg` | Mocha 원 역할, Latte 혼합. 틴트는 tint-fill 비율의 알파 | 틴트 상자와 채움 |
+| `accent-success-fill` · `attention-needs-input-fill` · `tint-*-bg` · `tint-*-border` | Mocha 원 역할, Latte 혼합. 틴트는 tint-fill·tint-border 비율의 알파 | 틴트 상자의 채움과 테두리 |
 | `vi-cursor-fg` | Mocha neutral-0, Latte black | 터미널 vi 커서 칸의 글자 |
 | `surface-on-raised` | Mocha `surface-hover`, Latte neutral-200 | `banner-button-bg` |
 
@@ -73,21 +75,22 @@
 | 포트 즐겨찾기 별 | 없음 | 켜짐 `port_star_on_active()`, 꺼짐 `port_star_off_active()` |
 | plugin 표지 | 없음 | `accent_agent_on_active()` |
 | 사이드바 미러 | 없음 | `workspace_mirror_fg_active()` |
+| 사이드바 running 개수 | `text_on_active()`, 선택 hover·press `text_on_active_hover()`(`RowState::meta(th, RowParent::Mantle)`) | 없음(점은 StatusDot 행) |
 | Kbd | 키 글자는 키캡 채움 위라 그대로 | 사이 `+` `kbd_plus_fg_active()` |
 | 수식키 안내 역할 행 | `modhint_role_text_fg()` | `modhint_role_fg()` |
 
 Notification 행의 `notification_item_fg_selected()`·`notification_item_unread_dot_selected()`와 `button_ghost_active_fg()`는 접근자만 있다. 앱의 Notification 행에는 선택 상태가 없고, 활성 행 위에 놓이는 ghost 버튼도 없다.
 
-Tag는 모든 상태 variant가 `tag_bg()` 위에 그리고 테두리는 accent 40%를 유지한다. 글자는 `tag_success_fg()`·`tag_warning_fg()`·`tag_danger_fg()`·`tag_info_fg()`·`tag_attached_fg()`이고 상태 점과 앞 글리프도 같은 색이다. 자체 채움이 있어 선택 행에서도 바뀌지 않는다. 원격 미러 Tag는 `info`, remote attach의 점유 표시는 `attached`, inactive 표시는 `warning` variant다. `tag_attention_fg()`는 대응 variant가 앱에 없어 읽는 곳이 없다.
+Tag는 모든 상태 variant가 `tag_bg()` 위에 그리고 테두리는 `tag_info_border()` 등 `tag-*-border`(= `tint-*-border`)다. 글자는 `tag_success_fg()`·`tag_warning_fg()`·`tag_danger_fg()`·`tag_info_fg()`·`tag_attached_fg()`이고 상태 점과 앞 글리프도 같은 색이다. 자체 채움이 있어 선택 행에서도 바뀌지 않는다. 원격 미러 Tag는 `info`, remote attach의 점유 표시는 `attached`, inactive 표시는 `warning` variant다. `tag_attention_fg()`는 대응 variant가 앱에 없어 읽는 곳이 없다.
 
 ## 불투명도
 
 | 디자인 토큰 | tasty Theme | 값 | 비고 |
 |---|---|---|---|
-| `state-dim-opacity` | `state_dim_opacity()` | `0.5` | 흐리게 표시하는 **항목**(preset 편집 중 비활성 영역)의 디밍. const `OPACITY_DISABLED`. `preset-cfg-dim-opacity`(`preset_cfg_dim_opacity()`)가 이 값을 가리킨다. 사용자가 읽는 글자는 곱하지 않는다. 꺼진 hook 행과 plugin 행은 `text-muted`, 잘라내기 대기는 `cut-pending-fg`(→ `text-muted`)와 `cut-pending-font-style`(italic)을 쓴다. `cut-pending-opacity`와 `dag-edge-dim-opacity`는 DEPRECATED이며 읽는 코드가 없다. **disabled 컨트롤 신호가 아니다** — disabled 컨트롤은 아래 `state-disabled-*` 박스와 잉크로 그리고 opacity를 곱하지 않는다 |
+| `state-dim-opacity` | `state_dim_opacity()` | `0.5` | 흐리게 표시하는 **항목**(preset 편집 중 비활성 영역)의 디밍. const `OPACITY_DISABLED`. `preset-cfg-dim-opacity`(`preset_cfg_dim_opacity()`)가 이 값을 가리킨다. 사용자가 읽는 글자는 곱하지 않는다. 꺼진 hook 행과 plugin 행은 `text-muted`, 잘라내기 대기는 `cut-pending-fg`(→ `text-muted`)와 `cut-pending-font-style`(italic)을 쓴다. `cut-pending-opacity`와 `workflow-edge-dim-opacity`는 DEPRECATED이며 읽는 코드가 없다. **disabled 컨트롤 신호가 아니다** — disabled 컨트롤은 아래 `state-disabled-*` 박스와 잉크로 그리고 opacity를 곱하지 않는다 |
 | `opacity-dimmed` | `opacity_dimmed()` | `0.75` | 진행 중이라 물러난 내용(재로드 중인 배너 본문). const `OPACITY_DIMMED`. 흐려져도 4.5:1 대비를 유지한다 |
 | `tint-fill-alpha` | `tint_fill_alpha()` | `0.12` | accent 로 옅게 깐 채움. const `TINT_FILL_ALPHA` |
-| `tint-border-alpha` | `tint_border_alpha()` | `0.36` | 같은 accent 의 테두리. const `TINT_BORDER_ALPHA`. **짝으로 쓰는 것이 기본**이고 승인된 부분 사용 하나(채움만: warning callout·misc/remote/script 배지) |
+| `tint-border-alpha` | `tint_border_alpha()` | `0.36` | 같은 accent 의 테두리. const `TINT_BORDER_ALPHA`. **짝으로 쓰는 것이 기본**이고 승인된 부분 사용 하나(채움만: misc/script 배지) |
 
 ## 치수 (px → LogicalPx)
 
@@ -99,19 +102,31 @@ Tag는 모든 상태 variant가 `tag_bg()` 위에 그리고 테두리는 accent 
 | control-height-tree | 22 | |
 | font-size body / caption / heading | 13 / 11 / 13(weight 600) | `font_size_body/caption/heading` |
 | font-size micro | 10 | `font_size_micro` — Badge/Tag/Kbd·command_palette footer 힌트 |
-| font-size prose-h1 | 20 | `font_size_prose_h1` — markdown 헤딩 사다리의 h1 앵커(`render.rs::heading_sizes_px` 가 h1↔`font-size-body`(h6) 사이를 CSS 로 5단계 선형보간, UI cap 면제). `prose-h2`·`line-height-prose` 는 [WebView 호스트 계약](webview.md) 이전 egui_commonmark 시절 라이브러리 제약으로 은퇴한 토큰이며, webview 전환(CSS) 이후로도 부활하지 않았다 — 헤딩 사다리는 이제 `--md-h1`..`--md-h6` CSS custom property 로 직접 표현되므로 별도 semantic 토큰이 필요 없다. 정본은 여전히 tokens/·vendor json·생성 const 모두에서 제거된 상태 |
+| font-size prose-h1 | 20 | `font_size_prose_h1` — markdown 헤딩 사다리의 h1 앵커(`render/style.rs::heading_sizes_px` 가 h1↔`font-size-body`(h6) 사이를 CSS 로 5단계 선형보간, UI cap 면제). `prose-h2`·`line-height-prose` 는 [WebView 호스트 계약](webview.md) 이전 egui_commonmark 시절 라이브러리 제약으로 은퇴한 토큰이며, webview 전환(CSS) 이후로도 부활하지 않았다 — 헤딩 사다리는 이제 `--md-h1`..`--md-h6` CSS custom property 로 직접 표현되므로 별도 semantic 토큰이 필요 없다. 정본은 여전히 tokens/·vendor json·생성 const 모두에서 제거된 상태 |
 | font-size term-sm / term / term-lg | 12 / 14 / 16 | `font_size_term_sm` / `font_size_term` / `font_size_term_lg` — 터미널 스케일 |
 | icon-size xs | 12 | `icon_glyph_size_xs` |
 | icon-size md | 16 | `icon_glyph_size_md` (기존) — Button leading/trailing·MenuItem 글리프, **spinner 지름**(폰트가 아니라 아이콘 가족) |
 | icon-size lg | 24 | `icon_glyph_size_lg` — 빈 상태·오류 안내의 가운데 글리프. component `center-state-glyph-size` 가 이 값을 읽는다 |
 | font-size brand-display | 30 | `font_size_brand_display` — UI 14px 상한의 브랜딩 예외 둘 중 하나. 지금 이 접근자를 읽는 화면은 없다(첫 실행 셸 설정 화면은 로딩 화면과 같은 락업 크기를 쓴다) |
-| status-dot-size-compact | 6 | `status_dot_size_compact()` — 24px 크롬 안의 점(pane 탭 strip·상태바·접힌 rail). `tab_dot_size()`·`statusbar_dot_size()` 가 이 값의 별칭 |
+| status-dot-size-compact | 6 | `status_dot_size_compact()` — 24px 크롬 안의 점(pane 탭 strip·상태바). `tab_dot_size()`·`statusbar_dot_size()` 가 이 값의 별칭 |
 | statusbar-theme-glyph / statusbar-glyph | → `glyph-dim` | 상태바 글리프의 **색** role 둘. 앞의 것은 우측 테마 토글의 `sun`/`theme` 글리프가(색 점은 2026-09-17 결정으로 없어졌다), 뒤의 것은 좌측 브랜치 글리프가 읽는다 |
 | statusbar-glyph-size | → `icon-size-xs` (12) | 상태바 인라인 글리프의 **크기** role(2026-09-20 결정). 바에는 글리프 색 role 만 있고 크기 role 이 없어 위젯이 `icon-size-xs` 를 직접 읽고 있었다 — 그 한 자리를 이 role 로 바꿨고, 바의 글리프는 전부 거기서 크기를 받는다. 배율은 바의 다른 글자와 같이 탄다(`round(12 × s)` = 10 / 12 / 14). **바 높이 24 는 배율 밖**이고 이 role 과 무관하다. 테마 분기 없음 — 치수는 어느 테마가 켜졌는지에 의존하지 않는다 |
 | toolbar-height | 32 | `toolbar_height` — 뷰 상단 도구 막대 높이(배율 적용). component `git-toolbar-height` 가 이 role 의 alias 다 |
 | git-toolbar-height | 32 | `git_toolbar_height()` — git viewer diff 툴바. **`control-height`(28) 아님**(컨테이너 role) |
 | port-process-col-min-width | 200 | `port_process_col_min_width()` — port scanner Process 컬럼 **최소폭** |
 | port-addr-col-min-width | 140 | `port_addr_col_min_width()` — port scanner Address 컬럼 폭(하한 = 폭, 늘지 않음) |
+| workspace-running-count-gap | 2 | `workspace_running_count_gap()` — 사이드바 행의 점 칸과 running 개수 칸 사이 |
+| workspace-running-count-min-width | 10 | `workspace_running_count_min_width()` — 개수 칸 최소폭. 실제 칸은 이 값과 숫자 글꼴의 `"00"` 폭 중 큰 값이다 |
+| workspace-running-count-font-size | → `font-size-micro` (10) | `workspace_running_count_font_size()` — 개수 숫자의 mono 글꼴 크기 |
+| workspace-running-count-max | 99 (`number`) | 접근자 없음 — `number` 토큰이다. 넘으면 `attention_count_label`이 `99+`로 적는다 |
+| sidebar-width-narrow / -medium / -wide | 176 / 212 / 256 | `sidebar_width_narrow()` / `sidebar_width_medium()` / `sidebar_width_wide()` — 사이드바 폭 단계(설정 `[bars.<변>] width`). UI 배율 밖 Theme 필드에서 읽는다(배율 면제) |
+| band-height | 32 | `band_height()` — 상단바·하단바 두께(`round(32 × 배율)` = 27 / 32 / 38). 메인 창 배치가 `bay::band_thickness`로 읽는다. 두께 설정은 없다 |
+| band-pad-x | → `space-sm` (8) | `band_pad_x()` — 상·하 바 양 끝 여백. 위젯 길이와 따로 자리를 차지한다 |
+| band-separator-inset | → `space-sm` (8) | `band_separator_inset()` — 상·하 바 위젯 사이 1px 선을 위아래로 들이는 거리 |
+| toolbar-item-gap | 2 | `toolbar_item_gap()` — 세로 도구 모음 항목 사이(배율 적용). 접근자만 있고 지금 본체 소비처는 없다 |
+| toolbar-item-gap-inline | → `space-xs` (4) | `toolbar_item_gap_inline()` — 가로(상·하 바) 도구 모음 항목 사이 |
+| toolbar-dropdown-glyph-size | → `icon-size-xs` (12) | `toolbar_dropdown_glyph_size()` — 도구 모음 드롭다운 항목(Tools)의 라벨 뒤 `chevronDown`. 사이드바와 상·하 바가 같이 읽는다 |
+| bar-reopen-corner-inset | → `bar-reopen-depth` + `space-xs` (20) | `bar_reopen_corner_inset()` — 다시 여는 탭 위젯(`bar_reopen_rect`)이 상·하 변의 탭을 모서리에서 들이는 거리 |
 | radius / radius-sm | 4 / 2 | `corner_radius` / `corner_radius_sm` |
 | border-width | 1 (항상) | `border_width` |
 
@@ -130,7 +145,7 @@ Tag는 모든 상태 variant가 `tag_bg()` 위에 그리고 테두리는 accent 
 
 ## switch-number overlay (chrome)
 
-`tokens/components.css`의 `CHROME · SWITCH-NUMBER OVERLAY`는 보조키를 누르는 동안 탭 아이콘·workspace 상태 점·접힌 레일 아바타를 숫자 키캡으로 바꾼다. 8개 토큰은 아래 생성 접근자로 읽는다. 비활성 키캡은 Kbd와 같고 현재 항목은 accent 채움과 전경색을 사용한다.
+`tokens/components.css`의 `CHROME · SWITCH-NUMBER OVERLAY`는 보조키를 누르는 동안 탭 아이콘·workspace 상태 점을 숫자 키캡으로 바꾼다. 8개 토큰은 아래 생성 접근자로 읽는다. 비활성 키캡은 Kbd와 같고 현재 항목은 accent 채움과 전경색을 사용한다.
 
 | 디자인 토큰 | 디자인 체인 | tasty Theme / 위젯 | 비고 |
 |---|---|---|---|
@@ -141,7 +156,7 @@ Tag는 모든 상태 variant가 `tag_bg()` 위에 그리고 테두리는 accent 
 | `--tasty-switch-overlay-shadow-depth` | → `kbd-shadow-depth` → `size-2` (2px) | `switch_overlay_shadow_depth()` (생성) | 키캡 하단 3D edge |
 | `--tasty-switch-overlay-active-bg` | → `accent-primary` → `color-blue` | `switch_overlay_active_bg()` (생성) | **현재 항목 = accent-filled 키캡 bg.** |
 | `--tasty-switch-overlay-active-fg` | → `text-on-accent` → `color-neutral-0` | `switch_overlay_active_fg()` (생성) | accent fill 위 숫자 (`text_on_accent` 는 dark 테마면 `crust`, light 테마면 `#ffffff`(`TEXT_ON_ACCENT_LIGHT`) — button-primary-fg/checkbox-check 등과 공유) |
-| `--tasty-switch-overlay-fade` | → `motion-ui-fast` → `duration-90` (90ms) | `switch_overlay_fade()` (생성, `Millis`) | 등장 90ms, release 0ms. `src/adapters/ui/switch_overlay.rs` 가 소비 |
+| `--tasty-switch-overlay-fade` | → `motion-ui-fast` → `duration-90` (90ms) | `switch_overlay_fade()` (생성, `Millis`) | 등장 90ms, release 0ms. `tasty_ui_widgets::num_keycap_fade` 가 소비(탭 바·사이드바 공용) |
 
 > `kbd-fg`는 키캡 채움(`kbd-bg` → surface-raised) 위 글자이고, 키캡 사이 `+`는 쉬는 바탕에서 `kbd_plus_fg()`(→ `text-muted-raised`), 선택 행에서 `kbd_plus_fg_active()`(→ `text-on-active`)다.
 
@@ -150,53 +165,64 @@ Tag는 모든 상태 variant가 `tag_bg()` 위에 그리고 테두리는 accent 
 ## preset split-zone (preset-editor 경계 hover-split)
 
 디자인 `tokens/components.css:295-296` 의 `--tasty-preset-split-zone-*` 2종. 프리셋 편집기에서
-surface 경계 30% 존을 hover 할 때 뜨는 밴드+분할선 색. accent-primary 는 **테마 가변색**이라
-`from_rgba` 리터럴이 아니라 `HexColor::with_alpha` 로 rgb 를 보존하고 알파만 파생한다(scrim 은
-고정 검정이라 `from_rgba` 지만, 이건 가변 accent 라 접근자 방식이 정답). dtcg 인제스트 완료.
+surface 경계 30% 존을 hover 할 때 뜨는 밴드+분할선 색. 밴드 채움은 **테마 가변색** accent-primary 를
+`transparent` 와 섞는 정본 식 `mix_srgb_premultiplied` 로 rgb 를 보존하고 알파만 accent 알파 × 비율로 파생하는
+수기 접근자다(scrim 은 고정 검정이라 `from_rgba` 지만, 이건 가변 accent 라 접근자 방식이 정답). 분할선은 DTCG 에서
+`semantic.accent-primary-raised` 별칭이라 생성 접근자가 그 값을 돌려준다.
 
 | 디자인 토큰 | 디자인 체인 | tasty Theme | 비고 |
 |---|---|---|---|
-| `--tasty-preset-split-zone-bg` | `color-mix(accent-primary 22%, transparent)` | `Theme::preset_split_zone_bg()` = `accent_primary().with_alpha(56)` | 존 밴드 채움(22%×255≈56). `PRESET_SPLIT_ZONE_BG_ALPHA` |
-| `--tasty-preset-split-zone-border` | `color-mix(accent-primary 55%, transparent)` | `Theme::preset_split_zone_border()` = `accent_primary().with_alpha(140)` | 안쪽 변 2px 분할선(55%×255≈140). `PRESET_SPLIT_ZONE_BORDER_ALPHA`. 굵기는 `--tasty-preset-split-divider-width` → `Theme::preset_split_divider_width()`(= `selection_edge_width`, hairline, 배율 제외) |
+| `--tasty-preset-split-zone-bg` | `color-mix(accent-primary 22%, transparent)` | `Theme::preset_split_zone_bg()` = `mix_srgb_premultiplied(accent_primary(), 22, CSS_TRANSPARENT)` | 존 밴드 채움(불투명 accent 면 22%×255≈56) |
+| `--tasty-preset-split-zone-border` | `accent-primary-raised`(Mocha accent-primary, Latte `color-mix(blue 70%, black)`) | `Theme::preset_split_zone_border()` = `accent_primary_raised()`(생성 접근자) | 안쪽 변 2px 분할선. 굵기는 `--tasty-preset-split-divider-width` → `Theme::preset_split_divider_width()`(= `selection_edge_width`, hairline, 배율 제외) |
 | `--tasty-preset-leaf-selected-ring-width` | `focus-ring-width` | `Theme::preset_leaf_selected_ring_width()`(= `focus_ring_width`, 배율 적용) | 선택한 leaf 를 감싸는 2px accent 링 |
 
 미리보기의 분할 영역 비율은 `SPLIT_ZONE_EDGE=0.3`(30%)이며 무차원 f32다. 길이인 `SPLIT_ZONE_MIN` 46px, 닫기 × 14px, 탭 추가 22px 등은 `demo_layout.rs`·`preset_editor.rs`의 LogicalPx 상수를 사용한다. egui에 넘기는 최종 좌표가 f32라는 이유로 내부 길이 타입 규칙에서 제외하지 않는다.
 
 ## explorer drop target 채움
 
-`--tasty-explorer-drop-target-bg`는 accent-primary와 `transparent`를 tint-fill 비율로 섞는 식이라 생성기가 건너뛴다. preset split-zone과 같은 방식으로 accent의 rgb를 보존하고 알파만 낮추는 수기 접근자를 둔다.
+`--tasty-explorer-drop-target-bg`는 accent-primary와 `transparent`를 tint-fill 비율로 섞는 식이라 생성기가 건너뛴다. preset split-zone과 같은 방식으로 accent의 rgb를 보존하고 알파만 accent 알파 × tint-fill 비율로 낮추는 수기 접근자를 둔다.
 
 | 디자인 토큰 | 디자인 체인 | tasty Theme | 비고 |
 |---|---|---|---|
-| `--tasty-explorer-drop-target-bg` | `color-mix(accent-primary × tint-fill-alpha, transparent)` | `Theme::explorer_drop_target_bg()` = `accent_primary().with_alpha(31)` | 12%×255≈31. `EXPLORER_DROP_TARGET_BG_ALPHA`. 시험이 `TINT_FILL_ALPHA`의 반올림과 같은지 확인한다 |
+| `--tasty-explorer-drop-target-bg` | `color-mix(accent-primary × tint-fill-alpha, transparent)` | `Theme::explorer_drop_target_bg()` = `mix_srgb_premultiplied(accent_primary(), 12, CSS_TRANSPARENT)`(12 = `TINT_FILL_ALPHA`의 퍼센트) | 불투명 accent 면 12%×255≈31. 행 fill과 잉크 아래에 칠한다(`DropTintSlot`, 링은 마지막) |
 
 ## 창 파일 드롭 오버레이
 
-`--tasty-file-drop-overlay-bg`·`--tasty-file-drop-overlay-border`도 accent-primary와 `transparent`를 섞는 식이라 생성기가 건너뛴다. 같은 방식으로 알파만 낮추는 수기 접근자를 둔다. 글자·글리프 색 `--tasty-file-drop-overlay-fg`(accent-primary)는 생성 접근자다. 세 토큰은 본체와 갤러리가 함께 부르는 `tasty_ui_widgets::file_drop_overlay` 가 쓴다 — 터미널 영역 안쪽 `spacing-sm` 상자에 채움과 1px 테두리, 가운데에 download 글리프(`icon-size-md`) + `spacing-sm` + 라벨(`font-size-body`).
+`--tasty-file-drop-overlay-bg`·`--tasty-file-drop-overlay-border`도 accent-primary와 `transparent`를 섞는 식이라 생성기가 건너뛴다. 같은 방식으로 알파만 accent 알파 × 비율로 낮추는 수기 접근자를 둔다. 글자·글리프 색 `--tasty-file-drop-overlay-fg`(accent-primary)는 생성 접근자다. 세 토큰은 본체와 갤러리가 함께 부르는 `tasty_ui_widgets::file_drop_overlay` 가 쓴다 — 터미널 영역 안쪽 `spacing-sm` 상자에 채움과 1px 테두리, 가운데에 download 글리프(`icon-size-md`) + `spacing-sm` + 라벨(`font-size-body`).
 
 | 디자인 토큰 | 디자인 체인 | tasty Theme | 비고 |
 |---|---|---|---|
-| `--tasty-file-drop-overlay-bg` | `color-mix(accent-primary × tint-fill-alpha, transparent)` | `Theme::file_drop_overlay_bg()` = `accent_primary().with_alpha(31)` | 12%×255≈31. `FILE_DROP_OVERLAY_BG_ALPHA` |
-| `--tasty-file-drop-overlay-border` | `color-mix(accent-primary × tint-border-alpha, transparent)` | `Theme::file_drop_overlay_border()` = `accent_primary().with_alpha(92)` | 36%×255≈92. `FILE_DROP_OVERLAY_BORDER_ALPHA`. 시험이 두 알파가 `TINT_FILL_ALPHA`·`TINT_BORDER_ALPHA`의 반올림과 같은지 확인한다 |
+| `--tasty-file-drop-overlay-bg` | `color-mix(accent-primary × tint-fill-alpha, transparent)` | `Theme::file_drop_overlay_bg()` = `mix_srgb_premultiplied(accent_primary(), 12, CSS_TRANSPARENT)` | 불투명 accent 면 12%×255≈31 |
+| `--tasty-file-drop-overlay-border` | `color-mix(accent-primary × tint-border-alpha, transparent)` | `Theme::file_drop_overlay_border()` = `mix_srgb_premultiplied(accent_primary(), 36, CSS_TRANSPARENT)`(36 = `TINT_BORDER_ALPHA`의 퍼센트) | 불투명 accent 면 36%×255≈92 |
 
 ## explorer 영역 선택 사각형
 
-`--tasty-explorer-marquee-bg`·`--tasty-explorer-marquee-border`도 accent-primary와 `transparent`를 섞는 식이라 생성기가 건너뛴다. 같은 방식으로 알파만 낮추는 수기 접근자를 `crates/tasty-type-appearance/src/explorer_marquee.rs` 에 둔다. 현재 항목 테두리(`explorer-cursor-ring`·`-width`)와 자동 스크롤 띠(`explorer-autoscroll-zone`)는 생성 접근자다. 동작은 [Explorer](../../surfaces/explorer/index.md#현재-항목--영역-선택)에 있다.
+`--tasty-explorer-marquee-bg`·`--tasty-explorer-marquee-border`도 accent-primary와 `transparent`를 섞는 식이라 생성기가 건너뛴다. 같은 방식으로 알파만 accent 알파 × 비율로 낮추는 수기 접근자를 `crates/tasty-type-appearance/src/explorer_marquee.rs` 에 둔다. 현재 항목 테두리(`explorer-cursor-ring`·`-width`)와 자동 스크롤 띠(`explorer-autoscroll-zone`)는 생성 접근자다. 동작은 [Explorer](../../surfaces/explorer/index.md#현재-항목--영역-선택)에 있다.
 
 | 디자인 토큰 | 디자인 체인 | tasty Theme | 비고 |
 |---|---|---|---|
-| `--tasty-explorer-marquee-bg` | `color-mix(accent-primary × tint-fill-alpha, transparent)` | `Theme::explorer_marquee_bg()` = `accent_primary().with_alpha(31)` | 12%×255≈31. `EXPLORER_MARQUEE_BG_ALPHA` |
-| `--tasty-explorer-marquee-border` | `color-mix(accent-primary × tint-border-alpha, transparent)` | `Theme::explorer_marquee_border()` = `accent_primary().with_alpha(92)` | 36%×255≈92. `EXPLORER_MARQUEE_BORDER_ALPHA`. 시험이 두 알파가 `TINT_FILL_ALPHA`·`TINT_BORDER_ALPHA`의 반올림과 같은지 확인한다 |
+| `--tasty-explorer-marquee-bg` | `color-mix(accent-primary × tint-fill-alpha, transparent)` | `Theme::explorer_marquee_bg()` = `mix_srgb_premultiplied(accent_primary(), 12, CSS_TRANSPARENT)` | 불투명 accent 면 12%×255≈31 |
+| `--tasty-explorer-marquee-border` | `color-mix(accent-primary × tint-border-alpha, transparent)` | `Theme::explorer_marquee_border()` = `mix_srgb_premultiplied(accent_primary(), 36, CSS_TRANSPARENT)` | 불투명 accent 면 36%×255≈92 |
 
 ## 승인 위험 선택지
 
-`--tasty-approval-danger-bg`는 accent-danger를 tint-fill 비율로 bg-panel에 섞는 불투명 식이라 생성기가 건너뛴다. DAG 상태 채움과 같은 `mix_srgb`로 계산하는 수기 접근자를 `crates/tasty-type-appearance/src/approval_danger.rs` 에 둔다. 테두리·글자색은 생성 접근자다. 동작은 [Human handoff](../../features/human-handoff/index.md#severity-별-표시)에 있다.
+`--tasty-approval-danger-bg`는 accent-danger를 tint-fill 비율로 bg-panel에 섞는 식이라 생성기가 건너뛴다. 정본 color-mix 식 `mix_srgb_premultiplied`로 계산하는 수기 접근자를 `crates/tasty-type-appearance/src/approval_danger.rs` 에 둔다. 테두리·글자색은 생성 접근자다. 동작은 [Human handoff](../../features/human-handoff/index.md#severity-별-표시)에 있다.
 
 | 디자인 토큰 | 디자인 체인 | tasty Theme | 비고 |
 |---|---|---|---|
-| `--tasty-approval-danger-bg` | `color-mix(accent-danger × tint-fill-alpha, bg-panel)` | `Theme::approval_danger_bg()` = `mix_srgb(accent_danger(), TINT_FILL_ALPHA, bg_panel())` | 불투명. Mocha (56,43,61) · Latte (236,214,222). 시험이 두 테마 값을 확인한다 |
+| `--tasty-approval-danger-bg` | `color-mix(accent-danger × tint-fill-alpha, bg-panel)` | `Theme::approval_danger_bg()` = `mix_srgb_premultiplied(accent_danger(), 12, bg_panel())`(12 = `TINT_FILL_ALPHA`의 퍼센트) | 내장 테마에서 불투명. Mocha (56,43,61) · Latte (236,214,222). 시험이 두 테마 값을 확인한다 |
 | `--tasty-approval-danger-border` | `accent-danger` | `Theme::approval_danger_border()` | 생성 접근자. 1px |
 | `--tasty-approval-danger-fg` | `text-primary` | `Theme::approval_danger_fg()` | 생성 접근자 |
+
+## 튜토리얼 마커 발광·주제 선택 테두리
+
+`--tasty-tutorial-marker-glow-inner`·`-outer`·`--tasty-tutorial-topic-selected-border`도 accent-primary와 `transparent`를 섞는 식이라 생성기가 건너뛴다. 같은 방식으로 알파만 accent 알파 × 비율로 낮추는 수기 접근자를 `crates/tasty-type-appearance/src/tutorial_mix.rs` 에 둔다. `tasty-tutorial`과 갤러리 튜토리얼 표본이 같은 접근자를 쓴다. 디자인의 box-shadow 두 항(링 바로 밖 3px spread, 16px blur)을 egui stroke 두 겹으로 근사하므로, 합성이 링 가까이 더 밝도록 링에서 먼 겹에 glow-inner, 가까운 겹에 glow-outer를 칠한다(`paint_marker`).
+
+| 디자인 토큰 | 디자인 체인 | tasty Theme | 비고 |
+|---|---|---|---|
+| `--tasty-tutorial-marker-glow-inner` | `color-mix(accent-primary 22%, transparent)` | `Theme::tutorial_marker_glow_inner()` = `mix_srgb_premultiplied(accent_primary(), 22, CSS_TRANSPARENT)` | 불투명 accent 면 22%×255≈56 |
+| `--tasty-tutorial-marker-glow-outer` | `color-mix(accent-primary 45%, transparent)` | `Theme::tutorial_marker_glow_outer()` = `mix_srgb_premultiplied(accent_primary(), 45, CSS_TRANSPARENT)` | 불투명 accent 면 45%×255≈115 |
+| `--tasty-tutorial-topic-selected-border` | `color-mix(accent-primary 40%, transparent)` | `Theme::tutorial_topic_selected_border()` = `mix_srgb_premultiplied(accent_primary(), 40, CSS_TRANSPARENT)` | 불투명 accent 면 40%×255=102 |
 
 ## preset leaf value summary (preset-editor 미선택 leaf 값 요약)
 
@@ -210,18 +236,17 @@ semantic 필드를 그대로 재사용한다(신규 필드 없음). 정본 소�
 |---|---|---|---|
 | `--tasty-preset-leaf-label-fg` | `text-muted` | `Theme::preset_leaf_label_fg()` = `text_muted()` | 요약 라벨(소문자 필드 키) 색. 신규 접근자 |
 | `--tasty-preset-leaf-value-fg` | `text-secondary` | `Theme::preset_leaf_value_fg()` = `text_secondary()` | 요약 값 색. 신규 접근자 |
-| `--tasty-preset-leaf-label-font-size` | `font-size-micro` (10) | `Theme::font_size_micro` | 라벨 폰트(mono). 기존 필드 재사용 |
+| `--tasty-preset-leaf-label-font-size` | `font-size-micro` (10) | `Theme::font_size_micro` | 라벨 폰트(mono, 필드 키는 값이다). 기존 필드 재사용 |
 | `--tasty-preset-leaf-value-font-size` | `font-size-caption` (11) | `Theme::font_size_caption` | 값 폰트(mono). 기존 필드 재사용 |
 | `--tasty-preset-leaf-summary-gap` | `space-xs` (4) | `Theme::spacing_xs` | 행↔행·kind명↔요약·라벨↔값 gap. 기존 필드 재사용 |
 
 요약을 숨기는 기준 96×72(`LEAF_SUMMARY_MIN_W`·`LEAF_SUMMARY_MIN_H`)와 아이콘만 표시하는 기준 46(`LEAF_ICON_ONLY_MIN`)도 LogicalPx 상수다. cwd·file의 앞자름과 startup·url의 뒤자름은 `PresetFieldSpec.input`의 Dir/FilePath 여부로 결정하며 kind 이름으로 고정하지 않는다.
 
-## 토큰이 아닌 raw 값 주의
+## remote_tool 헤더·탭 치수
 
-디자인 inline style 에는 토큰이 아닌 raw px 도 섞여 있다 (전사 시 그대로 옮기되 기록):
-- remote_tool 헤더 `gap: 9` — 토큰 아님 (spacing_sm=8 과 1px 차).
-- remote_tool 헤더 title `fontSize: 14` — 토큰 아님 (14 폰트 토큰은 UI 상한 `font_size_max` 뿐 → heading 13 사용, 1px 차).
-- remote_tool TabBtn `height: 35` / 탭바 `padding 0 8` / 탭 `padding 0 13` / `gap 2` — raw.
+정본 `remote_tool.jsx`의 헤더와 탭 줄은 역할 토큰으로 치수를 적는다. 헤더는 위·오른쪽·아래 `space-md`, 왼쪽 `--tasty-remote-pad-x`, 항목 간격 `space-sm`이다. 탭은 높이 `--tasty-remote-tab-height`(35)에 아래 선 1을 더한 36, 탭 줄 왼쪽 `space-sm`, 탭 가로 `space-md`, 탭 사이 `--tasty-remote-tab-gap`이다.
+- 본체 헤더 구역(`draw_header_band`)은 `spacing_md`·`remote_pad_x()`·`spacing_sm`을 읽는다. 공용 `draw_tab_strip`은 탭 줄 높이를 `remote_tab_height()` + `border_width`(배율 1에서 36), 탭 줄 왼쪽을 `spacing_sm`, 탭 가로를 `spacing_md`, 탭 사이를 `remote_tab_gap()`에서 읽는다. 높이와 왼쪽은 배율을 따른다(0.85에서 31·7, 1.2에서 43·10).
+- 헤더 제목은 정본처럼 `font-size-max`(14)이며 본체와 갤러리가 `font_size_max`를 읽는다.
 
 ## banner (banner-02 specimen / banner-03 본체)
 
@@ -255,7 +280,7 @@ semantic 필드를 그대로 재사용한다(신규 필드 없음). 정본 소�
 
 | 디자인 토큰 | 디자인 체인 | Theme 접근자 | 쓰는 곳 |
 |---|---|---|---|
-| `--tasty-menu-separator` | → `border-strong` → neutral-400 | `menu_separator()` (생성) | 모든 메뉴의 구분선: 공용 `menu_separator`(Tools 메뉴 · 컨텍스트 메뉴 견본 · 레일 카테고리 메뉴 갤러리 견본), 본체 레일 카테고리 메뉴, SearchableSelect 검색칸·고정 행 아래, 배너 ⋯ 메뉴 이름 미상 형태. 메뉴 구분선은 팝업 안의 구획이라 `border-strong` 이고, 카드·탭 스트립·표·목록 안의 hairline 인 `separator` 와 구분한다. MultiSelect 일괄 토글 아래 선은 별도 `multiselect-separator`(→ separator)다 |
+| `--tasty-menu-separator` | → `border-strong` → neutral-400 | `menu_separator()` (생성) | 모든 메뉴의 구분선: 공용 `menu_separator`(Tools 메뉴 · 컨텍스트 메뉴 견본), SearchableSelect 검색칸·고정 행 아래, 배너 ⋯ 메뉴 이름 미상 형태. 메뉴 구분선은 팝업 안의 구획이라 `border-strong` 이고, crust·mantle·base 위 카드·탭 스트립·표·목록 안의 hairline 인 `separator` 와 구분한다(surface-raised 띠 위 선은 `border-strong`). MultiSelect 일괄 토글 아래 선은 별도 `multiselect-separator`(→ separator)다 |
 
 ## modifier-hint 오버레이 (modifier-hint-03 specimen + 본체)
 
@@ -268,7 +293,7 @@ modifier-hint는 보조키를 누르는 동안 유지되며 키보드 포커스 
 | `--tasty-motion-hold-reveal` | → `duration-500` (500ms) | `modhint_hold_delay()` (생성, `Millis`) | 홀드→표시 지연. 모션 아님 → reduced_motion 무관 유지 |
 | (대응 토큰 없음) | 1200ms | `motion_hold_reveal_shift()` = `MOTION_HOLD_REVEAL_SHIFT_MS` (수기, [키 매핑 설계 (운영 상세)](../policies/key-mapping.md)) | **Shift 단독** 홀드만 이 지연. 타이핑 중 Shift 스침으로 팝업이 튀는 것 억제. 모션 아님 → reduced_motion 무관 |
 | `--tasty-motion-ui-fade` | → `duration-200` (200ms) | `modhint_fade()` (생성, `Millis`) | 등장 페이드(opacity 0.2→1.0). reduced_motion 시 0ms |
-| `--tasty-modhint-width` | → `size-180` (180px) | `modhint_width()` | 열린 사이드바 폭(기본 180)과 정렬 |
+| `--tasty-modhint-width` | → `size-180` (180px) | `modhint_width()` | 기본 너비. 토큰 주석은 "열린 사이드바 폭과 같다"이지만 사이드바 폭은 단계(기본 212)라 지금은 맞지 않는다. 폭과 기본 자리는 디자인 확인을 기다린다 |
 | `--tasty-modhint-height` | → 400px | `modhint_height()` | 기본 세로 높이 |
 | `--tasty-modhint-min-width` | → 180px | `modhint_min_width()` | 리사이즈 최소 (= 기본 너비) |
 | `--tasty-modhint-min-height` | → 240px | `modhint_min_height()` | 리사이즈 최소 |
@@ -440,7 +465,7 @@ text-gap(버튼 하나 32, 둘 60).
 ([Theme 접근자 선택](design-parity-notes.md)).
 생성기는 아래 토큰마다 같은 이름의 접근자를 만든다. `attention_needs_input()`·`attention_completion()` 은
 `yellow`·`blue` 필드를, `-fg` 두 개는 `theme.rs` 의 수기 접근자로 `text_on_accent()` 를 돌려준다.
-component 접근자(`badge_warning_bg()` 등)는 이 네 접근자를 거친다. 본체의 탭 제목·surface 테두리·collapsed rail 점은
+component 접근자(`badge_warning_bg()` 등)는 이 네 접근자를 거친다. 본체의 탭 제목·surface 테두리는
 component 접근자(`tab_fg_*()`·`surface_highlight_*_border()`·`status_dot_*()`)를 쓴다. 공용 StatusDot의 `NeedsInput`·`Completion` 종류도
 `status_dot_needs_input()`·`status_dot_completion()`을 쓴다. 공용 Badge의 `Warning` variant는 `badge_warning_bg()`·`badge_warning_fg()`를 쓰고,
 본체 워크스페이스 행의 개수 배지는 공용 Badge(`Primary`·`Warning`)로 그린다. 갤러리 칩은 토큰 이름의 접근자를 쓴다.
@@ -461,9 +486,9 @@ component 접근자(`tab_fg_*()`·`surface_highlight_*_border()`·`status_dot_*(
 | `--tasty-surface-highlight-input-border` | = attention-needs-input | `surface_highlight_input_border()` | surface 테두리 NeedsInput |
 | `--tasty-surface-highlight-input-width` | → `focus-ring-width`(2px) | `Theme::focus_ring_width` | Completion 테두리와 동일 굵기 |
 | `--tasty-surface-highlight-done-border` | = attention-completion | `surface_highlight_done_border()` | 완료 테두리 |
-| `--tasty-status-dot-needs-input`/`-completion` | = attention-* | `status_dot_needs_input()`/`status_dot_completion()` | collapsed rail dot, 공용 StatusDot의 attention 종류 |
-| `--tasty-status-dot-ring` | → `bg-sidebar` | `status_dot_ring()` | collapsed rail dot의 배경 고리 색. 실행 중 점을 포함한 모든 점에 두른다 |
-| `--tasty-status-dot-ring-width` | → `size-1-5`(1.5px) | `Theme::status_dot_ring_width` (배율 제외 hairline) | collapsed rail dot 고리 두께 |
+| `--tasty-status-dot-needs-input`/`-completion` | = attention-* | `status_dot_needs_input()`/`status_dot_completion()` | 공용 StatusDot의 attention 종류 |
+| `--tasty-status-dot-ring` | → `bg-sidebar` | `status_dot_ring()` | 레일 제거(2026-12-09) 뒤 본체 소비처 없음. 토큰과 접근자는 디자인 정본을 따라 남긴다 |
+| `--tasty-status-dot-ring-width` | → `size-1-5`(1.5px) | `Theme::status_dot_ring_width` (배율 제외 hairline) | 선택 행 유휴 점의 고리 두께(`crates/tasty-ui-widgets/src/status_dot.rs`) |
 
 예약(아직 미구현, 토큰만 존재): `error` rank 40 → `accent-danger`, `approval` rank 20 →
 `accent-agent`. Catppuccin 매핑에 추가할 hue 없음 — Latte 는 기존 accent role 을 통해
@@ -544,7 +569,7 @@ max 를 이긴다(트리거가 320 보다 넓으면 트리거를 따른다). 행
 
 > **셸 채움은 `bg-panel` 이다 — 그것이 헤더의 Tag 를 보이게 한다.** popup 셸의 기본은
 > `surface-raised` 이고 host 는 헤더 + 리스트형만 `bg-panel` 로 가른다
-> (`popup::draw::popup_bg_fill`). 이 화면이 그 갈래인 이유는 형상만이 아니다 —
+> (정의의 `decl.shell = Panel`, 색은 `popup::draw::shell_colors`). 이 화면이 그 갈래인 이유는 형상만이 아니다 —
 > 형식을 못 알아봤을 때 헤더가 다는 Tag 가 default 변형이고 그 채움이 `tag-bg`
 > (= `surface-raised`) 라, 셸이 같은 값이면 그 칩이 배경과 구분되지 않는다(실측: Mocha 에서
 > 두 색이 `#313244` 로 동일했다). `popup_shell_fill_keeps_the_default_tag_visible`
@@ -560,14 +585,14 @@ max 를 이긴다(트리거가 320 보다 넓으면 트리거를 따른다). 행
 > 어떤 토큰과 겹치지만 그 축이 아니다** — 14 는 `icon_glyph_size_sm`·`font_size_max` 와,
 > 32 는 정사각 요소의 한 변(`PLUGIN_AVATAR_ROW_SIZE`)과 같다. 겹치는 토큰을 부르면
 > "아이콘이 커지면 여백도 커진다" 는 없는 관계가 생긴다. spacing 스텝(4·8·12·16·24)에는
-> 둘 다 없다. `src/source_guards/on_scale_length_literal.rs` 의 래칫이 이 셋을 세고 있고,
+> 둘 다 없다. `crates/tasty-doc-guards/src/source_guards/on_scale_length_literal.rs` 의 래칫이 이 셋을 세고 있고,
 > 사유는 각 상수의 doc 주석에도 값 옆에 적혀 있다.
 
 ## Rust 필드 → 호출처 (토큰 크로스워크)
 
 디자인 시스템의 DTCG 토큰과 Rust `Theme` 필드, 그리고 실제 `th.*`/`theme.*` 호출처를 잇는 매핑 참조. [theme.md](theme.md) 의 토큰 구조를 호출처 관점에서 보충한다.
 
-> **vendor 상태**: DTCG 토큰 파일은 `crates/tasty-design-tokens/dtcg/tasty.tokens.json` 으로 **vendor 되어 있다** (1494 토큰 = primitive 144 / semantic 245 / component 1105 — 수는 `crates/tasty-design-tokens/tests/freshness.rs` 가 고정). 치수 계열은 `crates/tasty-design-tokens/src/generated/` 에 const 로 생성되고 freshness·정합·색 드리프트 테스트가 CI 에서 일치를 강제한다. vendor 갱신 절차는 `crates/tasty-design-tokens/README.md`. **component tier(치수+색)는 `&Theme` 접근자로 생성돼**(`tasty-type-appearance/src/generated_component.rs`, [theme.md](theme.md) "Component tier 접근자") `tasty-ui-widgets` 위젯과 host chrome(`src/adapters/ui/`)이 소비 중.
+> **vendor 상태**: DTCG 토큰 파일은 `crates/tasty-design-tokens/dtcg/tasty.tokens.json` 으로 **vendor 되어 있다** (1558 토큰 = primitive 146 / semantic 253 / component 1159 — 수는 `crates/tasty-design-tokens/tests/freshness.rs` 가 고정). 치수 계열은 `crates/tasty-design-tokens/src/generated/` 에 const 로 생성되고 freshness·정합·색 드리프트 테스트가 CI 에서 일치를 강제한다. vendor 갱신 절차는 `crates/tasty-design-tokens/README.md`. **component tier(치수+색)는 `&Theme` 접근자로 생성돼**(`tasty-type-appearance/src/generated_component.rs`, [theme.md](theme.md) "Component tier 접근자") `tasty-ui-widgets` 위젯과 host chrome(`src/adapters/ui/`)이 소비 중.
 
 ### 구조 모델
 
@@ -608,7 +633,7 @@ ANSI 16색은 개별 `th.*` 호출이 아니라 `theme.ansi_palette()` 배열로
 ### surface kind 색은 `surface_themes` map
 
 터미널/마크다운의 focused/unfocused × bg/fg 색은 `ThemeColors.surface_themes: BTreeMap<String, SurfaceTheme>` 에 들어가 `theme.surface("terminal")` / `theme.surface("markdown")` 헬퍼로 읽는다.
-Tasty가 바탕을 칠하는 kind의 포커스 바탕 쌍은 `surface-bed-focused`(Mocha `#000000`, Latte `#ffffff`)와 `surface-bed-unfocused`(Mocha base, Latte crust)다. 접근자는 `Theme::surface_bed_focused()`와 `Theme::surface_bed_unfocused()`이며 `crates/tasty-type-appearance/src/state_ink.rs`에 있다. `[surfaces.terminal]`과 `[surfaces.markdown]`의 bg 네 값은 내장 테마에서 이 쌍과 같다(`crates/tasty-design-tokens/tests/color_drift.rs`). 항목이 없는 kind(empty, explorer, dag_graph, image)는 `surface("<kind>")`가 `FALLBACK_SURFACE`를 돌려주므로 이 접근자를 읽어야 한다.
+Tasty가 바탕을 칠하는 kind의 포커스 바탕 쌍은 `surface-bed-focused`(Mocha `#000000`, Latte `#ffffff`)와 `surface-bed-unfocused`(Mocha base, Latte crust)다. 접근자는 `Theme::surface_bed_focused()`와 `Theme::surface_bed_unfocused()`이며 `crates/tasty-type-appearance/src/state_ink.rs`에 있다. `[surfaces.terminal]`과 `[surfaces.markdown]`의 bg 네 값은 내장 테마에서 이 쌍과 같다(`crates/tasty-design-tokens/tests/color_drift.rs`). 항목이 없는 kind(empty, explorer, workflow_graph, image)는 `surface("<kind>")`가 `FALLBACK_SURFACE`를 돌려주므로 이 접근자를 읽어야 한다.
 
 토큰 체인은 대칭이 아니다. 사용자 테마에는 어떤 값도 보정하지 않으며 결과는 다음과 같다.
 
@@ -619,9 +644,9 @@ Tasty가 바탕을 칠하는 kind의 포커스 바탕 쌍은 `surface-bed-focuse
 | 팔레트 `base`(다크)·`crust`(라이트) | 그대로 | 따라간다 | 그대로 |
 | `[surfaces.markdown].*_bg` | 그대로 | 그대로 | 그대로. markdown 값만 달라진다 |
 
-html과 플러그인 surface는 바탕을 호스트가 보장할 수 없어 위쪽 2px 띠로 포커스를 표시한다. 토큰은 `surface-focus-edge-focused`, `-unfocused`, `-width`이고 공용 위젯은 `tasty_ui_widgets::SurfaceFocusEdge`, 바탕 선택은 `tasty_ui_widgets::surface_bed`다.
+html과 `bed_focus`를 선언하지 않은 플러그인 surface는 바탕을 호스트가 보장할 수 없어 leaf 위쪽 띠로 포커스를 보인다([포커스 표현](../policies/focus.md#surface-포커스-표현)). 띠의 토큰은 `surface-focus-edge-focused`, `-unfocused`, `-width`이고 공용 위젯은 `tasty_ui_widgets::SurfaceFocusEdge`다. 바탕 선택은 `tasty_ui_widgets::surface_bed`다.
 
-markdown 플러그인의 문서 바탕 `md-doc-bg`(→ `surface-markdown-focused-bg` → `surface-bed-focused`)는 플러그인이 `ThemeWire.colors.surface_themes["markdown"].focused_bg`로 읽는다(`crates/tasty-plugin-markdown/src/render.rs`의 `md_doc_bg`). 현재 webview 경로에 포커스 값을 넘기는 수단이 없어 이 경로는 focused 값 하나만 쓴다. `surface_themes`를 싣지 않는 이전 호스트에서는 항목이 없으므로 `bg_app`으로 칠한다. 주소 입력은 킷의 공용 입력 칸과 같은 `input-bg`(`--md-input-bg`)로, 찾기 입력과 코드 복사 버튼은 `bg_app`(`--md-control-bg`)으로 칠한다. 같은 방식으로 `bg_app`을 바탕으로 쓰는 git-viewer diff 영역과 clipboard-viewer 영역은 디자인에 별도 토큰이 없어 `bg_app` 그대로다.
+markdown 플러그인의 문서 바탕 `md-doc-bg`(→ `surface-markdown-focused-bg` → `surface-bed-focused`)와 그 unfocused 짝은 플러그인이 `ThemeWire.colors.surface_themes["markdown"]`의 `focused_bg`·`unfocused_bg`로 읽는다(`tasty-official-plugins/crates/tasty-plugin-markdown/src/render/bed_focus.rs`의 `doc_bg`). 문서는 바탕과 표 row(`md-table-row-bg`·`-unfocused`), zebra(`md-table-row-bg-zebra`·`-unfocused`)의 두 상태 값을 함께 갖고, 호스트가 넘기는 상태 표지로 고른다([WebView §바탕 포커스 상태](webview.md#바탕-포커스-상태)). `surface_themes`를 싣지 않는 이전 호스트에서는 항목이 없으므로 두 상태 모두 `bg_app`으로 칠한다. 주소 입력은 킷의 공용 입력 칸과 같은 `input-bg`(`--md-input-bg`)로, 찾기 입력과 코드 복사 버튼은 `bg_app`(`--md-control-bg`)으로 칠한다. 같은 방식으로 `bg_app`을 바탕으로 쓰는 git-viewer diff 영역과 clipboard-viewer 영역은 디자인에 별도 토큰이 없어 `bg_app` 그대로다.
 
 ### neutral ramp 12단 ↔ ThemeColors 필드
 

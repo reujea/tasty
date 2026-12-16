@@ -20,11 +20,8 @@ use super::{MenuItem, MenuOutcome};
 const WATCHDOG: Duration = Duration::from_secs(30);
 
 fn ensure_gtk() -> bool {
-    if gtk::is_initialized() {
-        return true;
-    }
-    match gtk::init() {
-        Ok(_) => true,
+    match crate::gtk_init::ensure() {
+        Ok(()) => true,
         Err(e) => {
             tracing::warn!("gtk::init failed: {e}");
             false
@@ -204,28 +201,28 @@ pub fn show_context_menu(
     items: &[MenuItem],
 ) -> MenuOutcome {
     if !ensure_gtk() {
-        return MenuOutcome::Ready(None);
+        return MenuOutcome::Unavailable;
     }
 
     let x11_window = match window.window_handle().ok().map(|h| h.as_raw()) {
         Some(RawWindowHandle::Xlib(w)) => w.window,
         _ => {
             tracing::warn!("native context menu: not an X11 window (Wayland is not supported)");
-            return MenuOutcome::Ready(None);
+            return MenuOutcome::Unavailable;
         }
     };
     let gdk_display = match gtk::gdk::Display::default() {
         Some(d) => d,
         None => {
             tracing::warn!("native context menu: no GDK display");
-            return MenuOutcome::Ready(None);
+            return MenuOutcome::Unavailable;
         }
     };
     let x11_gdk_display: gdkx11::X11Display = match gdk_display.downcast() {
         Ok(d) => d,
         Err(_) => {
             tracing::warn!("native context menu: GDK display is not X11");
-            return MenuOutcome::Ready(None);
+            return MenuOutcome::Unavailable;
         }
     };
     // winit의 기존 창을 GdkWindow로 감싼다. 이미 파괴된 창 등으로 조회에 실패하면 메뉴를 열지 않는다.
@@ -234,7 +231,7 @@ pub fn show_context_menu(
         Ok(w) => w,
         Err(e) => {
             tracing::warn!("native context menu: {e}");
-            return MenuOutcome::Ready(None);
+            return MenuOutcome::Unavailable;
         }
     };
 
@@ -511,6 +508,7 @@ mod tests {
                 .with_shortcut(Some(MenuShortcut {
                     binding: "ctrl+o".into(),
                     display: "Ctrl+O".into(),
+                    parts: vec!["Ctrl".into(), "O".into()],
                 })),
             MenuItem::disabled(8, "Show in File Manager")
                 .with_tooltip("Unavailable")
@@ -546,6 +544,8 @@ mod tests {
         );
         assert!(handle.poll().is_none());
         let deadline = std::time::Instant::now() + Duration::from_secs(45);
+        // holds_by 로 바꾸지 않는다. poll 은 GTK 이벤트를 처리하는 진행이라 기한 뒤 관측만으로는 선택 결과를
+        // 읽을 수 없다(선택은 poll 이 처리해야 남는다).
         loop {
             if let Some(result) = handle.poll() {
                 assert_eq!(result, Some(7), "pointer must select enabled icon row");
@@ -600,12 +600,16 @@ mod tests {
         );
         let mut handle = match outcome {
             MenuOutcome::Pending(h) => h,
-            MenuOutcome::Ready(_) => panic!("Linux 백엔드는 Pending 을 돌려줘야 한다"),
+            MenuOutcome::Ready(_) | MenuOutcome::Unavailable => {
+                panic!("Linux 백엔드는 Pending 을 돌려줘야 한다")
+            }
         };
 
         // 워치독이 걷어갈 때까지 폴링 — 각 폴링이 프레임 예산 안에 끝나야 한다.
         let mut polls = 0u32;
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        // holds_by 로 바꾸지 않는다. 기한 뒤 poll 은 GTK 메인 루프를 돌려 판정 대상인 watchdog 자체를
+        // 발화시킬 수 있고, poll 없이 닫힘을 관측할 길이 없다.
         let result = loop {
             let tick = std::time::Instant::now();
             let r = handle.poll();

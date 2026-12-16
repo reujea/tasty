@@ -61,32 +61,6 @@ const NOT_A_WINDOW: &[NotAWindow] = &[
         evidence: "settings.anomaly.slow_loop_window_secs·call_burst_window_secs의 라벨이다. 두 unit은 초이며 src/view/settings/ui/tabs/anomaly_detection.rs가 crates/tasty-settings/src/anomaly_detection.rs의 해당 기간 필드에 연결한다. OS Window를 여는 항목이 아니다.",
     },
     NotAWindow {
-        path: "crates/tasty-plugin-image/lang/ko.toml",
-        phrase: "파일 선택 창",
-        count: 1,
-        evidence: "이미지 찾아보기가 여는 저장 피커다. src/adapters/ui/popup/defs.rs의 host PopupDef id file_picker이며 별도 OS View가 아니다.",
-    },
-    NotAWindow {
-        path: "crates/tasty-plugin-clipboard-viewer/lang/ko.toml",
-        phrase: "스냅샷 창은",
-        count: 1,
-        evidence: "매니페스트 `crates/tasty-plugin-clipboard-viewer/tasty-plugin.toml` 이 \
-                   `[[contributes.popup]]` 로 선언한다",
-    },
-    NotAWindow {
-        path: "crates/tasty-plugin-clipboard-viewer/lang/ko.toml",
-        phrase: "기존 창을 앞으로",
-        count: 1,
-        evidence: "같은 popup 을 한 문장 안에서 두 번째로 가리킨다 — 근거는 위와 같은 매니페스트다",
-    },
-    NotAWindow {
-        path: "crates/tasty-plugin-git-viewer/lang/ko.toml",
-        phrase: "기존 창을 앞으로",
-        count: 1,
-        evidence: "매니페스트 `crates/tasty-plugin-git-viewer/tasty-plugin.toml` 이 \
-                   `[[contributes.popup]]` 로 선언한다",
-    },
-    NotAWindow {
         path: "lang/ko.toml",
         phrase: "주소창으로 이동",
         count: 1,
@@ -97,6 +71,12 @@ const NOT_A_WINDOW: &[NotAWindow] = &[
         phrase: "속성 창",
         count: 2,
         evidence: "설정 props_time_format 의 라벨·caption 이 탐색기 Properties popup 을 가리킨다. host PopupDef id explorer_properties(EXPLORER_PROPERTIES_POPUP_ID)이며 문구는 수령한 디자인의 ko 원문이다.",
+    },
+    NotAWindow {
+        path: "lang/ko.toml",
+        phrase: "{0}초 판정 창",
+        count: 1,
+        evidence: "telemetry_notice.anomaly_window는 이상 탐지 알림 본문에서 호출을 센 시간 구간의 길이(초)다. src/adapters/ipc/handler/telemetry/anomaly.rs anomaly_notice_text가 detail.window_ms / 1000으로 채운다. OS Window가 아니다.",
     },
 ];
 
@@ -109,19 +89,25 @@ fn repo_root() -> PathBuf {
 }
 
 const HOST_LANG_FLOOR: Floor = Floor {
-    min: 3,
-    measured: 3,
-    measured_on: "2026-09-07",
-    counted_on: tasty_doc_guards::floored_walk::CountedOn::NEVER_COUNTED,
-    why_this_gap: "호스트 번역 en/ko/ja 세 파일은 모두 필요해 여유를 두지 않았다. 지원 언어가 바뀌면 이 기준도 함께 검토한다.",
+    min: 4,
+    measured: 4,
+    measured_on: "2026-11-10",
+    counted_on: tasty_doc_guards::floored_walk::CountedOn::Tree(
+        "d4e70f3ef에 zh-Hans 언어 파일을 더한 트리 — lang 바로 아래 toml 파일 4개를 셌다.",
+    ),
+    why_this_gap: "호스트 번역 en/ko/ja/zh-Hans 네 파일은 모두 필요해 여유를 두지 않았다. 지원 언어가 바뀌면 이 기준도 함께 검토한다.",
 };
 
-const PLUGIN_LANG_FLOOR: Floor = Floor {
-    min: 15,
-    measured: 27,
-    measured_on: "2026-09-07",
-    counted_on: tasty_doc_guards::floored_walk::CountedOn::NEVER_COUNTED,
-    why_this_gap: "2026-09-07에 플러그인 9개 × 언어 3개로 27개 파일을 측정했다. 플러그인 4개가 정리되는 경우를 허용한 하한 15다. 더 줄면 실제 감소인지 수집 오류인지 확인한다.",
+/// crates 아래 toml 순회의 하한. 플러그인 번역 파일은 지금 0개라(공식 플러그인은 공식 레포로 옮겼고
+/// workspace의 시범 플러그인은 지웠다) 순회가 실제로 돌았는지를 crates 아래 toml 전체 수로 확인한다.
+const CRATES_TOML_FLOOR: Floor = Floor {
+    min: 80,
+    measured: 97,
+    measured_on: "2026-11-27",
+    counted_on: tasty_doc_guards::floored_walk::CountedOn::Tree(
+        "8b0fe53b1a(시범 플러그인 크레이트를 지운 커밋)의 트리 — git ls-files 로 센 crates 아래 toml 파일 97개(공식 플러그인 픽스처 40개 포함).",
+    ),
+    why_this_gap: "크레이트마다 Cargo.toml이 있고 픽스처 번역이 함께 세진다. 크레이트 몇 개를 합치거나 픽스처를 갱신해도 통과하도록 17개 여유를 둔다. 그보다 줄면 루트를 잘못 잡았거나 순회가 실패한 것이므로 재측정한다.",
 };
 
 type Surface = (String, String);
@@ -135,14 +121,51 @@ fn user_facing_files() -> Vec<Surface> {
         Descend::Everything,
         &|rel| rel.ends_with(".toml"),
     );
-    out.extend(collect(
-        &root.join("crates"),
-        &root,
-        &PLUGIN_LANG_FLOOR,
-        Descend::SkipBuildCaches,
-        &|rel| rel.contains("/lang/") && rel.ends_with(".toml"),
-    ));
+    out.extend(
+        collect(
+            &root.join("crates"),
+            &root,
+            &CRATES_TOML_FLOOR,
+            Descend::SkipBuildCaches,
+            &|rel| rel.ends_with(".toml"),
+        )
+        .into_iter()
+        .filter(|(rel, _)| is_plugin_lang_surface(rel)),
+    );
     out
+}
+
+/// crates 아래 플러그인 번역 파일. 공식 플러그인 픽스처는 공식 플러그인 레포의 원문이라 그 레포의 용어 검사 몫이다.
+fn is_plugin_lang_surface(rel: &str) -> bool {
+    rel.contains("/lang/")
+        && rel.ends_with(".toml")
+        && !tasty_doc_guards::is_official_plugin_fixture(rel)
+}
+
+#[test]
+fn official_plugin_fixtures_are_not_surfaces() {
+    let fixture = format!(
+        "{}/com.tasty.probe/lang/en.toml",
+        tasty_doc_guards::OFFICIAL_PLUGIN_FIXTURES_DIR
+    );
+    assert!(
+        !is_plugin_lang_surface(&fixture),
+        "픽스처 번역 파일을 사용자 표면으로 셌다"
+    );
+    for side in ["new", "previous"] {
+        let swap = format!(
+            "crates/tasty-test-support/fixtures/{}probe/{side}/com.tasty.probe/lang/en.toml",
+            tasty_doc_guards::OFFICIAL_PLUGIN_FIXTURES_SYNC_PREFIX
+        );
+        assert!(
+            !is_plugin_lang_surface(&swap),
+            "픽스처 교체용 폴더의 번역 파일을 사용자 표면으로 셌다: {swap}"
+        );
+    }
+    assert!(
+        is_plugin_lang_surface("crates/tasty-plugin-probe/lang/en.toml"),
+        "일반 플러그인 번역 파일을 놓쳤다"
+    );
 }
 
 /// 같은 순회를 합성 트리에서도 검사할 수 있도록 루트·하한·필터를 받는다.
@@ -357,11 +380,12 @@ fn registrations_in_the_same_file_do_not_share_evidence() {
 
 #[test]
 fn the_population_holds_both_kinds_of_user_facing_file() {
-    // 호스트 번역 파일과 플러그인 번역 파일이 모두 수집됐는지 따로 확인한다.
+    // 호스트 번역 파일과 플러그인 번역 파일을 따로 센다. 플러그인 번역은 지금 0개가 정상이다
+    // (crates 순회 자체는 CRATES_TOML_FLOOR가 본다).
     let (host, plugin) = population_shape(&user_facing_files());
     assert!(
-        population_is_balanced((host, plugin), (HOST_LANG_FLOOR.min, PLUGIN_LANG_FLOOR.min)),
-        "번역 파일 수집이 부족하다: 호스트 {host}, 플러그인 {plugin}. 2026-11-08 측정은 각각 3개, 27개다."
+        population_is_balanced((host, plugin), (HOST_LANG_FLOOR.min, 0)),
+        "번역 파일 수집이 부족하다: 호스트 {host}, 플러그인 {plugin}. 2026-11-27 측정은 각각 4개, 0개다."
     );
 }
 

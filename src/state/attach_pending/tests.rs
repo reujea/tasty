@@ -13,6 +13,7 @@ fn tab(anchor: u32) -> StructuralOp {
         anchor_surface_id: anchor,
         surface_kind: "terminal".into(),
         params: serde_json::json!({}),
+        inherit_cwd: None,
     }
 }
 
@@ -55,7 +56,9 @@ fn prelayout_has_no_domain_or_input_target_and_failure_removes_only_its_draft() 
     assert_eq!(state.attach_pending.entries.len(), 1);
     assert_eq!(state.attach_pending.entries[0].receipt.op(), Some(2));
     assert_eq!(core.live_surface_ids(), original);
-    assert!(!state.close_active_tab(&engine.read()));
+    let target = state.command_target(core);
+    crate::shortcuts::close_active_action(&mut state, &engine.read(), &target);
+    assert!(state.take_pending_intents().is_empty());
     assert!(!state.close_active_pane(&engine.read()));
     state.attach_pending.deselect();
     assert_eq!(state.focused_surface_id(core), Some(anchor));
@@ -76,6 +79,7 @@ fn both_split_axes_use_normal_geometry_and_only_clip_real_resources() {
                     direction,
                     surface_kind: "terminal".into(),
                     params: serde_json::json!({}),
+                    inherit_cwd: None,
                 }
             } else {
                 StructuralOp::SplitSurface {
@@ -83,6 +87,7 @@ fn both_split_axes_use_normal_geometry_and_only_clip_real_resources() {
                     direction,
                     surface_kind: "terminal".into(),
                     params: serde_json::json!({}),
+                    inherit_cwd: None,
                 }
             };
             state
@@ -342,6 +347,84 @@ fn keyboard_tab_navigation_uses_the_same_real_and_pending_order_as_the_strip() {
     assert_eq!(state.focused_surface_id(core), Some(anchor));
 }
 
+#[cfg(feature = "gui")]
+#[test]
+fn clicking_a_live_tab_with_a_creation_outstanding_keeps_the_late_surface_from_taking_focus() {
+    use crate::adapters::ui::tab_bar::{TabBarAction, apply_tab_bar_actions};
+    for result_first in [true, false] {
+        let (mut state, engine) = crate::state::tests::test_mirror_state();
+        let read = engine.read();
+        let anchor = state.focused_surface_id(&read).unwrap();
+        let pane = state.focused_pane(&read).unwrap().id;
+        let (sender, _queue) = tasty_remote::connection::channel();
+        let view = Arc::new(());
+        let identity = Arc::downgrade(&view);
+        let creation = state
+            .attach_pending
+            .begin(
+                &read,
+                &state.navigation,
+                &tab(anchor),
+                sender.epoch(),
+                identity.clone(),
+                std::time::Instant::now(),
+            )
+            .unwrap();
+        creation.bind(0);
+        assert!(
+            state
+                .attach_pending
+                .selected(&read, &state.navigation)
+                .is_some()
+        );
+        apply_tab_bar_actions(
+            &mut state,
+            &read,
+            vec![TabBarAction::SwitchTab {
+                pane_id: pane,
+                tab_index: 0,
+            }],
+            &[],
+            100.0,
+            1.0,
+        );
+        let mapping = [(99, anchor)].into_iter().collect();
+        if result_first {
+            state
+                .attach_pending
+                .result(&sender.epoch(), 0, Some(99), true);
+        }
+        assert_eq!(
+            state.attach_pending.applied(
+                &read,
+                &state.navigation,
+                &sender.epoch(),
+                Some(&identity),
+                &mapping,
+                &[99]
+            ),
+            None
+        );
+        if !result_first {
+            state
+                .attach_pending
+                .result(&sender.epoch(), 0, Some(99), true);
+            assert_eq!(
+                state.attach_pending.applied_before_result(
+                    &sender.epoch(),
+                    0,
+                    &state.navigation,
+                    Some(&identity),
+                    &mapping
+                ),
+                None
+            );
+        }
+        assert!(creation.finished());
+        assert_eq!(state.focused_surface_id(&read), Some(anchor));
+    }
+}
+
 #[test]
 fn exact_result_after_delta_finishes_only_its_receipt_without_stealing_selection() {
     let (mut state, engine) = crate::state::tests::test_mirror_state();
@@ -433,6 +516,7 @@ fn noncreation_requests_wait_for_result_and_delta_without_prelayout_or_focus_cha
             surface_kind: "terminal".into(),
             params: serde_json::json!({}),
             cwd: None,
+            inherit_cwd: None,
         },
     ]
     .into_iter()
@@ -470,3 +554,98 @@ fn noncreation_requests_wait_for_result_and_delta_without_prelayout_or_focus_cha
 }
 
 mod correlation;
+
+mod deferred_settle {
+    use super::*;
+
+    const POPUP: &str = "com.example.viewer/confirm";
+
+    fn deferred_draft(
+        state: &mut crate::state::RequestContext,
+        core: &CoreState,
+    ) -> (
+        Arc<PendingRequest>,
+        PendingId,
+        Arc<tasty_remote::connection::ConnectionSender>,
+        Arc<()>,
+    ) {
+        let anchor = state.focused_surface_id(core).unwrap();
+        let (sender, _queue) = tasty_remote::connection::channel();
+        let view = Arc::new(());
+        let receipt = state
+            .attach_pending
+            .begin(
+                core,
+                &state.navigation,
+                &tab(anchor),
+                sender.epoch(),
+                Arc::downgrade(&view),
+                std::time::Instant::now(),
+            )
+            .unwrap();
+        receipt.bind(0);
+        let id = state.attach_pending.entries[0].id;
+        state
+            .attach_pending
+            .deferred
+            .push(id, deferred::test_popup_command(POPUP));
+        (receipt, id, sender, view)
+    }
+
+    fn ready_keys(state: &mut crate::state::RequestContext) -> Vec<(u32, String)> {
+        state
+            .attach_pending
+            .deferred
+            .take_ready()
+            .into_iter()
+            .map(|(local, command)| (local, command.key().to_string()))
+            .collect()
+    }
+
+    /// 결과보다 먼저 적용된 생성도 그 local surface로 실행 목록에 옮긴다.
+    #[test]
+    fn a_creation_applied_before_its_result_readies_the_commands_on_its_surface() {
+        let (mut state, engine) = crate::state::tests::test_mirror_state();
+        let core = &engine.core_state;
+        let anchor = state.focused_surface_id(core).unwrap();
+        let (_receipt, id, sender, view) = deferred_draft(&mut state, core);
+        state
+            .attach_pending
+            .result(&sender.epoch(), 0, Some(99), true);
+        state.attach_pending.applied_before_result(
+            &sender.epoch(),
+            0,
+            &state.navigation,
+            Some(&Arc::downgrade(&view)),
+            &[(99, anchor)].into_iter().collect(),
+        );
+        assert_eq!(state.attach_pending.deferred.waiting_for(id), 0);
+        assert_eq!(ready_keys(&mut state), vec![(anchor, POPUP.to_string())]);
+    }
+
+    /// 실패한 생성 요청의 초안이 정리되면 걸어 둔 명령도 실행하지 않고 버린다.
+    #[test]
+    fn a_failed_creation_drops_its_commands_when_the_draft_is_retired() {
+        let (mut state, engine) = crate::state::tests::test_mirror_state();
+        let core = &engine.core_state;
+        let (_receipt, id, sender, _view) = deferred_draft(&mut state, core);
+        state.attach_pending.result(&sender.epoch(), 0, None, false);
+        state.attach_pending.retain(core);
+        assert!(state.attach_pending.entries.is_empty());
+        assert_eq!(state.attach_pending.deferred.waiting_for(id), 0);
+        assert!(ready_keys(&mut state).is_empty());
+    }
+
+    /// 연결 세대가 끝난 초안의 명령도 버린다.
+    #[test]
+    fn an_ended_epoch_drops_the_commands_when_the_draft_is_retired() {
+        let (mut state, engine) = crate::state::tests::test_mirror_state();
+        let core = &engine.core_state;
+        let (_receipt, id, sender, _view) = deferred_draft(&mut state, core);
+        sender.retire();
+        state.attach_pending.retain(core);
+        assert!(state.attach_pending.entries.is_empty());
+        assert_eq!(state.attach_pending.deferred.waiting_for(id), 0);
+        assert!(ready_keys(&mut state).is_empty());
+    }
+}

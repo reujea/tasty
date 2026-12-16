@@ -21,19 +21,28 @@ use winit::raw_window_handle::{
 use super::keys::WebViewKeySink;
 use super::linux_shape::{self, ShapeState};
 use super::load_generation::SignalOrderLoads;
+use super::process_end::{ProcessEnd, end_process};
 use super::script_gate::{DeferredScan, Response, ScriptGate};
 use super::{NavState, PendingNavigation, WebViewBounds};
 
 mod availability;
 pub(crate) use availability::http_available;
+mod bed_focus;
 mod content_filter;
+mod copy_feedback;
 pub(super) mod direct_paths;
 mod edit;
 mod eval;
+mod key_give;
+pub use key_give::sync_gdk_with_server;
+mod key_press;
+mod key_replay;
 mod navigation_policy;
 mod overlay_backend;
 mod remote_block;
 pub(super) mod selection;
+mod stray_send;
+mod view_navigation;
 use super::entry_response::EntryResponseSource;
 use content_filter::compile_remote_block_filter;
 use remote_block::RemoteBlock;
@@ -69,12 +78,16 @@ pub struct PlatformWebView {
     xfixes: Option<x11_dl::xfixes::Xlib>,
     /// native 구멍·오버레이 구멍과 마지막으로 적용한 shape.
     shape: RefCell<ShapeState>,
-    /// XFixes 없이 그림 구멍을 요청받아 경고를 남겼는지. 프레임마다 부르므로 한 번만 남긴다.
-    clip_unavailable_reported: Cell<bool>,
     /// 저장이 멈춘 뒤 켠다. 켜지면 이 페이지에 오는 키·포인터 이벤트를 GTK 신호 단계에서 버린다.
     input_held: Rc<Cell<bool>>,
     /// 편집 명령의 비동기 선택 질의가 낡았는지 판정한다.
     edit_guard: edit::EditGuard,
+    page_feedback: super::copy_feedback::Feedback,
+    _copy_watch: copy_feedback::Watch,
+    /// host가 가져갔지만 처리하지 못한 키를 다시 넣는다.
+    key_replay: Rc<key_replay::KeyReplay>,
+    /// 바탕 포커스 상태를 두는 사용자 스타일시트.
+    bed_focus: bed_focus::BedFocusSheet,
 }
 
 /// 게이트 상태를 한 단계 옮기고 그 결과의 JS 값과 원격 차단 값을 적용한다.
@@ -196,9 +209,7 @@ impl PlatformWebView {
             _ => std::ptr::null_mut(),
         };
 
-        if !gtk::is_initialized() {
-            gtk::init().map_err(|e| perm(format!("GTK init failed: {e}")))?;
-        }
+        tasty_platform::gtk_init::ensure().map_err(|e| perm(format!("GTK init failed: {e}")))?;
 
         let xlib =
             x11_dl::xlib::Xlib::open().map_err(|e| perm(format!("Failed to open Xlib: {e}")))?;
@@ -311,7 +322,38 @@ impl PlatformWebView {
         let nav_state = Rc::new(Cell::new(NavState::Idle));
         let content_process_ended = Rc::new(Cell::new(false));
         // 비동기 선택 질의 뒤 입력·문서 교체·폐기가 있었는지 판정한다.
-        let edit_guard = edit::EditGuard::default();
+        let clear_area = xlib.XClearArea;
+        let flush = xlib.XFlush;
+        let wake_display = display;
+
+        let wake =
+                    // 이 신호는 이벤트 루프 회차 안의 GTK 처리에서 오고, 회차는 그리기를 요청하지 않는다. 깨우지
+                    // 않으면 다음 입력까지 끝난 process의 마지막 그림이 남는다. 부모 창 영역을 다시 노출시키면
+                    // winit X11이 Expose를 RedrawRequested로 넘긴다. 연결은 winit 창의 연결이다.
+                    move || {
+                        // SAFETY: wake_display는 생성 때 null을 확인한 X 연결이고 아무도 닫지 않는다. GTK 신호는
+                        // 생성 스레드에서 온다. 부모 창이 이미 없어 난 오류는 GTK 초기화 뒤의 X 오류 처리기가
+                        // 받고 프로세스를 끝내지 않는다. 폭·높이 0은 창 끝까지다.
+                        unsafe {
+                            clear_area(
+                                wake_display,
+                                parent_xid as _,
+                                0,
+                                0,
+                                0,
+                                0,
+                                x11_dl::xlib::True,
+                            );
+                        }
+                        // SAFETY: 같은 연결과 스레드다.
+                        unsafe {
+                            flush(wake_display);
+                        }
+                    };
+        let page_feedback = super::copy_feedback::Feedback::default();
+        copy_feedback::install_page_feedback(&webview, &page_feedback, wake);
+        let edit_guard = edit::EditGuard::with_wake(wake);
+        let key_replay = Rc::new(key_replay::KeyReplay::default());
         let loads = Rc::new(RefCell::new(SignalOrderLoads::default()));
         let committed_url: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         {
@@ -334,11 +376,17 @@ impl PlatformWebView {
                     edit_guard.unready();
                     let uri = wv.uri();
                     *committed.borrow_mut() = uri.as_deref().map(str::to_string);
+                    remote.end_top_level();
                     gate_step(wv, &gate, &remote, |g| Some(g.committed(uri.as_deref())));
                 }
                 LoadEvent::Finished => {
-                    let state = loads.borrow_mut().finished();
-                    if state.is_some() && nav.get() != NavState::Failed {
+                    // A cancelled load can finish before the replacement emits STARTED.
+                    // Neither its chrome nor its script gate belongs to the new request.
+                    if loads.borrow_mut().finished().is_none() {
+                        return;
+                    }
+                    remote.end_top_level();
+                    if nav.get() != NavState::Failed {
                         tracing::debug!("WebView surface {surface_id}: load finished");
                         nav.set(NavState::Done);
                     }
@@ -355,17 +403,27 @@ impl PlatformWebView {
             let loads = loads.clone();
             let gate = script_gate.clone();
             let remote = remote.clone();
+            let edit_guard = edit_guard.clone();
             webview.connect_web_process_terminated(move |wv, reason| {
                 tracing::warn!(
                     "WebView surface {surface_id}: WebKit web process terminated ({reason:?})"
                 );
-                loads.borrow_mut().terminated();
-                nav.set(NavState::Failed);
-                ended.set(true);
-                gate_step(wv, &gate, &remote, |g| {
-                    g.failed();
-                    g.finished()
-                });
+                edit_guard.process_ended();
+                // WebKitGTK의 종료 신호는 모두 web process 종료다.
+                end_process(
+                    ProcessEnd::Renderer,
+                    &nav,
+                    &ended,
+                    |_| {
+                        loads.borrow_mut().terminated();
+                        remote.end_top_level();
+                        gate_step(wv, &gate, &remote, |g| {
+                            g.failed();
+                            g.finished()
+                        });
+                    },
+                    wake,
+                );
             });
         }
         {
@@ -378,9 +436,10 @@ impl PlatformWebView {
                     "WebView surface {surface_id}: WebKitGTK load-failed \
                      uri={failing_uri} err={error}"
                 );
-                if let Some(state) = loads.borrow().failed() {
-                    nav.set(state);
-                }
+                let Some(state) = loads.borrow().failed() else {
+                    return true;
+                };
+                nav.set(state);
                 if let Some(gate) = gate.borrow().as_ref() {
                     gate.failed();
                 }
@@ -393,60 +452,29 @@ impl PlatformWebView {
             });
         }
 
-        // 키는 WebKit 기본 처리 전에 host 정책에 묻고 클릭은 페이지에도 전달한다.
-        {
-            let bridge = key_bridge.clone();
-            let edit_guard = edit_guard.clone();
-            webview.connect_key_press_event(move |wv, ev| {
-                // WebKit 기본 처리 전에 Super 계열을 DOM metaKey로 보이게 한다. UI 분류에는 영향이 없다.
-                selection::add_meta_for_webkit(ev);
-                // 이 press 신호에는 repeat 플래그가 없어 반복 입력도 host로 전달한다.
-                if ev.is_modifier() {
-                    return gtk::glib::Propagation::Proceed;
-                }
-                // host가 직접 시작한 선택 질의는 이 키 뒤에 실행하지 않는다.
-                let newer = edit_guard.note_key(ev.time());
-                let Some(key) = gdk_keyval_to_winit_key(ev.keyval()) else {
-                    return gtk::glib::Propagation::Proceed;
-                };
-                let physical = x11_keycode_to_physical(ev.hardware_keycode());
-                let mods = gdk_state_to_winit_mods(ev.state());
-                if bridge.blocks_edit_key(&key, &physical, mods) {
-                    return gtk::glib::Propagation::Stop;
-                }
-                // 사용자 편집 바인딩은 키를 받은 이 WebView에서 입력 순서대로 엔진 명령으로 실행한다.
-                if let Some(action) = bridge.edit_action(&key, &physical, mods) {
-                    // 응답 전에 host 모달·overlay가 열리면 실행하지 않도록 같은 키로 다시 묻는다.
-                    let gate = bridge.clone();
-                    let blocked: edit::Blocked =
-                        Box::new(move || gate.blocks_edit_key(&key, &physical, mods));
-                    let arm_key = selection::ArmKey::from_gdk(ev.keyval(), ev.state());
-                    return edit::run_key_action(wv, action, arm_key, &edit_guard, blocked);
-                }
-                // 바인딩에서 빠진 조합은 확장이 더 소유하지 않게 한다. 이 메시지는 키보다 먼저 도착한다.
-                if newer
-                    && let Some(arm_key) = selection::ArmKey::from_gdk(ev.keyval(), ev.state())
-                    && edit_guard.unclaim(arm_key)
-                {
-                    selection::unclaim(wv, arm_key);
-                }
-                if bridge.capture_key(surface_id, key, physical, mods) {
-                    gtk::glib::Propagation::Stop
-                } else {
-                    gtk::glib::Propagation::Proceed
-                }
-            });
+        // 키는 WebKit 기본 처리 전에 host 정책에 묻고 클릭은 페이지에도 전달한다. 키 쥘 곳이 아닌 이 페이지가 받은
+        // 키는 같은 연결로 부모 창에 다시 보낸다.
+        let stray_ops = stray_send::X11KeyOps::new(display as _, parent_xid as _);
+        if stray_ops.is_none() {
+            tracing::warn!(
+                "WebView surface {surface_id}: X11 key resend is unavailable; keys reaching this \
+                 page while it is not the key holder are dropped"
+            );
         }
-        webview.connect_key_release_event(|_wv, ev| {
-            selection::add_meta_for_webkit(ev);
-            gtk::glib::Propagation::Proceed
-        });
+        key_press::connect(
+            &webview,
+            surface_id,
+            key_bridge.clone(),
+            edit_guard.clone(),
+            key_replay.clone(),
+            stray_ops.map(Rc::new),
+        );
         {
             let bridge = key_bridge.clone();
             let edit_guard = edit_guard.clone();
             webview.connect_button_press_event(move |_wv, _ev| {
                 edit_guard.bump();
-                bridge.note_focus(surface_id);
+                bridge.note_press(surface_id);
                 gtk::glib::Propagation::Proceed
             });
         }
@@ -461,8 +489,9 @@ impl PlatformWebView {
         {
             // 편집 확장의 준비 알림과 입력 순서대로 도착한 무장 키의 답.
             let edit_guard = edit_guard.clone();
+            let key_replay = key_replay.clone();
             webview.connect_user_message_received(move |wv, message| {
-                edit::on_view_message(wv, message, &edit_guard)
+                edit::on_view_message(wv, message, &edit_guard, |arm| key_replay.settle_edit(arm))
             });
         }
         // 키는 toplevel의 event 신호를 먼저 지나고 포인터는 WebView의 event 신호를 먼저 지난다.
@@ -488,6 +517,9 @@ impl PlatformWebView {
             .then(|| open_xfixes(display as _))
             .flatten();
 
+        // 엇나간 키를 보내려고 X focus 를 돌린 창을 surface 로 바꾼다. Drop 이 지운다.
+        stray_send::note_page_window(x11_window, surface_id);
+
         Ok(Self {
             entry_source,
             http,
@@ -509,9 +541,12 @@ impl PlatformWebView {
             x11_size: Cell::new((w.max(1) as i32, h.max(1) as i32)),
             xfixes,
             shape: RefCell::default(),
-            clip_unavailable_reported: Cell::new(false),
             input_held,
+            page_feedback,
+            _copy_watch: copy_feedback::Watch::install(edit_guard.feedback.clone()),
             edit_guard,
+            key_replay,
+            bed_focus: bed_focus::BedFocusSheet::new(),
         })
     }
 
@@ -571,15 +606,13 @@ impl PlatformWebView {
     /// X 창에 물리 px 그대로 설정한다.
     pub fn set_native_holes(&self, input: &[[i32; 4]], clip: &[[i32; 4]], _scale_factor: f64) {
         self.assert_origin_thread();
-        if self.xfixes.is_none() {
-            if !clip.is_empty() && !self.clip_unavailable_reported.replace(true) {
+        self.shape
+            .borrow_mut()
+            .set_native_holes(input, clip, self.xfixes.is_some(), || {
                 tracing::warn!(
                     "WebView clip unavailable without XFixes; the page stays drawn over the notice"
                 );
-            }
-            return;
-        }
-        self.shape.borrow_mut().set_native_holes(input, clip);
+            });
         self.refresh_shape();
     }
 
@@ -649,6 +682,7 @@ impl PlatformWebView {
     /// 숨기기와 포커스 반환은 별개이며 다른 앱의 포커스를 가져오면 안 된다.
     pub fn release_keyboard_focus(&self) {
         self.assert_origin_thread();
+        key_give::set_embedded_focus(&self.gtk_window, false);
         if !self.x11_focus_is_inside() {
             return;
         }
@@ -687,7 +721,7 @@ impl PlatformWebView {
         self.x11_focus_is_inside()
             || (!self.shape.borrow().overlay_holds_pointer()
                 && self.x11_focus_routes_by_pointer()
-                && self.x11_pointer_is_inside())
+                && self.x11_pointer_position().is_some())
     }
 
     /// 포커스 창이 PointerRoot이거나 이 WebView 창의 조상이면 참이다.
@@ -722,8 +756,22 @@ impl PlatformWebView {
         false
     }
 
-    /// 포인터가 이 WebView 창의 사각형 안에 있는지. 숨겨진 창도 마지막 위치로 판정한다.
-    fn x11_pointer_is_inside(&self) -> bool {
+    /// X 포커스가 조상 창에 있을 때 포인터 아래에 생기는 구멍은 키까지 부모 창으로 돌린다.
+    /// 페이지에 직접 포커스를 줄지는 기존 키 포커스 판정에서 정한다.
+    pub(crate) fn pointer_routed_position(&self) -> Option<(i32, i32)> {
+        self.assert_origin_thread();
+        if self.xfixes.is_none()
+            || self.shape.borrow().overlay_holds_pointer()
+            || self.x11_focus_is_inside()
+            || !self.x11_focus_routes_by_pointer()
+        {
+            return None;
+        }
+        self.x11_pointer_position()
+    }
+
+    /// 숨겨진 창도 마지막 창 위치를 기준으로 포인터 좌표를 구한다.
+    fn x11_pointer_position(&self) -> Option<(i32, i32)> {
         let (mut root, mut child): (std::os::raw::c_ulong, std::os::raw::c_ulong) = (0, 0);
         let (mut root_x, mut root_y, mut x, mut y): (
             std::os::raw::c_int,
@@ -748,7 +796,7 @@ impl PlatformWebView {
             )
         };
         if same_screen == 0 {
-            return false;
+            return None;
         }
         let (mut geo_root, mut gx, mut gy): (
             std::os::raw::c_ulong,
@@ -775,7 +823,7 @@ impl PlatformWebView {
                 &mut depth,
             )
         };
-        ok != 0 && x >= 0 && y >= 0 && (x as u32) < width && (y as u32) < height
+        (ok != 0 && x >= 0 && y >= 0 && (x as u32) < width && (y as u32) < height).then_some((x, y))
     }
 
     fn x11_focus_is_inside(&self) -> bool {
@@ -848,32 +896,6 @@ impl PlatformWebView {
         std::mem::take(&mut *self.pending_navigations.borrow_mut())
     }
 
-    pub fn load_url(&self, url: &str) {
-        self.edit_guard.bump();
-        // 같은 문서의 fragment 이동은 load-changed 없이 끝난다(측정). Loading을 세우면 풀리지 않는다.
-        if self.nav_state.get() == NavState::Done
-            && crate::model::is_same_document_fragment_move(self.webview.uri().as_deref(), url)
-        {
-            self.webview.load_uri(url);
-            return;
-        }
-        self.loads.borrow_mut().requested();
-        self.nav_state.set(NavState::Loading);
-        self.webview.load_uri(url);
-    }
-
-    pub fn load_html(&self, html: &str) {
-        self.edit_guard.bump();
-        if self.entry_source.is_some() {
-            tracing::warn!("raw HTML load rejected for a remote entry WebView");
-            self.nav_state.set(NavState::Failed);
-            return;
-        }
-        self.loads.borrow_mut().requested();
-        self.nav_state.set(NavState::Loading);
-        self.webview.load_html(html, None);
-    }
-
     pub fn set_zoom(&self, factor: f64) {
         self.webview.set_zoom_level(factor);
     }
@@ -898,6 +920,12 @@ impl PlatformWebView {
         *self.script_gate.borrow_mut() = Some(gate);
     }
 
+    /// HTTP 문서에 다음 프레임이 결과를 꺼내야 하는 작업이 있으면 true다.
+    pub(crate) fn awaits_http_work(&self) -> bool {
+        self.http
+            .as_ref()
+            .is_some_and(|document| document.awaits_work())
+    }
     pub(crate) fn retaining_http(&self) -> bool {
         self.http
             .as_ref()
@@ -943,54 +971,49 @@ impl PlatformWebView {
             match document.session().bodies.replay_once(body.head().id) {
                 Ok(()) => {
                     self.edit_guard.bump();
+                    self.loads.borrow_mut().requested();
                     self.webview.reload_bypass_cache();
                 }
                 Err(error) => tracing::warn!(?error, "native HTTP script response replay refused"),
             }
         } else {
+            self.loads.borrow_mut().requested();
             self.reload();
         }
     }
 
-    /// 호스트가 시작한 로드·이동은 web process의 load-changed보다 먼저 대기 중인 선택 질의를 무효화한다.
-    /// web process가 바쁘면 load-changed가 선택 응답보다 늦게 온다(측정).
-    pub fn reload(&self) {
-        self.edit_guard.bump();
-        self.webview.reload();
+    /// host가 이 WebView에서 가져간 일련번호 `id`의 키를 처리했다. 처리하지 못했으면(`replay`) 그 키를 WebView에
+    /// 다시 넣어 엔진·페이지로 보낸다. 짝이 되는 사본이 없으면 아무것도 하지 않는다.
+    pub fn finish_forwarded_key(&self, id: u64, replay: bool) {
+        self.key_replay.finish(&self.webview, id, replay);
+    }
+
+    /// host 가 처리하지 않은 일련번호 `id` 의 사본을 지운다(사본 상한으로 버린 키). 아무것도 다시 넣지 않는다.
+    pub fn discard_forwarded_key(&self, id: u64) {
+        self.key_replay.discard(id);
     }
 
     /// 팔레트·host 키 경로의 편집 명령. 엔진이 포커스 frame과 편집 가능 여부를 판단한다.
+    pub(crate) fn take_copy_feedback(&self) -> Option<bool> {
+        self.edit_guard
+            .feedback
+            .take()
+            .or(self.page_feedback.take())
+    }
+
     pub fn execute_edit(&self, action: super::WebViewEditAction) {
         edit::run_editing_command(&self.webview, action, &self.edit_guard);
-    }
-
-    pub fn go_back(&self) {
-        self.edit_guard.bump();
-        self.webview.go_back();
-    }
-
-    pub fn go_forward(&self) {
-        self.edit_guard.bump();
-        self.webview.go_forward();
-    }
-
-    /// 주소 표시용 탐색 정보. 주소 선택 규칙은 `committed_document_url`이 정한다.
-    pub fn nav_info(&self) -> crate::model::WebViewNavInfo {
-        crate::model::WebViewNavInfo {
-            url: crate::model::committed_document_url(
-                self.nav_state.get(),
-                self.webview.uri().map(|u| u.to_string()),
-                self.committed_url.borrow().clone(),
-            ),
-            can_go_back: self.webview.can_go_back(),
-            can_go_forward: self.webview.can_go_forward(),
-        }
     }
 
     /// 사용자 탐색 조작에 없는 로드 중지를 debug IPC에서 재현한다.
     #[cfg(debug_assertions)]
     pub fn debug_stop(&self) {
         self.webview.stop_loading();
+    }
+
+    /// 바탕 포커스 상태를 문서에 둔다. 다음에 싣는 문서에도 남는다(`super::bed_focus`).
+    pub fn set_bed_focused(&self, focused: bool) {
+        self.bed_focus.set(&self.webview, focused);
     }
 
     /// 현재 Linux에서는 적용하지 않고 로그만 남긴다.
@@ -1040,6 +1063,7 @@ impl Drop for PlatformWebView {
         // GDK는 자기 연결로 요청을 내고 X 창은 아래에서 winit 연결로 지운다. 서버는 연결 사이의 처리 순서를
         // 보장하지 않으므로 GDK 연결을 sync해 trap 전에 낸 요청(drop 직전 set_visible(false)의 hide 등)까지 먼저 처리시킨다.
         self.gdk_window.display().sync();
+        stray_send::forget_page_window(self.x11_window);
         // SAFETY: 이 객체가 생성한 X 창을 생성 스레드에서 지운다. GDK의 후속 오류는 위 트랩으로 기록한다.
         unsafe {
             (self.xlib.XDestroyWindow)(self.x11_display as _, self.x11_window);
@@ -1127,93 +1151,8 @@ fn pump_gtk() {
     }
 }
 
-/// X11 keycode에서 8을 빼 winit이 사용하는 evdev scancode로 변환한다.
-fn x11_keycode_to_physical(hardware_keycode: u16) -> winit::keyboard::PhysicalKey {
-    use winit::platform::scancode::PhysicalKeyExtScancode;
-    let Some(evdev) = (hardware_keycode as u32).checked_sub(8) else {
-        return winit::keyboard::PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Xkb(
-            hardware_keycode as u32,
-        ));
-    };
-    winit::keyboard::PhysicalKey::from_scancode(evdev)
-}
-
-/// GDK modifier를 winit 값으로 변환한다. Linux의 alt는 MOD1/ALT다.
-fn gdk_state_to_winit_mods(state: gtk::gdk::ModifierType) -> winit::keyboard::ModifiersState {
-    use gtk::gdk::ModifierType;
-    use winit::keyboard::ModifiersState;
-    let mut mods = ModifiersState::empty();
-    mods.set(
-        ModifiersState::CONTROL,
-        state.contains(ModifierType::CONTROL_MASK),
-    );
-    mods.set(
-        ModifiersState::SHIFT,
-        state.contains(ModifierType::SHIFT_MASK),
-    );
-    mods.set(ModifiersState::ALT, state.contains(ModifierType::MOD1_MASK));
-    mods.set(
-        ModifiersState::SUPER,
-        state.contains(ModifierType::SUPER_MASK),
-    );
-    mods
-}
-
-/// 알려진 named key와 Unicode 문자를 변환한다. 매핑할 수 없으면 페이지에 남긴다.
-fn gdk_keyval_to_winit_key(keyval: gtk::gdk::keys::Key) -> Option<winit::keyboard::Key> {
-    use gtk::gdk::keys::constants as k;
-    use winit::keyboard::{Key, NamedKey};
-
-    let named = match keyval {
-        k::Tab | k::ISO_Left_Tab => NamedKey::Tab,
-        k::Return | k::KP_Enter => NamedKey::Enter,
-        k::BackSpace => NamedKey::Backspace,
-        k::Delete | k::KP_Delete => NamedKey::Delete,
-        k::Insert | k::KP_Insert => NamedKey::Insert,
-        k::Home | k::KP_Home => NamedKey::Home,
-        k::End | k::KP_End => NamedKey::End,
-        k::Page_Up | k::KP_Page_Up => NamedKey::PageUp,
-        k::Page_Down | k::KP_Page_Down => NamedKey::PageDown,
-        k::Up | k::KP_Up => NamedKey::ArrowUp,
-        k::Down | k::KP_Down => NamedKey::ArrowDown,
-        k::Left | k::KP_Left => NamedKey::ArrowLeft,
-        k::Right | k::KP_Right => NamedKey::ArrowRight,
-        k::Escape => NamedKey::Escape,
-        k::space | k::KP_Space => NamedKey::Space,
-        k::F1 => NamedKey::F1,
-        k::F2 => NamedKey::F2,
-        k::F3 => NamedKey::F3,
-        k::F4 => NamedKey::F4,
-        k::F5 => NamedKey::F5,
-        k::F6 => NamedKey::F6,
-        k::F7 => NamedKey::F7,
-        k::F8 => NamedKey::F8,
-        k::F9 => NamedKey::F9,
-        k::F10 => NamedKey::F10,
-        k::F11 => NamedKey::F11,
-        k::F12 => NamedKey::F12,
-        k::F13 => NamedKey::F13,
-        k::F14 => NamedKey::F14,
-        k::F15 => NamedKey::F15,
-        k::F16 => NamedKey::F16,
-        k::F17 => NamedKey::F17,
-        k::F18 => NamedKey::F18,
-        k::F19 => NamedKey::F19,
-        k::F20 => NamedKey::F20,
-        k::F21 => NamedKey::F21,
-        k::F22 => NamedKey::F22,
-        k::F23 => NamedKey::F23,
-        k::F24 => NamedKey::F24,
-        _ => {
-            let c = keyval.to_unicode()?;
-            if c.is_control() {
-                return None;
-            }
-            return Some(Key::Character(c.to_string().into()));
-        }
-    };
-    Some(Key::Named(named))
-}
+mod key_codes;
+use key_codes::{gdk_keyval_to_winit_key, gdk_state_to_winit_mods, x11_keycode_to_physical};
 
 #[cfg(test)]
 mod tests {

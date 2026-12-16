@@ -407,6 +407,9 @@ fn apply_profile(registry: &mut Registry, command: ProfileCommand) -> Result<Pro
         ProfileCommand::Patch { name, .. } | ProfileCommand::Remove { name } => name,
         ProfileCommand::Rename { original, .. } => original,
     };
+    if name.is_empty() || matches!(&command, ProfileCommand::Rename {name,..} if name.is_empty()) {
+        anyhow::bail!("profile name is required");
+    }
     let idx = registry.find("profile", name)?;
     let mut outcome = ProfileOutcome {
         replaced: idx.is_some(),

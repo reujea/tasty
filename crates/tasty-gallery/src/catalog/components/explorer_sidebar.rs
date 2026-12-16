@@ -195,7 +195,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             ),
             (
                 "row visuals",
-                "unchanged (tree row · star row · empty state)",
+                "TreeRow rows · caption, star and empty state as in Sidebar Favorites",
             ),
         ],
         &[
@@ -214,9 +214,14 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
                 egui::Color32::from(theme.bg_sidebar()),
             ),
             TokenChip::new(
-                "accent-warning",
-                "filled star",
-                egui::Color32::from(theme.accent_warning()),
+                "accent-warning-glyph",
+                "filled star at rest",
+                theme.accent_warning_glyph().to_egui(),
+            ),
+            TokenChip::new(
+                "accent-warning-on-active",
+                "filled star on selected row",
+                theme.accent_warning_on_active().to_egui(),
             ),
         ],
     );
@@ -366,9 +371,13 @@ pub fn draw_favorites(ui: &mut egui::Ui, theme: &Theme) {
             ("caption", "always shown — micro caps, text-muted"),
             (
                 "empty line",
-                "outline star + \"No favorites yet\" · text-muted",
+                "outline star · glyph-dim + \"No favorites yet\" · text-muted",
             ),
-            ("hint", "1 line · text-placeholder"),
+            (
+                "hint",
+                "Wraps within the available width of the sidebar (line count depends on the font \
+                 and language) · text-placeholder · menu label in text-muted",
+            ),
             ("align", "left, inside 196px column"),
             ("condition", "was: hide section at 0 → now: always show"),
         ],
@@ -384,9 +393,19 @@ pub fn draw_favorites(ui: &mut egui::Ui, theme: &Theme) {
                 egui::Color32::from(theme.text_placeholder()),
             ),
             TokenChip::new(
-                "accent-warning",
-                "filled star (populated)",
-                egui::Color32::from(theme.accent_warning()),
+                "accent-warning-glyph",
+                "filled star at rest",
+                theme.accent_warning_glyph().to_egui(),
+            ),
+            TokenChip::new(
+                "accent-warning-on-active",
+                "filled star on selected row",
+                theme.accent_warning_on_active().to_egui(),
+            ),
+            TokenChip::new(
+                "glyph-dim",
+                "empty favorites star",
+                egui::Color32::from(theme.glyph_dim()),
             ),
         ],
     );
@@ -570,13 +589,15 @@ fn two_region_inner(
                                 depth,
                                 !matches!(fold, Leaf),
                                 matches!(fold, Open),
-                                Some(&|ui, rect, _c| {
-                                    FOLDER
-                                        .image(
-                                            rect.height(),
-                                            egui::Color32::from(theme.text_muted()),
-                                        )
-                                        .paint_at(ui, rect)
+                                // 본체 tree_node 처럼 선택 행 폴더는 행 잉크(text-on-active), 그 밖은
+                                // tree_row 가 넘기는 잉크다.
+                                Some(&|ui, rect, c| {
+                                    let ink = if active {
+                                        theme.text_on_active().to_egui()
+                                    } else {
+                                        c
+                                    };
+                                    FOLDER.image(rect.height(), ink).paint_at(ui, rect)
                                 }),
                                 label,
                                 None,
@@ -660,8 +681,14 @@ fn favorites_pin_height(body_h: LogicalPx) -> LogicalPx {
     (LogicalPx((body_h * PIN_RATIO / 4.0).value().round()) * 4.0).max(PIN_MIN)
 }
 
+/// 본체 favorite_row 처럼 별은 쉴 때 accent-warning-glyph, 선택 행에서 accent-warning-on-active 다.
 fn fav_row(ui: &mut egui::Ui, theme: &Theme, label: &str, active: bool) {
-    let star_color = egui::Color32::from(theme.accent_warning());
+    let star_color = if active {
+        theme.accent_warning_on_active()
+    } else {
+        theme.accent_warning_glyph()
+    }
+    .to_egui();
     tree_row(
         ui,
         theme,
@@ -685,7 +712,7 @@ fn caption(ui: &mut egui::Ui, theme: &Theme, text: &str) {
         ui.add_space(theme.spacing_sm.value());
         ui.label(
             egui::RichText::new(text.to_uppercase())
-                .font(egui::FontId::monospace(theme.font_size_micro.value()))
+                .font(tasty_ui_widgets::label_font(theme.font_size_micro.value()))
                 .color(egui::Color32::from(theme.text_muted())),
         );
     });
@@ -715,13 +742,9 @@ fn favorites_empty(ui: &mut egui::Ui, theme: &Theme) {
         ui.spacing_mut().item_spacing.x = theme.spacing_xs.value();
         let sz = theme.icon_glyph_size_sm.value();
         let (r, _) = ui.allocate_exact_size(egui::vec2(sz, sz), egui::Sense::hover());
-        // 즐겨찾기 별 아이콘 톤. 대응 토큰 없음 — 본체와 같은 값을 여기 다시 적는다.
-        const FAV_STAR_ICON_OPACITY: f32 = 0.55;
-        STAR.image(
-            sz,
-            egui::Color32::from(theme.text_muted()).gamma_multiply(FAV_STAR_ICON_OPACITY),
-        )
-        .paint_at(ui, r);
+        // 본체와 같은 빈 즐겨찾기 별 역할(glyph_dim)을 읽는다.
+        STAR.image(sz, egui::Color32::from(theme.glyph_dim()))
+            .paint_at(ui, r);
         ui.label(
             egui::RichText::new("No favorites yet")
                 .size(theme.font_size_caption.value())
@@ -738,9 +761,13 @@ fn favorites_empty(ui: &mut egui::Ui, theme: &Theme) {
                 .color(egui::Color32::from(theme.text_placeholder())),
         );
         ui.label(
-            egui::RichText::new("Add to favorites")
-                .size(micro)
-                .color(egui::Color32::from(theme.text_muted())),
+            // 메뉴 이름은 본체 메뉴 줄과 같은 내장 영어 lang 값을 읽는다.
+            egui::RichText::new(crate::i18n::t_lang(
+                "en",
+                "explorer.context_menu.add_to_favorites",
+            ))
+            .size(micro)
+            .color(egui::Color32::from(theme.text_muted())),
         );
         ui.label(
             egui::RichText::new(".")

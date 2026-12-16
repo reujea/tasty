@@ -3,7 +3,7 @@
 //! 실행 결과는 응답에 포함하지 않으며 접수 여부만 반환한다.
 //!
 //! 시퀀스는 Local 권한으로 실행되므로 get/upsert는 local_only로 제한한다.
-//! 플러그인이 임의 시퀀스를 등록해 자신의 권한을 넘지 못하게 하기 위해서다.
+//! 플러그인이 임의 시퀀스를 등록해 자신에게 닫힌 Local 전용 메서드를 실행하지 못하게 하기 위해서다.
 //!
 //! 등록된 웹훅은 calls 사본을 보관하므로 upsert로 바뀌지 않는다.
 //! 변경은 이후의 바인딩과 hook_handler.dispatch에 적용된다(docs/features/webhook/index.md).
@@ -14,7 +14,7 @@ use crate::app::services::AppServices;
 use crate::hook_handler::{
     self, HookHandlerAction, HookHandlerId, HookShellEnv, HookSource, IpcCall, SequenceOrigin,
     SubstitutionContext, UserHookHandlerActionDecl, UserHookHandlerUpsertDecl, build_env,
-    spawn_shell,
+    dispatch_command,
 };
 use crate::hook_runtime::{Delivery, SequenceNotQueued, enqueue_sequence, runs};
 use tasty_ipc::host_call::HostIpcInjector;
@@ -114,10 +114,18 @@ pub fn handle_dispatch(
                     .cloned()
                     .unwrap_or(serde_json::Value::Null),
             });
-            let run = runs::begin(&hid.0, runs::ACTION_SHELL);
-            spawn_shell(command, args, env, move |event| {
-                runs::shell_event(run, event)
-            });
+            let shared = crate::hook_runtime::shell_pool::shared();
+            let run = match runs::submit_shell(shared, &hid.0, move || {
+                dispatch_command(&command, &args, env)
+            }) {
+                Ok(run) => run,
+                Err(e) => {
+                    return JsonRpcResponse::internal_error(
+                        id,
+                        format!("hook handler '{hid}' not run — {e}"),
+                    );
+                }
+            };
             JsonRpcResponse::success(
                 id,
                 json!({ "accepted": true, "id": hid.0, "action": "shell_command", "run": run }),
@@ -418,16 +426,21 @@ mod tests {
     ) -> JsonRpcResponse {
         use super::super::deferred::MemoryReplies;
         use std::time::{Duration, Instant};
+        // 두 poll 은 이미 끝난 파일 영수증과 writer 결과만 거둬 응답을 보낸다(새 제출 없음). 그래서 기한 뒤
+        // 관측 읽기에서도 거둔 뒤 받는다.
         let end = Instant::now() + Duration::from_secs(5);
-        loop {
-            assert!(registry.poll_file().is_empty());
-            assert!(MemoryReplies::poll(core).is_empty());
-            if let Ok(answer) = receiver.try_recv() {
-                return answer;
+        let mut answer = None;
+        assert!(tasty_utils::test_wait::holds_by_every(
+            end,
+            Duration::ZERO,
+            |_| {
+                assert!(registry.poll_file().is_empty());
+                assert!(MemoryReplies::poll(core).is_empty());
+                answer = receiver.try_recv().ok();
+                answer.is_some()
             }
-            assert!(Instant::now() < end);
-            std::thread::yield_now();
-        }
+        ));
+        answer.expect("checked above")
     }
 
     #[test]
@@ -496,6 +509,8 @@ mod tests {
             MemoryReplies::poll(&core);
             assert!(rx.try_recv().is_err());
         }
+        // holds_by 로 바꾸지 않는다. 종료 poll 은 child cleanup 제출과 webhook 작업 처리를 함께 하는 진행이라
+        // 기한 뒤 관측 읽기에서 부를 수 없고, 부르지 않고 볼 수 있는 저장 상태로는 끝났는지 알 수 없다.
         let end = Instant::now() + Duration::from_secs(5);
         while core.poll_file_writer_shutdown() != 0 {
             assert!(Instant::now() < end);

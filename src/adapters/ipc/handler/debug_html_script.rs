@@ -1,7 +1,7 @@
 //! html surface 사용자 탐색의 debug 재현 명령.
 //!
 //! 주소 입력·뒤로·앞으로·새로고침·중지 조작을 재현하므로 debug 빌드에만 둔다. 스크립트 허용은
-//! release 메서드 `surface.html_script_allow`가 맡는다(docs/surfaces/html/index.md).
+//! release 메서드 `surface.script_gate_allow`가 맡는다(docs/surfaces/html/index.md).
 //! 주소 입력·뒤로·앞으로·새로고침은 release 사용자 경로(`webview_user_nav`)를 그대로 쓴다.
 
 use serde_json::{Value, json};
@@ -24,7 +24,7 @@ fn find_html_surface<'a>(
         ));
     };
     match surface.as_any().downcast_ref::<RemoteSurface>() {
-        Some(rs) if rs.kind_static == "html" => Ok(rs),
+        Some(rs) if rs.capabilities.script_gate => Ok(rs),
         _ => Err(JsonRpcResponse::error(
             id.clone(),
             -32000,

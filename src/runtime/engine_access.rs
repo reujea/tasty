@@ -96,18 +96,12 @@ impl Deref for EngineRef<'_> {
 
 impl<'a> EngineRef<'a> {
     pub(crate) fn find_surface_by_id(&self, id: u32) -> Option<&'a dyn crate::model::Surface> {
-        self.runtime
-            .surfaces
-            .get(&id)
-            .map(|surface| surface.as_ref())
+        self.surface_object(id)
     }
 }
 impl EngineMut<'_> {
     pub(crate) fn find_surface_by_id(&self, id: u32) -> Option<&dyn crate::model::Surface> {
-        self.runtime
-            .surfaces
-            .get(&id)
-            .map(|surface| surface.as_ref())
+        self.surface_object(id)
     }
 }
 
@@ -173,25 +167,53 @@ impl EngineMut<'_> {
     }
 }
 
+/// 강제 끊기 결과. `notified`는 holder 큐에 `force_detached` 통지를 넣었는지다.
+/// 넣지 못했으면 연결을 닫아 holder가 점유를 잃었다는 것만 알게 된다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ForcedDetach {
+    pub(crate) holder: crate::core::attach::AttachClientId,
+    /// surface를 지정했어도 workspace 점유의 멤버였으면 그 workspace 점유 전체를 풀었다.
+    pub(crate) workspace_id: Option<u32>,
+    pub(crate) notified: bool,
+}
+
 impl EngineMut<'_> {
-    /// 단일 surface 점유 해제는 로컬 GUI 조작과 그 debug 재현만 부른다.
-    #[cfg(any(feature = "gui", debug_assertions, test))]
-    pub(crate) fn force_detach(&mut self, id: u32) -> Option<crate::core::attach::AttachClientId> {
+    /// GUI 점유 테두리 버튼과 IPC `attach.force_detach`가 같이 쓰는 hard 점유 강제 해제.
+    /// 대상이 workspace 점유의 멤버면 workspace 점유와 멤버 제한을 함께 푼다. soft 점유는 건드리지 않는다.
+    /// holder에게는 `force_detached` Control 뒤에 Detach를 보낸다.
+    pub(crate) fn force_detach(&mut self, id: u32) -> Option<ForcedDetach> {
+        if let Some(ws) = self.live.occupancy.workspace_of_surface(id) {
+            return self.force_detach_workspace(ws);
+        }
         let holder = self.live.occupancy.force_detach(id)?;
-        self.remote.notify_detached(holder, "force_detach");
-        Some(holder)
+        let notified = self.remote.notify_detached(holder, "force_detach");
+        Some(ForcedDetach {
+            holder,
+            workspace_id: None,
+            notified,
+        })
     }
-    pub(crate) fn force_detach_workspace(
-        &mut self,
-        id: u32,
-    ) -> Option<crate::core::attach::AttachClientId> {
+    /// 사이드바 확인 팝업과 IPC `attach.force_detach_workspace`가 같이 쓰는 workspace 점유 강제 해제.
+    pub(crate) fn force_detach_workspace(&mut self, id: u32) -> Option<ForcedDetach> {
+        self.detach_workspace_with_reason(id, "force_detach_workspace")
+    }
+    /// 점유한 workspace가 사라져 점유를 정리한다. 강제 끊기 결정이 아니라는 사유를 보내 client가
+    /// 연결 끊김처럼 다시 붙어 보고 그 workspace가 없다는 것을 확인하게 한다.
+    pub(crate) fn detach_missing_workspace(&mut self, id: u32) -> Option<ForcedDetach> {
+        self.detach_workspace_with_reason(id, tasty_ipc::stream::FORCE_DETACH_WORKSPACE_GONE)
+    }
+    fn detach_workspace_with_reason(&mut self, id: u32, reason: &str) -> Option<ForcedDetach> {
         self.remote.forget_structure_sent(id);
         let holder = self.live.occupancy.force_detach_workspace(id)?;
-        self.remote
-            .notify_detached(holder, "force_detach_workspace");
-        Some(holder)
+        let notified = self.remote.notify_detached(holder, reason);
+        Some(ForcedDetach {
+            holder,
+            workspace_id: Some(id),
+            notified,
+        })
     }
     pub(crate) fn forget_closed_surface(&mut self, id: u32) -> bool {
+        self.live.display_modes.forget(id);
         let workspace = self.live.occupancy.workspace_of_surface(id);
         let changed = self.live.occupancy.forget_closed_surface(id);
         if let Some(workspace) = workspace
@@ -249,8 +271,8 @@ impl crate::model::StructurePresentation for ObservedPresentation<'_> {
     fn category_collapsed(&self, id: u32) -> bool {
         self.selection.category_collapsed(id)
     }
-    fn split_focus_second(&self, id: crate::model::SplitNodeId) -> bool {
-        self.selection.split_focus_second(id)
+    fn split_focus_second(&self, node: &crate::model::SplitNode) -> bool {
+        self.selection.split_focus_second(node)
     }
 }
 impl EngineRef<'_> {
@@ -272,8 +294,13 @@ impl EngineRef<'_> {
     pub(crate) fn is_surface_busy(&self, id: u32) -> bool {
         self.read().is_surface_busy(id)
     }
+    /// 로컬 폴링 값이 없으면 원격 mirror가 받은 값을 돌려준다.
     pub(crate) fn foreground_name(&self, id: u32) -> Option<&str> {
-        self.live.foreground_names.get(&id).map(String::as_str)
+        self.live
+            .foreground_names
+            .get(&id)
+            .map(String::as_str)
+            .or_else(|| self.remote.mirror_foreground.name(id))
     }
     pub(crate) fn is_typing(&self, id: u32) -> bool {
         self.live

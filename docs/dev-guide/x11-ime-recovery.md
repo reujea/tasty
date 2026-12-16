@@ -57,3 +57,7 @@ IME였다는 인과는 이 검증만으로 확정하지 않는다.
 
 격리·PID 소유 확인과 실제 종료 코드 판독은 [자체 검증](self-verification.md),
 입력 주입의 범위는 [IME 검증](../ai-verification/ime-testing.md)을 따른다.
+
+## WebKitGTK 창을 열 때
+
+`GTK_IM_MODULE=xim`, `XMODIFIERS=@im=ibus` 조합에서는 터미널의 응답 기한과 별개로 GTK가 페이지를 표시할 때 동기식 `XOpenIM`을 호출했다. Xvfb에서 IBus의 XIM 서버를 멈추고 HTML을 열면 메인 스레드가 `XIfEvent`에서 대기했다. 이 조건에서 Linux GUI 빌드는 시작 직후 GTK의 IBus 모듈을 고른다. 모듈이 없으면 GTK의 단순 입력 문맥을 쓴다. 이 경우 페이지에서 IBus 조합을 쓸 수 없다. 터미널 자식과 플러그인에는 원래 모듈 값을 넘긴다. 다른 XIM 서버에 대한 GTK 동작은 이 조치의 범위 밖이다.

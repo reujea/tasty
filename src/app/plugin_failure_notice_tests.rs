@@ -78,20 +78,6 @@ fn failures_become_a_warning_and_auto_disable_an_error_with_the_cause() {
     assert_eq!(created, 2);
 }
 
-/// 알림을 남길 workspace 가 없으면 보고를 꺼내지 않아 다음 기회에 남긴다.
-#[test]
-fn reports_wait_until_a_workspace_exists() {
-    let mut mgr = manager_with(vec![FailureReport::Failed {
-        plugin_id: "com.example.a".into(),
-        failure: failure(FailureKind::SpawnFailed),
-    }]);
-    let mut session = crate::state::tests::test_state().1;
-    let mut engine = session.borrow_mut();
-    assert_eq!(deliver(&mut mgr, &mut engine, None), 0);
-    assert!(mgr.has_failure_reports());
-    assert_eq!(engine.live.notifications.all().len(), 0);
-}
-
 /// 두 plugin 이 같은 레벨로 잇달아 실패하고 그중 하나가 자동 비활성화돼도 세 사건이 각각 남는다.
 #[test]
 fn simultaneous_failures_of_different_plugins_stay_separate() {
@@ -136,6 +122,9 @@ fn a_reserved_id_refusal_uses_the_reserved_copy() {
     let mut session = crate::state::tests::test_state().1;
     let mut engine = session.borrow_mut();
     assert_eq!(report_plugin_failures(&mut mgr, &mut engine), 1);
+    let source = &engine.live.notifications.all().next().unwrap().source;
+    assert_eq!(source.plugin_id(), Some("com.tasty.fake"));
+    assert_eq!(source.workspace(), None);
     let found: Vec<_> = engine
         .live
         .notifications

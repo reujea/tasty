@@ -22,6 +22,8 @@ plugin 이 **자기 프로세스에서 egui 를 tessellate** 한 vector mesh 를
           → surface 물리 rect 으로 평행이동 + scissor 합성
 ```
 
+surface 의 프레임 영역은 `MainViewState::mesh_frame_regions`(`src/state/mesh_frames.rs`) 하나가 정한다. 합성·`set_context` 크기·포인터 대상·입력 좌표·IME 위치가 모두 이 영역을 쓴다. 포커스를 띠로 보이는 kind(`bed_focus` 미선언, mirror 는 서버 descriptor 의 `bed_focus`)는 leaf 위쪽 띠 행을 뺀 영역이라 `height_px` 가 그만큼 작다(`width_px` 는 그대로다)([포커스 표현](../design/policies/focus.md#surface-포커스-표현)). 띠 행은 plugin 입력 영역이 아니다. attach client 가 보낸 크기도 띠를 뺀 값이고, GUI 서버의 첫 프레임 생성도 그 크기를 쓴다.
+
 epaint 의 `serde` feature 가 꺼져 있어 paint 타입은 JSON 직렬화가 불가하다. 그래서
 `Vertex`/`indices`(이미 `bytemuck::Pod`)는 바이트 직카피하고 나머지는 수동 POD 로
 인코딩한다 (코덱: `mesh_wire`). `Primitive::Callback` 은 미지원(skip).
@@ -39,7 +41,7 @@ epaint 의 `serde` feature 가 꺼져 있어 paint 타입은 JSON 직렬화가 �
 | 보조 핸들 채널 (shared buffer 핸들 전송) | host `crates/tasty-host-plugin/src/handle_channel.rs` · plugin `crates/tasty-plugin-sdk/src/handle_channel.rs` · 매핑 `crates/tasty-shm/` |
 | host 측 surface stand-in | `src/runtime/egui_mesh_surface.rs` |
 | 화이트리스트 + api_version gate + registry 등록 | `src/runtime/surface_registry/egui_mesh.rs` |
-| PoC 소비자 | `crates/tasty-plugin-mesh-demo/` |
+| 소비자 | [공식 플러그인 레포](https://github.com/tasty-terminal/tasty-official-plugins)의 image 플러그인 |
 
 ### 보조 핸들 채널 — shared buffer 를 plugin 에 넘기는 전송 (크로스플랫폼)
 
@@ -141,10 +143,9 @@ markdown 본문은 WebView로 렌더하며 `file_watch`가 변경을 감지하�
    `take_invalidated_banners()` 드레인 / `App::mark_invalidated_banners_dirty` 의
    `MainViewState::plugin_mesh_banner_pending_repaint` 예약 / `banner_render.rs` 의 forward
    게이트가 popup 과 같은 `need_repaint` 항으로 소비. **다른 점은 한 자리뿐이다**:
-   popup 의 `plugin_mesh_popup_pending_repaint` 는 `attach_client.rs` 두 곳에서도
-   채워지는데(git-viewer 의 비동기 원격 조회 결과 뒤 강제 repaint), 그 경로는
-   `com.tasty.git-viewer` 전용이고 그 plugin 은 banner 를 기여하지 않아 banner 쪽에는
-   대응 자리가 없다.
+   popup 의 `plugin_mesh_popup_pending_repaint` 는 attach client 두 곳(`forward.rs`·`output.rs`)에서도
+   채워지는데(git 원격 조회 결과 뒤 강제 repaint), 그 경로는 조회를 요청한 plugin 의
+   popup 만 채우고 banner 는 채우지 않아 banner 쪽에는 대응 자리가 없다.
 
 ## plugin self-repaint (out-of-band 상태 변경)
 
@@ -164,6 +165,13 @@ IPC 메서드나 파일 변경 등으로 **자기 상태를 out-of-band 로 바�
   직후 기록을 비우고, surface 를 닫거나 frame 을 버리거나 plugin 이 끊기면 그 surface 의 기록도
   지운다. surface 전용이다 —
   popup/banner 의 `*PaintFrame` 은 이 표시를 쓰지 않는다.
+- egui 가 다음 프레임을 요청하면(툴팁 지연·애니메이션) SDK 는 `SurfaceInvalidated` 를 보내고, host 는
+  그 surface 의 다음 set_context 를 예약한다. 창이 있는 engine 은 다음 렌더에서 보낸다. 창이 없는
+  engine(headless, GUI parked)은 attach 미러가 그 surface 를 구독하고 있으면 미러를 dirty 로 표시해
+  같은 회차의 `forward_mesh_frames_for_engine` 이 set_context 를 보낸다(대기 입력이 없으면 빈 입력,
+  있으면 그 입력을 함께 싣는다). GUI 는 요청 목록을 회차마다 한 번만 꺼내 parked engine 의 미러와
+  창 있는 engine 이 나눠 쓴다(`App::route_plugin_surface_invalidations`). headless 는 `pump_plugins` 가
+  목록을 꺼내 미러에만 표시하고, 쓸 곳이 없는 popup·banner 요청도 pump 직후 비운다.
 - 첫 set_context 도착 전(캐시 없음)이면 no-op, 출력 무변화면 `last_hash` dedup 으로 생략.
 
 **identity 불변식**: 재-paint 의 `events` 는 빈 배열 — `set_context.raw_input` 에 가짜
@@ -192,8 +200,9 @@ callback panic은 요청별로 기록하고 계속한다. 루프가 종료되면
 0 지연을 inline 알림으로 바꾸면 frame 송신 전에 invalidation이 항상 나가는 식으로 관측 순서가 달라질 수 있다.
 현재 blocking read_line plugin loop에는 host TimerHub의 프레임별 drain을 그대로 사용할 수 없다.
 
-local surface의 raw_input.time은 mesh_time_now의 단조 경과시간을 사용한다.
-attach mirror와 popup·banner의 time 값은 별도이며 현재 None 경로가 남아 있다.
+host가 보내는 raw_input.time은 로컬 surface·popup·banner·attach mirror 모두 host 프로세스 하나의 단조 경과시간(mesh_time_now)이다.
+attach client가 서버로 보내는 입력의 time은 None이며, 서버는 그 값을 버리고 mirror context에 자기 시각을 넣는다.
+SDK 코어(`EguiMeshCore`)는 `time`이 `None`이면 플러그인 단조 시계로 채운다(`repaint_last` 포함). host 값과 섞여도 egui 시각은 줄지 않는다(`egui_surface/clock.rs`).
 wheel smoothing을 줄이는 입력 분할과 프로그램적 scroll animation 정책은 아래 입력 절을 따른다.
 
 ## Theme 스냅샷 (generic parity)
@@ -267,11 +276,11 @@ latest-wins 라, host 가 중간 frame 을 못 보면 그 frame 의 텍스처 de
    `last_seq` 를 전진시키지 않는다(**AcceptedStale**). 그러면 다음 tick 도 체인 단절로 남아
    full 재전송 요청을 계속 유지하고, 유실로 stale 해진 atlas 는 다음 full frame 으로 정합
    복구된다. mesh(기하)는 최신으로 갱신되므로 리사이즈/split 로 폭이 바뀌어 seq 가 튀어도
-   mesh-demo 등 mesh surface 가 옛 폭에 고정(우측 잘림)되지 않고 즉시 reflow 되고, 그 사이
+   mesh surface 가 옛 폭에 고정(우측 잘림)되지 않고 즉시 reflow 되고, 그 사이
    글리프 uv 만 다음 full 까지 stale atlas 를 가리킨다. 참조가 하나라도 미상주(image plugin
    신규 비트맵 등)거나 delta 가 오버런이면 **NeedsFull** — mesh 도 보류하고 full 을
    재요청한다(오버런은 적용 시 egui-wgpu 가 리사이즈 없이 write 해 크래시하므로 보류가
-   방어선이다). mesh-demo 처럼 텍스처가 없는 순수 위젯 surface 는 참조가 항상 폰트
+   방어선이다). 텍스처가 없는 순수 위젯 surface 는 참조가 항상 폰트
    atlas(상주)라 단절 시 AcceptedStale 경로다.
 
 요청 플래그의 흐름: 렌더 prepare 가 `NeedsFull` 또는 `AcceptedStale` 을 판정하면 `GpuState` 의
@@ -291,13 +300,24 @@ host 가 받은 **실제 사용자 입력**만 surface-local 좌표로 변환해
 
 | 입력 | wire 이벤트 | 누적 지점 |
 |---|---|---|
-| 포인터 버튼/이동/스크롤 | `PointerButton`/`PointerMoved`/`Scroll` | `egui_mesh_push_pointer_*`/`egui_mesh_push_scroll` |
+| 포인터 버튼(로컬·attach 공통) | `PointerButton`(창 밖 뗌은 뗌 → `PointerGone` 순서. egui가 `PointerGone`에서 interact_pos를 남겨 그 패스에 hover가 한 번 보일 수 있고, plugin의 다음 패스에서 사라진다) | `egui_mesh::route_mesh_button` ← `mouse.rs` `handle_mouse_input`의 `forward_recorded_mesh_release`·`try_forward_mesh_button` |
+| 포인터 이동 | `PointerMoved` | `egui_mesh_push_pointer_moved`/`attach_mesh_push_pointer_moved`(사건은 `egui_mesh::pointer_moved_event`) |
+| 스크롤 | `Scroll` | `egui_mesh_push_scroll`/`attach_mesh_push_scroll` |
 | 포인터가 surface 밖으로 나감 | `PointerGone` | `egui_mesh_push_pointer_gone`/`attach_mesh_push_pointer_gone` ← `mouse.rs` `update_mesh_hover` |
 | 키 누름(press-only) | `Key { key: egui Key::name(), … }` | `egui_mesh_push_key` ← `keyboard.rs` `forward_key_to_egui_mesh` |
 | 텍스트 입력 | `Text { text }` | `egui_mesh_push_text` (게이트 `should_forward_text`) |
 | IME 조합(라이브 preedit + commit) | `Ime { event: ImeWire::… }` | `egui_mesh_push_ime` ← `ime.rs` `forward_ime_to_egui_mesh` |
-| 복사 단축키(`egui_copy` capability 를 가진 kind 한정) | `Copy` | `egui_mesh_push_copy` ← `copy_paste.rs` `handle_copy_shortcut` |
-| 붙여넣기 단축키·팔레트 붙여넣기(`egui_paste` capability 를 가진 kind 한정) | `Paste`(클립보드 내용 없음) | `egui_mesh_push_paste` ← `copy_paste.rs` `run_paste` |
+| 복사 단축키(회신을 약속하지 않은 plugin 의 `egui_copy` capability 를 가진 kind 한정) | `Copy` | `egui_mesh_push_copy` ← `copy_paste.rs` `handle_copy_shortcut` |
+| 붙여넣기 단축키·팔레트 붙여넣기(회신을 약속하지 않은 plugin 의 `egui_paste` capability 를 가진 kind 한정) | `Paste`(클립보드 내용 없음) | `egui_mesh_push_paste` ← `copy_paste.rs` `run_paste_on` |
+| 복사·잘라내기·붙여넣기 바인딩과 팔레트 명령(회신을 약속한 plugin 의 로컬 surface) | `EditRequest { edit_id, edit }` | `queue_plugin_edit_request` ← `src/app/plugin_popup_edit.rs` `begin_plugin_field_edit` |
+
+**키는 누름만 온다.** 뗌이 없어 egui 의 `key_down` 이 풀리지 않는다. 그래서
+`EguiMeshSurface` 는 frame 을 `tasty_ui_widgets::press_only_keys_ctx` 로 감싸고, 공용
+`tasty_ui_widgets::Button` 은 그 문맥에서 Space·Enter 눌림 표시를 누름이 든 frame 에만 그린다.
+표시를 그린 frame 에서 Button 이 다음 frame 을 요청하므로(plugin 이 그 키를 같은 frame 에
+`consume_key` 로 가져가도) 표시가 사용자 입력 없이 풀린다. SDK 가 이미 더 늦은 다음 frame 을
+예약해 두었으면 그 시각에 풀린다. popup 은
+뗌을 받으므로 감싸지 않고, 눌림 표시가 뗌까지 남는다.
 
 **스크롤은 한 pass 에 전량 전달된다.** SDK 의 와이어→egui 매핑(`egui_surface.rs` 의
 `push_scroll_events`)이 `Scroll` 한 건을 egui 의 "이미 부드러운 입력" 판정선(8pt) 아래
@@ -342,12 +362,13 @@ early-return 경로도 포함: 이 경로에 진입한 이벤트는 mesh 판정 
 **이전** 대상에 `PointerGone` 을 1 회 forward 한다. 안 그러면 plugin 쪽 egui 가 마지막
 `PointerMoved` 위치에 포인터가 계속 있다고 착각해 hover 하이라이트가 잔류할 수 있다.
 
-키/IME 는 **포커스된 egui-mesh surface 에만** 간다(`focused_egui_mesh_surface_id`
-downcast 판정). 중앙 키 디스패처(`keyboard.rs handle_keyboard_input`)가 단축키·vi·
-escape 소비를 **먼저** 처리한 뒤, 소비되지 않은 키를 이 forward 로 넘긴다 — 단축키
+키/IME 는 **포커스된 egui-mesh surface 에만** 간다(`MainViewState::input_destination`
+의 `EguiMesh` 갈래. 키 처리와 IME 처리가 같은 판정으로 터미널·egui-mesh·attach mesh 갈래를 고른다). 중앙 키 디스패처(`keyboard.rs handle_keyboard_input`)가 단축키·vi·
+escape 소비를 **먼저** 처리한 뒤, 소비되지 않은 키를 이 forward 로 넘긴다. bare Esc 가 아닌 경로 키는 키 경로의 끝
+목적지가 그 surface 일 때만 넘긴다([입력 계층의 키 입력 경로](../architecture/input-layer.md#키-입력-경로)) — 단축키
 선점 순서는 터미널 forward 와 동일하다. IME 는 조합 중 preedit 문자열까지 나르므로
 (commit-only 아님) plugin 의 egui `TextEdit` 이 조합 중간 상태를 인라인 표시한다.
-image/mesh_demo의 키·IME 입력은 이 경로로 전달하며, 호스트 egui에는 넣지 않는다
+image 같은 egui-mesh surface의 키·IME 입력은 이 경로로 전달하며, 호스트 egui에는 넣지 않는다
 (`main.rs`의 host-egui 키 입력에서 제외). 따라서 호스트 egui가 먼저 처리하지 않는다.
 (markdown은 본문 surface가
 [WebView 호스트 계약](../design/systems/webview.md) 로 webview 전환되어 이
@@ -380,30 +401,68 @@ Option<ImeCursorWire>` 칸에 실어 보내고, host 가 콘텐츠 영역의 물
 순서로** 고른다: 키 포커스를 가진 plugin popup → 포커스된 egui-mesh surface → 터미널
 preedit. 조합을 받는 쪽이 후보창 위치도 정한다.
 
-**dedup 에 종속된다**: 출력 바이트가 직전과 같으면 SDK 는 알림을 아예 안 보내므로 그 tick
-에는 값이 갱신되지 않는다. 캐럿이 mesh 의 일부라 캐럿이 움직이면 바이트가 달라지고 안
-움직이면 직전 값이 여전히 맞다 — 그래서 관측되는 결함이 없지만, 이 정합은 "캐럿이
-그려진다" 는 사실에 의존한다.
+**dedup 이 IME 위치도 본다**: SDK 는 출력 바이트 해시와 IME 위치가 모두 직전에 보낸 frame 과
+같을 때만 알림을 생략한다. 그림이 같아도 입력칸 포커스가 생기거나 사라져 `ime_cursor` 가
+Some↔None 으로 바뀌면 frame 을 보내므로, host 의 최신 frame 캐시가 지금 입력칸 포커스를 반영한다.
 
 **banner 는 대상이 아니다** — 키/텍스트/IME 를 forward 받지 않으므로(포커스를 주지 않는
 non-modal 공지) `BannerPaintFrame` 에는 그 칸이 없다.
 
-### 알려진 한계 (attach mesh mirror 의 candidate 위치 · Cut/Paste)
+### 원격 입력 위치와 편집 요청
 
-**attach mesh mirror 는 위 경로 밖이다** — 그 frame 은 고정 길이 바이너리 chunk 헤더
-(`tasty-ipc` `mesh_stream`)로 나르고 거기에는 `ime_cursor` 칸이 없다. 원격 mesh surface 를
-편집할 때 후보창은 여전히 마지막 위치나 창 원점 근처에 뜬다.
+attach mesh mirror에서 후보창 위치는 화면 프레임과 짝을 이룬 `MeshImeCursor`로 전달한다.
+편집 결과와 큰 붙여넣기의 전송 조건은 [mesh mirror 채널](attach-behavior.md#mesh-mirror-채널)에 있다.
 
-Copy·Paste 는 위 표대로 각각 `egui_copy`·`egui_paste` capability 를 가진 kind 한정으로 wire 에 있다.
-`Paste` 는 클립보드 내용을 싣지 않고 SDK 가 내용 없는 `egui::Event::Paste` 로 바꾸므로, egui `TextEdit`
-에 텍스트가 들어가지 않는다 — plugin 이 이벤트를 보고 필요한 형식을 클립보드에서 직접 읽는다.
-Cut 은 wire 에 없다. attach mesh mirror 와 popup 미러 경로에는 Copy·Paste 전달이 없다.
+Copy·Paste 는 위 표대로 회신을 약속하지 않은 plugin 에서 각각 `egui_copy`·`egui_paste` capability 를 가진 kind 한정으로 wire 에 있다.
+`Paste` 는 형식 붙여넣기 신호다. 클립보드 내용을 싣지 않고 SDK 가 내용 없는 `egui::Event::Paste` 로
+바꾸므로, egui `TextEdit` 에 텍스트가 들어가지 않는다 — plugin 이 이벤트를 보고 필요한 형식을 클립보드에서
+직접 읽는다. 텍스트 붙여넣기는 `PasteText { text }` 가 나르고 SDK 가 `egui::Event::Paste(text)` 로 바꿔
+포커스된 `TextEdit` 에 넣는다. `Cut` 은 SDK 가 `egui::Event::Cut` 으로 바꾼다. plugin popup 에는 호스트가 편집 키 판정 뒤
+`PasteText`·`Copy`·`Cut` 을 보낸다(아래 "egui-mesh popup 채널"의 입력 게이트). egui-mesh surface 에는 회신을
+약속한 plugin 에만 아래 `EditRequest` 로 보낸다. `egui_paste` kind 의 surface 이면 클립보드에 글자가 없는 붙여넣기도
+형식 붙여넣기 `paste` 요청으로 보낸다. 원격 mesh 편집은 복사·잘라내기·텍스트 붙여넣기를 지원한다. 서버의 클립보드를 읽는 형식 붙여넣기는 전달하지 않는다.
+
+편집 키 결과를 회신하는 plugin(hello `capabilities` 의 `edit_outcome`)에는 호스트가 위 편집 이벤트 대신
+`EditRequest { edit_id, edit }` 를 보낸다. `edit` 은 `copy`·`cut`·`paste_text { text }`·`paste` 이고 SDK 가 위와
+같은 egui 이벤트로 바꾼다. 요청이 든 입력은 요청 앞, 요청 하나, 요청 뒤로 나눠 각각 egui 패스로 돈다. 그림·IME
+위치·다음 렌더 요청은 마지막 패스의 것을, 텍스처 변경은 모든 패스의 것을 순서대로 합쳐 프레임 하나로 보낸다. 요청이
+없는 입력은 예전처럼 패스 하나다. plugin 은 요청마다 `PluginEvent::EditOutcome { target, edit_id, result, copied }`
+를 한 번 보낸다. 판정·약속·보고 API 는 [plugin 개발 가이드의 편집 결과 회신](plugin-development.md#편집-결과-회신)에
+있다. 호스트는 플러그인 팝업과 로컬 egui-mesh surface 에 요청을 보낸다([키 매핑의 플러그인 입력칸](../design/policies/key-mapping.md#플러그인-입력칸)).
+surface 요청은 `MainView::queue_plugin_edit_request` 가 그 surface 의 다음 컨텍스트 전송 입력 끝에 붙인다. 원격 mirror에서는 서버가 구독별 요청 번호를 플러그인 요청 번호로 바꾼다. 네이티브 Wayland 에서 다른 앱의 선택을 읽는 중이면 호스트가 원래 키를 붙잡고 읽기를 기다린 뒤 그
+글자로 `paste_text` 요청을 보낸다. 글자 없이 끝나면 `egui_paste` kind 의 surface 는 `paste` 요청을 받고, 그 밖은 요청 없이
+원래 키를 넘긴다([키 매핑의 플러그인 입력칸](../design/policies/key-mapping.md#플러그인-입력칸)).
+
+요청과 무관한 복사·잘라내기(id 없는 `Copy`·`Cut` 이벤트, 버튼의 복사 등)의 결과는 프레임과 별개인
+`PluginEvent::CopyText { target, text }` 로 나간다. `EditRequest` 패스의 복사는 `CopyText` 로 보내지 않고 그
+요청의 `EditOutcome.copied` 에 싣는다. `target` 은
+`CopyTargetWire::Surface { surface_id }` 또는 `Popup { instance_id }` 중 하나다. SDK 의 surface·popup
+`paint`·`repaint_last` 는 egui 패스 직후, 출력이 같아 프레임 송신을 생략하는 판정보다 먼저 이 알림을
+보낸다. `EditOutcome` 회신도 같은 자리에서 `CopyText` 바로 뒤에 보낸다. 선택만 복사하면 화면이 바뀌지 않아
+프레임이 생략되기 때문이다. 알린 값은 소비하므로 `take_copied_text` 로 다시 나오지 않고, 요청 패스가 아닌 패스들의
+복사가 여럿이면 마지막 값을 쓴다. 한 패스의 복사 값은 SDK(`pick_copied_text`)와 호스트 창의 egui 출력 처리
+(`src/gfx/gpu/text_selection.rs` 의 `take_copied_text`)가 같은 규칙으로 고른다. 마지막 `OutputCommand::CopyText` 의
+값을 쓰고 빈 문자열도 그대로 쓴다. deprecated `PlatformOutput::copied_text` 가 비어 있지 않으면 그 값이 앞선다. banner 는 키 입력을
+받지 않으므로 대상이 아니다. host 는 이 알림을 채널의 plugin id 와 함께 일회성 큐에 담는다
+(`PluginManager::take_copied_texts`, 상한을 넘으면 오래된 결과부터 버린다). 이 함수는 surface·popup
+결과를 함께 꺼낸다. wire 와 결과에는 창 id 가 없으므로 GUI 에서는 pump 직후 한 번 꺼내 대상을 가진
+창으로 나눈다. 수신 스레드가 알림 줄마다
+이벤트 루프를 깨우므로 프레임 없이 복사 결과만 온 tick 에도 pump 직후 꺼낼 수 있다. headless host 는
+GUI 클립보드가 없어 큐를 버린다. GUI 는 `App::deliver_plugin_copied_texts`(`src/app/plugin_copied_texts.rs`)가
+pump 직후 꺼낸다. popup 결과는 그 popup 에 복사·잘라내기를 가장 최근에 보낸 창을 고르고, 결과를 보낸
+plugin 이 지금 열린 그 instance 의 주인일 때만 그 창의 호스트 공통 복사 함수로 쓴다. 호스트 공통 복사
+함수가 클립보드에 쓰고 토스트를 띄운다(창 범위 `toast.copied`). 보낸 창이 없거나 instance 가 닫혔거나
+주인이 다르면 debug 로그만 남긴다. surface 결과는 결과를 보낸 plugin 이 그 surface 를 직전 렌더에 그린 창을 고르고
+(`MainView::egui_mesh_surface_plugin`). 그 창의 엔진에 그 surface 가 지금도 있고 그 mesh 의 주인이 같은 plugin 일 때만
+그 창의 호스트 공통 복사 함수로 쓴다(surface 범위 `toast.copied`). 그린 기록은 다음 렌더에서야 정리되므로 그 사이에 닫힌
+surface 의 늦은 결과는 이 확인으로 버린다. 그 surface 를 그린 창이 없거나, 그린 plugin 이 다르거나, surface 가
+사라졌으면 쓰지 않고 warn 로그만 남긴다.
 
 `RawInputEventWire` 는 `#[serde(other)] Unknown` fallback 을 가진다. 이 fallback 이 있는 SDK 로
 빌드한 plugin 은 모르는 입력 이벤트를 `Unknown` 으로 읽고 버리며, 같은 `set_context` 의 나머지
 이벤트는 그대로 처리한다. 그래서 다음 입력 변형부터는 추가가 minor 다
 ([api-conventions](api-conventions.md#버전과-호환성-판단)). `Paste` 는 이 fallback 보다 먼저 들어가서,
-fallback 이 없는 옛 SDK 는 `Paste` 가 실린 프레임을 읽지 못한다(CHANGELOG `(BREAK)`).
+fallback 이 없는 옛 SDK 는 `Paste` 가 실린 프레임을 읽지 못한다([0.12 변경 기록](../changelog/0.12.md)).
 
 ## crash 격리
 
@@ -441,9 +500,9 @@ plugin ID 와 무관하다. 번들 plugin 과 커스텀 plugin 은 같은 조건
 등록한다. `register_egui_mesh_kind`(`src/runtime/surface_registry/egui_mesh.rs`)의 조건은 다음과 같다.
 
 - 매니페스트 `api_version` 이 호스트의 `HOST_API_VERSION` 과 같다. 매니페스트 검증이 이미
-  같은 값을 요구하므로 설치된 plugin 은 보통 통과한다. egui-mesh popup(`[[contributes.popup]]`)도
+  같은 값을 요구하므로 설치된 plugin 은 보통 통과한다. 실행 중 선언한 egui-mesh popup도
   같은 비교만 한다.
-- kind 이름이 host 내장 kind(`terminal`·`empty`·`explorer`·`dag_graph`)가 아니다.
+- kind 이름이 host 내장 kind(`terminal`·`empty`·`explorer`·`workflow_graph`)가 아니다.
 - 다른 plugin 이 같은 kind 이름을 살아 있는 등록으로 갖고 있지 않다. 이미 있으면 **먼저 등록한
   소유자를 유지**하고 나중 선언을 warn 로그와 함께 버린다. 이 경우 `plugin.surface_kind_registered`
   이벤트도 내지 않는다. 같은 plugin 이 다시 등록하면 기존 정의를 유지하고 성공으로 본다. 앞
@@ -528,7 +587,7 @@ plugin 이 그린 mesh 를 자기 화면에 렌더하고, 자기 입력을 원�
   (`need_full_textures`)이 로컬 IPC 대신 `StreamControl::MeshFullResendRequest` 네트워크
   프레임으로 나간다는 점만 다르다.
 - **surface stand-in**: 로컬 `EguiMeshSurface`(`src/runtime/egui_mesh_surface.rs`)의
-  attach 대응은 `AttachMeshSurface`(`crates/tasty-model/src/attach_mesh_surface.rs`) —
+  attach 대응은 `AttachMeshSurface`(`crates/tasty-model/src/surface/attach_mesh_surface.rs`) —
   plugin 콘텐츠(예: image 파일 경로)를 소유하지 않는 순수 표시용 stand-in이라 `file` 필드가
   없다(원격이 이미 콘텐츠를 소유·bootstrap 한 상태이므로 client 가 재전달할 게 없다).
 - **입력 forward 축의 대응 모듈**: `src/view/main/egui_mesh.rs`(로컬) ↔
@@ -549,7 +608,7 @@ plugin 이 그린 mesh 를 자기 화면에 렌더하고, 자기 입력을 원�
 `tasty-plugin.toml` 의 `[[surface_kinds]]` 에 `rendering = "egui-mesh"` 를 선언하고,
 SDK 를 `features = ["egui-mesh"]` 로 받아 `EguiMeshSurface::paint(&ctx.host,
 &ctx.params, |egui_ctx| { ... })` 를 `Plugin::paint_surface` 에서 호출하면 된다.
-인코딩과 송신은 SDK가 처리한다. 최소 예시는 `crates/tasty-plugin-mesh-demo/src/main.rs`.
+인코딩과 송신은 SDK가 처리한다. 예시는 [공식 플러그인 레포](https://github.com/tasty-terminal/tasty-official-plugins)의 image 플러그인이다.
 
 ## plugin 콘텐츠의 clip 규약 (surface·popup·banner 공통)
 
@@ -654,9 +713,7 @@ egui::ScrollArea::vertical()
 가로 축 하나만 켜져 있어도(`[true, false]`) 같은 증상이 난다 — 문제를 만드는 것은
 스크롤하지 **않는** 축의 크기가 줄어들기 때문이다. 회귀 검증에서는 화면 영역의
 **오른쪽 끝 근처**에서도 휠을 굴려야 한다. 가운데에서만 검사하면 좁아진 판정 영역 안에
-들어가 이 문제를 놓칠 수 있다
-(`crates/tasty-plugin-mesh-demo/src/main.rs` 의
-`the_wheel_scrolls_the_list_from_anywhere_on_the_surface`).
+들어가 이 문제를 놓칠 수 있다.
 
 <a id="egui-mesh-popup-채널-a2"></a>
 
@@ -670,30 +727,30 @@ surface 뿐 아니라 **plugin popup 콘텐츠도 egui-mesh 로 자가 렌더**�
 팝업 셸(scrim / bg_panel / border / outside-click / Esc / 단일 인스턴스 가드 / 크기)은
 **host 가 소유**하고, plugin 은 **콘텐츠만 mesh 로** 그린다. 근거: [포커스 정책](../design/policies/focus.md) —
 팝업 open/close/focus 같은 *사용자 조작*은 host 소유다(에이전트/plugin 이 사용자 상태를
-좌우하지 않는다). host 는 `draw_plugin_popups`(`src/plugin_bridge/popup_render.rs`)에서
-셸을 egui 로 그리고, plugin mesh 는 셸 내부 content_rect 에 **host egui pass 후** 합성한다
-(mesh 는 content_rect 로 clip 되어 border/close 를 덮지 않는다).
+좌우하지 않는다). 호스트는 `draw_prepared_plugin_popups`에서 셸을 그리고, 본문을 넣을 자리를 셸 레이어에 표시한다.
+GPU는 그 자리에서 플러그인 mesh를 콘텐츠 영역에 맞춰 잘라 그린 다음 위쪽 레이어를 이어서 그린다.
 
 ### 데이터 흐름 (surface 대비 차이만)
 
 ```
 [host]  popup.set_context { instance_id, width_px, height_px, ppp, raw_input }
           │  surface 와 달리 surface_id 대신 host 발급 instance_id 로 키잉
-          │  raw_input 은 draw_plugin_popups 가 ctx.input 의 egui 이벤트를 content-local
+          │  raw_input 은 draw_prepared_plugin_popups 가 ctx.input 의 egui 이벤트를 content-local
           │  좌표로 변환(콘텐츠 영역 안의 포인터 + 키/텍스트/IME만) — host 가 받은 실제 입력만
           ▼
 [plugin] EguiMeshPopup::paint(&ctx.host, &ctx.params, |ctx| { ... })
           │  SDK 헬퍼가 surface 와 동일한 코덱/버퍼 로직 공유(EguiMeshCore)
           ▼  PluginEvent::PopupPaintFrame { instance_id, buffer_id, generation }
-[host]  popup_mesh_frames[instance_id] 갱신 → render_egui_mesh_popups 가 instance_id 로
-          lookup → decode → 전용 egui_wgpu::Renderer 로 content_rect 에 합성
+[host]  popup_mesh_frames[instance_id] 갱신 → prepare_mesh_popups 에서 instance_id로 조회·디코드
+          → render_popup_body 가 셸 위치에서 전용 Renderer로 content_rect에 합성
 ```
 
-### 입력 게이트 — 키·텍스트·IME 는 최상단 popup 만 받는다
+### 입력 게이트 — 키·텍스트·IME·편집은 최상단 popup 만 받는다
 
 `collect_mesh_popup_input`(`src/plugin_bridge/popup_render.rs`)이 host egui ctx 에서 수집하는
-이벤트 중 포인터 계열은 콘텐츠 영역/가림 판정(`accepts_pointer`)을 타고, **키·텍스트·IME
-세 계열은 `has_key_focus`(= 이번 프레임 최상단 popup) 게이트**를 함께 탄다 — 아래 깔린
+이벤트 중 포인터 계열은 콘텐츠 영역/가림 판정(`accepts_pointer`)을 타고, **키·텍스트·IME·편집
+(`Paste`·`Copy`·`Cut`) 계열은 `has_key_focus`(= 보이는 host·plugin 팝업 중 순번이 가장 큰 것,
+`MainViewState::popup_key_owner`) 게이트**를 함께 탄다 — 아래 깔린
 popup 이 Esc·문자·조합 문자를 받아 자기 UI 로 처리하면 Esc 소유권 규칙
 ([popup.md § Host ↔ Plugin popup z-order](../design/systems/popup.md#host--plugin-popup-z-order))
 이 깨진다. 같은 값을 wire 의 `focused` 로도 실어 plugin 쪽 egui 가 커서/포커스 표시를 host
@@ -705,6 +762,15 @@ egui 0.31 `TextEdit` 의 Commit 분기는 `Enabled`/`Preedit` 에서 세워지�
 결과가 화면 파손도 에러도 없이 사라진다. 플랫폼 차이(Linux 가 winit `Ime::Enabled` 를 무시하고
 `Preedit` 수신 시 `Enabled` 를 합성하는 등)는 egui-winit 이 이미 흡수해 ctx 에 넣으므로 수집기는
 갈래 구분 없이 그대로 옮긴다.
+
+**편집 키는 egui 에 가기 전에 판정된다.** 창의 키 처리(`src/view/main/plugin_popup_keys.rs`)가 같은 판정으로
+키를 받는 popup 이 plugin popup 일 때 `copy`·`cut`·`paste` 바인딩을 egui-winit 보다 먼저 판정한다
+([편집 키 판정 — 플러그인 입력칸](../design/policies/key-mapping.md#플러그인-입력칸)). 회신을 약속한 plugin 이면 원래 키를
+보류하고 `EditRequest` 를 다음 렌더의 그 popup 입력 끝에 붙인다(`MainViewState::plugin_popup_edit_requests`). 그 밖의
+키는 egui-winit 이 처리하고, egui-winit 기본 편집 키가 만든 `Cut`·`Copy`·`Paste` 는 지우지 않는다. 수집기는 키를 다시
+판정하지 않고 `Paste(text)`(빈 값 제외) → `PasteText { text }`, `Copy` → `Copy`, `Cut` → `Cut` 으로 옮긴다. 요청 없이
+복사·잘라내기를 보낸 창은 instance 별 순번(`MainViewState::plugin_popup_edit_sent`)으로 기록하고, 그 popup 의
+`CopyText` 결과는 가장 최근에 보낸 창이 쓴다([클립보드](../features/clipboard/index.md#플러그인-팝업-입력칸의-붙여넣기복사잘라내기)).
 
 winit IME 이벤트를 터미널 PTY 로 보내지 않는 차단은 `src/view/main/ime.rs` 의
 `keyboard_overlay_open()` 분기가 담당한다 — 그 경로는 popup 으로 forward 하지 **않는다**.
@@ -736,16 +802,15 @@ plugin `api_version` 이 호스트와 일치할 때만 열린다(`open_popup_ins
 | plugin SDK 헬퍼 | `crates/tasty-plugin-sdk/src/egui_surface.rs` (`EguiMeshPopup`) |
 | host 라우팅 (popup_mesh_frames / set_context 송신) | `crates/tasty-host-plugin/src/manager/{pump,events,buffer,popup}.rs` |
 | host 셸 + 입력 forward + 영역 수집 + IME 커서 영역 캐시 | `src/plugin_bridge/popup_render.rs` |
-| host 합성 (decode + 전용 Renderer) | `src/gfx/gpu/egui_mesh_prepare.rs` (`render_egui_mesh_popups`) |
-| PoC 소비자 | `crates/tasty-plugin-mesh-demo/` (`popup_id = "demo"`) |
+| host 합성 (decode + 전용 Renderer) | `src/gfx/gpu/egui_mesh_prepare.rs` (`prepare_mesh_popups`, `render_popup_body`) |
+| 소비자 | [공식 플러그인 레포](https://github.com/tasty-terminal/tasty-official-plugins)의 git-viewer·clipboard-viewer·markdown |
 
 ### plugin 작성
 
-`tasty-plugin.toml` 의 `[[contributes.popup]]` 에 `rendering = "egui-mesh"` 를 선언하고
-(`permissions` 에 `ui.popup`), `Plugin::paint_popup` 에서 `EguiMeshPopup::paint(&ctx.host,
+플러그인 시작 시 `HostHandle::declare_popup`으로 팝업 ID와 선언을 등록하고
+`Plugin::paint_popup` 에서 `EguiMeshPopup::paint(&ctx.host,
 &ctx.params, |egui_ctx| { ... })` 를 호출한다. `open_popup`/`on_popup_closed` 로
-인스턴스별 상태를 초기화/정리한다. 최소 예시는 `crates/tasty-plugin-mesh-demo/src/main.rs`
-의 `draw_popup`.
+인스턴스별 상태를 초기화/정리한다. 예시는 [공식 플러그인 레포](https://github.com/tasty-terminal/tasty-official-plugins)의 clipboard-viewer 다.
 
 > egui-mesh 는 plugin popup 콘텐츠의 **유일한 렌더 채널**이다 — git-viewer /
 > clipboard-viewer 가 이 채널로 자가 렌더하며, 옛 UiNode popup 렌더 경로는 존재하지
@@ -776,25 +841,24 @@ plugin banner 는 host `BannerManager` 의 **같은 큐/TTL/z-order 단일 지�
 - **dismiss**: outside-click/Esc 없음. TTL 자동 소멸 + host 셸 우상단 close X + plugin 의
   `banner.close` IPC. persistent(TTL 없음)도 close X 는 항상 노출(무한 배너 금지).
 - **TTL 작성 지침**: [배너의 자동 닫힘](../principles/feedback-and-recovery.md#배너의-생명주기와-자동-닫힘)
-  원칙에 따라 배너 안에 사용자가 고를 동작(버튼 등, close X 제외)이 없으면 manifest
+  원칙에 따라 배너 안에 사용자가 고를 동작(버튼 등, close X 제외)이 없으면 실행 중 선언에
   `ttl_seconds` 를 주고, 동작이 있으면 주지 않는다. 배너를 띄운 이유가 사라지면 plugin 이
   `banner.close` 로 닫는다. host 는 mesh 내용을 볼 수 없어 동작 유무를 판정하지 못하므로 이
   조합을 검증·거부하지 않으며, 원칙의 예외는 plugin 작성자가 정한다.
-- **높이 고정**: 너비는 스코프 폭 도킹, 높이는 manifest `size_hint.height`(없으면 기본값)
+- **높이 고정**: 너비는 스코프 폭 도킹, 높이는 실행 중 선언의 `size_hint.height`(없으면 기본값)
   로 host 가 셸을 고정하고 그 안을 content_rect 로 예약한다.
 
 ### 데이터 흐름 (popup 대비 차이만)
 
 ```text
-[host]  banner.open { banner_id, instance_id, surface_id }   (open_banner_instance)
+[host]  banner.open { banner_id, instance_id, target, context }   (send_banner_open)
 [host]  banner.set_context { instance_id, width_px, height_px, ppp, raw_input, theme }
           │  draw_plugin_banners(src/plugin_bridge/banner_render.rs)가 BannerManager 가
           │  그린 content_rect 슬롯을 받아 forward. geom/입력/theme 변경 + bootstrap 시만.
           ▼
 [plugin] EguiMeshBanner::paint(&ctx.host, &ctx.params, |ctx| { ... })
           ▼  PluginEvent::BannerPaintFrame { instance_id, buffer_id, generation, body_cut }
-[host]  banner_mesh_frames[instance_id] 갱신 → render_egui_mesh_banners 가 host egui pass
-        *후* content_rect 에 mesh 를 합성(셸/affordance 위에 clip).
+[host]  banner_mesh_frames[instance_id] 갱신 → 셸의 그리기 순서에 맞춰 render_banner_body로 합성한다.
         body_cut 이 있으면 draw_plugin_banners 가 배너 카드 아래에 전문 툴팁을 그린다.
 ```
 
@@ -818,49 +882,57 @@ plugin 본문 위젯 `tasty_ui_widgets::plugin_banner_body`가 말줄임한 fram
 
 TTL 만료·close X 는 `BannerManager` 가 감지해 `closed_plugin_banners` 로 실어내고,
 `draw_plugin_banners` 가 `state.plugin_banner_closes` 에 적재 → 메인 루프가
-`close_banner_instance`(→ `banner.closed`)로 전파한다. plugin 이 죽어 mgr 에서 사라진 배너는
-`draw_plugin_banners` 가 host UI 에서 제거(양방향 reconcile).
+`close_banner_instance`(→ `banner.closed`)로 전파한다. 플러그인 종료 때는 매니저가 인스턴스 ID와 창 ID를 한 번씩 전달한다. 소유 창이 해당 배너와 다시 그리기 요청을 제거한다.
 
 <a id="개방-정책--scope-소유권-d1"></a>
 
 ### 개방 정책 · scope 소유권
 
-surface/popup 과 동일하게 plugin ID 와 무관한 api_version 게이트다(`open_banner_instance`). 트리거는 **IPC 전용**
-(`banner.open`, 권한 `ui.banner`). scope 는 `surface` 만 — host 는 그 plugin 이 **소유한**
-surface 에만 배너를 허용한다(`open_plugin_banner` 가 surface→plugin 매핑으로 검증). 단일
-인스턴스 가드로 같은 `(plugin_id, banner_id)` 는 하나만 연다.
+플러그인은 시작할 때 `banner.declare`로 배너를 등록한다. 호스트와 플러그인의 API 버전이 같아야 한다. 이름은 영문 소문자로 시작하고 소문자·숫자·붙임표를 합해 64자까지 쓸 수 있다. 같은 이름을 다시 등록해도 이미 열린 배너는 처음 선언을 유지한다. 프로세스가 끝나면 선언과 인스턴스를 지운다.
+
+```json
+{"banner_id":"notice","decl":{"scope_kind":"tab","ttl_seconds":5,"size_hint":{"height":64}}}
+```
+
+`ttl_seconds`와 `size_hint`는 생략할 수 있다. 값이 있으면 초와 높이는 모두 양의 정수다. `banner.open`은 아래처럼 선언과 같은 종류의 노드 ID를 받는다.
+
+```json
+{"banner_id":"notice","origin_request_id":42,"target":{"kind":"tab","id":514}}
+```
+
+`origin_request_id`는 호스트가 해당 플러그인에 보낸 사용자 입력 또는 명령 요청의 ID다. 호스트는 응답을 기다리는 최근 128건까지 인정하며 응답이 끝나면 즉시 제외한다. SDK는 콜백 안에서 이 값을 채운다.
+
+종류는 `workspace`, `pane`, `tab`, `surface`다. 창 범위, 사라진 대상, 한 창으로 확정할 수 없는 대상은 거절한다. 화면을 직접 지정하면 현재 화면 인스턴스의 소유 플러그인도 확인한다. 플러그인·선언 ID·창·대상이 모두 같으면 이미 발급한 인스턴스 ID를 돌려준다. 다른 탭을 선택해도 유지하며 대상이 소유 창에서 사라지면 `banner.closed`에 `scope_gone`을 실어 보낸다.
 
 ### 구성 요소
 
 | 조각 | 위치 |
 |------|------|
 | 프로토콜 (banner.set_context / BannerPaintFrame·BannerBodyCutWire / open·closed) | `crates/tasty-plugin-protocol/src/protocol.rs` |
-| manifest banner 기여 | `crates/tasty-plugin-manifest/src/types.rs` (`BannerContribute` / `BannerRendering`) |
+| 실행 중 선언 | `crates/tasty-plugin-protocol/src/protocol.rs` (`BannerDecl` / `BannerTarget`) |
 | plugin SDK 헬퍼 | `crates/tasty-plugin-sdk/src/egui_surface.rs` (`EguiMeshBanner`) |
 | host 라우팅 (banner_mesh_frames / set_context 송신) | `crates/tasty-host-plugin/src/manager/{pump,events,buffer,banner}.rs` |
 | host 셸·큐·content 분기 | `src/adapters/ui/banner.rs` (`BannerContentSource` / `BannerKey`) |
-| host 입력 forward + 영역 수집 + reconcile + 잘린 본문 툴팁 | `src/plugin_bridge/banner_render.rs` |
+| host 입력 forward + 영역 수집 + 잘린 본문 툴팁 | `src/plugin_bridge/banner_render.rs` |
 | host open/close 처리와 소유 검증 | `src/app/dispatch/plugin_banner.rs` |
-| host 합성 (decode + 전용 Renderer) | `src/gfx/gpu/egui_mesh_prepare.rs` (`render_egui_mesh_banners`) |
-| PoC 소비자 | `crates/tasty-plugin-mesh-demo/` (`banner_id = "status"`) |
+| host 합성 (decode + 전용 Renderer) | `src/gfx/gpu/egui_mesh_prepare.rs` (`render_banner_body`) |
+| 소비자 | 없음 |
 
 ### plugin 작성
 
-`tasty-plugin.toml` 의 `[[contributes.banner]]` 에 `rendering = "egui-mesh"` + `scope =
-"surface"` 를 선언하고(`permissions` 에 `ui.banner`), `Plugin::paint_banner` 에서
+시작할 때 `HostHandle::declare_banner`로 등록한다. `Plugin::paint_banner`에서
 `EguiMeshBanner::paint(&ctx.host, &ctx.params, |egui_ctx| { ... })` 를 호출한다.
 `open_banner`/`on_banner_closed` 로 인스턴스별 상태를 초기화/정리한다. plugin 은
-`banner.open { banner_id, surface_id }`(자기 소유 surface) 로 띄우고 `banner.close
-{ instance_id }` 로 닫는다. 최소 예시는 `crates/tasty-plugin-mesh-demo/src/main.rs` 의
-`draw_banner`. debug 검증은 `debug.plugin_banner.open/close`.
+
+`HostHandle::show_banner`로 열고 반환된 ID를 `HostHandle::close_banner`에 넘겨 닫는다. 디버그 빌드에서는 `debug.banner.open`과 `debug.banner.close_instance`로 재현한다.
 
 배너 콘텐츠는 항상 배너 문맥 안에서 그려진다. `EguiMeshBanner::run_frame`이 프레임 전체를
 `tasty_ui_widgets::banner_surface_ctx`로 감싸므로 작성자는 아무것도 감싸지 않는다. 공용
 `tasty_ui_widgets::Button`의 Secondary 변형은 배너 위에서 `banner_button_bg`·`banner_button_border`
 박스로 그려진다. 같은 plugin의 surface·popup에는 이 문맥이 적용되지 않는다
-([배너 위 버튼](../design/systems/banner.md#배너-위-버튼)). mesh-demo의 `BUMP` 버튼이 이 경로의 예제다.
+([배너 위 버튼](../design/systems/banner.md#배너-위-버튼)).
 
-> 현 단계는 채널 **인프라 + 검증용 더미 PoC banner** 까지다. 실제 소비자 전환은 별도 작업.
+> 현 단계는 채널 **인프라** 까지다. 이 채널을 쓰는 번들 플러그인은 없다.
 
 ## 이미지 텍스처의 전송
 

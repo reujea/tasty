@@ -40,7 +40,7 @@ SSH 터널 경유 조회(`remote workspaces`)가 여기 속한다. 용어 정의
 3. 클라이언트 주도면 `local/` 에 실행 모듈 + `ClientCommand` 구현을 추가하고,
    `dispatch.rs` 의 `classify` 에 arm 하나를 더한다. 여기서도 `run.rs`는 수정하지 않는다.
 
-인자 조합 검증(`--ssh` + `--profile` 상호배타 등)은 `classify` 에서 끝낸다 —
+인자 조합 검증(`--surface`와 `--workspace`의 상호 배타 등)은 `classify` 에서 끝낸다 —
 검증 실패는 통신을 시작하기 전에 나야 한다.
 
 ## 도움말 문구
@@ -119,7 +119,7 @@ clap 이 첫 문단을 짧은 help(`-h`), 전체를 긴 help(`--help`)로 그대
   사용자 조작을 재현하는 명령이라 표에서 명시적으로 "기타 명령"에 둔다. 루트 첫 부분에는 시작 안내
   (`list surfaces` → `send text` → `read screen`, 개별 도움말과 전체 트리)를 둔다.
   시작 안내의 예시는 `start_examples_parse`가 실제 파서로 확인한다.
-- `tasty agent`: 작업·DAG / 배리어·세마포어 / 임대(lease) / 속도 제한. 명령 경로는 그대로다.
+- `tasty agent`: 작업·workflow / 배리어·세마포어 / 임대(lease) / 속도 제한. 명령 경로는 그대로다.
 - plugin 최상위 명령은 매니페스트의 `help_group`으로 그룹을 정한다. 생략하거나 모르는 값이면
   "플러그인 명령" 그룹이다. `internal = true`인 하위 명령은 그 plugin 도움말의 마지막
   "내부 연동" 그룹에 표시한다. 숨기거나 실행을 막지 않으며 `-a`와 직접 `--help`에도 나온다.
@@ -127,7 +127,7 @@ clap 이 첫 문단을 짧은 help(`-h`), 전체를 긴 help(`--help`)로 그대
 
 그룹 제목(`cli.help_group.*`)과 시작 안내(`cli.help_start.*`)는 clap 슬롯이 아니므로
 `help_groups::text_keys`가 키 목록을 제공하고 `group_headings_and_start_lines_exist_in_every_language`가
-en/ko/ja 카탈로그를 대조한다. 그룹이 있는 명령은 en·ko·ja 모두 같은 템플릿을 쓴다.
+내장 언어 카탈로그를 모두 대조한다. 그룹이 있는 명령은 모든 내장 언어가 같은 템플릿을 쓴다.
 
 짧은 도움말(`-h`)의 인자 설명은 doc comment 첫 문단이다. 긴 계약은 빈 줄 뒤 문단에 두어
 `--help`에서만 펼친다. 결과 불명(-32061)이나 GUI 빌드의 헤드리스 제약처럼 오동작 판단에 필요한
@@ -152,6 +152,24 @@ debug 전용 명령은 release 빌드의 트리에 존재하지 않는다. 인�
 표시한다. 인자 간 requires/conflicts와 허용값은 요약에 넣지 않으며 개별 `--help`가 안내한다.
 `help.rs`의 `every_option_usage_is_accepted_by_the_parser`가 모든 옵션의 표기로 만든 argv를
 실제 파서에 넣어 값 유무 표기가 맞는지 확인한다.
+
+## 인자 수신 (`argv.rs`)
+
+본체는 번역 초기화(`locale::init()`) 바로 뒤에 `process_args_or_exit`로 프로세스 인자를 `args_os`로 받는다.
+UTF-8이 아닌 인자가 있으면 첫 번째 것의 위치를 stderr에 한 줄로 알리고 종료 코드 2(파싱 오류와 같은 사용 오류)로
+끝낸다. 위치는 실행 이름 뒤 첫 인자를 1로 센다(셸의 `$1`과 같다). 실행 이름(argv[0])이 UTF-8이 아니면 번호 없는
+별도 문구를 쓴다. 문구 키는 `cli.argv.not_utf8`·`cli.argv.program_not_utf8`이다.
+
+- 손실 변환(U+FFFD 치환)을 하지 않는다. 파싱 전 argv는 문자열로 받으며(clap 해석·도움말 경로·plugin CLI가
+  `&[String]`을 받는다), UTF-8이 아닌 값을 보존하는 인자 형식이 없다. ID·경로·옵션 값이 조용히 바뀌면 다른 대상에
+  작용할 수 있다.
+- 문구에 인자 원문을 넣지 않는다. 원문에 메시지 본문이나 토큰이 있을 수 있고, 깨진 바이트를 터미널에 쓰면 출력도
+  깨진다.
+- 검사는 전체 트리 단축(`-a`/`--all`), clap 해석, plugin 트리 재해석, 호스트 시작과 단일 인스턴스 전달보다 앞선다.
+  거절하면 아무것도 실행하거나 전송하지 않는다. 이 뒤의 경로는 검사를 통과한 argv 하나를 쓰고, 파싱 오류 출력
+  (`format_parse_error`)도 그 argv를 인자로 받는다.
+- Windows는 짝 없는 서로게이트가 든 인자가 같은 오류가 된다(`OsString::into_string` 실패). 이 경우는 `argv.rs`의
+  단위 시험이 덮고, 바이너리를 실제로 띄우는 시험은 Unix 전용 `tests/cli_rejects_non_utf8_argv.rs`다.
 
 ## 진입점 (`run.rs`)
 
@@ -180,12 +198,37 @@ BrokenPipe는 `StdoutClosed`로 구분해 CLI 진입점의 `quiet_if_stdout_clos
 
 출력 도중 즉시 process::exit하지 않고 오류를 전파해야 SSH 터널 등 Drop 정리가 수행된다.
 폴링 명령은 다음 실제 출력 때 닫힌 파이프를 감지한다. 출력할 데이터가 없으면 빈 flush만으로
-닫힘을 알 수 없어 기다릴 수 있다. raw attach bridge는 best-effort로 화면을 미러하므로
-stdout 닫힘을 세션 detach로 승격하지 않는 별도 경로다.
+닫힘을 알 수 없어 기다릴 수 있다. raw attach bridge는 `std::io::stdout()`에 직접 쓰는 별도 경로다.
+화면 데이터 write·flush가 BrokenPipe면 세션을 정상 완료로 끝내 `StdoutClosed` 없이 종료 코드 0이 되고,
+그 밖의 write·flush 오류는 반환한다. 세션 종료 뒤 SGR 초기화의 실패는 BrokenPipe가 아니면 경고만 남기고
+원래 종료 결과를 돌려준다
+([attach — CLI 출력 종료](attach-behavior.md#cli-출력-종료), [오류 처리](error-handling.md#stdout-쓰기-cli-클라이언트)).
 
 stderr에는 `errln!`을 사용한다. 쓰기 실패는 더 보고할 채널이 없으므로 무시하지만,
 원래 명령의 실패 1·파싱 오류 2 등 종료 코드는 유지한다. 실제 버그의 panic hook은 유지한다.
 관련 시험은 `tests/cli_stdout_broken_pipe.rs`다.
+
+## 부모 ID 표 (`format/parent_table.rs`)
+
+child 목록과 workflow를 AI에게 주는 기본 텍스트 형식이다. 표는 CLI가 호스트의 JSON 응답으로 만든다. 호스트 IPC 응답은 표를 모른다.
+
+```text
+| id | parents | name | state |
+|---|---|---|---|
+| a | - | build | succeeded |
+| c | a,b | merge | waiting |
+| b | - | lint | ready |
+```
+
+- 저장된 workflow 실행의 `workflow-get`은 같은 형식의 표 둘을 빈 줄로 나눠 쓴다. 앞은 job 표(id는 job id, parents는 `needs`, 열은 `start_when`·`state`·`note`), 뒤는 `job` 열이 붙은 task 표다.
+- 값 없음은 `-`다. 값이 정확히 `-`인 경우와 구분하지 않으므로 필요하면 `--format json`을 쓴다.
+- 부모가 여럿이면 공백 없이 쉼표로 잇고, 같은 id는 한 번만 적으며, id 순으로 정렬한다. 표에 없는 부모도 그대로 적는다.
+- 행 순서는 뿌리를 id 순으로 두는 깊이 우선 전위 순회다. 형제도 id 순으로 방문하고, 부모가 여럿인 행은 처음 닿는 자리에 한 번만 둔다. 표 밖의 부모만 가진 행은 뿌리다. 순환이라 뿌리에서 닿지 않는 행은 가장 작은 id부터 이어서 걷는다.
+- id 비교 기준은 호출자가 정한다. surface id는 숫자로, task id는 문자열로 비교한다.
+- 값 안의 `\`는 `\\`, `|`는 `\|`, 줄바꿈은 `\n`, 캐리지 리턴은 `\r`로 적고, 그 밖의 제어 문자는 지운다. `parents` 셀의 id 안 쉼표는 `\,`로 적는다.
+- 빈 표는 머리 두 줄이고 종료 코드는 0이다.
+
+workflow의 열은 [에이전트 러너](agent-runner.md)의 workflow 조회 절에, child의 열은 [child 터미널](../features/child-terminal/index.md#children-출력)에 있다. `terminal tree`는 같은 child 열로 여러 단계 트리를 낸다([트리 조회](../features/child-terminal/index.md#트리-조회)).
 
 ## 호스트 오류 출력 (`rpc_error.rs`)
 
@@ -233,8 +276,9 @@ CLI가 성공한 IPC 앞뒤에서 남긴 일반 warning은 hook-failures.log의 
 terminal 워크스페이스의 cwd는 명시 `--cwd`가 우선이다. 생략하고 inherit_cwd가 켜져 있으면
 지정한 서피스의 로컬 cwd를 상속한다. 서피스까지 생략하면 선택된 윈도우의 포커스 서피스에서
 상속하는 기존 동작이다. 상속을 끄거나 원본이 mirror여서 로컬 cwd가 없으면 홈을 사용한다.
-IPC의 숫자가 아닌 surface_id는 invalid_params다. 윈도우 선택은 라우터가, cwd 선택은
-workspace 핸들러의 `resolve_create_cwd`·`inherit_cwd_for_create`가 맡는다.
+IPC의 숫자가 아닌 surface_id는 invalid_params다. IPC 인자 `inherit_cwd`는 창 선택과 별개로
+상속 원본만 정한다(원격 attach client가 쓴다. CLI 플래그는 없다). 윈도우 선택은 라우터가, cwd 선택은
+workspace 핸들러의 `resolve_create_cwd`·`named_inherit_source`·`inherit_cwd_for_create`가 맡는다.
 
 ## 호출자 환경 (`caller_context.rs`)
 
@@ -284,9 +328,15 @@ CLI는 요청 params에 예약 키 `_tasty_context`(객체)를 붙인다.
 디렉터리의 `.exe`·`.cmd`·`.bat`·`.com` 순으로 찾는다. 실행 파일 경로나 PATH가 UTF-8이 아니면
 쓸 수 없는 값으로 본다. 선언한 변수·실행 파일과 PATH 외의 환경·인증 값은 복사하지 않는다.
 
-호스트 명령(`request.rs`)은 이 규칙을 쓰지 않는다. 대상 선택(`resolve_surface_id`·`"this"`)과
-close 계열의 호출자 자기 보호(`caller_surface_id`)는 호출자 문맥과 관계없이
-`TASTY_SURFACE_ID`를 읽는다. 대상 선택과 자기 보호는 목적이 달라 한 규칙으로 묶지 않는다.
+호스트 명령(`request.rs`)은 이 규칙을 쓰지 않는다. 다음 세 가지는 호출자 문맥과 관계없이
+`TASTY_SURFACE_ID`를 읽는다.
+
+- 대상 선택(`resolve_surface_id`·`"this"`).
+- close 계열의 호출자 자기 보호(`caller_surface_id`).
+- `agent task-create`·`agent task-graph-submit`(`--dry-run` 포함)의 생성자 기록(`caller_surface_id`).
+  호스트는 이 값을 작업의 `created_by_surface`로 남긴다.
+
+세 가지는 목적이 달라 한 규칙으로 묶지 않는다.
 
 ## `debug` 갈래
 
@@ -299,6 +349,12 @@ close 계열의 호출자 자기 보호(`caller_surface_id`)는 호출자 문맥
 - [api-conventions](api-conventions.md) — CLI/IPC 명명 + 안정성 정책
 - [build](build.md) — 크레이트 **경계**(이 문서는 크레이트 **내부**)
 - [attach-behavior](attach-behavior.md) — `local/attach.rs` 의 attach 세션 머신
+
+## 포트 파일과 남은 인스턴스
+
+`tasty port`(`local/port.rs`)는 포트 파일의 포트를 출력한다. 포트 파일과 같은 폴더의 `tasty.instance` 가 같은 포트를 적었고 그 PID 가 끝났거나 다른 프로세스면 포트를 출력하지 않고 종료 코드 3으로 끝낸다. 1은 일반 실패, 2는 인자 오류이므로 원격 포트 발견(`tasty_ssh::discover_remote_port`)이 이 값으로 "원격 tasty 미실행"을 확정한다. 값은 `tasty_ssh::PORT_COMMAND_EXITED_INSTANCE_CODE` 하나에서 정한다. 인스턴스 파일로 판별할 수 없으면 포트를 출력한다.
+
+단발 RPC(`run.rs`)는 연결 시도를 바꾸지 않는다. 연결이 실패한 뒤 `ConnectFailure::judged` 가 같은 판별을 해 안내를 `cli.request.connect_failed` 와 `cli.request.connect_failed_instance_exited` 중에서 고른다. 훅 기록의 영어 진단도 같은 문장이다. 판별 함수는 `tasty_ipc::instance_file::port_owner` 이고 사용자 문서는 [원격 attach 기능 문서](../features/remote-attach/index.md#남은-포트-파일)다.
 
 ## 에이전트 훅 전달 실패 기록
 

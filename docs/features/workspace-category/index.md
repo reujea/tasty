@@ -3,8 +3,8 @@
 - **Status**: Done
 - **주체**: AI Agent (CRUD·소속 변경, IPC/CLI 양면) · 로컬 사용자 (사이드바 그룹·전환·생성/이름변경/삭제, 토글 on 시)
 - **설계**: [포커스 정책 (운영 상세)](../../design/policies/focus.md)
-- **코드**: `crates/tasty-model/src/workspace_category.rs`, journal category 입력 해석 `src/app/journal/commands/category.rs`, 순수 구조 판단 `crates/tasty-core/src/command.rs`, legacy schema `src/core/layout_persistence/schema.rs`, `src/adapters/ipc/handler/workspace_category.rs`, `crates/tasty-cli/src/commands/workspace_category.rs`, `src/adapters/ui/popup/preset_apply.rs` 및 preset 입력 준비 `src/runtime/preset_plan.rs`.
-- **화면**: 설정 토글 on 시 사이드바가 카테고리 섹션으로 그룹 렌더. 확장 사이드바는 밴드형 헤더(bg-app 면 + 상/하 hairline, chevron+대문자 캡스 라벨(secondary)+우측 워크스페이스 카운트, 접힘 토글)+소속 행, 축소 레일은 카테고리 경계 `---` 버튼+우측 앵커드 팝업(선은 24 길이·2px(`rail-category-line-width`)·둥근 끝, idle `rail-category-line`(= text-muted, 아바타 글자색), hover는 overlay-hover 바탕에 `rail-category-line-hover`(= text-secondary), 누르는 동안은 overlay-active 바탕에 같은 hover 색. 버튼 바탕 모서리는 `radius-sm`(2)이다. 모든 카테고리가 같은 색이고 활성 카테고리 강조는 없다. 카테고리 설정이 꺼진 레일은 첫 아바타 위에 같은 색·굵기의 구분선을 둔다. 길이는 28(시안 size-28)이며 아바타 높이 토큰 `sidebar-collapsed-workspace-height` 의 값을 쓴다(아바타 폭은 32다). 팝업: 머리줄: 클릭 불가 이름 + 우측 워크스페이스 수 mono·micro·text-muted, 이름과 baseline 정렬. 시안 이름의 semibold 는 egui UI 에 굵은 글꼴이 없어 재현하지 않는다). 우클릭 컨텍스트 메뉴(헤더/배경/행)와 레일 팝업으로 생성/이름변경/삭제/카테고리 이동. 드래그로 다른 카테고리 이동. **카테고리 modifier 조합(`category_switch_modifier`, 기본 Ctrl+Shift) 홀드** 시 카테고리 헤더 우측(확장)·`---` 경계 중앙(레일)에 숫자 키캡이 뜨고, 숫자로 그 카테고리로 전환한다. 갤러리 specimen: Layouts › Sidebar & rail(그룹), Overlays › Workspace categories(다이얼로그·레일 팝업), Overlays › Switch-number overlay › Category switch(modifier held — 부제가 기본 조합을 설정 기본값에서 파생해 표기).
+- **코드**: `crates/tasty-model/src/layout/workspace_category.rs`, journal category 입력 해석 `src/app/journal/commands/category.rs`, 순수 구조 판단 `crates/tasty-core/src/command.rs`, legacy schema `src/core/layout_persistence/schema.rs`, `src/adapters/ipc/handler/workspace_category.rs`, `crates/tasty-cli/src/commands/workspace_category.rs`, `src/adapters/ui/popup/preset_apply.rs` 및 preset 입력 준비 `src/runtime/preset_plan.rs`.
+- **화면**: 설정 토글 on 시 사이드바가 카테고리 섹션으로 그룹 렌더. 확장 사이드바는 밴드형 헤더(bg-app 면 + 상/하 hairline, chevron+대문자 캡스 라벨(secondary)+우측 워크스페이스 카운트, 접힘 토글)+소속 행. 우클릭 컨텍스트 메뉴(헤더/배경/행)로 생성/이름변경/삭제/카테고리 이동. 드래그로 다른 카테고리 이동. **카테고리 modifier 조합(`category_switch_modifier`, 기본 Ctrl+Shift) 홀드** 시 카테고리 헤더 우측에 숫자 키캡이 뜨고, 숫자로 그 카테고리로 전환한다. 갤러리 specimen: Layouts › Sidebar(그룹), Overlays › Workspace categories(다이얼로그), Overlays › Switch-number overlay › Category switch(modifier held — 부제가 기본 조합을 설정 기본값에서 파생해 표기).
 
 ## 목적
 
@@ -18,12 +18,12 @@
 - **삭제**: 카테고리를 지우면 그 안의 워크스페이스는 **순서를 보존하며** `normal` 로 귀속한다. 워크스페이스의 전역 인덱스는 불변이므로 사용자 active 는 영향받지 않는다([포커스 정책](../../design/policies/focus.md)).
 - **reorder**: `categories` Vec 순서 변경. **from/to == 0 거부**(normal 0번 고정).
 - **변경 경로**: 생성·이름 변경·삭제·순서·workspace 소속은 App journal 명령으로 확정한다. IPC는 commit·publication 뒤 원 응답을 받으며 UI는 원 View continuation으로 표시를 갱신한다. 카테고리 접힘은 View navigation 상태이고 View checkpoint에 저장한다. mirror의 로컬 표시 변경은 원격 구조 명령과 구분한다.
-- **인덱싱**: 사용자 active 워크스페이스는 하나의 전역 인덱스로 유지([포커스 정책 (운영 상세)](../../design/policies/focus.md)). 카테고리-로컬 전환(`switch_workspace_in_active_category`)은 active 카테고리의 로컬 인덱스를 전역 인덱스로 변환해 기존 전환 경로를 재사용한다. `Alt+숫자` 는 토글 on 이면 active 카테고리 내 로컬 전환, off 면 전역 전환(무회귀).
-- **워크스페이스 축 next/prev 의 카테고리 경계 넘기 옵션**: "다음/이전 워크스페이스" quick-switch(기본 vim 스타일 `j`/`k`, `next_workspace_in_active_category`/`prev_workspace_in_active_category`)는 기본적으로 활성 카테고리 **로컬 목록 안에서만** wrap-around 한다.
+- **인덱싱**: 사용자 active 워크스페이스는 하나의 전역 인덱스로 유지([포커스 정책 (운영 상세)](../../design/policies/focus.md)). 카테고리-로컬 전환(`switch_workspace_in_category_of`)은 명령 대상 workspace(winit 키면 active, WebView 키면 키를 받은 surface 의 workspace) 카테고리의 로컬 인덱스를 전역 인덱스로 변환해 기존 전환 경로를 재사용한다. `Alt+숫자` 는 토글 on 이면 active 카테고리 내 로컬 전환, off 면 전역 전환(무회귀).
+- **워크스페이스 축 next/prev 의 카테고리 경계 넘기 옵션**: "다음/이전 워크스페이스" quick-switch(기본 vim 스타일 `j`/`k`, `step_workspace_from`)는 기본적으로 명령 대상 workspace 의 카테고리 **로컬 목록 안에서만** wrap-around 한다.
   설정 → 일반 → "다음/이전 워크스페이스가 카테고리 경계를 넘음"(`workspace_switch_crosses_category`, 기본 off)을 켜면, 카테고리 마지막 워크스페이스에서 "다음"은 **다음 카테고리의 첫 워크스페이스**로, 카테고리 첫 워크스페이스에서 "이전"은 **이전 카테고리의 마지막 워크스페이스**로 넘어가며 카테고리 목록 자체도 wrap 한다.
   이동 대상은 항상 방향에 맞는 첫/마지막 워크스페이스이며, 아래 카테고리 quick-switch 의 **마지막 활성 workspace로의 이동과는 다르다**(방향성 유지가 우선).
   카테고리가 1개뿐이면(`workspace_categories_enabled` off 포함) 이 옵션이 on 이어도 기존 로컬 wrap 과 동일하게 동작한다.
-  이 옵션은 **워크스페이스 축**의 경계 동작이며, 아래의 **카테고리 축** quick-switch(`Ctrl+Shift`+숫자, `next_category`/`prev_category`)와는 독립적인 별개 기능이다 — 두 축을 함께 켜도 서로 간섭하지 않는다.
+  이 옵션은 **워크스페이스 축**의 경계 동작이며, 아래의 **카테고리 축** quick-switch(`Ctrl+Shift`+숫자, 다음·이전 카테고리 `step_category_from`)와는 독립적인 별개 기능이다 — 두 축을 함께 켜도 서로 간섭하지 않는다.
 - **카테고리 quick-switch (카테고리 조합+숫자, 기본 Ctrl+Shift)**: 기존 switch-number 오버레이 축을 재사용한다.
   카테고리는 독립 축 `category_switch_modifier`(기본 `ctrl+shift`)를 가지며 그 조합이 `SwitchTarget::Category` 로 판정된다(`switch_overlay::switch_target_for` — 세 축 각각의 조합을 정확 일치 매칭).
   워크스페이스 오버레이와 **modifier-exclusive** — 서로 다른 조합이라 동시에 그려지지 않는다(같은 조합을 갖는 상태는 설정 충돌 차단으로 저장 불가).
@@ -45,11 +45,11 @@
   - `workspace_category.rename {id,name}` / `tasty workspace-category rename --id N --name X`
   - `workspace_category.delete {id}` / `tasty workspace-category delete --id N`
   - `workspace_category.move {id,to_index}` / `tasty workspace-category move --id N --to B` — `id` 는 창을 건너 유일해 라우팅이 주인 창을 짚는다. 종전의 `{from_index,to_index}` (`--from A`)도 받지만 그 순번은 창 안의 위치라 **포커스된 창**에 떨어진다([focus](../../design/policies/focus.md)). 둘을 함께 주면 거절한다.
-  - `workspace.create` / `workspace.update` 의 `category`(id 또는 이름) 파라미터 — `tasty new/set workspace --category <name|id>`. 없는 카테고리나 잘못된 attach 매핑 값(`attach_remote_workspace` 등)이면 workspace 를 만들거나 이름·부제·설명·카테고리를 바꾸지 않고 거절한다. 입력 검증을 적용 전에 끝내므로, 같은 멱등 키로 재시도해 저장된 거절 응답을 받아도 남은 변경이 없다.
+  - `workspace.create` / `workspace.update` 의 `category`(id 또는 이름) 파라미터 — `tasty new/set workspace --category <name|id>`. 없는 카테고리면 workspace 를 만들거나 이름·부제·설명·카테고리를 바꾸지 않고 거절한다. 입력 검증을 적용 전에 끝내므로, 같은 멱등 키로 재시도해 저장된 거절 응답을 받아도 남은 변경이 없다.
   - `workspace.list` 응답에 `category` / `category_name`
 ### 사용자 조작
 
-설정 → 일반의 "워크스페이스 카테고리"를 켜면 확장·축소 사이드바 모두 New Workspace(+)
+설정 → 일반의 "워크스페이스 카테고리"를 켜면 사이드바가 New Workspace(+)
 버튼을 숨기고 카테고리별로 표시한다.
 
 | 위치 | 조작 |
@@ -59,10 +59,7 @@
 | 헤더 우클릭 | 해당 카테고리에 워크스페이스 추가·프리셋 적용, 원격 추가, 이름 변경, 삭제, 새 카테고리 |
 | normal 헤더 우클릭 | 추가·프리셋 적용·원격 추가·새 카테고리만 허용 |
 | 워크스페이스 행 우클릭 | 카테고리로 이동, 새 카테고리 |
-| 축소 레일 `---` | Add workspace / Collapse / Rename / Delete 팝업 |
 | 다른 카테고리에 드롭 | 워크스페이스 소속 변경 |
-
-축소 레일 팝업은 시안 `RailCategoryPopup`처럼 머리줄 아래 `space-xs`를 두고 행을 간격 없이 붙인다. 이름 변경·삭제 앞 구분선은 위아래로 `space-xs`를 둔다. 팝업 높이(`rail_category_sizer`)는 이 순서대로 더해 마지막 행이 잘리지 않는다.
 
 프리셋 적용은 + 버튼 메뉴와 같은 popup을 사용하되 선택한 카테고리에 적용한다.
 `new_workspace`(기본 `Alt+N`), Command Palette, 더블탭으로 만든 workspace도 현재 활성
@@ -87,12 +84,12 @@ workspace의 카테고리를 이어받는다. parked 상태나 workspace가 없�
 - Given 카테고리 A 에 워크스페이스 존재 When `workspace_category.delete A` Then 워크스페이스는 normal 로 이동, active 전역 인덱스 불변.
 - Given `workspace_category.move {from_index:0}` 또는 `{to_index:0}` Then 거부(normal 0번 고정).
 - Given 토글 on Then 사이드바가 카테고리 섹션(chevron 헤더 + 소속 행)으로 그룹 렌더, 토글 off 면 평면 렌더(회귀 없음).
-- Given 카테고리 헤더 클릭 When 접힘 토글 Then 접힘 상태가 슬롯 파일에 영속되고 확장↔레일이 공유.
+- Given 카테고리 헤더 클릭 When 접힘 토글 Then 접힘 상태가 슬롯 파일에 영속.
 - Given `toggle_categories_collapsed` 바인딩 When 하나라도 펼쳐진 상태에서 누름 Then 전부 접힘, 다시 누르면 전부 펴짐(normal 포함). 카테고리 토글 off 면 no-op(키 흐름).
 - Given 워크스페이스를 다른 카테고리 섹션으로 드래그 Then 소속이 그 카테고리로 변경(전역 인덱스 불변).
 - Given 카테고리 생성/이름변경 다이얼로그 When 빈/normal/중복 입력 Then 인라인 danger 에러 + 확인 비활성.
 - Given 카테고리 삭제 When destructive confirm 확인 Then 카테고리 제거 + 워크스페이스 normal 귀속.
-- Given 토글 on When 카테고리 조합(기본 Ctrl+Shift) 홀드 Then 카테고리 헤더(확장)·`---` 경계(레일)에 숫자 키캡, 워크스페이스 행은 status dot 유지(modifier-exclusive). 토글 off 면 키캡·역할 없음.
+- Given 토글 on When 카테고리 조합(기본 Ctrl+Shift) 홀드 Then 카테고리 헤더에 숫자 키캡, 워크스페이스 행은 status dot 유지(modifier-exclusive). 토글 off 면 키캡·역할 없음.
 - Given 카테고리 조합+숫자 When 대상 카테고리가 접힘 Then 자동 확장(슬롯 파일 영속) 후 그 카테고리 last-active 워크스페이스로 전환, 방문 이력 없으면 첫 워크스페이스.
 - Given folders on When modifier-hint 패널에서 카테고리 조합 홀드 Then "카테고리 전환" 역할 행(폴더 글리프) 노출, off 면 없음.
 - Given `workspace_switch_crosses_category` off(기본) Then 워크스페이스 next/prev 는 카테고리 로컬 wrap 유지(회귀 없음).

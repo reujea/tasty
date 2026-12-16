@@ -16,6 +16,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::super::contract::{FailureStage, TaskFailure};
+use super::super::workflow::run::WorkflowSpec;
 use super::super::{OnFailure, TaskCommand, TaskId};
 use super::TaskGraphSpec;
 use super::graph_submit::GraphTaskSpec;
@@ -46,6 +47,48 @@ impl TaskGraphSpec {
         let (location, message, task_id) =
             task_failure.unwrap_or_else(|| (narrow::<Self>(value), error, None));
         Err(located(location, message, task_id))
+    }
+}
+
+impl WorkflowSpec {
+    /// workflow JSON 을 읽는다. 형식 오류는 `InvalidArgument`, 각 job 그래프의 `command`·`on_failure`
+    /// 안 모르는 키는 그래프 제출과 같은 규칙으로 위치(`/jobs/<i>/graph/tasks/...`)를 실어 거절한다.
+    pub fn from_json(value: &Value) -> Result<Self> {
+        Self::from_json_for(value, None)
+    }
+
+    /// [`Self::from_json`] 에 단독 실행을 더한 읽기. `task` 를 주면 정의가 선언한 그 task 하나만
+    /// 실행하는 정의로 바꿔 읽는다. 선언(`tasks`)과 참조(`use`)는 여기서 풀린다.
+    pub fn from_json_for(value: &Value, task: Option<&str>) -> Result<Self> {
+        use super::super::workflow::declared;
+        let at = |(message, location): declared::Located| located(location, message, None);
+        let alone = task
+            .map(|name| declared::standalone(value, name))
+            .transpose()
+            .map_err(at)?;
+        let mut value = declared::expand(alone.as_ref().unwrap_or(value)).map_err(at)?;
+        super::super::workflow::placed::rewrite(&mut value).map_err(at)?;
+        let value = &value;
+        let spec: Self = serde_json::from_value(value.clone())
+            .map_err(|e| AgentError::InvalidArgument(format!("invalid 'workflow': {e}")))?;
+        let jobs = value
+            .get("jobs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten();
+        for (i, job) in jobs.enumerate() {
+            let Some(graph) = job.get("graph") else {
+                continue;
+            };
+            if let Some((location, key, task_id)) = first_ignored_key(graph) {
+                return Err(located(
+                    format!("/jobs/{i}/graph{location}"),
+                    format!("unknown field `{key}`"),
+                    task_id,
+                ));
+            }
+        }
+        Ok(spec)
     }
 }
 
@@ -420,6 +463,14 @@ mod tests {
             "{}",
             f.message
         );
+    }
+
+    #[test]
+    fn an_unknown_preprocess_key_is_located_at_that_key() {
+        let f = located(
+            json!({"contract_version": 2, "tasks": [run_task(json!({"preprocess": {"command": ["fetch"], "timeout_ms": 10, "stdout": {}}}))]}),
+        );
+        assert_eq!(f.location.as_deref(), Some("/tasks/0/preprocess/stdout"));
     }
 
     #[test]

@@ -6,6 +6,8 @@ mod capture;
 mod credit_tests;
 mod effects;
 mod group;
+#[cfg(all(test, feature = "gui"))]
+mod kept_retire_tests;
 mod manifest_rebase;
 #[cfg(test)]
 mod manifest_rebase_tests;
@@ -71,6 +73,7 @@ pub(super) fn run(
     wake: Arc<dyn Fn() + Send + Sync>,
     #[cfg(test)] fail_next_publication: Arc<AtomicBool>,
     #[cfg(test)] muted: Arc<AtomicBool>,
+    #[cfg(all(test, unix))] installs_sent: Arc<std::sync::Mutex<Vec<tasty_core::OperationId>>>,
 ) {
     let _observation_scope = super::observability::WorkerScope(observed.clone());
     let send = completion_sender(
@@ -78,6 +81,8 @@ pub(super) fn run(
         wake,
         #[cfg(test)]
         muted,
+        #[cfg(all(test, unix))]
+        installs_sent,
     );
     let Some((executor, mut published)) =
         open_published_executor(&home, writer_lock, &acknowledgements, &send, &observed)
@@ -157,6 +162,8 @@ pub(super) fn run(
             Work::Capture { .. } => true,
             #[cfg(any(feature = "gui", test))]
             Work::RetireEngine(_) => true,
+            #[cfg(feature = "gui")]
+            Work::RetireKeptLayout { .. } => true,
             _ => false,
         };
         let mut release_admission = matches!(
@@ -291,6 +298,8 @@ fn capture_predecessor(
         #[cfg(any(feature = "gui", test))]
         Work::RetireEngine(_) => true,
         #[cfg(feature = "gui")]
+        Work::RetireKeptLayout { .. } => true,
+        #[cfg(feature = "gui")]
         Work::ForwardFinished { .. } => true,
         _ => false,
     };
@@ -419,6 +428,8 @@ fn drops_references(work: &Work) -> bool {
         Work::Capture { .. } | Work::CaptureClosed { .. } | Work::Resolve { .. } => true,
         #[cfg(any(feature = "gui", test))]
         Work::RetireEngine(_) => true,
+        #[cfg(feature = "gui")]
+        Work::RetireKeptLayout { .. } => true,
         _ => false,
     }
 }
@@ -484,6 +495,11 @@ fn handle_work(
         }
         #[cfg(any(feature = "gui", test))]
         Work::RetireEngine(binding) => binding::retire(executor, home, ticket, binding),
+        #[cfg(feature = "gui")]
+        Work::RetireKeptLayout {
+            stream,
+            incarnation,
+        } => binding::retire_kept(executor, ticket, stream, incarnation),
         Work::OpenEngine {
             selection,
             normal_category_name,
@@ -1001,6 +1017,7 @@ fn completion_sender(
     completions: mpsc::SyncSender<Completion>,
     wake: Arc<dyn Fn() + Send + Sync>,
     #[cfg(test)] muted: Arc<AtomicBool>,
+    #[cfg(all(test, unix))] installs_sent: Arc<std::sync::Mutex<Vec<tasty_core::OperationId>>>,
 ) -> impl Fn(Completion) -> bool {
     move |completion| {
         #[cfg(test)]
@@ -1008,10 +1025,37 @@ fn completion_sender(
             drop(completion);
             return true;
         }
+        #[cfg(all(test, unix))]
+        let installs = installations(&completion);
         if completions.send(completion).is_err() {
             return false;
+        }
+        #[cfg(all(test, unix))]
+        if !installs.is_empty() {
+            *installs_sent.lock().unwrap() = installs;
         }
         wake();
         true
     }
+}
+
+/// 설치 이벤트가 든 Publish의 설치 operation들.
+#[cfg(all(test, unix))]
+fn installations(completion: &Completion) -> Vec<tasty_core::OperationId> {
+    let Completion::Publish { batch, .. } = completion else {
+        return Vec::new();
+    };
+    batch
+        .streams
+        .values()
+        .flatten()
+        .filter_map(|recorded| match &recorded.event {
+            tasty_core::DomainEvent::OperationAwaitingCleanup {
+                id,
+                cleanup: tasty_core::CleanupPlan::InstallPrepared { .. },
+                ..
+            } => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
 }

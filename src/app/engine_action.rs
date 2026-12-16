@@ -43,12 +43,6 @@ pub(crate) enum ZoomChange {
 
 #[derive(Clone, Debug)]
 pub(crate) enum SettingsPatch {
-    /// webview kind 설정 소유 plugin의 zoom. 저장값이 없을 때와 초기화할 때 default_zoom을 쓴다.
-    PluginZoom {
-        plugin: String,
-        default_zoom: f64,
-        change: ZoomChange,
-    },
     FontSize {
         kind: Option<String>,
         change: ZoomChange,
@@ -60,24 +54,6 @@ pub(crate) enum SettingsPatch {
 impl SettingsPatch {
     pub(crate) fn apply(&self, settings: &mut crate::settings::Settings) {
         match self {
-            Self::PluginZoom {
-                plugin,
-                default_zoom,
-                change,
-            } => {
-                use crate::settings::PluginSettingValue;
-                use tasty_plugin_manifest::{WEBVIEW_ZOOM_MAX, WEBVIEW_ZOOM_MIN};
-                let current = match settings.plugin_setting(plugin, "zoom") {
-                    Some(PluginSettingValue::Number(value)) => *value,
-                    _ => *default_zoom,
-                };
-                let value = match change {
-                    ZoomChange::In => (current + 10.0).min(WEBVIEW_ZOOM_MAX),
-                    ZoomChange::Out => (current - 10.0).max(WEBVIEW_ZOOM_MIN),
-                    ZoomChange::Reset => *default_zoom,
-                };
-                settings.set_plugin_setting(plugin, "zoom", PluginSettingValue::Number(value));
-            }
             Self::FontSize { kind, change } => {
                 let appearance = &mut settings.appearance;
                 let current = match kind {
@@ -134,6 +110,9 @@ pub(crate) enum EngineAction {
         bracketed: bool,
         file_name: String,
         png_bytes: Vec<u8>,
+        /// 연속 캡처 대기열의 붙여넣기. 원본 파일의 사본을 보내고 결과로 번호표를 끝낸다.
+        /// 대기열 실행기만 만들고 일반 dispatch를 거치지 않는다.
+        queue_ticket: Option<crate::app::screenshot_queue::run::QueueTicket>,
     },
     #[cfg(feature = "gui")]
     ImageUpload {
@@ -145,6 +124,7 @@ pub(crate) enum EngineAction {
         target: Option<SurfaceBinding>,
         mirror_workspace: Option<u32>,
         view: std::sync::Weak<()>,
+        destination: crate::app::screenshot_capture::CaptureDestination,
     },
     #[cfg(feature = "gui")]
     Explorer(super::requests::explorer::BoundExplorerCommand),
@@ -158,10 +138,16 @@ pub(crate) enum EngineAction {
     #[cfg(feature = "gui")]
     ExplorerHidden { target: SurfaceBinding, show: bool },
     #[cfg(feature = "gui")]
-    DagSelection {
+    ChildGraphTarget {
         target: SurfaceBinding,
-        dag_id: Option<String>,
-        direction: crate::model::DagDirection,
+        base: Option<u32>,
+        full_tree: bool,
+    },
+    #[cfg(feature = "gui")]
+    WorkflowSelection {
+        target: SurfaceBinding,
+        workflow_id: Option<String>,
+        direction: crate::model::WorkflowDirection,
     },
     RecordTyping {
         target: SurfaceBinding,
@@ -212,21 +198,43 @@ impl EngineAction {
                 crate::app::explorer_hidden::apply(engine, target, *show)
             }
             #[cfg(feature = "gui")]
-            Self::DagSelection { .. } => self.apply_dag_selection(engine),
+            Self::ChildGraphTarget {
+                target,
+                base,
+                full_tree,
+            } => {
+                if target.current(&engine.as_ref())
+                    && let Some(panel) =
+                        engine
+                            .surface_object_mut(target.surface_id())
+                            .and_then(|s| {
+                                s.as_any_mut()
+                                    .downcast_mut::<crate::model::ChildGraphSurface>()
+                            })
+                {
+                    panel.base = *base;
+                    panel.full_tree = Some(*full_tree);
+                    engine.mark_layout_dirty();
+                }
+            }
+            #[cfg(feature = "gui")]
+            Self::WorkflowSelection { .. } => self.apply_workflow_selection(engine),
             #[cfg(feature = "gui")]
             Self::Screenshot {
                 target,
                 mirror_workspace,
                 view,
+                destination,
             } => {
                 if target
                     .as_ref()
                     .is_none_or(|target| target.current(&engine.as_ref()))
                 {
-                    engine
-                        .remote
-                        .pending_screenshot_captures
-                        .push((*mirror_workspace, view.clone()));
+                    engine.remote.pending_screenshot_captures.push((
+                        *mirror_workspace,
+                        view.clone(),
+                        *destination,
+                    ));
                 }
             }
             #[cfg(feature = "gui")]
@@ -236,7 +244,11 @@ impl EngineAction {
                 }
             }
             #[cfg(feature = "gui")]
-            Self::PasteImage { .. } => self.apply_paste_image(engine),
+            Self::PasteImage { .. } => {
+                if let Some(end) = self.apply_paste_image(engine) {
+                    tracing::warn!(?end, "queue paste applied outside its executor");
+                }
+            }
             #[cfg(feature = "gui")]
             Self::AddExplorerFavorite { path, label } => {
                 engine
@@ -316,22 +328,39 @@ impl EngineAction {
         }
     }
 
+    /// 대기열 번호표가 있는 요청이 그 자리에서 끝나면 그 결과를 돌려준다. 저장 요청을 남겼거나
+    /// 번호표가 없으면 `None`이다.
     #[cfg(feature = "gui")]
-    fn apply_paste_image(&self, engine: &mut EngineMut<'_>) {
+    pub(crate) fn apply_paste_image(
+        &self,
+        engine: &mut EngineMut<'_>,
+    ) -> Option<crate::app::screenshot_queue::run::TicketEnd> {
+        use crate::app::screenshot_queue::run::{PasteRejection, TicketEnd, TicketOutcome};
         let Self::PasteImage {
             target,
             view,
             bracketed,
             file_name,
             png_bytes,
+            queue_ticket,
         } = self
         else {
             unreachable!("variant-specific action dispatch")
         };
+        let rejected = |reason| {
+            queue_ticket.as_ref().map(|queued| TicketEnd {
+                ticket: queued.ticket,
+                outcome: TicketOutcome::Rejected(reason),
+            })
+        };
         if !target.current(&engine.as_ref()) {
-            return;
+            return rejected(PasteRejection::TargetRetired);
         }
         if let Some(workspace) = target.mirror_workspace() {
+            if queue_ticket.is_some() {
+                // 수락 회신을 받을 수 없어 실행기가 시작 때 거절한다. 그래도 왔으면 보내지 않는다.
+                return rejected(PasteRejection::Unsupported);
+            }
             engine
                 .remote
                 .pending_image_uploads
@@ -352,9 +381,11 @@ impl EngineAction {
                     bracketed: *bracketed,
                     file_name: file_name.clone(),
                     png_bytes: png_bytes.clone(),
+                    queue_ticket: queue_ticket.clone(),
                 },
             );
         }
+        None
     }
     #[cfg(feature = "gui")]
     fn apply_explorer_preview(&self, engine: &mut EngineMut<'_>) {
@@ -362,15 +393,14 @@ impl EngineAction {
             unreachable!("variant-specific action dispatch")
         };
         if target.current(&engine.as_ref())
-            && let Some(panel) = engine
-                .runtime
-                .surfaces
-                .get_mut(&target.surface_id())
-                .and_then(|surface| {
-                    surface
-                        .as_any_mut()
-                        .downcast_mut::<crate::model::ExplorerPanel>()
-                })
+            && let Some(panel) =
+                engine
+                    .surface_object_mut(target.surface_id())
+                    .and_then(|surface| {
+                        surface
+                            .as_any_mut()
+                            .downcast_mut::<crate::model::ExplorerPanel>()
+                    })
             && panel.preview != *preview
         {
             panel.preview = *preview;
@@ -378,28 +408,27 @@ impl EngineAction {
         }
     }
     #[cfg(feature = "gui")]
-    fn apply_dag_selection(&self, engine: &mut EngineMut<'_>) {
-        let Self::DagSelection {
+    fn apply_workflow_selection(&self, engine: &mut EngineMut<'_>) {
+        let Self::WorkflowSelection {
             target,
-            dag_id,
+            workflow_id,
             direction,
         } = self
         else {
             unreachable!("variant-specific action dispatch")
         };
         if target.current(&engine.as_ref())
-            && let Some(dag) = engine
-                .runtime
-                .surfaces
-                .get_mut(&target.surface_id())
-                .and_then(|surface| {
-                    surface
-                        .as_any_mut()
-                        .downcast_mut::<crate::model::DagGraphSurface>()
-                })
+            && let Some(workflow) =
+                engine
+                    .surface_object_mut(target.surface_id())
+                    .and_then(|surface| {
+                        surface
+                            .as_any_mut()
+                            .downcast_mut::<crate::model::WorkflowGraphSurface>()
+                    })
         {
-            dag.dag_id = dag_id.clone();
-            dag.direction = *direction;
+            workflow.workflow_id = workflow_id.clone();
+            workflow.direction = *direction;
             engine.mark_layout_dirty();
         }
     }
@@ -412,9 +441,7 @@ impl EngineAction {
             return;
         }
         if let Some(explorer) = engine
-            .runtime
-            .surfaces
-            .get_mut(&target.surface_id())
+            .surface_object_mut(target.surface_id())
             .and_then(|surface| {
                 surface
                     .as_any_mut()
@@ -520,32 +547,29 @@ mod tests {
 
     fn wait_favorites(registries: &crate::runtime::registries::RuntimeRegistries) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            assert!(registries.explorer_favorites.poll().is_empty());
-            assert!(registries.port_favorites.poll().is_empty());
-            let ready = [
-                registries.explorer_favorites.save_status(),
-                registries.port_favorites.save_status(),
-            ]
-            .into_iter()
-            .all(|(visible, committed, pending)| visible == committed && pending == 0);
-            if ready {
-                return;
-            }
-            assert!(std::time::Instant::now() < deadline, "favorites not saved");
-            std::thread::yield_now();
-        }
+        // poll 은 끝난 저장 영수증만 거두므로 기한 뒤 관측에서도 거둔 뒤 읽는다.
+        assert!(
+            tasty_utils::test_wait::holds_by_every(deadline, std::time::Duration::ZERO, |_| {
+                assert!(registries.explorer_favorites.poll().is_empty());
+                assert!(registries.port_favorites.poll().is_empty());
+                [
+                    registries.explorer_favorites.save_status(),
+                    registries.port_favorites.save_status(),
+                ]
+                .into_iter()
+                .all(|(visible, committed, pending)| visible == committed && pending == 0)
+            }),
+            "favorites not saved"
+        );
     }
 
     fn stop_favorites_writer(writer: &mut crate::app::file_writer::FileWriterParts) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while writer.writer.poll_shutdown() != 0 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "favorites writer not drained"
-            );
-            std::thread::yield_now();
-        }
+        // writer 의 poll_shutdown 은 끝난 worker 를 join 할 뿐 새 작업을 만들지 않는다.
+        assert!(
+            tasty_utils::test_wait::holds_by(deadline, || writer.writer.poll_shutdown() == 0),
+            "favorites writer not drained"
+        );
     }
 
     /// 윈도우마다 engine 이 있어도 즐겨찾기 추가가 서로를 지우지 않고, 다른 윈도우의 사본도 맞춰진다.
@@ -649,31 +673,5 @@ mod tests {
         assert!(second.runtime.sync_shared_lists());
         assert_eq!(ports(&second.runtime.port_favorites), [47811]);
         stop_favorites_writer(&mut writer);
-    }
-
-    #[test]
-    fn plugin_zoom_starts_from_and_resets_to_the_plugin_default() {
-        use super::{SettingsPatch, ZoomChange};
-        use crate::settings::PluginSettingValue;
-        let zoom = |settings: &crate::settings::Settings| match settings
-            .plugin_setting("com.example.view", "zoom")
-        {
-            Some(PluginSettingValue::Number(n)) => *n,
-            other => panic!("zoom not stored: {other:?}"),
-        };
-        let patch = |change| SettingsPatch::PluginZoom {
-            plugin: "com.example.view".into(),
-            default_zoom: 150.0,
-            change,
-        };
-        let mut settings = crate::settings::Settings::default();
-        patch(ZoomChange::In).apply(&mut settings);
-        assert_eq!(zoom(&settings), 160.0);
-        patch(ZoomChange::Reset).apply(&mut settings);
-        assert_eq!(zoom(&settings), 150.0);
-        for _ in 0..40 {
-            patch(ZoomChange::In).apply(&mut settings);
-        }
-        assert_eq!(zoom(&settings), tasty_plugin_manifest::WEBVIEW_ZOOM_MAX);
     }
 }

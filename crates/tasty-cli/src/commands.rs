@@ -9,6 +9,7 @@ pub mod events;
 pub mod file_handler;
 pub mod hook_handler;
 pub mod list_set;
+pub mod machine;
 pub mod memory;
 pub mod move_send;
 pub mod new_close;
@@ -38,7 +39,7 @@ pub use completion_strategy::CompletionStrategyCommands;
 pub use debug::{
     BannerDebugCommands, DebugCommands, EventBusCommands, ExtensionDebugCommands,
     FullscreenDebugCommands, HostPopupDebugCommands, InjectDebugCommands, LuaDebugCommands,
-    ModalDebugCommands, ModifierHintDebugCommands, PluginBannerDebugCommands, PopupDebugCommands,
+    ModalDebugCommands, ModifierHintDebugCommands, PopupDebugCommands, RemoteDownloadDebugCommands,
     SettingsDebugCommands, ToolDebugCommands,
 };
 pub use events::EventsCommands;

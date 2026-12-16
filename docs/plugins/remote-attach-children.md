@@ -4,7 +4,7 @@ attach 로 연결한 원격 워크스페이스(mirror)에 `tasty claude spawn` /
 
 - C: 부모가 있는 Tasty(attach client, mirror 보유). L: C 의 mirror surface. S: 자식이 실제로 도는 Tasty(attach 서버). R: S 의 surface.
 - host 쪽 전달(출처 토큰·holder 검사·통지 outbox·ACK·tombstone)은 [attach 동작](../dev-guide/attach-behavior.md)과 [원격 attach](../features/remote-attach/index.md)가 정본이다. 이 문서는 provider plugin 이 그 위에서 하는 일만 적는다.
-- 공용 코드: `crates/tasty-plugin-agent-common/src/remote_attach.rs`·`remote_results.rs`(물리 부모의 결과 보관). claude 는 `crates/tasty-plugin-claude/src/remote.rs`·`crates/tasty-plugin-claude/src/codex_return/attach.rs`. codex 는 `crates/tasty-plugin-codex/src/handlers/remote.rs`·`crates/tasty-plugin-codex/src/delivery/attach_out.rs`.
+- 공용 코드: `tasty-official-plugins/crates/tasty-plugin-agent-common/src/remote_attach.rs`·`remote_results.rs`(물리 부모의 결과 보관). claude 는 `tasty-official-plugins/crates/tasty-plugin-claude/src/remote.rs`·`tasty-official-plugins/crates/tasty-plugin-claude/src/codex_return/attach.rs`. codex 는 `tasty-official-plugins/crates/tasty-plugin-codex/src/handlers/remote.rs`·`tasty-official-plugins/crates/tasty-plugin-codex/src/delivery/attach_out.rs`.
 
 ## 매니페스트 선언
 
@@ -12,10 +12,10 @@ attach 로 연결한 원격 워크스페이스(mirror)에 `tasty claude spawn` /
 
 | plugin | `methods`(S 에서 holder 대신 실행) | `receive`(C 에서 원격 결과 수신) | `relay_meta`(S→C 로 옮기는 메타) |
 |---|---|---|---|
-| claude | `spawn`·`tell`·`kill` | `remote_receive` | `claude-last-stop-failure`·`claude-background-wait`·`claude-background-quiet` |
-| codex | `spawn`·`tell`·`kill` | `remote_receive` | 없음 |
+| claude | `spawn`·`tell`·`kill` | `remote_receive` | `claude-last-stop-failure`·`claude-background-wait`·`claude-background-quiet`·`claude-stall-notice`·`claude-activity-seq` |
+| codex | `spawn`·`tell`·`kill` | `remote_receive` | `codex-activity-seq` |
 
-`relay_meta` 는 C 의 완료 알림 문구(`notify-done`·`notify-stop-failure`)가 L 에서 읽는 메타다. 중계되는 훅 이벤트는 각 plugin 의 `[[contributes.hook_events]]` 와 host 가 만드는 `process-exit` 뿐이다.
+`relay_meta` 는 C 의 완료 알림이 L 에서 읽는 메타다. `*-activity-seq` 는 새 활동마다 1 오르는 순번으로, spawn·tell 뒤 이 순번이 오른 다음의 턴 종료만 완료로 세는 데 쓴다. 나머지 claude 키는 완료 알림 문구(`notify-done`·`notify-stop-failure`)가 읽는다. 중계되는 훅 이벤트는 각 plugin 의 `[[contributes.hook_events]]` 와 host 가 만드는 `process-exit` 뿐이다.
 
 ## 누가 무엇을 하나
 
@@ -46,7 +46,7 @@ attach 로 연결한 원격 워크스페이스(mirror)에 `tasty claude spawn` /
   4. 경로 변경·토큰 저장·전송의 실패가 확정되면 경로와 이 tell 로 맡은 소유를 이전 상태로 되돌린다. 결과불명이면 서버에서 실행됐을 수 있으므로 새 경로·토큰·소유를 그대로 둔다.
   - `--caller-surface` 의 완료 알림 훅은 L 에 다시 건다.
 - **kill**: index 로 고른 자식이 원격 자식이면 `attach.agent_call{method: kill}` 로 닫는다. 결과 경로는 바로 지우지 않고 끝난 경로로 남겨(24시간) 서버에 남은 결과가 늦게 와도 기록한다. 소유자 기록은 지운다.
-- **children·state·parent**: host child registry 가 L 을 일반 자식처럼 답한다. claude children 은 host 의 `remote`·`liveness` 필드를 그대로 싣는다. 연결이 끊긴 동안 liveness 는 `unknown` 이다.
+- **children·state·parent**: host child registry 가 L 을 일반 자식처럼 답한다. claude children --format json 은 host 의 `remote`·`liveness` 필드를 그대로 싣는다. 연결이 끊긴 동안 liveness 는 `unknown` 이다.
 - **remote_receive**(`kind: notice`): payload 의 결과를 그 토큰의 수신처로 기록한다. 물리 surface 수신처는 아래 [물리 surface 부모의 결과](#물리-surface-부모의-결과)를 따른다. Codex 대화 수신처는 다음과 같다. 완료 키는 서버 키에 `r.` 를 붙인다. 재전송은 같은 키라 Codex 원장이 `duplicate` 로 거른다. 토큰이 없거나 모르는 토큰이면 `rejected`, 일시 실패는 JSON-RPC 오류(host 가 다시 보낸다)다.
   - claude 는 `codex.deliver` 를 부른다(claude→codex 단방향). codex 는 자기 namespace 를 다시 부르지 않고 내부 `delivery::deliver` 를 직접 부른다(같은 worker 재진입 교착 방지).
   - 수신처는 결과에 실린 route 토큰으로 찾는다. 서버가 싣는 토큰은 그 턴이 끝날 때 자식에 묶인 마지막 토큰이다. 원격 자식에는 [결과 소유자](#결과-소유자)만 지시할 수 있으므로 그 토큰의 수신처는 언제나 소유 부모다. 같은 부모의 겹친 지시는 마지막 토큰(같은 부모)으로 돌아온다. 서버는 C 의 수신처를 모른다.
@@ -65,11 +65,11 @@ attach 로 연결한 원격 워크스페이스(mirror)에 `tasty claude spawn` /
 
 ## 물리 surface 부모의 결과
 
-부모가 Claude 세션이나 셸 surface 면 받을 Codex 원장이 없다. C plugin 은 결과를 자기 데이터 폴더의 `attach-results/<결과 ID>.json` 에 보관하고 부모의 완료 로그(`<TASTY_PARENT_HOME>/notify/<부모 surface>.log`, notify mod·Monitor 가 읽는 곳)에 한 줄을 남긴다.
+부모가 Claude 세션이나 셸 surface 면 받을 Codex 원장이 없다. C plugin 은 결과를 자기 데이터 폴더의 `attach-results/<결과 ID>.json` 에 보관하고 부모의 완료 로그(`<TASTY_PARENT_HOME>/notify/<부모 surface>.log`, notify mod 가 읽는 곳)에 한 줄을 남긴다.
 
 - 순서: 본문 저장(fsync 후 이름 바꾸기) → 완료 로그 한 줄 → 기록에 `notified` 표시 → `recorded` 응답(host ACK). 저장이나 로그 쓰기가 실패하면 JSON-RPC 오류로 답해 host 가 다시 보내게 한다. 다시 오면 저장분을 그대로 두고 알림만 다시 시도한다.
-- 줄 문구는 plugin 의 `remote_result_message` 번역 키로 만들며 설정 언어에 따라 번역된다. 영어는 `surface <L>: turn result <ID> (<status>) is stored. Read it with: tasty claude remote-results --id <ID>`, 한국어는 `surface <L>: 턴 결과 <ID> (<status>)을(를) 저장했습니다. 읽기: tasty claude remote-results --id <ID>` 다(codex 자식은 `tasty codex remote-results`). 번역과 관계없이 줄은 조회 명령 `tasty <claude|codex> remote-results --id <ID>` 로 끝나고 ID 는 16자리 소문자 hex 다. 자동화는 `turn result` 같은 자연어나 줄 안의 임의 hex 가 아니라 이 명령 부분에서 provider 와 ID 를 함께 뽑는다(ERE: `(^| )tasty (claude|codex) remote-results --id ([0-9a-f]{16})$`). status 는 `turn_ended`·`turn_failed`·`exited` 만 그대로 쓰고 그 밖은 `unknown` 이다. 본문·세션 이름 같은 자식이 만든 문자열은 줄에 넣지 않는다. 이 줄은 상태 변경 줄(`state changed`)과 따로 쓰이므로 부모는 상태 줄 뒤에 결과 줄을 기다려야 한다.
-- notify mod 는 완료 로그의 줄을 고친 데 없이 부모 Claude 입력으로 넣는다. mod 가 없으면 Monitor 로 같은 로그를 읽는다.
+- 줄 문구는 plugin 의 `remote_result_message` 번역 키로 만들며 설정 언어에 따라 번역된다. 영어는 `surface <L>: turn result <ID> (<status>) is stored. Read it with: tasty claude remote-results --id <ID>`, 한국어는 `surface <L>: 턴 결과 <ID> (<status>) 저장을 완료했습니다. 읽기: tasty claude remote-results --id <ID>` 다(codex 자식은 `tasty codex remote-results`). 줄은 `[info] ` 표지로 시작한다. 번역과 관계없이 줄은 조회 명령 `tasty <claude|codex> remote-results --id <ID>` 로 끝나고 ID 는 16자리 소문자 hex 다. 자동화는 `turn result` 같은 자연어나 줄 안의 임의 hex 가 아니라 이 명령 부분에서 provider 와 ID 를 함께 뽑는다(ERE: `(^| )tasty (claude|codex) remote-results --id ([0-9a-f]{16})$`). status 는 `turn_ended`·`turn_failed`·`exited` 만 그대로 쓰고 그 밖은 `unknown` 이다. 본문·세션 이름 같은 자식이 만든 문자열은 줄에 넣지 않는다. 이 줄은 상태 변경 줄(`state changed`)과 따로 쓰이므로 부모는 상태 줄 뒤에 결과 줄을 기다려야 한다.
+- notify mod 는 notify 로그의 줄을 고친 데 없이 부모 Claude 입력으로 넣는다. 같은 로그에는 호스트의 큐 도착 줄(`[queue] `)도 들어오므로 결과 줄은 위 조회 명령 부분으로 고른다.
 - 결과 정체는 (route 토큰, client 완료 키)다. mirror surface 는 재연결로 바뀔 수 있어 정체에 넣지 않는다. 결과 ID 는 정체의 FNV-1a 64비트 해시(16 hex)이고, 같은 ID 칸의 기록과 정체를 대조해 다르면 다음 칸(최대 16칸)에 둔다. 같은 결과를 찾을 때는 빈 칸이 있어도 16칸을 모두 본다. 받기는 결과 폴더의 잠금 파일로 프로세스 사이까지 직렬화한다.
 - 같은 결과가 다시 오면 `duplicate` 이며 다시 알리지 않는다. 다만 알림 줄을 쓴 뒤 `notified` 표시를 저장하지 못하면 다음 재전송에서 같은 ID 의 줄이 한 번 더 간다. 사용자 결정에 따라 장애 때의 중복 알림을 허용한다(결과 유실보다 낫다). 줄에 결과 ID 가 있으므로 같은 ID 를 다시 읽어도 해가 없다.
 - 부모 surface 가 없거나(`parent_gone`), 발급 때 기록한 부모 Claude 세션과 지금 세션이 다르면(`parent_session_changed`) 본문은 저장하되 알리지 않고 `undelivered` 에 사유를 남긴 뒤 `recorded` 로 답한다(서버가 더 묻지 않는다). 같은 surface 에서 새로 시작한 다른 대화가 남의 결과를 받지 않게 하기 위해서다. 세션 메타가 없는 부모(셸)는 surface 존재만 본다. 부모 조회 자체가 실패하면 오류로 답해 다시 받는다. 발급 때 부모 세션 조회가 실패하면 세션 보호가 빠진 토큰을 보내지 않도록 spawn·tell 을 원격에 보내기 전에 오류로 끝낸다.
@@ -78,10 +78,10 @@ attach 로 연결한 원격 워크스페이스(mirror)에 `tasty claude spawn` /
 
 ## 서버(S) plugin
 
-host 는 원격 출처 호출에 `parent_external = attach:o<n>`·`attach_context`·`workspace`·`pane`(spawn), `attach_target_surface`(tell·kill)를 넣는다. plugin 은 `attach:` 부모와 `attach_context` 가 함께 있을 때만 원격 출처로 본다.
+host 는 원격 출처 호출에 `parent_external = attach:o<n>`·`attach_context`·`workspace`·`pane`·`inherit_cwd`(spawn), `attach_target_surface`(tell·kill)를 넣는다. `inherit_cwd` 는 client 가 고른 cwd 상속 원본을 host 가 확인한 값이며, client 가 같은 이름으로 보낸 plugin 인자는 host 가 지운다. plugin 은 `attach:` 부모와 `attach_context` 가 함께 있을 때만 원격 출처로 본다.
 
 - 이 부모에게는 완료 알림 훅을 걸지 않고 `codex.parent`·Codex 호출 문맥도 쓰지 않는다. 상태·이벤트·메타는 host 가 L 로 중계한다.
-- spawn 은 `terminal.spawn` 에 받은 부모·위치·문맥을 그대로 싣고, 기존 로컬 spawn 과 같은 기동 경로(세션 토큰·settings·프로필·권한 모드·오류 감시)를 쓴다. claude 는 S 의 Claude Code 설정에 Tasty Stop·StopFailure 훅이 없으면 응답에 경고를 싣는다.
+- spawn 은 `terminal.spawn` 에 받은 부모·위치·문맥·`inherit_cwd` 를 그대로 싣고(`tasty_plugin_agent_common::remote_attach::AttachOrigin::spawn_request`), 기존 로컬 spawn 과 같은 기동 경로(세션 토큰·settings·프로필·권한 모드·오류 감시)를 쓴다. claude 는 S 의 Claude Code 설정에 Tasty Stop·StopFailure 훅이 없으면 응답에 경고를 싣는다.
 - 서버의 공개 호출(서버 사용자의 CLI·다른 도구)은 attach 원격 자식을 바꾸지 못한다. `tell`·`reboot` 의 대상 surface 부모가 `attach:` 이거나, `kill`·`respawn`·`child_profile`(claude)·`broadcast` 가 `attach:` 부모 키를 지정하면 plugin 이 거절한다. host 는 그 자식의 attach 점유 예외를 생성 plugin 단위로 주므로, 이 검사가 없으면 서버 로컬 호출이 같은 plugin 을 거쳐 점유를 우회한다. plugin 의 내부 동작(auto_resume·훅 처리)은 공개 호출이 아니어서 그대로다.
 - 원격 출처 호출의 대상은 `attach_target_surface` 가 지금도 그 출처 부모(`terminal.parent` 의 `parent_external`)의 자식일 때만 쓴다. 공개 호출이 출처 키를 꾸며 넣어도 다른 surface 에는 닿지 않는다. 같은 부모의 자식인지까지 꾸민 호출을 가려내는 것은 host 의 문맥 토큰 확인 몫이다.
 - tell 은 `attach_target_surface` 에만 보낸다. kill 은 `terminal.children{parent_external}` 에서 그 surface 의 index 를 찾아 `terminal.kill` 한다.
@@ -94,7 +94,8 @@ host 는 원격 출처 호출에 `parent_external = attach:o<n>`·`attach_contex
 
 ## 한계
 
-- 원격 spawn 의 `--cwd`·`--profile-file` 은 CLI 가 C 에서 확인하지 않고 그대로 넘기며 서버가 확인한다([Attach 메커니즘](../dev-guide/attach-behavior.md#cli-경로-인자)). `--cwd` 를 생략하면 서버의 기본 위치에서 시작한다.
+- 원격 spawn 의 `--cwd`·`--profile-file` 은 CLI 가 C 에서 확인하지 않고 그대로 넘기며 서버가 확인한다([Attach 메커니즘](../dev-guide/attach-behavior.md#cli-경로-인자)). `--cwd` 를 생략하면 대상 pane 에서 client View 가 선택한 탭의 선택 surface 의 서버 쪽 cwd 에서 시작한다. client `inherit_cwd` 설정이 꺼져 있으면 상속하지 않는다. client 가 원본을 고르지 못한 요청은 서버 View 의 선택과 서버 설정을 쓴다([surface cwd §3-1](../design/policies/cwd.md#3-1-mirror원격-attach-forward-경로도-같은-불변식-대상)).
+- `inherit_cwd` 를 모르는 옛 서버는 그 값을 무시한다. 그때 `--cwd` 를 생략한 자식은 서버의 기본 위치에서 시작한다.
 - respawn·broadcast·launch 는 원격 자식에 대해 지원하지 않는다.
 - 결과불명 call 의 부모 기록은 plugin 메모리에만 있다. plugin 이 다시 시작한 뒤 온 늦은 자식은 닫는다.
 - 서버 host 가 다시 시작하면 attach 출처가 사라진다. 그때 진행 중이던 call 은 결과불명이고, 그 출처의 자식 결과는 host 가 `rejected` 로 답해 서버 plugin 에 포기한 기록으로 남는다. 서버 재시작 뒤 출처를 복구해 결과를 다시 전달하는 기능은 없다.

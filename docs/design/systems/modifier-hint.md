@@ -19,12 +19,19 @@ Shift의 1200ms는 코드 접근자의 값이며 같은 이름의 duration primi
 현재 조합으로 지연을 다시 계산하므로 Shift 단독 대기 중 다른 보조키를 누르면 일반 지연을 적용한다.
 
 아직 표시되지 않은 동안 등록된 단축키를 실제 키 입력에서 소비하면 타이머를 다시 시작한다.
-`handle_shortcut` 성공과 modifier 더블탭 성공이 대상이다. 이미 보이는 패널, X로 닫은 상태,
+단축키 처리(`handle_shortcut_after_edit_judgment`, WebView 키의 `handle_received_shortcut`) 성공과 modifier 더블탭 성공이 대상이다. 이미 보이는 패널, X로 닫은 상태,
 드래그 상태는 바꾸지 않는다. 명령 팔레트 실행, 일반 PTY 키, vi copy mode 내부 키, Escape는 이 타이머를 재설정하지 않는다.
 
 ## 입력 — 포커스와 마우스
 
 키 입력은 계속 원래 대상에 전달한다. 패널은 이동·크기 조절·X 닫기에 필요한 마우스만 소비한다.
+패널은 창(Window) 범위 팝업 인스턴스(`modifier_hint`)다. 선언이 키를 받지 않음(`keyboard = None`)이라
+열거나 눌러도 포커스와 순서가 바뀌지 않고 다른 팝업 아래에 그린다. 위쪽 띠(X 폭 제외)로 옮기고
+오른쪽 아래 그립으로만 크기를 바꾸며, 둘 다 팝업 관리자가 처리한다. 그립을 끌면 오른쪽·아래 변이 포인터 위치를 따라간다.
+셸·그립·X와 페이드는 콘텐츠가 그린다(셸 `Content`).
+native WebView(HTML·Markdown surface)와 겹쳐도 WebView를 숨기거나 키보드 포커스를 회수하지 않는다. WebView는
+bounds·표시·포커스를 그대로 두고 패널 사각형만 그림과 포인터에서 빼서 패널이 페이지 위에 보인다
+([팝업 §passive 팝업](popup.md#passive-팝업)의 `keyboard: None` 규칙).
 설정 `enabled`를 끄면 표시하지 않는다. 실제 키 상태는 winit의 ModifiersChanged에서 갱신한다.
 
 ## 목록 — 무엇을 보이나

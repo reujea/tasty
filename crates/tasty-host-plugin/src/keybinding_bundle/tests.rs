@@ -16,7 +16,7 @@ fn heavily_edited() -> KeybindingSettings {
     assert!(kb.set_category_slot_key(9, "p"));
     kb.set_tab_next_key("]");
     kb.set_category_prev_key("u");
-    kb.category_switch_modifier = "option+shift".into();
+    kb.category_switch_modifier = "extra+shift".into();
     kb.tab_switch_modifier = KeybindingSettings::INDIVIDUAL_SWITCH_MODIFIER.into();
     kb.script_bindings.push(ScriptBinding {
         script_id: "s1".into(),

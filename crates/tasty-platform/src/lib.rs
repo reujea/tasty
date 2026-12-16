@@ -8,6 +8,8 @@ pub mod crash_report;
 /// debug 격리 — OS 열기를 띄우지 않고 기록만 한다(`TASTY_DEBUG_OS_OPEN_LOG`, docs/dev-guide/self-verification.md#os-열기와-지연-주입).
 #[cfg(debug_assertions)]
 pub mod debug_os_open;
+#[cfg(all(target_os = "linux", feature = "gui"))]
+pub mod gtk_init;
 #[cfg(all(windows, feature = "gui"))]
 pub mod jump_list;
 #[cfg(all(target_os = "macos", feature = "gui"))]
@@ -35,6 +37,9 @@ pub mod reveal;
 pub mod screen_capture;
 /// Windows 단일 실행: MainView 창 탐색·등록 활성화 메시지·포그라운드 권한 위임.
 pub mod single_instance_windows;
+// hang 보고서에 붙이는 부하·CPU·스케줄 관측. 워치독만 쓴다.
+#[cfg(feature = "gui")]
+mod stall_context;
 #[cfg(feature = "gui")]
 pub mod stall_watchdog;
 #[cfg(all(

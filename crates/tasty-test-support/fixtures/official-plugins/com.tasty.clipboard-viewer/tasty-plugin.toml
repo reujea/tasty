@@ -1,0 +1,29 @@
+manifest_version = 1
+id = "com.tasty.clipboard-viewer"
+name = "Clipboard Viewer"
+version = "0.2.26"
+description = "Read-only viewer of the current system clipboard"
+api_version = "1"
+lang_dir = "lang"
+min_tasty_version = "0.16.2"
+
+[entry]
+type = "process"
+command = "tasty-plugin-clipboard-viewer"
+
+# 팝업 `viewer`는 플러그인이 시작할 때 실행 중 선언(popup.declare)한다.
+
+[[contributes.tool]]
+id = "open-viewer"
+label_i18n_key = "clipboard_viewer.tool.label"
+action = { kind = "open_popup", popup_id = "com.tasty.clipboard-viewer/viewer" }
+order_hint = 100
+
+# Tools 메뉴와 같은 팝업을 여는 독립 단축키.
+[[contributes.commands]]
+id = "open_viewer"
+title_i18n_key = "clipboard_viewer.command.open_viewer"
+default_keybinding = "ctrl+shift+h"
+binding_mode = "independent"
+scope = "global"
+action = { kind = "open_popup", popup_id = "com.tasty.clipboard-viewer/viewer" }

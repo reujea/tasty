@@ -20,6 +20,7 @@ pub enum MenuItemVariant {
 enum Shortcut<'a> {
     Text(&'a str),
     Keys(&'a [&'a str]),
+    Wrapped(&'a [&'a str]),
 }
 
 /// 전체폭 메뉴 행. `active` 면 surface-active 배경(현재 선택). 클릭 응답 반환.
@@ -257,7 +258,21 @@ fn menu_item_inner(
     option: Option<bool>,
 ) -> egui::Response {
     let selected = option == Some(true);
-    let height = theme.menu_item_height().value();
+    let wrapped = if let Some(Shortcut::Wrapped(keys)) = &shortcut {
+        Some(
+            WrappedMenuRow {
+                label,
+                keys,
+                has_icon: icon.is_some(),
+            }
+            .layout(ui.ctx(), theme, ui.available_width()),
+        )
+    } else {
+        None
+    };
+    let height = wrapped
+        .as_ref()
+        .map_or(theme.menu_item_height().value(), |(_, h)| *h);
     let pad_x = theme.menu_item_padding_x().value();
     // gap/label body/icon 글리프 = 대응 menu-item component 토큰 없음 → semantic.
     let gap = theme.spacing_sm.value();
@@ -274,7 +289,7 @@ fn menu_item_inner(
     // 옵션 행은 Tab 으로 포커스를 받고 Space/Enter 로 고른다. egui 선택 행처럼 포커스 행을 보이게
     // 키보드 active(surface-active) 채움으로 그린다. 선택 행이라도 채움은 포커스일 때만이다.
     let active = active || (option.is_some() && resp.has_focus());
-    let hovered = enabled && (force_hover || resp.hovered());
+    let hovered = wrapped.is_none() && enabled && (force_hover || resp.hovered());
     // disabled 항목의 아이콘·라벨·단축키 문구는 opacity 없이 disabled ink를 쓴다.
     let dim = |c: egui::Color32| {
         if enabled {
@@ -301,6 +316,7 @@ fn menu_item_inner(
         MenuItemVariant::Normal if active || hovered => theme.menu_item_fg_hover().to_egui(),
         MenuItemVariant::Normal if selected => theme.menu_item_selected_fg().to_egui(),
         MenuItemVariant::Normal => theme.menu_item_fg().to_egui(),
+        MenuItemVariant::Danger if active => theme.menu_item_part_fg_active().to_egui(),
         MenuItemVariant::Danger if hovered => theme.accent_danger_strong().to_egui(),
         MenuItemVariant::Danger => {
             active_part.unwrap_or_else(|| theme.accent_danger_raised().to_egui())
@@ -308,6 +324,7 @@ fn menu_item_inner(
     };
     let icon_color = active_part.unwrap_or_else(|| match variant {
         MenuItemVariant::Normal => theme.text_secondary().to_egui(),
+        MenuItemVariant::Danger if active => theme.menu_item_part_fg_active().to_egui(),
         MenuItemVariant::Danger if hovered => theme.accent_danger_raised().to_egui(),
         MenuItemVariant::Danger => theme.accent_danger().to_egui(),
     });
@@ -366,7 +383,7 @@ fn menu_item_inner(
             );
             right -= g.rect.width() + gap;
         }
-        Some(Shortcut::Keys(keys)) => {
+        Some(Shortcut::Keys(keys) | Shortcut::Wrapped(keys)) if !keys.is_empty() => {
             let parts: Vec<crate::KbdKey<'_>> =
                 keys.iter().map(|k| crate::KbdKey::Text(k)).collect();
             let key_ink = (!enabled).then(|| theme.state_disabled_fg().to_egui());
@@ -388,12 +405,14 @@ fn menu_item_inner(
             );
             right -= w.value() + gap;
         }
-        None => {}
+        _ => {}
     }
 
     // 디자인 `.tasty-menuitem__label` 처럼 남은 폭을 넘는 라벨은 끝을 말줄임표로 줄인다.
     let ink = dim(fg);
-    let g = menu_label_galley(ui, theme, label, ink, right - x);
+    let g = wrapped
+        .map(|(g, _)| g)
+        .unwrap_or_else(|| menu_label_galley(ui, theme, label, ink, right - x));
     let pos = egui::pos2(x, rect.center().y - g.rect.height() * 0.5);
     ui.painter().galley(pos, g, ink);
 
@@ -456,6 +475,76 @@ pub fn menu_separator(ui: &mut egui::Ui, theme: &Theme) {
         egui::Stroke::new(theme.border_width.value(), theme.menu_separator().to_egui()),
     );
     ui.add_space(xs);
+}
+
+/// 화면 폭에 맞춰 라벨을 여러 줄로 표시하는 메뉴 행. 측정과 그리기가 같은 열 폭을 쓴다.
+pub struct WrappedMenuRow<'a> {
+    pub label: &'a str,
+    pub keys: &'a [&'a str],
+    pub has_icon: bool,
+}
+impl WrappedMenuRow<'_> {
+    fn fixed_width(&self, ctx: &egui::Context, th: &Theme) -> f32 {
+        let gap = th.spacing_sm.value();
+        let mut w = th.menu_item_padding_x().value() * 2.;
+        if self.has_icon {
+            w += th.icon_glyph_size_md.value() + gap;
+        }
+        if !self.keys.is_empty() {
+            let parts: Vec<_> = self.keys.iter().map(|s| crate::KbdKey::Text(s)).collect();
+            w += crate::chip::kbd_parts_width(ctx, th, &parts).value() + gap;
+        }
+        w
+    }
+    fn layout(
+        &self,
+        ctx: &egui::Context,
+        th: &Theme,
+        width: f32,
+    ) -> (std::sync::Arc<egui::Galley>, f32) {
+        let available = (width - self.fixed_width(ctx, th)).max(1.);
+        let g = ctx.fonts(|f| {
+            f.layout(
+                self.label.to_owned(),
+                egui::FontId::proportional(th.font_size_body.value()),
+                egui::Color32::PLACEHOLDER,
+                available,
+            )
+        });
+        let h = if g.rows.len() > 1 {
+            g.size().y + 2. * th.menu_item_wrap_padding_y().value()
+        } else {
+            0.
+        };
+        (g, h.max(th.menu_item_height().value()))
+    }
+    pub fn natural_width(&self, ctx: &egui::Context, th: &Theme) -> f32 {
+        self.layout(ctx, th, f32::INFINITY).0.size().x.ceil() + self.fixed_width(ctx, th)
+    }
+    pub fn height(&self, ctx: &egui::Context, th: &Theme, width: f32) -> f32 {
+        self.layout(ctx, th, width).1
+    }
+    pub fn show(
+        &self,
+        ui: &mut egui::Ui,
+        th: &Theme,
+        icon: Option<IconPainter<'_>>,
+        active: bool,
+        enabled: bool,
+    ) -> egui::Response {
+        menu_item_inner(
+            ui,
+            th,
+            icon,
+            self.label,
+            Some(Shortcut::Wrapped(self.keys)),
+            MenuItemVariant::Normal,
+            active,
+            enabled,
+            false,
+            None,
+        )
+    }
 }
 
 /// 내용 폭 메뉴가 가장 넓은 라벨에 행 패딩·안쪽 고리·테두리를 더해 하한·상한으로 제한하는지,

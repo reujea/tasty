@@ -2,20 +2,33 @@
 mod data;
 mod effects;
 mod persistence;
+mod relations;
 #[cfg(test)]
 mod test_support;
 mod transport;
 
+#[cfg(feature = "gui")]
+pub(crate) use data::KeepOwners;
 pub(crate) use data::ParentKey;
 use data::RegistryData;
 #[cfg(test)]
 use data::read_file;
 pub use data::{ChildEntry, ReconcileSummary, now_epoch_ms};
+pub(crate) use relations::Relations;
 use std::{
     collections::HashSet,
     sync::{Arc, Mutex},
 };
 pub(crate) use transport::{Hub, Ticket};
+
+/// `set_nickname`이 값을 바꾸지 않은 이유.
+#[derive(Debug, PartialEq)]
+pub(crate) enum NicknameRefused {
+    /// 확인한 뒤 그 번호가 다른 자식에게 넘어갔거나 관계가 사라졌다.
+    ChildChanged,
+    /// 저장 명령이 접수되지 않았다.
+    NotAdmitted(String),
+}
 
 pub struct ChildTerminalRegistry {
     client: Arc<Mutex<transport::Client>>,
@@ -77,7 +90,14 @@ impl ChildTerminalRegistry {
         self.edit(|s| s.bind_slot(slot));
     }
     #[cfg(feature = "gui")]
-    pub(crate) fn forget_slots_except(&mut self, keep: &HashSet<u32>) {
+    pub(crate) fn bind_owner(
+        &mut self,
+        owner: Option<crate::runtime::layout_stream::LayoutStream>,
+    ) {
+        self.edit(|s| s.bind_owner(owner));
+    }
+    #[cfg(feature = "gui")]
+    pub(crate) fn forget_owners_except(&mut self, keep: &KeepOwners) {
         if let Err(error) = self
             .hub
             .submit(&self.client, persistence::Operation::Prune(keep.clone()))
@@ -106,6 +126,35 @@ impl ChildTerminalRegistry {
     ) -> bool {
         self.edit(|s| s.update_child(parent, index, f))
     }
+    /// 부모·번호의 자식이 아직 `surface`인지 확인하고 nickname 대입 명령을 접수한다. 조회 값은 바꾸지 않는다.
+    /// 쓰기가 성공하면 결과 파일로 조회 값을 다시 만들 때(`rebase::complete`) 새 값이 들어오고, 그 뒤에
+    /// Ticket이 끝난다. 확정되지 않은 값이 조회 값에 없으므로 다른 저장의 필드 차이에 실리지 않고, 실패해도
+    /// 되돌릴 것이 없어 다른 요청이 명시한 값을 지우지 않는다. 명령은 필드 차이가 비어도 값을 쓰고, 파일에서
+    /// 그 번호가 다른 자식이면 실패한다.
+    pub(crate) fn set_nickname(
+        &mut self,
+        parent: &ParentKey,
+        index: u32,
+        surface: u32,
+        nickname: Option<String>,
+    ) -> Result<Ticket, NicknameRefused> {
+        let current = self.read(|s| {
+            s.find_child(parent, index)
+                .is_some_and(|c| c.child_surface_id == surface)
+        });
+        if !current {
+            return Err(NicknameRefused::ChildChanged);
+        }
+        let operation = persistence::Operation::SetNickname {
+            parent: parent.clone(),
+            index,
+            surface,
+            nickname,
+        };
+        self.hub
+            .submit(&self.client, operation)
+            .map_err(NicknameRefused::NotAdmitted)
+    }
     pub fn parent_of_child(&self, child: u32) -> Option<ParentKey> {
         self.read(|s| s.parent_of_child(child))
     }
@@ -123,6 +172,9 @@ impl ChildTerminalRegistry {
     }
     pub(crate) fn clear_idle_for_new_prompt(&mut self, child: u32) -> bool {
         self.edit(|s| s.clear_idle_for_new_prompt(child))
+    }
+    pub fn last_state_report_at(&self, child: u32) -> Option<u64> {
+        self.read(|s| s.last_state_report_at(child))
     }
     pub fn hook_silence(&self, child: u32, now: u64) -> Option<std::time::Duration> {
         self.read(|s| s.hook_silence(child, now))

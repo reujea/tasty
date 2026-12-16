@@ -5,6 +5,12 @@ mod apply;
 mod tab;
 mod view;
 
+/// pane 탭 줄의 클릭 감지. 탭 줄은 키보드 정지점이 아니므로(정본 vendor/README.md "States via overlays",
+/// Components › Tab) 포인터 클릭만 받고 egui 포커스 순회에 들지 않는다. 키 입력은 그대로 pane 내용으로 간다.
+const POINTER_CLICK: egui::Sense = egui::Sense::CLICK;
+/// [`POINTER_CLICK`]에 드래그를 더한 감지(탭 끌기).
+const POINTER_CLICK_AND_DRAG: egui::Sense = egui::Sense::CLICK.union(egui::Sense::DRAG);
+
 pub use apply::apply_tab_bar_actions;
 pub use view::{compute_drop_index, draw_pane_tab_bars_view};
 
@@ -54,6 +60,8 @@ pub struct PaneTabBarView {
 pub struct TabScriptMarker {
     pub surface_id: u32,
     pub kind: tasty_ui_widgets::HtmlScriptMarkerKind,
+    /// 표지의 surface가 `http(s)` 페이지다. allowed 툴팁이 페이지 문구를 쓴다.
+    pub web: bool,
 }
 
 /// 탭 칸의 이동 대기 표시. 탭이 대상이면 링, 대상 서피스를 담은 비활성 탭이면 글리프다.
@@ -68,6 +76,14 @@ pub fn pane_tab_bar_layer(pane_id: u32) -> egui::LayerId {
     egui::LayerId::new(
         egui::Order::Foreground,
         egui::Id::new(format!("pane_tabs_{pane_id}")),
+    )
+}
+
+/// attach 대기 pane(초안 pane)의 탭 바 Area 레이어.
+pub fn pending_pane_tab_bar_layer(draft_pane: u64) -> egui::LayerId {
+    egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::new(("pending_pane_tabs", draft_pane)),
     )
 }
 
@@ -116,14 +132,6 @@ pub enum TabBarAction {
         tab_index: usize,
     },
     AddTab {
-        pane_id: u32,
-    },
-    /// 탭스트립 우측 Split 아이콘 — 해당 pane 을 분할 (기존 split_pane 경로 재사용).
-    RequestSplit {
-        pane_id: u32,
-    },
-    /// 탭스트립 우측 Search 아이콘 — 해당 pane 활성 surface 검색 (기존 find 경로 재사용).
-    OpenSearch {
         pane_id: u32,
     },
     ScrollLeft {
@@ -184,8 +192,6 @@ impl TabBarAction {
             TabBarAction::SwitchTab { pane_id, .. }
             | TabBarAction::CloseTab { pane_id, .. }
             | TabBarAction::AddTab { pane_id }
-            | TabBarAction::RequestSplit { pane_id }
-            | TabBarAction::OpenSearch { pane_id }
             | TabBarAction::ScrollLeft { pane_id }
             | TabBarAction::ScrollRight { pane_id }
             | TabBarAction::FocusPane { pane_id }
@@ -226,10 +232,11 @@ fn compute_tab_is_busy(
 
 /// 탭별 html 스크립트 표지. 탭 안의 html surface 중 닫힌 차단 표지(lock)를 허용 표지보다 먼저 고른다.
 fn compute_tab_html_script_markers(
+    banners: &super::banner::BannerManager,
     engine: &crate::runtime::engine_read::EngineRead<'_>,
     tabs: &[crate::model::Tab],
 ) -> Vec<Option<TabScriptMarker>> {
-    use tasty_model::html_script::ScriptMarker;
+    use tasty_html_script::ScriptMarker;
     use tasty_ui_widgets::HtmlScriptMarkerKind;
     tabs.iter()
         .map(|t| {
@@ -238,7 +245,11 @@ fn compute_tab_html_script_markers(
                 let Some(snapshot) = engine.html_script(sid) else {
                     continue;
                 };
-                let kind = match snapshot.marker {
+                let kind = match snapshot.marker.or_else(|| {
+                    banners
+                        .web_queued(sid, super::banner::web_notice::SCRIPT)
+                        .then_some(ScriptMarker::Blocked)
+                }) {
                     Some(ScriptMarker::Blocked) => HtmlScriptMarkerKind::Blocked,
                     Some(ScriptMarker::Allowed) => HtmlScriptMarkerKind::Allowed,
                     None => continue,
@@ -246,6 +257,7 @@ fn compute_tab_html_script_markers(
                 let marker = TabScriptMarker {
                     surface_id: sid,
                     kind,
+                    web: snapshot.web,
                 };
                 if kind == HtmlScriptMarkerKind::Blocked {
                     return Some(marker);
@@ -284,7 +296,7 @@ pub fn draw_pane_tab_bars(
     pane_rects: &[(u32, PhysicalRect)],
     terminal_rect: PhysicalRect,
     scale_factor: f32,
-) {
+) -> Vec<egui::LayerId> {
     let th = theme::theme();
     let focused_pane_id = state.focused_pane_id(engine);
     let move_mark = crate::adapters::ui::move_source::resolve(
@@ -315,7 +327,8 @@ pub fn draw_pane_tab_bars(
                 })
                 .collect();
             let tab_is_busy = compute_tab_is_busy(engine, &pane.tabs);
-            let tab_html_script_marker = compute_tab_html_script_markers(engine, &pane.tabs);
+            let tab_html_script_marker =
+                compute_tab_html_script_markers(&state.banners, engine, &pane.tabs);
             panes.push(PaneTabBarView {
                 draft_pane: None,
                 draft_tabs: Vec::new(),
@@ -447,6 +460,11 @@ pub fn draw_pane_tab_bars(
         else {
             continue;
         };
+        if selected == Some(id) {
+            for pane in &mut panes {
+                pane.is_focused = false;
+            }
+        }
         panes.push(PaneTabBarView {
             draft_pane: Some(id.0),
             draft_tabs: vec![Some(id.0)],
@@ -521,6 +539,14 @@ pub fn draw_pane_tab_bars(
         );
     }
     apply_tab_bar_actions(state, engine, output.actions, &panes, tab_w, scale_factor);
+    // 이번 패스에 그린 탭 바의 층. 배너 위 묶음(`enforce_foreground_z_order`)이 이 목록을 쓴다.
+    panes
+        .iter()
+        .map(|pane| match pane.draft_pane {
+            Some(draft) => pending_pane_tab_bar_layer(draft),
+            None => pane_tab_bar_layer(pane.pane_id),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -539,8 +565,6 @@ mod tests {
                 tab_index: 0,
             },
             TabBarAction::AddTab { pane_id: 7 },
-            TabBarAction::RequestSplit { pane_id: 7 },
-            TabBarAction::OpenSearch { pane_id: 7 },
             TabBarAction::ScrollLeft { pane_id: 7 },
             TabBarAction::ScrollRight { pane_id: 7 },
             TabBarAction::FocusPane { pane_id: 7 },
@@ -683,8 +707,7 @@ mod tests {
         };
         drop(ctx.run(egui::RawInput::default(), frame));
         let output = ctx.run(egui::RawInput::default(), frame);
-        let (spinner, keycap) =
-            crate::adapters::ui::attach_loading::paint_order::spinner_and_keycap(&output, &theme);
+        let (spinner, keycap) = tasty_ui_widgets::paint_order::spinner_and_keycap(&output, &theme);
         let (spinner, keycap) = (spinner.expect("spinner"), keycap.expect("keycap"));
         assert!(keycap > spinner, "{keycap} <= {spinner}");
     }
@@ -700,10 +723,12 @@ mod tests {
         let ctx = egui::Context::default();
         for _ in 0..2 {
             let result = run_view_on(&ctx, vec![real.clone(), draft.clone()], None);
-            assert!(result.actions.iter().all(|action| !matches!(
-                action,
-                TabBarAction::AddTab { .. } | TabBarAction::RequestSplit { .. }
-            )));
+            assert!(
+                result
+                    .actions
+                    .iter()
+                    .all(|action| !matches!(action, TabBarAction::AddTab { .. }))
+            );
         }
     }
 
@@ -952,11 +977,100 @@ mod tests {
         actions
     }
 
+    /// 줄 가운데의 `x`를 `button`으로 누르고 떼어 나온 동작을 돌려준다.
+    fn press_strip_at(
+        pane: &PaneTabBarView,
+        x: tasty_type_geometry::length::LogicalPx,
+        button: egui::PointerButton,
+    ) -> Vec<TabBarAction> {
+        let ctx = egui::Context::default();
+        let theme = test_theme();
+        let kb = crate::settings::KeybindingSettings::default();
+        let panes = vec![pane.clone()];
+        let pos = egui::pos2(x.value(), theme.tab_bar_height.value() / 2.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frames = [
+            vec![egui::Event::PointerMoved(pos)],
+            vec![egui::Event::PointerMoved(pos)],
+            vec![press(true)],
+            vec![press(false)],
+        ];
+        let mut actions = Vec::new();
+        for events in frames {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            drop(ctx.run(input, |ctx| {
+                let props = PaneTabBarsProps {
+                    theme: &theme,
+                    kb: &kb,
+                    panes: &panes,
+                    scale_factor: 1.0,
+                    tab_width: 160.0,
+                    tab_font_size: 12.0,
+                    active_tab_indicator: crate::settings::ActiveTabIndicator::default(),
+                    drag: None,
+                    switch_overlay_pane: None,
+                    native_content: &[],
+                };
+                actions.extend(draw_pane_tab_bars_view(ctx, &props).actions);
+            }));
+        }
+        actions
+    }
+
+    /// 폭 400인 비포커스 pane의 오른쪽 동작 영역 양쪽 절반의 중심.
+    fn empty_slot_xs() -> [tasty_type_geometry::length::LogicalPx; 2] {
+        let slot = test_theme().tab_strip_action_slot();
+        [0.75, 0.25].map(|part| tasty_type_geometry::length::LogicalPx(400.0) - slot.scaled(part))
+    }
+
+    /// 비워 둔 오른쪽 두 칸의 좌클릭은 탭 줄의 다른 빈 곳처럼 탭 전환 없이 그 pane 으로 포커스를 옮긴다.
+    #[test]
+    fn a_left_click_on_an_empty_right_slot_focuses_the_pane() {
+        let pane = mk_pane_w(7, &["server"], 0, false, 400.0);
+        for x in empty_slot_xs() {
+            let actions = press_strip_at(&pane, x, egui::PointerButton::Primary);
+            assert!(
+                actions.contains(&TabBarAction::FocusPane { pane_id: 7 }),
+                "x={x}: {actions:?}"
+            );
+            assert!(
+                !actions
+                    .iter()
+                    .any(|a| matches!(a, TabBarAction::SwitchTab { .. })),
+                "x={x}: 탭은 바뀌지 않는다 {actions:?}"
+            );
+        }
+    }
+
+    /// 비워 둔 오른쪽 두 칸의 우클릭은 탭 줄의 다른 빈 곳처럼 그 pane 의 메뉴를 연다.
+    #[test]
+    fn a_right_click_on_an_empty_right_slot_opens_the_pane_menu() {
+        let pane = mk_pane_w(7, &["server"], 0, false, 400.0);
+        for x in empty_slot_xs() {
+            let actions = press_strip_at(&pane, x, egui::PointerButton::Secondary);
+            assert!(
+                actions
+                    .iter()
+                    .any(|a| matches!(a, TabBarAction::OpenPaneContextMenu { pane_id: 7, .. })),
+                "x={x}: {actions:?}"
+            );
+        }
+    }
+
     fn marker_pane(kind: tasty_ui_widgets::HtmlScriptMarkerKind) -> PaneTabBarView {
         let mut pane = mk_pane(1, &["page", "b"], 1, true);
         pane.tab_html_script_marker[0] = Some(TabScriptMarker {
             surface_id: 7,
             kind,
+            web: false,
         });
         pane
     }
@@ -1087,6 +1201,31 @@ mod tests {
 
     /// 이미지 로더를 설치하고 pane 하나를 여러 프레임 그린 뒤 마지막 프레임의 도형을 돌려준다.
     /// 새 Area의 페이드인이 끝나도록 충분히 그린다.
+    #[test]
+    fn inactive_title_uses_its_pane_ground() {
+        let th = test_theme();
+        for focused in [true, false] {
+            let shapes = settled_strip_shapes(mk_pane(5, &["active", "rest"], 0, focused));
+            let title = shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Text(t) if t.galley.text() == "rest" => {
+                        Some(t.override_text_color.unwrap_or(t.fallback_color))
+                    }
+                    _ => None,
+                })
+                .expect("inactive tab title");
+            assert_eq!(
+                title,
+                egui::Color32::from(if focused {
+                    th.tab_fg_raised()
+                } else {
+                    th.tab_fg()
+                })
+            );
+        }
+    }
+
     fn settled_strip_shapes(pane: PaneTabBarView) -> Vec<egui::Shape> {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
@@ -1124,11 +1263,14 @@ mod tests {
         shapes
     }
 
-    /// 폭 400인 `scrolling_pane`의 두 화살표 칸 중심 x. split·search 두 칸(28씩)을 뺀 344가
+    /// 폭 400인 `scrolling_pane`의 두 화살표 칸 중심 x. 오른쪽 동작 영역을 빼고 남은 자리가
     /// [왼쪽 화살표][viewport][오른쪽 화살표]다.
     fn arrow_centers_x() -> [f32; 2] {
         let bar_h = test_theme().tab_bar_height.value();
-        [bar_h / 2.0, 400.0 - 28.0 * 2.0 - bar_h / 2.0]
+        [
+            bar_h / 2.0,
+            400.0 - test_theme().tab_strip_action_slot().value() - bar_h / 2.0,
+        ]
     }
 
     /// 두 화살표 칸 가운데에 칠한 `tab_scroll_arrow_glyph_size` 정사각 이미지의 중심과 tint.
@@ -1150,6 +1292,40 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// pane 탭 줄은 키보드 정지점이 아니다(정본 vendor/README.md "States via overlays"). 스크롤 화살표·빈 칸·탭·닫기·
+    /// lock 표지·+가 모두 그려지고 오른쪽 끝 두 칸이 빈 줄에 Tab을 여러 번 넣어도 egui 포커스가 생기지 않는다.
+    #[test]
+    fn tab_never_stops_on_the_pane_tab_strip() {
+        let mut pane = scrolling_pane(40.0);
+        pane.tab_html_script_marker[1] = Some(TabScriptMarker {
+            surface_id: 7,
+            kind: tasty_ui_widgets::HtmlScriptMarkerKind::Blocked,
+            web: false,
+        });
+        let ctx = egui::Context::default();
+        let mut actions = Vec::new();
+        for k in 0..40 {
+            let mut raw = egui::RawInput {
+                focused: true,
+                ..Default::default()
+            };
+            if k >= 5 {
+                raw.events.push(egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers {
+                        shift: k % 2 == 0,
+                        ..Default::default()
+                    },
+                });
+            }
+            run_frame(&ctx, &pane, raw, &mut actions);
+            assert_eq!(ctx.memory(|m| m.focused()), None, "pass {k}");
+        }
     }
 
     fn scrolling_pane(scroll: f32) -> PaneTabBarView {
@@ -1400,6 +1576,7 @@ mod tests {
         pane.tab_html_script_marker[0] = Some(TabScriptMarker {
             surface_id: 7,
             kind: tasty_ui_widgets::HtmlScriptMarkerKind::Blocked,
+            web: false,
         });
         let shapes = settled_strip_shapes(pane);
         let label = shapes

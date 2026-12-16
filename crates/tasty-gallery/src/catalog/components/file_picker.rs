@@ -5,8 +5,16 @@ mod filter_chip;
 mod folder;
 mod footer;
 mod indicator;
+#[cfg(test)]
+mod indicator_tests;
 mod path_bar;
 mod path_fit;
+mod row;
+mod row_focus;
+#[cfg(test)]
+mod row_focus_tests;
+#[cfg(test)]
+mod states_tests;
 
 pub use folder::draw_folder_mode;
 
@@ -15,13 +23,18 @@ use indicator::Indicator;
 pub use indicator::draw_remote_indicator;
 use path_bar::PathKind;
 pub use path_fit::draw_path_fit;
+use row::{RowState, row};
+pub use row_focus::draw_row_focus;
 
 use tasty_egui_theme::overlay_edge::BoxEdge;
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
-use tasty_ui_widgets::{CenterState, ControlSize, IconButton, IconButtonVariant, checkbox};
+use tasty_ui_widgets::{
+    CenterState, ControlSize, IconButton, IconButtonVariant,
+    file_picker_list_head_height as list_head_height, file_picker_row_height as row_height,
+};
 
-use crate::catalog::icons::{self, MockGlyph};
+use crate::catalog::icons;
 use crate::catalog::spec::{self, StageVariant, TokenChip};
 use crate::catalog::widgets::dialog as kit;
 
@@ -30,19 +43,10 @@ const FRAME_W: LogicalPx = LogicalPx(640.0);
 const FRAME_H: LogicalPx = LogicalPx(480.0);
 /// `…` 메뉴 예제 카드의 높이 — 디자인 `FilePickerFrame mode="save" deep crumbMenu w={320} h={420}`.
 const CRUMB_MENU_H: LogicalPx = LogicalPx(420.0);
-const SIZE_COL_W: LogicalPx = LogicalPx(68.0);
-const MOD_COL_W: LogicalPx = LogicalPx(108.0);
 /// 폴더 선택 갈래에서 고른 행 — 디자인 seed(`overlays-shared.jsx` `folderSel`).
 const FOLDER_SEL: &str = "configs";
 
-/// 원격 host 배지 칩의 높이(디자인 size-22). 4px 그리드 밖이고 대응 Theme 토큰이
-/// 없다 — 칩 하나의 구조 높이라 spacing 리듬 값이 아니다.
-const HOST_BADGE_H: LogicalPx = LogicalPx(22.0);
-
-/// 디자인에서 정한 13px 아이콘. 대응 Theme 크기 토큰이 없어 그대로 사용한다.
-const CRUMB_GLYPH: LogicalPx = LogicalPx(13.0);
-
-const HOST: &str = "deploy@10.0.4.12";
+const HOST: &str = "work-laptop-attach";
 
 /// 헤더 높이. 고정값이 없고 위아래 `fp-header-pad-y`와 sm IconButton으로 정해진다.
 /// host 배지(22)는 이 안에 들어간다.
@@ -57,19 +61,6 @@ fn path_bar_height(theme: &Theme) -> LogicalPx {
     pad + LogicalPx(ControlSize::Sm.height(theme)) + pad
 }
 
-/// 목록 머리 높이. 위아래 `fp-list-head-pad-y`와 micro 라벨 한 줄(`line-height-ui`)로 정해진다.
-fn list_head_height(theme: &Theme) -> LogicalPx {
-    let pad = theme.fp_list_head_pad_y();
-    pad + theme.font_size_micro.scaled(theme.line_height_ui) + pad
-}
-
-/// 목록 행 높이. 위아래 `fp-row-pad-y`와 아이콘·이름 줄(`line-height-ui`) 중 높은 쪽으로 정해진다.
-fn row_height(theme: &Theme) -> LogicalPx {
-    let pad = theme.fp_row_pad_y();
-    let name = theme.font_size_body.scaled(theme.line_height_ui);
-    pad + name.max(theme.icon_glyph_size_md) + pad
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FpState {
     Loaded,
@@ -77,6 +68,8 @@ enum FpState {
     Empty,
     ErrorPerm,
     ErrorConn,
+    /// 연결 끊김의 다른 원인(응답 시간 초과) — 디자인 `state="error-conn-timeout"`.
+    ErrorConnTimeout,
 }
 
 struct Row {
@@ -138,6 +131,10 @@ const FILES: &[Row] = &[
     },
 ];
 
+fn is_folder(name: &str) -> bool {
+    FILES.iter().any(|f| f.folder && f.name == name)
+}
+
 // 디자인 multi 상태 checked seed (README.md / package.json / pipeline.yaml).
 const MULTI_PICKED: &[&str] = &["README.md", "package.json", "pipeline.yaml"];
 
@@ -188,6 +185,8 @@ struct Variant {
     remote: bool,
     /// 원격 표시 방식 — 디자인 `FilePickerFrame indicator`. 로컬이면 쓰지 않는다.
     indicator: Indicator,
+    /// 원격 호스트 글자 — 디자인 `FilePickerFrame host`. 비면 프로필 이름이 없는 attach 다.
+    host: &'static str,
     multi: bool,
     mode: Mode,
     /// 경로 데이터 — 디자인 `remote` · `deep` · `pathKind`.
@@ -202,6 +201,13 @@ struct Variant {
     /// 카드 크기 — 디자인 `FilePickerFrame w`/`h`.
     w: LogicalPx,
     h: LogicalPx,
+    /// 고른 행 — 디자인 `FilePickerFrame pick`. `None` 이면 모드의 기본 선택, `Some(None)` 이면 선택 없음.
+    /// 저장 모드에서는 선택만 바꾸고 이름 칸·Overwrite 는 `SaveState` 를 따른다.
+    pick: Option<Option<&'static str>>,
+    /// 행 포커스 — 디자인 `FilePickerFrame focusRow`.
+    focus_row: Option<&'static str>,
+    /// 포인터가 올라간 행 — 디자인 `FilePickerFrame hoverRow`.
+    hover_row: Option<&'static str>,
 }
 
 impl Variant {
@@ -210,6 +216,7 @@ impl Variant {
             state,
             remote,
             indicator: Indicator::Badge,
+            host: HOST,
             multi,
             mode: Mode::Open,
             path: if remote {
@@ -222,6 +229,9 @@ impl Variant {
             filters: &[],
             w: FRAME_W,
             h: FRAME_H,
+            pick: None,
+            focus_row: None,
+            hover_row: None,
         }
     }
 
@@ -230,6 +240,7 @@ impl Variant {
             state: FpState::Loaded,
             remote: false,
             indicator: Indicator::Badge,
+            host: HOST,
             multi: false,
             mode: Mode::Save(save),
             path: if deep {
@@ -242,6 +253,9 @@ impl Variant {
             filters: &[],
             w: FRAME_W,
             h: FRAME_H,
+            pick: None,
+            focus_row: None,
+            hover_row: None,
         }
     }
 
@@ -266,6 +280,12 @@ impl Variant {
         self
     }
 
+    /// 프로필 이름이 없는 attach — 디자인 `FilePickerFrame host=""`.
+    const fn hostless(mut self) -> Self {
+        self.host = "";
+        self
+    }
+
     const fn indicated(mut self, indicator: Indicator) -> Self {
         self.indicator = indicator;
         self
@@ -282,6 +302,51 @@ impl Variant {
         self
     }
 
+    /// 고른 행을 정한다 — 디자인 `pick`. 키 이동이나 Space 가 남긴 선택이다.
+    const fn picked(mut self, pick: Option<&'static str>) -> Self {
+        self.pick = Some(pick);
+        self
+    }
+
+    /// 행 포커스를 둔다 — 디자인 `focusRow`.
+    const fn row_focus(mut self, row: &'static str) -> Self {
+        self.focus_row = Some(row);
+        self
+    }
+
+    /// 포인터를 행 위에 둔다 — 디자인 `hoverRow`.
+    const fn row_hover(mut self, row: &'static str) -> Self {
+        self.hover_row = Some(row);
+        self
+    }
+
+    /// 선택된 행. `pick` 이 없으면 모드의 기본 선택이다(열기 README.md, 저장 `SaveState`, 폴더 configs).
+    fn selected_row(self) -> Option<&'static str> {
+        if let Some(pick) = self.pick {
+            return pick;
+        }
+        if self.folder_sel {
+            return Some(FOLDER_SEL);
+        }
+        match self.mode {
+            Mode::Save(save) => save.selected(),
+            Mode::Folder { selected, .. } => selected.then_some(FOLDER_SEL),
+            Mode::Open => (!self.multi).then_some("README.md"),
+        }
+    }
+
+    /// 열기·저장 모드에서 고른 폴더 — 디자인 `selFolder`. 폴더 안내 줄이 이 이름을 쓴다.
+    fn selected_folder(self) -> Option<&'static str> {
+        if self.folder_sel {
+            return Some(FOLDER_SEL);
+        }
+        match (self.mode, self.pick) {
+            (Mode::Folder { .. }, _) => None,
+            (_, Some(Some(name))) if is_folder(name) => Some(name),
+            _ => None,
+        }
+    }
+
     fn overwrite(self) -> bool {
         matches!(self.mode, Mode::Save(SaveState::Picked))
     }
@@ -296,13 +361,26 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             card(ui, theme, Variant::open(FpState::Loaded, true, false));
         });
     });
+    indicator::draw_no_profile_view(ui, theme);
 
     spec::meta(
         ui,
         theme,
         &[
             ("frame", "640×480 · PopupDef · bg-panel"),
-            ("header", "glyph · title · host badge(remote) · ✕"),
+            ("header", "glyph · title · host indicator · ✕"),
+            (
+                "host text",
+                "badge: the host text rule (Dialogs › File handler › Remote path) — attach profile name (R-57), mono · never 127.0.0.1:<port>, the local end of the tunnel",
+            ),
+            (
+                "no host",
+                "no profile name (--ssh, --target-port, a profile saved with an empty name) → attach.mirror_pill_label in font-label, same ink, in the badge · glyph and chip unchanged · never elides",
+            ),
+            (
+                "breadcrumb root",
+                "the path root (/ or C:\\) for local and remote alike — never the host",
+            ),
             ("path bar", "breadcrumb + refresh · bg-sidebar"),
             ("row", "checkbox? · icon · name · size · modified"),
             ("footer", "name field · type filter · Cancel / Open"),
@@ -337,36 +415,53 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
     );
 }
 
+/// 상태 표본의 카드 — 묶음 이름과 변형. 표본과 시험이 함께 읽는다.
+const STATE_CARDS: [(&str, Variant); 5] = [
+    (
+        "loading (remote)",
+        Variant::open(FpState::Loading, true, false),
+    ),
+    ("empty folder", Variant::open(FpState::Empty, false, false)),
+    (
+        "permission denied (local)",
+        Variant::open(FpState::ErrorPerm, false, false),
+    ),
+    (
+        "connection lost (remote)",
+        Variant::open(FpState::ErrorConn, true, false),
+    ),
+    (
+        "multi-select (remote)",
+        Variant::open(FpState::Loaded, true, true),
+    ),
+];
+
 pub fn draw_states(ui: &mut egui::Ui, theme: &Theme) {
     spec::stage(ui, theme, StageVariant::Wrap, |ui| {
-        spec::cluster(ui, theme, "loading (remote)", |ui| {
-            card(ui, theme, Variant::open(FpState::Loading, true, false));
-        });
-        spec::cluster(ui, theme, "empty folder", |ui| {
-            card(ui, theme, Variant::open(FpState::Empty, false, false));
-        });
-        spec::cluster(ui, theme, "permission denied (local)", |ui| {
-            card(ui, theme, Variant::open(FpState::ErrorPerm, false, false));
-        });
-        spec::cluster(ui, theme, "connection lost (remote)", |ui| {
-            card(ui, theme, Variant::open(FpState::ErrorConn, true, false));
-        });
-        spec::cluster(ui, theme, "multi-select (remote)", |ui| {
-            card(ui, theme, Variant::open(FpState::Loaded, true, true));
-        });
+        for (label, v) in STATE_CARDS {
+            spec::cluster(ui, theme, label, |ui| card(ui, theme, v));
+        }
     });
+    indicator::draw_no_profile_states_view(ui, theme);
 
     spec::meta(
         ui,
         theme,
         &[
-            ("loading", "Spinner · reads dir (remote: over SSH)"),
+            (
+                "loading",
+                "Spinner · title filepicker.loading · body loading_body_remote (remote) or loading_body_local (local) · no host in either, so a host and no profile name read the same",
+            ),
             ("empty", "folderOpen glyph · CenterState"),
             (
                 "error",
                 "danger glyph · title · reason · action below the block",
             ),
-            ("perm vs. conn", "Retry vs. Reconnect (resumes)"),
+            ("perm vs. conn", "Retry · disabled after session loss"),
+            (
+                "remote sentences",
+                "every frame draws the app's values: loading filepicker.loading + loading_body_remote · connection lost filepicker.error_conn.title with session_lost or timeout by cause · with or without a host, so no profile name (--ssh, --target-port, a profile saved with an empty name) needs no new key · never 127.0.0.1:<port>",
+            ),
             ("multi", "checkbox col · joined names · N selected"),
             ("Open", "disabled while loading / error / empty"),
         ],
@@ -388,7 +483,7 @@ pub fn draw_states(ui: &mut egui::Ui, theme: &Theme) {
     spec::note(
         ui,
         theme,
-        "The loaded example marks pipeline.yaml with a keyboard focus ring, separate from the selected row background. The multi-select example shows checkboxes, joined names and a selected count; it does not perform file operations.",
+        "The multi-select example shows checkboxes, joined names and a selected count; it does not perform file operations.",
     );
 }
 
@@ -438,9 +533,9 @@ pub fn draw_save_mode(ui: &mut egui::Ui, theme: &Theme) {
         ],
         &[
             TokenChip::new(
-                "accent-warning",
+                "accent-warning-raised",
                 "overwrite line",
-                theme.accent_warning().to_egui(),
+                theme.accent_warning_raised().to_egui(),
             ),
             TokenChip::new("input-bg", "name field", theme.input_bg().to_egui()),
             TokenChip::new(
@@ -703,43 +798,6 @@ fn header(ui: &mut egui::Ui, theme: &Theme, v: Variant) {
     });
 }
 
-/// 원격 user@host를 표시하는 배지.
-fn host_badge(ui: &mut egui::Ui, theme: &Theme, host: &str) {
-    let info = theme.accent_info().to_egui();
-    let font = egui::FontId::monospace(theme.font_size_caption.value());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(host.to_owned(), font, egui::Color32::PLACEHOLDER);
-    let glyph = theme.icon_glyph_size_xs.value();
-    let gap = theme.spacing_xs.value();
-    let pad_x = theme.spacing_sm.value();
-    let h = HOST_BADGE_H.value();
-    let w = pad_x * 2.0 + glyph + gap + galley.rect.width();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
-    let radius = theme.corner_radius.value();
-    ui.painter()
-        .rect_filled(rect, radius, info.gamma_multiply(theme.tint_fill_alpha()));
-    ui.painter().rect_stroke(
-        rect,
-        radius,
-        egui::Stroke::new(
-            theme.border_width.value(),
-            info.gamma_multiply(theme.tint_border_alpha()),
-        ),
-        egui::StrokeKind::Inside,
-    );
-    let gy = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + pad_x, rect.center().y - glyph * 0.5),
-        egui::vec2(glyph, glyph),
-    );
-    icons::REMOTE.image(glyph, info).paint_at(ui, gy);
-    let pos = egui::pos2(
-        rect.left() + pad_x + glyph + gap,
-        rect.center().y - galley.rect.height() * 0.5,
-    );
-    ui.painter().galley(pos, galley, info);
-}
-
 /// 행 컬럼 x좌표 — list header 와 `row` 가 동일 레이아웃을 공유.
 struct Cols {
     checkbox_x: Option<LogicalPx>,
@@ -768,8 +826,8 @@ fn cols(rect: egui::Rect, theme: &Theme, multi: bool) -> Cols {
     x += glyph + gap;
     let name_left = x;
     let mod_right = LogicalPx(rect.right()) - pad;
-    let size_right = mod_right - MOD_COL_W - gap;
-    let name_right = size_right - SIZE_COL_W - gap;
+    let size_right = mod_right - theme.fp_modified_col_width() - gap;
+    let name_right = size_right - theme.fp_size_col_width() - gap;
     Cols {
         checkbox_x,
         icon_x,
@@ -817,7 +875,7 @@ fn list_header(ui: &mut egui::Ui, theme: &Theme, w: LogicalPx, multi: bool) {
         ),
     );
     let c = cols(rect, theme, multi);
-    let font = egui::FontId::monospace(theme.font_size_micro.value());
+    let font = tasty_ui_widgets::label_font(theme.font_size_micro.value());
     let muted = theme.text_muted().to_egui();
     ui.painter().text(
         egui::pos2(c.name_left.value(), rect.center().y),
@@ -842,135 +900,6 @@ fn list_header(ui: &mut egui::Ui, theme: &Theme, w: LogicalPx, multi: bool) {
     );
 }
 
-struct RowState {
-    multi: bool,
-    checked: bool,
-    selected: bool,
-    focus: bool,
-    inert: bool,
-    file_tooltip: &'static str,
-}
-fn row(ui: &mut egui::Ui, theme: &Theme, r: &Row, state: RowState) {
-    let RowState {
-        multi,
-        checked,
-        selected,
-        focus,
-        inert,
-        file_tooltip,
-    } = state;
-    let w = ui.available_width();
-    let h = row_height(theme);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(w, h.value()), egui::Sense::hover());
-    if inert {
-        response.on_hover_text(file_tooltip);
-    }
-    if selected {
-        ui.painter()
-            .rect_filled(rect, 0.0, theme.surface_active().to_egui());
-        let bar = egui::Rect::from_min_size(
-            rect.min,
-            egui::vec2(theme.selection_edge_width.value(), rect.height()),
-        );
-        ui.painter()
-            .rect_filled(bar, 0.0, theme.accent_primary().to_egui());
-    }
-    if focus {
-        // outlineOffset -1 흉내 — rect 안쪽 1px.
-        ui.painter().rect_stroke(
-            rect.shrink(theme.border_width.value() * 0.5),
-            0.0,
-            egui::Stroke::new(theme.border_width.value(), theme.accent_primary().to_egui()),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let c = cols(rect, theme, multi);
-    let glyph_size = theme.icon_glyph_size_md.value();
-    if let Some(cx) = c.checkbox_x {
-        let mut chk = checked;
-        let cb_rect = egui::Rect::from_min_size(
-            egui::pos2(cx.value(), rect.center().y - glyph_size * 0.5),
-            egui::vec2(glyph_size, glyph_size),
-        );
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cb_rect));
-        checkbox(
-            &mut child,
-            theme,
-            &mut chk,
-            "",
-            true,
-            tasty_ui_widgets::Ground::Panel,
-        );
-    }
-    let (icon_glyph, icon_color): (MockGlyph, egui::Color32) = if r.folder {
-        (
-            icons::FOLDER,
-            if selected {
-                theme.text_on_active()
-            } else {
-                theme.accent_primary()
-            }
-            .to_egui(),
-        )
-    } else {
-        (
-            icons::FILE,
-            if inert {
-                theme.fp_folder_file_fg()
-            } else if selected {
-                theme.text_on_active()
-            } else {
-                theme.text_muted()
-            }
-            .to_egui(),
-        )
-    };
-    let ir = egui::Rect::from_min_size(
-        egui::pos2(c.icon_x.value(), rect.center().y - glyph_size * 0.5),
-        egui::vec2(glyph_size, glyph_size),
-    );
-    icon_glyph.image(glyph_size, icon_color).paint_at(ui, ir);
-    let name_color = if inert {
-        theme.fp_folder_file_fg()
-    } else if selected {
-        theme.text_on_active()
-    } else {
-        theme.text_secondary()
-    };
-    let name_font = egui::FontId::proportional(theme.font_size_body.value());
-    let name_text = elide(ui, r.name, name_font.clone(), c.name_right - c.name_left);
-    ui.painter().text(
-        egui::pos2(c.name_left.value(), rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        name_text,
-        name_font,
-        name_color.to_egui(),
-    );
-    let mono_caption = egui::FontId::monospace(theme.font_size_caption.value());
-    let muted = if inert {
-        theme.fp_folder_file_fg()
-    } else if selected {
-        theme.text_on_active()
-    } else {
-        theme.text_muted()
-    }
-    .to_egui();
-    ui.painter().text(
-        egui::pos2(c.size_right.value(), rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        r.size,
-        mono_caption.clone(),
-        muted,
-    );
-    ui.painter().text(
-        egui::pos2(c.mod_right.value(), rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        r.modified,
-        mono_caption,
-        muted,
-    );
-}
-
 fn body(ui: &mut egui::Ui, theme: &Theme, v: Variant, body_h: LogicalPx) {
     let multi = v.multi;
     match v.state {
@@ -990,29 +919,34 @@ fn body(ui: &mut egui::Ui, theme: &Theme, v: Variant, body_h: LogicalPx) {
             );
             col.set_clip_rect(rect.intersect(ui.clip_rect()));
             col.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            let inert_files = matches!(v.mode, Mode::Folder { .. });
             for f in FILES {
-                let (selected, focus) = if v.folder_sel {
-                    (f.name == FOLDER_SEL, false)
-                } else {
-                    match v.mode {
-                        Mode::Save(save) => (save.selected() == Some(f.name), false),
-                        Mode::Folder {selected, ..} => (selected && f.name == FOLDER_SEL, false),
-                        Mode::Open => (
-                            !multi && f.name == "README.md",
-                            !multi && f.name == "pipeline.yaml",
-                        ),
-                    }
+                let state = RowState {
+                    multi,
+                    checked: multi && MULTI_PICKED.contains(&f.name),
+                    selected: v.selected_row() == Some(f.name),
+                    focus: v.focus_row == Some(f.name),
+                    hover: v.hover_row == Some(f.name),
+                    inert: inert_files && !f.folder,
+                    file_tooltip: folder::file_tooltip(v),
                 };
-                let checked = multi && MULTI_PICKED.contains(&f.name);
-                row(&mut col, theme, f, RowState {multi, checked, selected, focus, inert: matches!(v.mode, Mode::Folder {..}) && !f.folder, file_tooltip: folder::file_tooltip(v)});
+                row(&mut col, theme, f, state);
             }
         }
+        // 로딩·연결 끊김은 디자인 정본 `gallery/parts/overlay-frames.jsx` 의 `FilePickerFrame` 처럼 호스트가
+        // 있든 없든 앱 값을 그린다. 앱 키에는 호스트가 없어 프로필 이름이 없는 attach 도 같은 글자다.
         FpState::Loading => center(
             ui,
             theme,
             v.w,
             body_h,
-            CenterState::loading("Loading folder…").sub_line(Some(if matches!(v.mode, Mode::Folder { .. }) { crate::i18n::t("filepicker.loading_body_local") } else { "Reading the directory over SSH." })),
+            CenterState::loading(crate::i18n::t("filepicker.loading")).sub_line(Some(
+                crate::i18n::t(if v.remote {
+                    "filepicker.loading_body_remote"
+                } else {
+                    "filepicker.loading_body_local"
+                }),
+            )),
         ),
         FpState::Empty => center(
             ui,
@@ -1032,16 +966,18 @@ fn body(ui: &mut egui::Ui, theme: &Theme, v: Variant, body_h: LogicalPx) {
                 ))
                 .action("Retry", Some(icons::REFRESH)),
         ),
-        FpState::ErrorConn => center(
+        FpState::ErrorConn | FpState::ErrorConnTimeout => center(
             ui,
             theme,
             v.w,
             body_h,
-            CenterState::error("Remote connection lost")
-                .sub_line(Some(
-                    "The SSH tunnel dropped. Reconnect to resume browsing from the last folder.",
-                ))
-                .action("Reconnect", Some(icons::REFRESH)),
+            CenterState::error(crate::i18n::t("filepicker.error_conn.title"))
+                .sub_line(Some(crate::i18n::t(if v.state == FpState::ErrorConnTimeout {
+                    "filepicker.error_conn.timeout"
+                } else {
+                    "filepicker.error_conn.session_lost"
+                })))
+                .action(crate::i18n::t("filepicker.error_conn.reconnect"), Some(icons::REFRESH)).action_enabled(v.state != FpState::ErrorConn),
         ),
     }
 }

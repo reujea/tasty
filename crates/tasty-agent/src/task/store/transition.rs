@@ -1,10 +1,13 @@
 //! 상태 전이와 그 뒤의 하류 readiness·fallback 전파.
 
+use super::super::input_wait::{self, WaitClosed};
 use super::super::record_limit;
+use super::super::workflow::run::same_membership;
 use super::super::{
     InlineFallbackSpec, OnFailure, Task, TaskGraph, TaskId, TaskResult, TaskState,
     is_valid_transition,
 };
+use super::workflow_own::RunTaskOp;
 use super::{
     TaskCreateOpts, TaskStore, WorkspaceId, record_result, settle_target, settle_typed_terminal,
 };
@@ -24,6 +27,7 @@ impl TaskStore<'_> {
         let mut task = self
             .get(workspace_id, id)?
             .ok_or_else(|| AgentError::TaskNotFound(id.clone()))?;
+        self.guard_run_task(workspace_id, &task, RunTaskOp::SetState)?;
         if !is_valid_transition(&task.state, &new_state) {
             return Err(AgentError::InvalidTransition {
                 from: task.state.name().to_string(),
@@ -54,6 +58,16 @@ impl TaskStore<'_> {
                 super::super::postprocess::close_phase(&mut task);
             }
             _ => {}
+        }
+        // Running 을 떠나는 쓰기가 열린 입력 대기를 닫는다.
+        if !matches!(new_state, TaskState::Running)
+            && let Some(attempt) = task.attempt.as_mut()
+        {
+            let otherwise = match new_state {
+                TaskState::Cancelled => WaitClosed::Cancelled,
+                _ => WaitClosed::AttemptEnded,
+            };
+            input_wait::close_on_end(attempt, otherwise, now_ms);
         }
         task.state = new_state.clone();
         self.put(&task)?;
@@ -159,12 +173,18 @@ impl TaskStore<'_> {
                 .map(|t| t.id.clone())
                 .collect();
             // inline 경로: self.metadata.fallback_of 가 main id — main 을 찾으려면 reverse lookup.
+            // main 은 같은 실행·job 의 task 만 본다(실행 밖 task 의 표지가 실행 main 을 가리켜도
+            // 실행 경계를 넘지 않는다). 실행 밖 task 끼리는 지금처럼 본다.
             let mut inline_main_ids: Vec<TaskId> = Vec::new();
             if let Some(self_task) = all_now.iter().find(|t| t.id == *id)
                 && let Some(main_id) = self_task
                     .metadata
                     .get("fallback_of")
                     .and_then(|v| v.as_str())
+                && all_now
+                    .iter()
+                    .find(|t| t.id == main_id)
+                    .is_none_or(|main| same_membership(main, self_task))
             {
                 inline_main_ids.push(main_id.to_string());
             }
@@ -218,8 +238,10 @@ impl TaskStore<'_> {
         now_ms: u64,
     ) -> Result<Option<Task>> {
         let existing = self.list(workspace_id)?;
+        // 이미 만든 fallback 은 main 과 같은 실행·job 의 task 만 센다.
         let already = existing.iter().any(|t| {
             t.metadata.get("fallback_of").and_then(|v| v.as_str()) == Some(main_task.id.as_str())
+                && same_membership(t, main_task)
         });
         if already {
             return Ok(None);
@@ -228,11 +250,26 @@ impl TaskStore<'_> {
         if !metadata.is_object() {
             metadata = serde_json::json!({});
         }
+        // 호출자가 inline spec 에 넣은 예약 키는 받지 않는다. 소속은 main 에서만 이어받는다.
+        if let Some(key) = super::super::workflow::run::reserved_key_in(&metadata) {
+            return Err(AgentError::InvalidArgument(
+                super::super::workflow::run::reserved_key_message(key),
+            ));
+        }
         if let Some(obj) = metadata.as_object_mut() {
             obj.insert(
                 "fallback_of".into(),
                 serde_json::Value::String(main_task.id.clone()),
             );
+            // 실행에 속한 main 의 fallback 은 같은 job 에 속한다.
+            for key in [
+                super::super::workflow::run::META_RUN,
+                super::super::workflow::run::META_JOB,
+            ] {
+                if let Some(v) = main_task.metadata.get(key) {
+                    obj.insert(key.into(), v.clone());
+                }
+            }
         }
         let opts = TaskCreateOpts {
             workspace_id,
@@ -244,8 +281,14 @@ impl TaskStore<'_> {
             on_failure: spec.on_failure,
             metadata,
             now_ms,
+            // 실패한 task 를 대신하므로 같은 surface 가 만든 것으로 둔다.
+            created_by_surface: main_task.created_by_surface,
         };
-        Ok(Some(self.create(opts)?))
+        Ok(Some(self.create_with_contract(
+            opts,
+            None,
+            super::Membership::Inherited,
+        )?))
     }
 
     /// task의 result를 기록 (state 전이는 별도). 보통 set_state(Succeeded/Failed) 전에 호출.

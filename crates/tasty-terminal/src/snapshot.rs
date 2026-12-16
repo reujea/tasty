@@ -1,7 +1,7 @@
 //! attach 초기 화면을 VT 바이트로 만들어 mirror의 feed_bytes에 전달한다.
 //! 이후 변화는 raw PTY 출력으로 보낸다. 현재 화면·커서·주요 모드만 포함하며
-//! 스크롤백은 포함하지 않는다. 색·굵기·dim·italic·밑줄·blink·reverse·invisible·
-//! strikethrough·overline을 기록하되 일부 밑줄 모양은 단일 밑줄로 근사한다.
+//! 스크롤백은 포함하지 않는다. 색·굵기·dim·italic·밑줄 모양·밑줄 색·blink·reverse·invisible·
+//! strikethrough·overline을 칸과 현재 펜에 기록한다. vertical_align과 하이퍼링크는 기록하지 않는다.
 
 use termwiz::cell::{CellAttributes, Intensity, Underline};
 use termwiz::color::ColorAttribute;
@@ -15,19 +15,40 @@ impl TerminalState {
         let mut out: Vec<u8> = Vec::new();
 
         // 모드 복원 — mirror 가 동일 모드를 갖도록 화면 내용보다 먼저 emit.
+        // 재동기화는 같은 mirror 에 snapshot 을 다시 넣으므로 꺼진 모드도 명시적으로 끈다.
+        // 켜진 것만 보내면 끊긴 사이 원본이 끈 마우스 트래킹이 mirror 에 남아 셸에 보고가 찍힌다.
         // alt-screen 이면 alternate surface 로 전환(이후 self.surface() 가 그 surface).
-        if self.is_alternate_screen() {
-            out.extend_from_slice(b"\x1b[?1049h");
-        }
-        if self.application_cursor_keys() {
-            out.extend_from_slice(b"\x1b[?1h");
-        }
-        if self.bracketed_paste() {
-            out.extend_from_slice(b"\x1b[?2004h");
+        // 끌 때는 1047 을 쓴다. 1049 끄기는 저장 커서를 소비하므로, 이미 primary 인 mirror 에
+        // 보내면 원본과 같이 남아 있던 저장 커서를 mirror 에서만 지운다. 1047 이 지키는 것은 화면과
+        // 이미 같은 저장 커서까지다. 원본만 1049l 을 받아 mirror 에만 남은 저장 커서는 지우지 못한다.
+        out.extend_from_slice(if self.is_alternate_screen() {
+            b"\x1b[?1049h"
+        } else {
+            b"\x1b[?1047l"
+        });
+        // 마우스 비트는 켜는 것을 먼저 보낸다. 끄는 것이 먼저면 실효 트래킹이 None 을 거쳐
+        // mirror 만 캡처 안내를 다시 준비한다.
+        let tracking = self.mouse_tracking;
+        let mouse = [
+            (1000, tracking.click),
+            (1002, tracking.cell_motion),
+            (1003, tracking.any_event),
+        ];
+        let mouse_on = mouse.iter().filter(|(_, on)| *on);
+        let mouse_off = mouse.iter().filter(|(_, on)| !*on);
+        let before = [
+            (1, self.application_cursor_keys()),
+            (2004, self.bracketed_paste()),
+        ];
+        let after = [(1006, self.sgr_mouse()), (1004, self.focus_tracking())];
+        for &(code, on) in before.iter().chain(mouse_on).chain(mouse_off).chain(&after) {
+            let suffix = if on { 'h' } else { 'l' };
+            out.extend_from_slice(format!("\x1b[?{code}{suffix}").as_bytes());
         }
 
-        // clear + home, 그리고 SGR 초기화.
-        out.extend_from_slice(b"\x1b[2J\x1b[H\x1b[0m");
+        // SGR 초기화를 먼저 한다. 같은 mirror에 다시 넣으면 앞 snapshot이 복원한 펜의 배경으로
+        // 소거되기 때문이다.
+        out.extend_from_slice(b"\x1b[0m\x1b[2J\x1b[H");
 
         let surface: &TwSurface = self.surface();
         let lines = surface.screen_lines();
@@ -67,13 +88,15 @@ impl TerminalState {
             }
         }
 
-        // 속성 초기화 후 커서 위치 복원(1-based row;col).
-        out.extend_from_slice(b"\x1b[0m");
+        // 뒤이어 SGR 없이 오는 출력이 원본과 같은 속성을 갖도록 펜과 커서 위치(1-based)를 복원한다.
+        out.extend_from_slice(sgr_for(&self.current_pen).as_bytes());
         let (cx, cy) = surface.cursor_position();
         out.extend_from_slice(format!("\x1b[{};{}H", cy + 1, cx + 1).as_bytes());
-        if !self.cursor_visible() {
-            out.extend_from_slice(b"\x1b[?25l");
-        }
+        out.extend_from_slice(if self.cursor_visible() {
+            b"\x1b[?25h"
+        } else {
+            b"\x1b[?25l"
+        });
 
         out
     }
@@ -93,10 +116,13 @@ fn sgr_for(attrs: &CellAttributes) -> String {
     }
     match attrs.underline() {
         Underline::None => {}
+        Underline::Single => codes.push("4".to_string()),
         Underline::Double => codes.push("21".to_string()),
-        // single/curly/dotted/dashed는 단일 밑줄로 근사한다.
-        _ => codes.push("4".to_string()),
+        Underline::Curly => codes.push("4:3".to_string()),
+        Underline::Dotted => codes.push("4:4".to_string()),
+        Underline::Dashed => codes.push("4:5".to_string()),
     }
+    push_underline_color(&mut codes, &attrs.underline_color());
     match attrs.blink() {
         termwiz::cell::Blink::None => {}
         termwiz::cell::Blink::Slow => codes.push("5".to_string()),
@@ -119,6 +145,22 @@ fn sgr_for(attrs: &CellAttributes) -> String {
     push_color(&mut codes, &attrs.background(), true);
 
     format!("\x1b[{}m", codes.join(";"))
+}
+
+/// 밑줄 색을 콜론 형식으로 push. 58을 모르는 파서가 `;` 형식의 뒤 숫자를 깜빡임(5)이나 취소선(9) 같은
+/// 별도 코드로 읽지 않게 한다.
+fn push_underline_color(codes: &mut Vec<String>, color: &ColorAttribute) {
+    match color {
+        ColorAttribute::Default => {}
+        ColorAttribute::PaletteIndex(idx) => codes.push(format!("58:5:{idx}")),
+        ColorAttribute::TrueColorWithPaletteFallback(srgba, _)
+        | ColorAttribute::TrueColorWithDefaultFallback(srgba) => {
+            let r = (srgba.0 * 255.0).round() as u8;
+            let g = (srgba.1 * 255.0).round() as u8;
+            let b = (srgba.2 * 255.0).round() as u8;
+            codes.push(format!("58:2::{r}:{g}:{b}"));
+        }
+    }
 }
 
 /// 색 속성을 SGR 코드로 push. `background=true` 면 배경(40/48/100 계열), 아니면 전경.

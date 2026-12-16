@@ -1,11 +1,8 @@
 //! Painting and interaction for one tab slot.
 
 use super::{PaneTabBarView, PaneTabBarsOutput, PaneTabBarsProps, TabBarAction};
-use crate::adapters::ui::{icons, zoomed_px};
+use crate::adapters::ui::icons;
 use tasty_type_geometry::length::LogicalPx;
-
-/// 점 형태의 활성 표시 지름. 대응 역할 토큰이 없어 별도로 두며 밑줄 두께와 구분한다.
-const TAB_ACTIVE_DOT_SIZE: LogicalPx = LogicalPx(4.0);
 
 /// Inputs shared by the tab slots in one clipped pane strip.
 pub(super) struct TabRenderContext<'a, 'props> {
@@ -80,7 +77,7 @@ pub(super) fn draw_tab(
             }
             ActiveTabIndicator::Fill => {}
             ActiveTabIndicator::Dot => {
-                let r = zoomed_px(th, TAB_ACTIVE_DOT_SIZE).value() * 0.5;
+                let r = th.tab_indicator_dot_size().value() * 0.5;
                 let center = egui::pos2(tab_rect.center().x, tab_rect.min.y + r * 2.0);
                 painter.circle_filled(center, r, th.tab_indicator());
             }
@@ -183,9 +180,9 @@ pub(super) fn draw_tab(
             tab_clip,
             tab_id,
             if pending {
-                egui::Sense::click()
+                super::POINTER_CLICK
             } else {
-                egui::Sense::click_and_drag()
+                super::POINTER_CLICK_AND_DRAG
             },
         );
         // close 버튼 (active or hover) — 우측 끝. 클릭은
@@ -207,7 +204,7 @@ pub(super) fn draw_tab(
             let cr = ui.interact(
                 close_rect,
                 egui::Id::new(("tabclose", info.pane_id, i)),
-                egui::Sense::click(),
+                super::POINTER_CLICK,
             );
             if cr.hovered() {
                 painter.rect_filled(
@@ -310,6 +307,7 @@ fn tab_fill_and_ink(
     };
     let ink = match kind {
         None if hovered => th.tab_fg_hover(),
+        None if !is_active && bg == th.tab_bg_raised() => th.tab_fg_raised(),
         kind => tasty_ui_widgets::tab_title_color(th, kind.map(Into::into), is_active),
     };
     (fill, ink)
@@ -447,6 +445,7 @@ fn paint_html_script_marker(
     use tasty_ui_widgets::HtmlScriptMarkerKind;
     let tooltip = crate::i18n::t(match marker.kind {
         HtmlScriptMarkerKind::Blocked => "banner.html_script.marker_blocked",
+        HtmlScriptMarkerKind::Allowed if marker.web => "banner.html_script.marker_allowed_web",
         HtmlScriptMarkerKind::Allowed => "banner.html_script.marker_allowed",
     });
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slot).id_salt((

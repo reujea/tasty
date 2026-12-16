@@ -1,6 +1,7 @@
 //! Apply ordered incoming events to windowed or parked mirror engines.
 
 mod apply_event;
+mod copies;
 
 #[cfg(test)]
 mod capture_tests;
@@ -12,41 +13,56 @@ mod close_order_tests;
 mod home_probe_tests;
 #[cfg(test)]
 mod http_tests;
+#[cfg(test)]
+mod last_surface_close_tests;
 mod list_dir;
+#[cfg(test)]
+mod object_lifecycle_tests;
+#[cfg(test)]
+mod popup_boundary_tests;
 mod remote_entry;
 #[cfg(test)]
 mod remote_entry_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 use super::agent_origin;
 use super::connection::find_parked_with_workspace;
+use super::deliver_git_query_result;
+use super::mirror_objects::MirrorObjects;
 use super::navigation::{capture_focused_remote, restore_focus_after_delta, set_focus_to_surface};
 use super::projection::{build_mirror_workspace, lease_mirror_ids, mirror_id_needs};
 use super::resources::{
-    destroy_mirror_markdown_surfaces, install_mirror_fallbacks, push_markdown_changed,
-    push_markdown_content_result,
+    install_mirror_fallbacks, push_markdown_changed, push_markdown_content_result,
 };
+use super::round_intake::RoundIntake;
 use super::survivors::{keep_terminal_resize_state, merge_survivor_mapping};
 use super::user_waits;
 use crate::app::App;
-use crate::app::attach_client::{GIT_VIEWER_PLUGIN_ID, GIT_VIEWER_QUERY_RESULT_EVENT};
 use crate::app::window_access::engines_mut;
 use crate::ipc::stream::StreamTag;
 use crate::runtime::engine_access::EngineMut;
 use crate::runtime::engine_session::EngineId;
+use crate::state::navigation::SelectionScratch;
 use crate::view::ui::View as _;
 use apply_event::apply_one_mirror_event;
 use serde_json::Value;
-use std::sync::atomic::Ordering;
 use tasty_remote::client_session::{
     AttachClientSession, MirrorEvent, PendingOpFocus, SessionState,
 };
 
 impl App {
+    /// 출력 회차 하나: 관측 → 설치 → 이벤트 적용 → 처리.
+    ///
     /// 창이 있는 engine, parked engine 순서로 적용 대상을 찾은 뒤 출력 버퍼를 비운다.
     /// 대상이 없으면 버퍼를 유지한다. 고아 판정·정리도 같은 engine 범위를 확인해야 한다.
     pub(crate) fn apply_attach_client_output(&mut self) {
-        self.poll_pending_mirror_installs();
+        let intake = self.observe_round();
+        self.finish_round(intake);
+    }
+
+    /// 관측 뒤의 단계. 같은 회차의 판정은 모두 `intake`와 관측 단계가 쓴 표지·고정 사유를 쓴다.
+    pub(crate) fn finish_round(&mut self, intake: RoundIntake) {
+        self.poll_pending_mirror_installs(&intake);
         super::op_runs::end_closed_connections();
         if self.remote.sessions.is_empty() {
             return;
@@ -56,22 +72,22 @@ impl App {
         let mut unknown_close: Vec<u32> = Vec::new();
         let mut reconnecting: Vec<usize> = Vec::new();
         let mut resyncing: Vec<usize> = Vec::new();
+        let mut stopped: Vec<(usize, bool)> = Vec::new();
         for idx in 0..self.remote.sessions.len() {
-            let (local_ws, disconnected, state, anchor_ws_id) = {
+            let (local_ws, phase, saved_row) = {
                 let sess = &self.remote.sessions[idx];
                 (
                     sess.state.local_workspace,
-                    sess.transport.disconnected.load(Ordering::SeqCst),
                     sess.state.phase,
-                    sess.state.anchor_ws_id,
+                    sess.state.saved_row,
                 )
             };
 
-            let host = mirror_output_host(
-                self.find_main_with_workspace(local_ws),
-                self.engines().parked_with_ids().map(|(id, e)| (id, e.core)),
-                local_ws,
-            );
+            // 막힌 저장 행은 손실 복구로도 다시 붙지 않는다. 이벤트 적용은 복구 안내를 내지 않고, 처리는
+            // 재동기화 대신 멈춘다.
+            let blocked = saved_row.is_some_and(|row| self.row_blocked(row));
+            let host = mirror_engine_host(self, local_ws);
+            let previous = self.popup_layout_before_mirror(host.and_then(|h| h.engine_id(self)));
             // delta 뒤의 출력도 갱신된 ID 매핑을 써야 하므로 세션을 복제하지 않고 나눠 빌린다.
             match host {
                 Some(MirrorOutputHost::Window(wid)) => {
@@ -79,7 +95,10 @@ impl App {
                     let mut pair = engines_mut!(self).window_pair(wid);
                     let mut mirror_host = pair.as_mut().map(|(m, engine)| {
                         let view = m.base.state.identity();
-                        MirrorHost::windowed(&mut m.state, engine).for_view(view)
+                        MirrorHost::windowed(&mut m.state, engine)
+                            .for_view(view)
+                            .row_blocked(blocked)
+                            .with_copies(&mut self.attach_copies)
                     });
                     if let Some(host) = mirror_host.as_mut() {
                         resume_resync_in_window(sess, host);
@@ -95,33 +114,31 @@ impl App {
                     let (state, mut engine) = engines_mut!(self)
                         .parked_session(id)
                         .expect("mirror_output_host가 방금 찾은 parked engine");
-                    apply_pending_mirror_output(
-                        sess,
-                        Some(MirrorHost::parked(state, &mut engine)),
-                        &mut self.plugin_manager,
-                    );
+                    let host = MirrorHost::parked(state, &mut engine)
+                        .row_blocked(blocked)
+                        .with_copies(&mut self.attach_copies);
+                    apply_pending_mirror_output(sess, Some(host), &mut self.plugin_manager);
                 }
                 None => {}
             }
+            self.finish_mirror_popup_layout(previous);
             // 같은 묶음에 손실 통지와 EOF가 올 수 있어 이벤트 적용 뒤 재attach 여부를 확인한다.
-            let sess = &self.remote.sessions[idx];
-            let installing = self
-                .state
-                .mirror_attempts
-                .installing_epoch(sess.state.local_workspace, &sess.transport.frame_tx.epoch());
-            let (disposition, unknown) = decide_session_end(
-                sess,
-                disconnected,
-                state,
-                anchor_ws_id.is_some(),
-                installing,
-            );
+            let sess = &mut self.remote.sessions[idx];
+            let events_deferred = sess.transport.output.has_pending();
+            let (disposition, unknown) = route_session_end(sess, phase, events_deferred, blocked);
             if unknown {
                 unknown_close.push(sess.state.local_workspace);
             }
             match disposition {
                 DisconnectDisposition::Resync => resyncing.push(idx),
                 DisconnectDisposition::Reconnect => reconnecting.push(idx),
+                DisconnectDisposition::Stop if saved_row.is_some() => stopped.push((idx, false)),
+                DisconnectDisposition::StopThenConnect if saved_row.is_some() => {
+                    stopped.push((idx, true))
+                }
+                DisconnectDisposition::Stop | DisconnectDisposition::StopThenConnect => {
+                    dead.push(idx)
+                }
                 DisconnectDisposition::Cleanup => dead.push(idx),
                 DisconnectDisposition::ServerClosed => closed.push(idx),
                 DisconnectDisposition::None => {}
@@ -129,50 +146,138 @@ impl App {
         }
         for &idx in &resyncing {
             if !self.resync_session(idx) {
-                if self.remote.sessions[idx].state.anchor_ws_id.is_some() {
+                if self.remote.sessions[idx].state.saved_row.is_some() {
                     reconnecting.push(idx);
                 } else {
                     dead.push(idx);
                 }
             }
         }
+        self.play_attach_notification_sounds();
         // 이번 묶음에서 받은 원격 자식 통지·결과를 세션이 정리되기 전에 적용한다.
         self.pump_agent_children();
         self.pump_terminal_reads();
+        self.pump_graph_hops();
+        self.pump_file_downloads();
         self.notify_unknown_closes(unknown_close);
         for &idx in &reconnecting {
-            self.enter_reconnecting(idx);
+            self.reconnect_ended_session(idx);
         }
+        let restart: Vec<u32> = stopped
+            .iter()
+            .filter_map(|&(idx, connect_after)| self.stop_saved_row(idx, connect_after))
+            .collect();
+        self.fail_copies_of_ending_sessions(&[dead.as_slice(), &closed].concat());
         self.end_sessions(&dead, &closed);
+        // 멈춤 뒤에 미룬 명시 연결을 지금 시작한다. 세션 인덱스가 바뀐 뒤라 행으로 찾는다.
+        for row in restart {
+            self.connect_after_stop(row);
+        }
     }
 }
-/// 이벤트를 적용한 뒤 세션의 끝을 정한다. 단절·phase·anchor는 이벤트 적용 전에 읽은 값이다.
+
+/// 이벤트를 적용한 뒤 세션의 끝을 정한다. `phase`는 이벤트 적용 전에 읽은 값이다.
 /// 두 번째 값은 회신 없이 끝난 서버 닫기가 있어 결과를 모른다고 알려야 하는지다.
-fn decide_session_end(
-    sess: &AttachClientSession,
-    disconnected: bool,
+///
+/// 순서: 서버 닫기 성공 회신 → 관측·설치 단계가 지금 전송에 정한 멈춤 → 관측한 끝(처리하지 않은 것만).
+/// 정한 멈춤은 ID 예약을 기다리는 이벤트가 남아 있으면 다음 회차로 미룬다. 그 이벤트에 닫기 회신이
+/// 있을 수 있기 때문이다. 미룬 동안 명시적 연결이 와 멈춤에 연결 의사를 남겼으면 `StopThenConnect`다.
+/// 서버 닫기 성공 회신이 같은 회차에 있으면 그 의사는 세션과 함께 버려진다. `blocked`는 저장 행이 막혀 있다는 뜻이다. 막힌 행의 손실 복구(재동기화)는
+/// 멈춤이 되고, 같은 이유로 남은 이벤트가 있으면 지금 전송의 멈춤으로 미룬다.
+fn route_session_end(
+    sess: &mut AttachClientSession,
     phase: SessionState,
-    anchored: bool,
-    installing: bool,
+    events_deferred: bool,
+    blocked: bool,
 ) -> (DisconnectDisposition, bool) {
-    let disposition = session_end(
-        sess.state.workspace_close,
-        installing,
-        disconnect_disposition(disconnected, phase, sess.resync_released(), anchored),
-    );
-    let unknown = matches!(
-        disposition,
-        DisconnectDisposition::Resync
-            | DisconnectDisposition::Reconnect
-            | DisconnectDisposition::Cleanup
-    ) && super::workspace_close::close_result_unknown(sess);
+    let disposition =
+        if sess.state.workspace_close == tasty_remote::client_session::WorkspaceClose::Closed {
+            DisconnectDisposition::ServerClosed
+        } else if sess
+            .state
+            .stop_after_events
+            .as_ref()
+            .is_some_and(|stop| stop.is_for(&sess.transport.frame_tx.epoch()))
+        {
+            if events_deferred {
+                DisconnectDisposition::None
+            } else {
+                match sess.state.stop_after_events.take() {
+                    Some(stop) if stop.connect_after => DisconnectDisposition::StopThenConnect,
+                    _ => DisconnectDisposition::Stop,
+                }
+            }
+        } else {
+            // 다른 전송에 정한 멈춤은 지금 전송의 것이 아니다.
+            sess.state.stop_after_events = None;
+            match classify_observed_end(sess, phase) {
+                DisconnectDisposition::Resync if blocked && events_deferred => {
+                    sess.state.stop_after_events =
+                        Some(tasty_remote::client_session::DeferredStop::new(
+                            sess.transport.frame_tx.epoch(),
+                        ));
+                    DisconnectDisposition::None
+                }
+                DisconnectDisposition::Resync if blocked => DisconnectDisposition::Stop,
+                observed => observed.after_discard(sess, phase, events_deferred),
+            }
+        };
+    // 결과 불명은 Connected 세션의 끝을 처리하는 이 자리에서 알리고 그 요청에 알렸다고 기록한다. 재연결
+    // 중인 세션의 멈춤은 여기서 알리지 않는다. 같은 epoch 에서 다시 처리되는 Connected 세션과 사용자 끊기는
+    // 기록을 보고 다시 알리지 않는다.
+    let unknown = phase == SessionState::Connected
+        && matches!(
+            disposition,
+            DisconnectDisposition::Resync
+                | DisconnectDisposition::Reconnect
+                | DisconnectDisposition::Stop
+                | DisconnectDisposition::StopThenConnect
+                | DisconnectDisposition::Cleanup
+        )
+        && super::workspace_close::take_unknown_close_notice(sess);
     (disposition, unknown)
+}
+
+/// 관측 단계가 기록한 끝을 한 번만 분류한다. 지금 전송의 끝이 아니거나 이미 분류한 끝은 None이다.
+/// 강제 끊김은 정식 종료라 재연결·재동기화하지 않는다.
+fn classify_observed_end(
+    sess: &mut AttachClientSession,
+    phase: SessionState,
+) -> DisconnectDisposition {
+    let current = sess.transport.frame_tx.epoch();
+    let resync_released = sess.resync_released();
+    let saved = sess.state.saved_row.is_some();
+    let Some(end) = sess
+        .state
+        .observed_end
+        .as_mut()
+        .filter(|end| !end.routed && end.epoch.same(&current))
+    else {
+        return DisconnectDisposition::None;
+    };
+    end.routed = true;
+    if phase != SessionState::Connected {
+        return DisconnectDisposition::None;
+    }
+    if end.reason == tasty_remote::transport_end::EndReason::Forced {
+        return DisconnectDisposition::Stop;
+    }
+    disconnect_disposition(true, phase, resync_released, saved)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MirrorOutputHost {
     Window(winit::window::WindowId),
     Parked(EngineId),
+}
+
+impl MirrorOutputHost {
+    pub(super) fn engine_id(self, app: &App) -> Option<EngineId> {
+        match self {
+            Self::Window(window) => app.engines.of_window(window),
+            Self::Parked(engine) => Some(engine),
+        }
+    }
 }
 
 /// 창이 있는 engine을 우선하고 없으면 parked engine에서 찾는다. None이면 버퍼를 비우지 않는다.
@@ -198,46 +303,34 @@ fn mirror_output_host<'a>(
 /// 출력 적용·정리·고아 판정이 공유하는 parked engine 검색. 여러 항목 모두 확인한다.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DisconnectDisposition {
+pub(super) enum DisconnectDisposition {
     None,
     Resync,
     Reconnect,
+    /// 재연결·재동기화하지 않고 멈춘다. 저장된 원격 행은 끊긴 행으로 남고, 에이전트 mirror는 정리한다.
+    /// 서버의 강제 끊기와 관측·설치 단계가 정한 멈춤이 여기로 온다.
+    Stop,
+    /// 정한 멈춤을 적용한 뒤 미룬 동안 받은 명시적 연결을 잇는다(`App::stop_saved_row`).
+    StopThenConnect,
     Cleanup,
     /// 서버가 workspace를 닫았다고 회신했다. 재연결 없이 로컬에서 정리한다.
     ServerClosed,
 }
 
-/// 이벤트를 적용한 뒤 세션의 처리를 정한다. 서버 닫기 성공 회신은 같은 묶음의 EOF나 뒤따를 EOF,
-/// 진행 중인 재연결 설치보다 우선한다. 그 밖에 설치 continuation이 이 epoch를 소유하면 기다린다.
-fn session_end(
-    close: tasty_remote::client_session::WorkspaceClose,
-    installing: bool,
-    disconnect: DisconnectDisposition,
-) -> DisconnectDisposition {
-    if close == tasty_remote::client_session::WorkspaceClose::Closed {
-        DisconnectDisposition::ServerClosed
-    } else if installing {
-        // A handshake/ID reservation continuation owns this epoch until installation or failure.
-        // Its original transport (including the tunnel) must not be taken a second time.
-        DisconnectDisposition::None
-    } else {
-        disconnect
-    }
-}
-
-/// 연결별 종료 신호에는 한 번만 반응한다. 손실로 Detach를 보낸 세션은 anchor 없이도 재attach한다.
+/// 연결별 종료 신호에는 한 번만 반응한다. 저장된 원격 행은 재연결하고 에이전트 mirror는 정리한다.
+/// 손실로 Detach를 보낸 세션은 저장 여부와 관계없이 재attach한다.
 /// parked에서 Detach를 미룬 동안 별도로 끊기면 일반 끊김으로 처리한다.
 fn disconnect_disposition(
     disconnected: bool,
     state: SessionState,
     resync_released: bool,
-    has_anchor: bool,
+    saved_row: bool,
 ) -> DisconnectDisposition {
     if !disconnected || state != SessionState::Connected {
         DisconnectDisposition::None
     } else if resync_released {
         DisconnectDisposition::Resync
-    } else if has_anchor {
+    } else if saved_row {
         DisconnectDisposition::Reconnect
     } else {
         DisconnectDisposition::Cleanup
@@ -251,6 +344,10 @@ struct MirrorHost<'a, 'engine> {
     windowed: bool,
     /// 창의 View. 요청한 View에만 보내는 안내(캡처 회신)가 대조한다.
     view: Option<std::sync::Weak<()>>,
+    /// 저장 행이 막혀 손실 복구가 다시 붙지 않는다. 복구 안내를 내지 않는다.
+    row_blocked: bool,
+    /// 원격 프로그램의 OSC 52 쓰기 진행. 시험 등 진행 표시가 없는 적용은 `None`이다.
+    copies: Option<&'a mut crate::remote::copy_progress::CopyProgress>,
 }
 
 impl<'a, 'engine> MirrorHost<'a, 'engine> {
@@ -259,7 +356,10 @@ impl<'a, 'engine> MirrorHost<'a, 'engine> {
             && let Some(index) = self.engine.find_workspace_index_for_id(workspace)
             && let Some(workspace) = self.engine.workspace_at(index)
         {
-            set_focus_to_surface(&mut self.state.navigation, workspace, surface);
+            let workspaces = self.engine.workspaces();
+            let mut scratch = SelectionScratch::load(&workspaces);
+            set_focus_to_surface(&mut scratch, workspace, surface);
+            self.state.navigation.store(&workspaces, scratch);
         }
     }
 
@@ -272,11 +372,18 @@ impl<'a, 'engine> MirrorHost<'a, 'engine> {
             engine,
             windowed: true,
             view: None,
+            row_blocked: false,
+            copies: None,
         }
     }
 
     fn for_view(mut self, view: std::sync::Weak<()>) -> Self {
         self.view = Some(view);
+        self
+    }
+
+    fn row_blocked(mut self, blocked: bool) -> Self {
+        self.row_blocked = blocked;
         self
     }
 
@@ -303,6 +410,8 @@ impl<'a, 'engine> MirrorHost<'a, 'engine> {
             engine,
             windowed: false,
             view: None,
+            row_blocked: false,
+            copies: None,
         }
     }
 
@@ -340,7 +449,11 @@ fn apply_pending_mirror_output(
     let Some(mut host) = host else {
         return false;
     };
-    host.drain_and_apply(sess, plugin_manager)
+    let applied = host.drain_and_apply(sess, plugin_manager);
+    host.state
+        .popups
+        .refresh_layout(host.state.window_key.get(), host.engine);
+    applied
 }
 
 fn apply_mirror_events(
@@ -374,8 +487,11 @@ fn apply_mirror_events(
                     (host.engine.runtime.waker)();
                 } else {
                     tracing::warn!("mirror structural identity reservation failed: {error}");
+                    // 사유만 올린다. 쓰기 스레드가 reader를 기다린 뒤 확정한다.
                     sess.transport.frame_tx.retire();
-                    sess.transport.disconnected.store(true, Ordering::Release);
+                    sess.transport
+                        .end
+                        .raise(tasty_remote::transport_end::EndReason::Lost);
                 }
                 return;
             }
@@ -389,8 +505,15 @@ fn apply_mirror_events(
 fn begin_resync(sess: &mut AttachClientSession, host: &mut MirrorHost<'_, '_>, frames: u64) {
     for &local in sess.state.remote_to_local.values() {
         if let Some(t) = host.engine.runtime.terminals.get_mut(local) {
-            t.renew_output_stream();
+            // 끊긴 뒤의 바이트는 이어지지 않는다. 스트림 표지를 바꾸고 미완성 시퀀스와 옛 스트림 질의의
+            // 늦은 응답을 버린다.
+            t.break_stream();
         }
+        host.engine
+            .remote
+            .attach_mesh_frames
+            .set_edit_support(local, false);
+        host.break_copies(local);
     }
     if let Some(total) = sess.state.resync_pending.as_mut() {
         *total += frames;
@@ -426,9 +549,18 @@ fn resume_resync_in_window(sess: &mut AttachClientSession, host: &mut MirrorHost
 }
 
 /// Detach 뒤 EOF를 확인하면 재attach한다. 큐 전송 실패도 끊김 처리를 기다린다.
+/// 막힌 저장 행은 처리 단계가 재attach 대신 멈추므로 복구 안내를 내지 않는다. 멈춘 행은 끊긴 행 표시로
+/// 보인다.
 fn release_for_resync(sess: &mut AttachClientSession, host: &mut MirrorHost<'_, '_>) {
     if let Err(e) = sess.send_frame(StreamTag::Detach, Vec::new()) {
         tracing::warn!("attach mirror: 재동기화용 Detach 를 큐에 못 넣었다 — 끊김을 기다린다: {e}");
+    }
+    if host.row_blocked {
+        tracing::info!(
+            "attach mirror: mirror workspace {} — 막힌 저장 행이라 재attach 하지 않아 복구 안내를 생략한다",
+            sess.state.local_workspace
+        );
+        return;
     }
     host.toast(
         crate::i18n::t("attach.toast.mirror_desynced").to_string(),
@@ -528,10 +660,11 @@ struct MirrorResultEnvelope {
     reason: Option<String>,
 }
 
-/// 요청 때 기록한 소비자로 목록을 전달한다. 요청 기록이 없으면 오래된 회신으로 보고 무시한다.
+/// 요청한 plugin에 결과를 전달한다. 요청 기록이 없으면 오래된 회신으로 보고 무시한다.
 fn apply_git_query_result_event(
     plugin_manager: &mut Option<crate::plugin::PluginManager>,
     state: &mut crate::state::MainViewState,
+    requester: Option<String>,
     envelope: MirrorResultEnvelope,
     kind: String,
     data: Option<Value>,
@@ -542,7 +675,7 @@ fn apply_git_query_result_event(
         truncated,
         reason,
     } = envelope;
-    let Some(mgr) = plugin_manager.as_mut() else {
+    let Some(requester) = requester else {
         return;
     };
     let payload = serde_json::json!({
@@ -553,18 +686,8 @@ fn apply_git_query_result_event(
         "truncated": truncated,
         "reason": reason,
     });
-    mgr.emit_host_event_to_plugin(
-        GIT_VIEWER_PLUGIN_ID,
-        GIT_VIEWER_QUERY_RESULT_EVENT,
-        &payload,
-        tasty_plugin_protocol::EventScope::System,
-    );
-    // 결과 이벤트만으로는 렌더 입력이 바뀌지 않아 플러그인 repaint도 요청한다.
-    for (iid, inst) in mgr.popup_instances() {
-        if inst.plugin_id == GIT_VIEWER_PLUGIN_ID {
-            state.plugin_mesh_popup_pending_repaint.insert(iid);
-        }
-    }
+    let popups = deliver_git_query_result(plugin_manager, &requester, &payload);
+    state.plugin_mesh_popup_pending_repaint.extend(popups);
 }
 
 fn markdown_mirror_local(sess: &AttachClientSession, remote_surface_id: u32) -> Option<u32> {
@@ -573,6 +696,7 @@ fn markdown_mirror_local(sess: &AttachClientSession, remote_surface_id: u32) -> 
 }
 
 /// 원격 ID를 로컬 markdown ID로 바꿔 회신한다. leaf가 사라졌거나 kind가 바뀌었으면 무시한다.
+/// 회신 마감 만료 처리로 이미 실패로 끝낸 요청의 늦은 회신도 plugin에 보내지 않는다.
 #[allow(clippy::too_many_arguments)] // reason: wire 회신 필드를 풀어 받는다(GitQueryResult 적용과 같은 형태)
 fn apply_markdown_content_result_event(
     sess: &mut AttachClientSession,
@@ -587,6 +711,10 @@ fn apply_markdown_content_result_event(
     reason: Option<String>,
 ) {
     let agent_origin = sess.state.agent_requests.take_markdown(request_id);
+    if !sess.state.markdown_requests.answer(request_id) {
+        tracing::debug!("markdown_content_result {request_id}: 기다리던 요청이 아니라 버린다");
+        return;
+    }
     let Some(local) = markdown_mirror_local(sess, remote_surface_id) else {
         return;
     };
@@ -629,90 +757,101 @@ fn apply_mirror_structural_delta(
         false,
     )?;
 
+    // 짓는 동안의 선택은 지금 트리에서 불러온 작업판에 쓰고, 성공·실패 모두 끝에 트리에 저장한다.
+    let mut scratch = SelectionScratch::load(&engine.workspaces());
     let old_focused_remote: Option<u32> = engine
         .workspaces()
         .into_iter()
         .find(|w| w.id == sess.state.local_workspace)
-        .and_then(|ws| capture_focused_remote(navigation, ws, &sess.state.remote_to_local));
-
-    let mut mapping = merge_survivor_mapping(
-        &sess.state.remote_to_local,
-        surfaces,
-        &ids,
-        &sess.transport.frame_tx,
-        engine,
-    )?;
-    let newly_created_remote_ids = std::mem::take(&mut mapping.newly_created_remote_ids);
-
-    super::html::retain(sess, surfaces);
-    sess.state.remote_to_local = std::mem::take(&mut mapping.remote_to_local);
-    let state = &mut sess.state;
-    keep_terminal_resize_state(&mut state.resize_sync, &state.remote_to_local, &mapping);
-    let removed = state.replace_document_ids(mapping.markdown_ids(), mapping.html.clone());
-
-    if let Some(pos) = engine
-        .workspaces()
-        .into_iter()
-        .position(|w| w.id == sess.state.local_workspace)
-    {
-        let name = engine
-            .workspace_at(pos)
-            .expect("workspace index is valid")
-            .name
-            .clone();
-        let mut ws = build_mirror_workspace(
-            &mut sess.state.structure_ids,
-            navigation,
-            sess.state.local_workspace,
-            &name,
-            tree,
-            &ids,
+        .and_then(|ws| capture_focused_remote(&scratch, ws, &sess.state.remote_to_local));
+    // 매핑을 바꾼 뒤 실패하거나 트리 갱신을 건너뛰어도 마무리가 그 시점 세션 매핑으로 객체를 나눈다.
+    let mut objects = MirrorObjects::open(engine, &sess.state.remote_to_local);
+    let applied = (|| -> anyhow::Result<_> {
+        let mut mapping = merge_survivor_mapping(
             &sess.state.remote_to_local,
-            &mapping.terminals,
-            &mapping.mesh,
-            &mapping.explorer,
-            &mut mapping.markdown,
+            surfaces,
+            &ids,
+            &sess.transport.frame_tx,
+            &mut objects,
+            engine,
         )?;
-        install_mirror_fallbacks(&ws, &mut engine.runtime.surfaces);
-        ws.mirror = true;
+        let newly_created_remote_ids = std::mem::take(&mut mapping.newly_created_remote_ids);
 
-        // 사용자가 새 surface를 만들었다면 옛 포커스 복원보다 새 surface 선택을 우선한다.
-        let mut focus_handled = false;
-        if matches!(pending_focus, Some(PendingOpFocus::NewResource))
-            && newly_created_remote_ids.len() == 1
-            && let Some(&new_local) = newly_created_remote_ids
-                .first()
-                .and_then(|rid| sess.state.remote_to_local.get(rid))
+        super::html::retain(sess, surfaces);
+        sess.state.remote_to_local = std::mem::take(&mut mapping.remote_to_local);
+        let state = &mut sess.state;
+        keep_terminal_resize_state(&mut state.resize_sync, &state.remote_to_local, &mapping);
+        let removed = state.replace_document_ids(mapping.markdown_ids(), mapping.html.clone());
+
+        if let Some(pos) = engine
+            .workspaces()
+            .into_iter()
+            .position(|w| w.id == sess.state.local_workspace)
         {
-            focus_handled = set_focus_to_surface(navigation, &ws, new_local);
-        }
-        if !focus_handled {
-            let restored = restore_focus_after_delta(
-                navigation,
-                &mut ws,
-                old_focused_remote,
+            let name = engine
+                .workspace_at(pos)
+                .expect("workspace index is valid")
+                .name
+                .clone();
+            let mut ws = build_mirror_workspace(
+                &mut sess.state.structure_ids,
+                &mut scratch,
+                sess.state.local_workspace,
+                &name,
+                tree,
+                &ids,
                 &sess.state.remote_to_local,
-            );
-            // 옛 포커스가 사라졌으면 닫기 전에 구한 인접 후보를 시도한다. 후보도 없으면 원격 값을 유지한다.
-            if !restored && let Some(PendingOpFocus::Close { candidates }) = &pending_focus {
-                for &remote_cand in candidates {
-                    if let Some(&local_cand) = sess.state.remote_to_local.get(&remote_cand)
-                        && set_focus_to_surface(navigation, &ws, local_cand)
-                    {
-                        break;
+                &mapping.terminals,
+                &mapping.mesh,
+                &mapping.explorer,
+                &mut mapping.markdown,
+            )?;
+            install_mirror_fallbacks(&ws, &mut objects, engine);
+            ws.mirror = true;
+
+            // 사용자가 새 surface를 만들었다면 옛 포커스 복원보다 새 surface 선택을 우선한다.
+            let mut focus_handled = false;
+            if matches!(pending_focus, Some(PendingOpFocus::NewResource))
+                && newly_created_remote_ids.len() == 1
+                && let Some(&new_local) = newly_created_remote_ids
+                    .first()
+                    .and_then(|rid| sess.state.remote_to_local.get(rid))
+            {
+                focus_handled = set_focus_to_surface(&mut scratch, &ws, new_local);
+            }
+            if !focus_handled {
+                let restored = restore_focus_after_delta(
+                    &mut scratch,
+                    &mut ws,
+                    old_focused_remote,
+                    &sess.state.remote_to_local,
+                );
+                // 옛 포커스가 사라졌으면 닫기 전에 구한 인접 후보를 시도한다. 후보도 없으면 원격 값을 유지한다.
+                if !restored && let Some(PendingOpFocus::Close { candidates }) = &pending_focus {
+                    for &remote_cand in candidates {
+                        if let Some(&local_cand) = sess.state.remote_to_local.get(&remote_cand)
+                            && set_focus_to_surface(&mut scratch, &ws, local_cand)
+                        {
+                            break;
+                        }
                     }
                 }
             }
-        }
 
-        engine
-            .replace_mirror_workspace(ws)
-            .unwrap_or_else(|_| panic!("mirror workspace disappeared"));
-    } else {
-        tracing::warn!(
-            "structural delta: mirror workspace {} (remote {workspace_id}) 를 찾지 못해 갱신을 건너뛴다",
-            sess.state.local_workspace
-        );
-    }
-    Ok(removed)
+            objects.place(engine, &mut ws);
+            let rest = engine
+                .replace_mirror_workspace(ws)
+                .unwrap_or_else(|_| panic!("mirror workspace disappeared"));
+            objects.absorb(rest);
+        } else {
+            tracing::warn!(
+                "structural delta: mirror workspace {} (remote {workspace_id}) 를 찾지 못해 갱신을 건너뛴다",
+                sess.state.local_workspace
+            );
+        }
+        Ok(removed)
+    })();
+    objects.finish(engine, &sess.state.remote_to_local);
+    navigation.store(&engine.workspaces(), scratch);
+    applied
 }

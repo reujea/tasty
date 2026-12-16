@@ -23,12 +23,24 @@ mod explorer_marquee;
 /// 승인 위험 선택지 채움의 color-mix 수기 접근자 (`impl Theme`).
 mod approval_danger;
 
+/// File Picker 원격 호스트 배지 테두리의 color-mix 수기 접근자 (`impl Theme`).
+mod fp_host_badge;
+
 /// 경고 알림 배지의 테마별 대비를 위한 수기 접근자 (`impl Theme`).
 mod notification_ink;
 mod state_ink;
 
-/// DAG 표시 색의 color-mix 수기 접근자 (`impl Theme`).
-mod dag_mix;
+/// 파생 잉크의 최소 대비 맞춤(합성·대비·탐색과 Theme의 맞춤 기록).
+pub mod ink_fit;
+
+/// workflow 표시 색의 color-mix 수기 접근자 (`impl Theme`).
+mod workflow_mix;
+
+/// 중첩 color-mix를 정본처럼 마지막에 한 번 반올림하는 반올림 전 혼합 값.
+mod unrounded_mix;
+
+/// 튜토리얼 마커 발광·주제 선택 테두리의 color-mix 수기 접근자 (`impl Theme`).
+mod tutorial_mix;
 
 /// 값 없는 검색 active 글자색의 도출 (`impl ThemeColors`).
 mod search_ink;
@@ -40,6 +52,10 @@ mod semantic_color_generated;
 /// `tasty-design-tokens` 생성기가 산출하는 component 접근자 (`impl Theme`).
 /// DO NOT EDIT — `cargo run -p tasty-design-tokens --bin generate` 로 재생성.
 mod generated_component;
+
+/// `tasty-design-tokens` 생성기가 산출하는 파생 잉크 대비 맞춤의 칸 표.
+/// DO NOT EDIT — `cargo run -p tasty-design-tokens --bin generate` 로 재생성.
+pub mod generated_ink_grounds;
 
 /// `tasty-design-tokens` 생성기가 산출하는 em 자간 접근자 (`impl Theme`).
 /// DO NOT EDIT — `cargo run -p tasty-design-tokens --bin generate` 로 재생성.

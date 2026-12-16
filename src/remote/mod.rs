@@ -4,7 +4,10 @@ pub(crate) mod state;
 pub(crate) mod server;
 
 pub(crate) mod agent_children;
+pub(crate) mod graph_hop;
 pub(crate) mod terminal_read;
+
+pub(crate) mod file_download;
 
 pub(crate) mod structure_sync;
 
@@ -20,6 +23,9 @@ pub(crate) mod capture_upload;
 
 pub(crate) mod bulk_transfer;
 
+#[cfg(feature = "gui")]
+pub(crate) mod copy_progress;
+mod notification_sound;
 pub(crate) mod subscription;
 
 pub(crate) mod transfer_spool;
@@ -28,6 +34,7 @@ pub(crate) mod html_files;
 pub(crate) mod html_transfer;
 
 mod html_descriptor;
+pub(crate) mod mirror_role;
 
 pub(crate) mod html_http;
 pub(crate) mod html_http_host;

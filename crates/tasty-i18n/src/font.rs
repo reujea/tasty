@@ -26,7 +26,7 @@ impl std::error::Error for LocaleFontError {}
 /// font, and asserts a positive scale, derived from this height, when it first
 /// lays out text with the font. Only these two are checked. A glyph too big for
 /// the texture atlas depends on the text size, so the file cannot answer it, and
-/// the patched epaint in vendor/epaint leaves that glyph blank when it is drawn.
+/// the patched epaint of the egui fork leaves that glyph blank when it is drawn.
 /// Uses epaint's parser without depending on egui or a graphics context.
 pub fn validate(bytes: &[u8]) -> Result<(), LocaleFontError> {
     validate_face(bytes, 0)
@@ -73,7 +73,8 @@ pub fn collection_face_by_family(bytes: &[u8], family: &str) -> Option<u32> {
 mod tests {
     use super::*;
 
-    const REGULAR: &[u8] = include_bytes!("../../tasty-font/assets/D2Coding-ligature-Regular.ttf");
+    const REGULAR: &[u8] =
+        include_bytes!("../../tasty-font-assets/assets/D2Coding-ligature-Regular.ttf");
 
     /// Wraps fonts in a collection. Table offsets count from the start of the
     /// file, so each font's table records move with it.

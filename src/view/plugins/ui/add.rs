@@ -1,10 +1,11 @@
-use crate::i18n::{t, t_count};
+use crate::i18n::t;
 use crate::theme;
 
+use tasty_type_geometry::length::LogicalPx;
 use tasty_ui_widgets::{
-    PLUGIN_ADD_INSET, PluginAddBarClicks, PluginAddBarView, PluginAddPickerView,
-    PluginManifestCardView, PluginTrustKind, plugin_add_bar, plugin_add_empty_hint,
-    plugin_add_path_picker, plugin_add_read_error, plugin_manifest_card, plugin_trust_box, vspace,
+    PluginAddBarClicks, PluginAddBarView, PluginAddPickerView, PluginManifestCardView,
+    PluginTrustKind, plugin_add_bar, plugin_add_empty_hint, plugin_add_path_picker,
+    plugin_add_read_error, plugin_manifest_card, plugin_trust_box, vspace,
 };
 
 use super::attention::{fingerprint_line, unverified_cause_key};
@@ -17,10 +18,16 @@ pub(super) fn draw_add_tab(
     actions: &mut Vec<PluginsAction>,
 ) {
     let th = theme::theme();
+    let key_owner =
+        crate::view::window_input::WindowPopups::window_popups(&mut ui_state.folder_chooser)
+            .window_run_owner();
 
     egui::CentralPanel::default().show(ctx, |ui| {
         vspace(ui, th.spacing_md);
-        draw_add_form(ui, snapshot, ui_state, actions, &th);
+        if let Some((id, _)) = &ui_state.reinstall {
+            ui.label(format!("{} · {id}", t("plugins.attn_reinstall")));
+        }
+        draw_add_form(ui, snapshot, ui_state, actions, &th, key_owner);
     });
 }
 
@@ -32,6 +39,7 @@ fn draw_add_form(
     ui_state: &mut PluginsUiState,
     actions: &mut Vec<PluginsAction>,
     th: &theme::Theme,
+    key_owner: Option<crate::adapters::ui::popup::PopupInstanceId>,
 ) {
     // 액션 바가 창 안에 남도록, 같은 내용을 보이지 않게 먼저 그려 높이를 잰다.
     let footer_height = {
@@ -45,45 +53,80 @@ fn draw_add_form(
             &mut probe,
             ui_state.add_preview.as_ref(),
             ui_state.add_in_flight,
+            ui_state.reinstall.is_some(),
             false,
         );
         probe.min_rect().height()
     };
     let scroll_height =
         (ui.available_height() - footer_height - ui.spacing().item_spacing.y).max(0.0);
+    // 정본 본문 좌우 여백 `space-xl` 은 창 가장자리에서 잰다. 패널 기본 틀이 이미 둔 몫을 뺀 나머지를
+    // 스크롤 본문에만 더한다. 액션 바와 스크롤 막대는 패널 틀 자리 그대로다.
+    let pad_x = add_body_pad_x(ui, th);
     // 카드와 신뢰 상자가 같은 폭을 쓰도록 열 폭을 스크롤 영역 밖에서 정한다.
-    let column_width = th.measure_xl.value().min(ui.available_width());
+    let column_width = th
+        .measure_xl
+        .min(LogicalPx(ui.available_width()) - pad_x * 2.0);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .max_height(scroll_height)
         .drag_to_scroll(false)
         .show(ui, |ui| {
-            ui.set_width(column_width);
-            ui.spacing_mut().item_spacing.y = th.spacing_lg.value();
-            draw_path_picker(ui, snapshot, ui_state, th);
-            if let Some(error) = &ui_state.add_error {
-                plugin_add_read_error(ui, th, t(error.title_key()), error.reason());
-            } else if let Some(preview) = &ui_state.add_preview {
-                draw_preview(ui, preview, th, actions);
-            } else {
-                let template = t("plugins.add_empty_hint");
-                let (before, after) = template.split_once("{}").unwrap_or((template, ""));
-                plugin_add_empty_hint(ui, th, before, t("plugins.add_confirm_path"), after);
-            }
+            let margin = egui::Margin {
+                left: pad_x.value() as i8,
+                right: pad_x.value() as i8,
+                top: 0,
+                bottom: 0,
+            };
+            egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+                ui.set_width(column_width.value());
+                ui.spacing_mut().item_spacing.y = th.spacing_lg.value();
+                draw_path_picker(ui, snapshot, ui_state, th);
+                if let Some(error) = &ui_state.add_error {
+                    plugin_add_read_error(ui, th, t(error.title_key()), error.reason());
+                } else if let Some(preview) = &ui_state.add_preview {
+                    draw_preview(ui, preview, th, actions);
+                } else {
+                    let template = t("plugins.add_empty_hint");
+                    let (before, after) = template.split_once("{}").unwrap_or((template, ""));
+                    plugin_add_empty_hint(ui, th, before, t("plugins.add_confirm_path"), after);
+                }
+            });
         });
 
     let preview = ui_state.add_preview.clone();
     let focus_cancel = std::mem::take(&mut ui_state.add_focus_pending);
-    let footer = draw_add_footer(ui, preview.as_ref(), ui_state.add_in_flight, focus_cancel);
+    let footer = draw_add_footer(
+        ui,
+        preview.as_ref(),
+        ui_state.add_in_flight,
+        ui_state.reinstall.is_some(),
+        focus_cancel,
+    );
     if footer.add
         && !ui_state.add_in_flight
         && let Some(preview) = &preview
+        && let Some(action) = add_action(preview)
     {
-        actions.push(add_action(preview));
+        if let Some((id, previous)) = &ui_state.reinstall {
+            if &preview.id != id {
+                return;
+            }
+            actions.push(PluginsAction::Reinstall {
+                id: id.clone(),
+                previous: previous.clone(),
+                src_path: preview.src_path.clone(),
+                manifest_sha256: preview.manifest_sha256.clone(),
+                unverified: preview.trust_state.is_unverified(),
+            });
+        } else {
+            actions.push(action);
+        }
         ui_state.add_in_flight = true;
     }
     // 미인증 판정에서는 Esc 가 Cancel 과 같다. 아무것도 설치하지 않고 경로 입력으로 돌아간다.
-    let esc_cancels = !ui_state.folder_chooser.is_open()
+    // 폴더 선택 창이 키 주인(W1)이면 Esc 는 그 창 것이다.
+    let esc_cancels = key_owner.is_none()
         && preview
             .as_ref()
             .is_some_and(|p| p.trust_state.is_unverified())
@@ -94,28 +137,39 @@ fn draw_add_form(
     }
 }
 
+/// 스크롤 본문에 더할 좌우 여백: 정본 `space-xl` 에서 패널 기본 틀의 좌우 몫을 뺀 나머지.
+fn add_body_pad_x(ui: &egui::Ui, th: &theme::Theme) -> LogicalPx {
+    let panel = LogicalPx(f32::from(
+        egui::Frame::central_panel(ui.style()).inner_margin.left,
+    ));
+    (th.spacing_xl - panel).max(LogicalPx(0.0))
+}
+
 /// 추가 버튼이 보낼 동작. 미인증은 사용자의 명시적 선택으로 보낸다.
-fn add_action(preview: &AddPreview) -> PluginsAction {
+fn add_action(preview: &AddPreview) -> Option<PluginsAction> {
+    if add_blocked_reason_key(preview).is_some() {
+        return None;
+    }
     let src_path = preview.src_path.clone();
     let manifest_sha256 = preview.manifest_sha256.clone();
-    match &preview.trust_state {
+    Some(match &preview.trust_state {
         AddTrustState::Trusted => PluginsAction::Install {
             src_path,
             manifest_sha256,
         },
-        AddTrustState::PermissionsChanged { pubkey_b64, .. }
-        | AddTrustState::UnknownKey { pubkey_b64, .. } => PluginsAction::TrustAndInstall {
+        AddTrustState::UnknownKey { pubkey_b64, .. } => PluginsAction::TrustAndInstall {
             src_path,
             pubkey_b64: pubkey_b64.clone(),
             manifest_sha256,
         },
-        AddTrustState::MissingPubkey { .. }
-        | AddTrustState::Unsigned
-        | AddTrustState::SignatureError => PluginsAction::InstallUnverified {
-            src_path,
-            manifest_sha256,
-        },
-    }
+        AddTrustState::MissingPubkey { .. } | AddTrustState::Unsigned => {
+            PluginsAction::InstallUnverified {
+                src_path,
+                manifest_sha256,
+            }
+        }
+        AddTrustState::SignatureError(_) => return None,
+    })
 }
 
 /// 경로 입력 · 폴더 찾기 · Verify 와 설명 문단.
@@ -163,7 +217,7 @@ fn draw_preview(
     actions: &mut Vec<PluginsAction>,
 ) {
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = PLUGIN_ADD_INSET.value();
+        ui.spacing_mut().item_spacing.y = th.plugins_inset().value();
         let card = plugin_manifest_card(
             ui,
             th,
@@ -173,8 +227,6 @@ fn draw_preview(
                 id: &preview.id,
                 authors: &preview.authors,
                 description: &preview.description,
-                permissions_label: t("plugins.permissions"),
-                permissions: &preview.permissions,
                 surface_kinds_label: t("plugins.surface_kinds"),
                 surface_kinds: &preview.surface_kinds,
                 source_label: t("plugins.add_source_path"),
@@ -194,27 +246,30 @@ fn draw_preview(
 }
 
 /// 하단 액션 바. 높이 측정과 실제 그리기가 같은 함수를 쓴다.
-/// 매니페스트가 없으면 Cancel 만 둔다. 추가할 수 없으면 추가 버튼을 disabled로 두고 이유를,
-/// 아니면 부여할 권한 수를 왼쪽에 적는다. 미인증이면 추가 버튼이 danger 다.
+/// 매니페스트가 없으면 Cancel 만 둔다. 추가할 수 없으면 추가 버튼을 disabled로 두고 이유를
+/// 왼쪽에 적는다. 미인증이면 추가 버튼이 danger 다.
 fn draw_add_footer(
     ui: &mut egui::Ui,
     preview: Option<&AddPreview>,
     busy: bool,
+    reinstall: bool,
     focus_cancel: bool,
 ) -> PluginAddBarClicks {
     let th = theme::theme();
     let blocked_key = preview.and_then(add_blocked_reason_key);
-    let left = match (preview, blocked_key) {
-        (None, _) => String::new(),
-        (Some(_), Some(key)) => t(key).to_owned(),
-        (Some(preview), None) => grants_label(preview.permissions.len()),
-    };
-    let add = preview.map(|p| t(add_button_key(p, blocked_key)));
+    let left = blocked_key.map_or("", t);
+    let add = preview.map(|p| {
+        if reinstall {
+            t("plugins.attn_reinstall")
+        } else {
+            t(add_button_key(p, blocked_key))
+        }
+    });
     plugin_add_bar(
         ui,
         &th,
         &PluginAddBarView {
-            left: &left,
+            left,
             cancel: t("button.cancel"),
             add,
             add_enabled: blocked_key.is_none(),
@@ -226,31 +281,24 @@ fn draw_add_footer(
     )
 }
 
-/// 부여할 권한 수 문구.
-fn grants_label(count: usize) -> String {
-    match count {
-        0 => t("plugins.add_grants_none").to_owned(),
-        n => t_count("plugins.add_grants", n as u64, &[&n.to_string()]),
-    }
-}
-
-/// 추가 버튼 키. 키나 새 권한 묶음을 신뢰하게 되면 그 사실을, 미인증이면 "그래도"를 버튼에 적는다.
+/// 추가 버튼 키. 키를 신뢰하게 되면 그 사실을, 미인증이면 "그래도"를 버튼에 적는다.
 fn add_button_key(preview: &AddPreview, blocked_key: Option<&'static str>) -> &'static str {
     if blocked_key.is_some() {
         return "plugins.add_button";
     }
     match preview.trust_state {
         AddTrustState::Trusted => "plugins.add_button",
-        AddTrustState::PermissionsChanged { .. } => "plugins.add_trust_and_add",
         AddTrustState::UnknownKey { .. } => "plugins.add_trust_key_anyway",
-        AddTrustState::MissingPubkey { .. }
-        | AddTrustState::Unsigned
-        | AddTrustState::SignatureError => "plugins.add_anyway",
+        AddTrustState::MissingPubkey { .. } | AddTrustState::Unsigned => "plugins.add_anyway",
+        AddTrustState::SignatureError(_) => "plugins.add_button",
     }
 }
 
-/// 추가할 수 없는 매니페스트의 이유 키. 이미 설치된 경우뿐이며, 추가할 수 있으면 `None`.
+/// 이미 설치했거나 서명이 일치하지 않으면 추가를 막는다.
 fn add_blocked_reason_key(preview: &AddPreview) -> Option<&'static str> {
+    if matches!(preview.trust_state, AddTrustState::SignatureError(_)) {
+        return Some("plugins.attn_sig_invalid_label");
+    }
     preview
         .already_installed
         .then_some("plugins.add_blocked_installed")
@@ -260,9 +308,6 @@ fn add_blocked_reason_key(preview: &AddPreview) -> Option<&'static str> {
 fn trust_kind(state: &AddTrustState) -> (PluginTrustKind, Option<&str>) {
     match state {
         AddTrustState::Trusted => (PluginTrustKind::Trusted, None),
-        AddTrustState::PermissionsChanged { fingerprint, .. } => {
-            (PluginTrustKind::PermissionsChanged, Some(fingerprint))
-        }
         AddTrustState::UnknownKey { fingerprint, .. } => {
             (PluginTrustKind::UnknownKey, Some(fingerprint))
         }
@@ -270,19 +315,15 @@ fn trust_kind(state: &AddTrustState) -> (PluginTrustKind, Option<&str>) {
             (PluginTrustKind::MissingPubkey, Some(fingerprint))
         }
         AddTrustState::Unsigned => (PluginTrustKind::Unsigned, None),
-        AddTrustState::SignatureError => (PluginTrustKind::SignatureError, None),
+        AddTrustState::SignatureError(_) => (PluginTrustKind::SignatureError, None),
     }
 }
 
-/// 상자의 제목과 본문 문단. 미인증 네 가지는 같은 제목·위험 문단이고 원인 문장만 다르다.
+/// 상자의 제목과 본문 문단. 미인증 세 가지는 같은 제목·위험 문단이고 원인 문장만 다르다.
 /// 모르는 키는 추가하면 그 키도 신뢰한다는 문장을 위험 문단 끝에 붙인다.
 fn trust_copy(kind: PluginTrustKind) -> (&'static str, Vec<String>) {
     match kind {
         PluginTrustKind::Trusted => ("", vec![t("plugins.trust_trusted_body").to_owned()]),
-        PluginTrustKind::PermissionsChanged => (
-            t("plugins.trust_permissions_changed_title"),
-            vec![t("plugins.trust_permissions_changed_body").to_owned()],
-        ),
         _ => {
             let mut risk = t("plugins.trust_unverified_risk").to_owned();
             if kind == PluginTrustKind::UnknownKey {
@@ -300,7 +341,16 @@ fn trust_copy(kind: PluginTrustKind) -> (&'static str, Vec<String>) {
 /// 매니페스트 카드 아래의 신뢰 판정 상자. 이미 설치된 플러그인도 판정대로 그린다.
 fn draw_trust_box(ui: &mut egui::Ui, state: &AddTrustState, th: &theme::Theme) {
     let (kind, fingerprint) = trust_kind(state);
-    let (title, body) = trust_copy(kind);
+    let (title, body) = match state {
+        AddTrustState::SignatureError(reason) => (
+            t("plugins.attn_sig_invalid_label"),
+            vec![
+                t("plugins.trust_cause_signature_error").to_owned(),
+                reason.clone(),
+            ],
+        ),
+        _ => trust_copy(kind),
+    };
     let body: Vec<&str> = body.iter().map(String::as_str).collect();
     plugin_trust_box(ui, th, kind, title, &body, |ui| {
         if let Some(fp) = fingerprint {
@@ -311,6 +361,7 @@ fn draw_trust_box(ui: &mut egui::Ui, state: &AddTrustState, th: &theme::Theme) {
 
 /// `Add` 탭의 상태를 초기 입력 화면으로 되돌린다.
 fn reset_add_state(ui_state: &mut PluginsUiState) {
+    ui_state.reinstall = None;
     ui_state.add_preview = None;
     ui_state.add_error = None;
     ui_state.add_path_input.clear();
@@ -318,6 +369,26 @@ fn reset_add_state(ui_state: &mut PluginsUiState) {
 }
 
 /// 입력 경로로 매니페스트를 로드하고 preview/에러를 채운다.
+pub(super) fn begin_reinstall(
+    ui_state: &mut PluginsUiState,
+    snapshot: &PluginsSnapshot,
+    entry: &super::AttentionEntry,
+) {
+    reset_add_state(ui_state);
+    ui_state.approve_current = None;
+    ui_state.active_tab = super::PluginsTab::Add;
+    ui_state.reinstall = Some((entry.id.clone(), entry.manifest_sha256.clone()));
+    if entry.builtin
+        && let Some(root) = tasty_host_plugin::bundle_root()
+    {
+        let source = root.join(&entry.id);
+        if source.is_dir() {
+            ui_state.add_path_input = source.to_string_lossy().into_owned();
+            try_validate_path(ui_state, snapshot);
+        }
+    }
+}
+
 fn try_validate_path(ui_state: &mut PluginsUiState, snapshot: &PluginsSnapshot) {
     let raw = ui_state.add_path_input.trim().to_string();
     ui_state.add_error = None;
@@ -331,18 +402,29 @@ fn try_validate_path(ui_state: &mut PluginsUiState, snapshot: &PluginsSnapshot) 
     let manifest_sha256 =
         tasty_host_plugin::trust_verdict::manifest_sha256(&path).unwrap_or_default();
     // 읽기·파싱 실패와 선언 검사 실패는 상자 제목이 다르다.
-    let checked = match crate::plugin::Manifest::read(&path) {
-        Err(e) => Err(AddError::Read(e.to_string())),
+    // 최소 Tasty 버전은 이 판이 모르는 선언보다 먼저 판정한다(읽기 오류는 아래 read가 알린다).
+    let admitted = crate::plugin::Manifest::admit_host_tasty(&path)
+        .map_err(|e| AddError::Invalid(tasty_host_plugin::manifest_error::describe(&e)));
+    let checked = match admitted.and_then(|()| {
+        crate::plugin::Manifest::read(&path).map_err(|e| AddError::Read(e.to_string()))
+    }) {
+        Err(e) => Err(e),
         Ok(m) => m
             .validate()
             .and_then(|()| crate::plugin_bridge::manifest_validate::validate_bin_extras(&m))
             .map(|()| m)
-            .map_err(|e| AddError::Invalid(e.to_string())),
+            .map_err(|e| AddError::Invalid(tasty_host_plugin::manifest_error::describe(&e))),
     };
     match checked {
         Ok(manifest) => {
+            if let Some((id, _)) = &ui_state.reinstall
+                && manifest.id != *id
+            {
+                ui_state.add_error = Some(AddError::Invalid(format!("{} ≠ {id}", manifest.id)));
+                return;
+            }
             let already = snapshot.plugins.iter().any(|p| p.id == manifest.id);
-            let trust_state = compute_trust_state(&path, &manifest.id);
+            let trust_state = compute_trust_state(&path);
             // 미인증 판정을 처음 보이면 Cancel 이 포커스를 받는다. Enter 로 설치되지 않는다.
             ui_state.add_focus_pending = trust_state.is_unverified();
             ui_state.add_preview = Some(AddPreview {
@@ -358,7 +440,6 @@ fn try_validate_path(ui_state: &mut PluginsUiState, snapshot: &PluginsSnapshot) 
                     .iter()
                     .map(|k| k.kind.clone())
                     .collect(),
-                permissions: manifest.permissions,
                 already_installed: already,
                 trust_state,
                 manifest_sha256,
@@ -372,27 +453,21 @@ fn try_validate_path(ui_state: &mut PluginsUiState, snapshot: &PluginsSnapshot) 
 }
 
 /// 설치·부팅과 같은 서명 판정을 UI 상태로 바꾼다. 사용자 선택 기록은 보지 않는다.
-fn compute_trust_state(dir: &std::path::Path, plugin_id: &str) -> AddTrustState {
-    use tasty_host_plugin::known_plugins::{KnownPluginEntry, KnownPlugins};
+fn compute_trust_state(dir: &std::path::Path) -> AddTrustState {
+    use tasty_host_plugin::known_plugins::KnownPluginEntry;
     use tasty_host_plugin::trust_verdict::{TrustVerdict, UnverifiedCause, judge_signature};
 
-    match judge_signature(dir) {
+    let verdict = judge_signature(dir);
+    if !cfg!(debug_assertions) && !matches!(verdict, TrustVerdict::Mismatch(_)) {
+        use tasty_host_plugin::package_files::certificate::{Certification, verify};
+        return match verify(dir) {
+            Ok(Certification::Uncertified) => AddTrustState::Unsigned,
+            Ok(Certification::Certified(_)) => AddTrustState::Trusted,
+            Err(reason) => AddTrustState::SignatureError(reason.to_string()),
+        };
+    }
+    match verdict {
         TrustVerdict::Trusted | TrustVerdict::AcceptedUnverified => AddTrustState::Trusted,
-        TrustVerdict::PermissionsChanged { fingerprint, .. } => {
-            let key = KnownPlugins::load()
-                .ok()
-                .and_then(|db| db.lookup(plugin_id).map(|e| e.pubkey.clone()));
-            match key {
-                Some(pubkey_b64) => AddTrustState::PermissionsChanged {
-                    fingerprint,
-                    pubkey_b64,
-                },
-                None => {
-                    tracing::warn!(plugin_id, "trusted key vanished while verifying");
-                    AddTrustState::SignatureError
-                }
-            }
-        }
         TrustVerdict::Unverified(UnverifiedCause::UnknownKey {
             fingerprint,
             pubkey,
@@ -403,11 +478,12 @@ fn compute_trust_state(dir: &std::path::Path, plugin_id: &str) -> AddTrustState 
         TrustVerdict::Unverified(UnverifiedCause::MissingPubkey { fingerprint }) => {
             AddTrustState::MissingPubkey { fingerprint }
         }
-        TrustVerdict::Unverified(UnverifiedCause::Unsigned) => AddTrustState::Unsigned,
-        TrustVerdict::Unverified(cause @ UnverifiedCause::SignatureError { .. }) => {
-            // 신뢰 상자는 고정 문구만 보이므로 검증 실패의 원인은 로그로 남긴다.
-            tracing::warn!(dir = %dir.display(), error = %cause.describe(), "plugin signature check failed");
-            AddTrustState::SignatureError
+        TrustVerdict::Unverified(UnverifiedCause::Unsigned | UnverifiedCause::Uncertified) => {
+            AddTrustState::Unsigned
+        }
+        TrustVerdict::Mismatch(cause) => {
+            tracing::warn!(dir = %dir.display(), error = %cause, "plugin signature check failed");
+            AddTrustState::SignatureError(cause)
         }
     }
 }
@@ -427,14 +503,13 @@ mod tests {
             authors: Vec::new(),
             homepage: String::new(),
             surface_kinds: Vec::new(),
-            permissions: Vec::new(),
             already_installed,
             trust_state,
             manifest_sha256: "digest".into(),
         }
     }
 
-    fn unverified_states() -> [AddTrustState; 4] {
+    fn unverified_states() -> [AddTrustState; 3] {
         [
             AddTrustState::UnknownKey {
                 fingerprint: "16:43:83:e3".into(),
@@ -444,18 +519,23 @@ mod tests {
                 fingerprint: "16:43:83:e3:a7:6d:5c:20".into(),
             },
             AddTrustState::Unsigned,
-            AddTrustState::SignatureError,
         ]
     }
 
     #[test]
-    fn only_an_already_installed_plugin_blocks_adding() {
+    fn a_mismatch_has_no_install_action() {
+        let broken = preview(
+            AddTrustState::SignatureError("invalid signature".into()),
+            false,
+        );
+        assert!(add_blocked_reason_key(&broken).is_some());
+        assert!(add_action(&broken).is_none());
+    }
+
+    #[test]
+    fn an_already_installed_plugin_blocks_adding() {
         let mut states = unverified_states().to_vec();
         states.push(AddTrustState::Trusted);
-        states.push(AddTrustState::PermissionsChanged {
-            fingerprint: "fp".into(),
-            pubkey_b64: "k".into(),
-        });
         for state in states {
             assert_eq!(
                 add_blocked_reason_key(&preview(state.clone(), false)),
@@ -470,14 +550,14 @@ mod tests {
         }
     }
 
-    /// 미인증 네 가지는 모두 명시적 선택으로 추가한다. 모르는 키는 공개 키를 신뢰하고, 나머지는
+    /// 미인증 세 가지는 모두 명시적 선택으로 추가한다. 모르는 키는 공개 키를 신뢰하고, 나머지는
     /// 선택을 기록하는 설치다. 버튼 문구가 선택의 뜻을 말한다.
     #[test]
     fn each_unverified_state_is_added_by_an_explicit_choice() {
         for state in unverified_states() {
             let p = preview(state.clone(), false);
             assert!(state.is_unverified());
-            let (action, key) = (add_action(&p), add_button_key(&p, None));
+            let (action, key) = (add_action(&p).unwrap(), add_button_key(&p, None));
             match state {
                 AddTrustState::UnknownKey { .. } => {
                     assert!(matches!(action, PluginsAction::TrustAndInstall { .. }));
@@ -494,7 +574,7 @@ mod tests {
         }
         let trusted = preview(AddTrustState::Trusted, false);
         assert!(matches!(
-            add_action(&trusted),
+            add_action(&trusted).unwrap(),
             PluginsAction::Install { .. }
         ));
         assert!(!AddTrustState::Trusted.is_unverified());
@@ -506,7 +586,7 @@ mod tests {
         let mut states = unverified_states().to_vec();
         states.push(AddTrustState::Trusted);
         for state in states {
-            let digest = match add_action(&preview(state.clone(), false)) {
+            let digest = match add_action(&preview(state.clone(), false)).unwrap() {
                 PluginsAction::Install {
                     manifest_sha256, ..
                 }
@@ -532,11 +612,18 @@ mod tests {
         let mut actions = Vec::new();
         let mut output = None;
         for frame in events {
-            let raw = egui::RawInput {
+            let mut raw = egui::RawInput {
                 screen_rect: Some(screen),
                 events: frame.clone(),
                 ..Default::default()
             };
+            let owner = ui_state.folder_chooser.key_owner(
+                &ctx,
+                crate::adapters::ui::popup::window_keys::WindowFocusRecord::read(&ctx),
+            );
+            // 창 `render`처럼 W1 값을 넣고 bare Esc 는 사건 입구처럼 키 주인에 넘긴다.
+            crate::view::window_input::WindowPopups::window_popups(&mut ui_state.folder_chooser)
+                .raw_pass_keys(&ctx, owner, &mut raw.events);
             output = Some(ctx.run(raw, |ctx| {
                 draw_add_tab(ctx, &PluginsSnapshot::default(), ui_state, &mut actions);
             }));
@@ -557,7 +644,7 @@ mod tests {
             .collect()
     }
 
-    /// 미인증 판정에서도 액션 바(권한 수·Cancel·그래도 추가)가 창 안에 보이고, 충분히 높은 창이면
+    /// 미인증 판정에서도 액션 바(Cancel·그래도 추가)가 창 안에 보이고, 충분히 높은 창이면
     /// 상자 제목과 원인 문장도 보인다.
     #[test]
     fn action_bar_stays_inside_the_window_below_an_unverified_warning() {
@@ -567,7 +654,6 @@ mod tests {
             let p = preview(trust_state.clone(), false);
             let (kind, _) = trust_kind(&trust_state);
             let wanted = [
-                t("plugins.add_grants_none").to_string(),
                 t("button.cancel").to_string(),
                 t(add_button_key(&p, None)).to_string(),
             ];
@@ -622,7 +708,8 @@ mod tests {
             active_tab: super::super::PluginsTab::Add,
             add_preview: Some(preview(AddTrustState::Unsigned, false)),
             add_path_input: "/tmp/p".into(),
-            add_focus_pending: true,
+            // Cancel 포커스가 남으면 chooser 가 키 주인이 아니다. 그 장면은 아래 포커스 밖 시험이 맡는다.
+            add_focus_pending: false,
             ..Default::default()
         };
         state.folder_chooser.open(
@@ -632,7 +719,15 @@ mod tests {
         );
         let ctx = egui::Context::default();
         let mut actions = Vec::new();
-        let mut frame = |state: &mut PluginsUiState, events| {
+        let mut frame = |state: &mut PluginsUiState, events: Vec<egui::Event>| {
+            let owner = state.folder_chooser.key_owner(
+                &ctx,
+                crate::adapters::ui::popup::window_keys::WindowFocusRecord::read(&ctx),
+            );
+            // 창 `render`처럼 W1 값을 넣고 bare Esc 는 사건 입구처럼 키 주인에 넘긴다.
+            let mut events = events;
+            crate::view::window_input::WindowPopups::window_popups(&mut state.folder_chooser)
+                .raw_pass_keys(&ctx, owner, &mut events);
             drop(ctx.run(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -653,6 +748,16 @@ mod tests {
             ));
         };
         frame(&mut state, vec![]);
+        assert!(
+            state
+                .folder_chooser
+                .key_owner(
+                    &ctx,
+                    crate::adapters::ui::popup::window_keys::WindowFocusRecord::read(&ctx)
+                )
+                .is_some(),
+            "the chooser owns the keys before the Esc frame"
+        );
         frame(&mut state, key(egui::Key::Escape));
         assert_eq!(
             state.add_path_input, "/tmp/p",
@@ -666,6 +771,102 @@ mod tests {
             "a later Esc keeps the existing unverified-cancel contract"
         );
         assert!(state.add_path_input.is_empty());
+        assert!(actions.is_empty());
+    }
+
+    /// 창 전체를 한 프레임 그린다. 창 `render`처럼 직전 패스 뒤 포커스 기록으로 키 주인을 정해 넣는다.
+    fn window_frame(
+        ctx: &egui::Context,
+        state: &mut PluginsUiState,
+        actions: &mut Vec<PluginsAction>,
+        events: Vec<egui::Event>,
+    ) {
+        let owner = state.folder_chooser.key_owner(
+            ctx,
+            crate::adapters::ui::popup::window_keys::WindowFocusRecord::read(ctx),
+        );
+        // 창 `render`처럼 W1 값을 넣고 bare Esc 는 사건 입구처럼 키 주인에 넘긴다.
+        let mut events = events;
+        crate::view::window_input::WindowPopups::window_popups(&mut state.folder_chooser)
+            .raw_pass_keys(ctx, owner, &mut events);
+        drop(ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(880.0, 760.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                super::super::draw_plugins_panel(ctx, &PluginsSnapshot::default(), state, actions)
+            },
+        ));
+    }
+
+    /// 미인증 미리보기와 폴더 선택 창이 열린 Add 탭. `focus_cancel`이면 첫 프레임에 Cancel 이 포커스를 받는다.
+    fn preview_with_chooser(directory: &std::path::Path, focus_cancel: bool) -> PluginsUiState {
+        let mut state = PluginsUiState {
+            active_tab: super::super::PluginsTab::Add,
+            add_preview: Some(preview(AddTrustState::Unsigned, false)),
+            add_path_input: "/tmp/p".into(),
+            add_focus_pending: focus_cancel,
+            ..Default::default()
+        };
+        assert!(state.folder_chooser.open(
+            "plugins.add",
+            crate::view::file_chooser::FileChooserMode::Folder,
+            directory.to_str().unwrap(),
+        ));
+        state
+    }
+
+    fn next_owner(
+        ctx: &egui::Context,
+        state: &PluginsUiState,
+    ) -> Option<crate::adapters::ui::popup::PopupInstanceId> {
+        state.folder_chooser.key_owner(
+            ctx,
+            crate::adapters::ui::popup::window_keys::WindowFocusRecord::read(ctx),
+        )
+    }
+
+    /// Given 폴더 선택 창이 키 주인인 미인증 미리보기, When Esc, Then 미리보기는 취소되지 않는다.
+    #[test]
+    fn preview_ignores_escape_while_the_chooser_owns_keys() {
+        crate::i18n::init("en");
+        let directory = tempfile::tempdir().unwrap();
+        let mut state = preview_with_chooser(directory.path(), false);
+        let ctx = egui::Context::default();
+        let mut actions = Vec::new();
+        window_frame(&ctx, &mut state, &mut actions, vec![]);
+        assert!(
+            next_owner(&ctx, &state).is_some(),
+            "the chooser owns the keys"
+        );
+        window_frame(&ctx, &mut state, &mut actions, key(egui::Key::Escape));
+        assert!(state.add_preview.is_some());
+        assert_eq!(state.add_path_input, "/tmp/p");
+        assert!(actions.is_empty());
+    }
+
+    /// Given 폴더 선택 창이 열리고 Cancel 에 포커스가 남은 미인증 미리보기, When Esc, Then 창을 덮은 폴더 선택 창이
+    /// 키 주인이라 미리보기는 취소되지 않는다.
+    #[test]
+    fn preview_ignores_escape_over_an_outside_focus_under_the_chooser() {
+        crate::i18n::init("en");
+        let directory = tempfile::tempdir().unwrap();
+        let mut state = preview_with_chooser(directory.path(), true);
+        let ctx = egui::Context::default();
+        let mut actions = Vec::new();
+        window_frame(&ctx, &mut state, &mut actions, vec![]);
+        assert!(
+            next_owner(&ctx, &state).is_some(),
+            "the covering chooser owns the keys over the Cancel focus"
+        );
+        window_frame(&ctx, &mut state, &mut actions, key(egui::Key::Escape));
+        assert!(state.add_preview.is_some());
+        assert_eq!(state.add_path_input, "/tmp/p");
         assert!(actions.is_empty());
     }
 
@@ -698,10 +899,7 @@ mod tests {
             "id = \"com.example.p\"\n",
         )
         .expect("manifest");
-        assert_eq!(
-            compute_trust_state(dir.path(), "com.example.p"),
-            AddTrustState::Unsigned
-        );
+        assert_eq!(compute_trust_state(dir.path()), AddTrustState::Unsigned);
     }
 
     /// 매니페스트 읽기 실패와 선언 검사 실패는 서로 다른 제목의 오류 상자로 남는다.

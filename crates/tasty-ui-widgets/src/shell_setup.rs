@@ -16,7 +16,7 @@ use crate::input::Input;
 use crate::tokens::STRUCT_GAP_1;
 
 /// 폼 폭. 디자인 `ShellSetupFrame`의 `--tasty-size-360`이며 역할 토큰이 없다.
-pub const SHELL_SETUP_FORM_WIDTH: LogicalPx = LogicalPx(360.0);
+pub const SHELL_SETUP_FORM_WIDTH: LogicalPx = crate::tokens::SIZE_360;
 
 /// 호스트가 경로를 판정한 결과. 검증 줄은 판정마다 한 문구를 보인다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +25,7 @@ pub enum ShellSetupCheck {
     Empty,
     /// 경로에 파일이 없다.
     Missing,
-    /// Windows 전용. 파일은 있지만 이름에 bash·zsh가 없다.
+    /// Windows 전용. 경로에 무언가 있지만 Git Bash가 아니다.
     NotShell,
     /// macOS·Linux 전용. 경로가 디렉터리다.
     Directory,
@@ -124,7 +124,8 @@ fn draw_form(
     ui.spacing_mut().item_spacing = egui::vec2(0.0, gap);
     let line_ui = theme.line_height_ui;
 
-    // 600 굵기는 굵은 UI 글꼴이 없어 크기와 색으로 근사한다(디자인 정합 지침 §타이포그래피).
+    // 600 굵기는 크기와 색으로 근사한다(디자인 정합 지침 §타이포그래피). 굵은 UI family(`tasty-ui-bold`, D2Coding Bold)는
+    // 등록돼 있지만 이 자리는 regular다.
     ui.label(
         egui::RichText::new(view.title)
             .size(theme.font_size_max.value())
@@ -251,4 +252,9 @@ fn check_line(ui: &mut egui::Ui, theme: &Theme, view: &ShellSetupView<'_>) {
             ui.label(egui::RichText::new(text).size(caption).color(color));
         },
     );
+}
+
+/// Keep the detected path together when wrapping the notice. Never feed the display string to the shell.
+pub fn git_bash_display_path(path: &str) -> String {
+    path.replace('\\', "/").replace(' ', "\u{a0}")
 }

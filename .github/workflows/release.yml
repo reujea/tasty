@@ -12,13 +12,26 @@ permissions:
 jobs:
   create-release:
     if: github.event_name == 'push'
-    runs-on: [self-hosted, Linux]
-    # 실측 최대 0.2분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    runs-on: [self-hosted, Linux, X64]
+    # 실측 최대 0.2분(릴리스 검사 스텝 전) + 그 스텝의 대리값 0.14분, × 3. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
+      # 조상 판정에 main 이력이 필요하므로 전체 이력을 받는다.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 배포본은 main 에만 있다. main 에 반영되지 않은 커밋의 태그로는 릴리스하지 않는다.
+      - name: Verify the tag commit is on main
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          TAG_COMMIT=$(git rev-parse "HEAD^{commit}")
+          if ! git merge-base --is-ancestor "$TAG_COMMIT" origin/main; then
+            echo "::error::Tag ${GITHUB_REF#refs/tags/} points at $TAG_COMMIT, which is not on origin/main"
+            exit 1
+          fi
 
       - name: Extract and verify version
         id: version
@@ -31,8 +44,22 @@ jobs:
           fi
           echo "version=$TAG_VERSION" >> "$GITHUB_OUTPUT"
 
+      - name: Setup PATH
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # 릴리스 검사: 공식 플러그인 잠금의 사본 트리와 계약 행, 그 행과 포크 epaint 소스를 이 태그 커밋에서 대조한다.
+      # develop 검사는 잠금과 행을 대조하지 않으므로 여기서 실패하면 draft를 만들지 않는다.
+      # 기준: docs/dev-guide/plugin-packaging.md#계약-호환-가드
+      - name: Verify the official plugin lock against the epaint contract row
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: bash scripts/release-epaint-check.sh
+
+      # 태그 커밋 본문에서 트레일러를 빼고 코드 표기 밖의 <, >, & 를 엔터티로 바꾼다.
       - name: Extract changelog from tag commit
-        run: git log -1 --format=%b > "$RUNNER_TEMP/release-notes.md"
+        run: bash scripts/release-notes.sh HEAD > "$RUNNER_TEMP/release-notes.md"
 
       - name: Create draft release
         env:
@@ -47,12 +74,25 @@ jobs:
     needs: create-release
     if: ${{ always() && (needs.create-release.result == 'success' || github.event_name == 'workflow_dispatch') }}
     runs-on: [self-hosted, macOS]
-    # 업무용 맥과 러너를 함께 쓴다. 부하가 높으면 40분으로 끝나지 않는다. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    # macOS 전용 러너에서 아직 실측이 없어 이전 값을 둔다. 첫 실행 뒤 다시 정한다. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
+      # 같은 커밋의 Build Check 실행에서 이 잡이 성공했고 패키지 아티팩트가 남아 있으면 받아서 검증한다.
+      # 검증을 지나면 dist에 두고 빌드를 건너뛴다. 없거나 검증에 실패하면, 또는 이 스텝이 실패하면 아래에서 빌드한다. 수동 실행은 늘 빌드한다.
+      # 기준: docs/dev-guide/release.md#build-check-패키지-재사용
+      - name: Reuse Build Check packages
+        id: reuse
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: bash scripts/release-reuse-packages.sh fetch build-macos "$VERSION" dist
+
       - name: Build DMG + headless tar.gz
+        if: steps.reuse.outputs.reused != 'true'
         run: bash scripts/build-macos-dmg.sh
 
       - name: Upload to release
@@ -69,25 +109,70 @@ jobs:
         if: always()
         run: rm -rf dist
 
-  # 두 Windows 잡은 아키텍처를 명시해 빌드한다. 기존 Windows x64 러너는 ARM64를 교차 빌드한다.
+  # 두 Windows 잡은 아키텍처를 명시해 빌드한다. ARM64는 같은 x64 호스트의 전용 러너(라벨 win-arm64)가
+  # 교차 빌드하므로 두 잡은 서로 다른 러너에서 병렬로 돌 수 있다. 실제로 겹친 실행은 아직 측정하지 않았다.
   # 근거와 확인 범위: docs/dev-guide/release.md#windows-arm64
   build-windows:
     needs: create-release
     if: ${{ always() && (needs.create-release.result == 'success' || github.event_name == 'workflow_dispatch') }}
     runs-on: [self-hosted, Windows]
-    # 실측 최대 11.4분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 60
+    # build-check build-windows 대리 실측 최대 29.9분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    timeout-minutes: 150
+    defaults:
+      run:
+        working-directory: windows-package
     steps:
+      # 패키징 체크아웃만 정리하여 같은 러너의 검사 target을 보존한다.
       - uses: actions/checkout@v4
+        with:
+          path: windows-package
+
+      # Cargo는 상위 폴더의 .cargo 설정도 읽으므로 실제 빌드는 러너 임시 폴더에서 한다.
+      - name: Prepare packaging worktree
+        id: package-tree
+        shell: pwsh
+        run: |
+          $worktree = Join-Path $env:RUNNER_TEMP "tasty-pkg-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $worktree -ErrorAction Stop | Out-Null
+          git worktree add --detach $worktree HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "path=$worktree" >> $env:GITHUB_OUTPUT
+
+      # 같은 커밋의 Build Check 실행에서 이 잡이 성공했고 패키지 아티팩트가 남아 있으면 받아서 검증한다.
+      # 검증을 지나면 패키징 worktree의 dist에 두고 빌드를 건너뛴다. 없거나 검증에 실패하면, 또는 이 스텝이 실패하면 아래에서 빌드한다. 수동 실행은 늘 빌드한다.
+      # shell: bash는 잡의 PATH에서 bash를 찾는다. WSL bash가 잡히지 않도록 git 옆의 Git Bash를 직접 부른다.
+      # 기준: docs/dev-guide/release.md#build-check-패키지-재사용
+      - name: Reuse Build Check packages
+        id: reuse
+        if: github.event_name == 'push'
+        continue-on-error: true
+        shell: pwsh
+        working-directory: ${{ steps.package-tree.outputs.path }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          $gitRoot = Split-Path (Split-Path (Get-Command git -ErrorAction Stop).Source -Parent) -Parent
+          $bash = @(
+            (Join-Path $gitRoot 'bin\bash.exe'),
+            (Join-Path (Split-Path $gitRoot -Parent) 'bin\bash.exe'),
+            'C:\Program Files\Git\bin\bash.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $bash) { throw "Git Bash not found next to $gitRoot" }
+          & $bash scripts/release-reuse-packages.sh fetch build-windows $env:VERSION dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # 빌드 스크립트가 cleanup 전에 PE 머신 타입·체크섬·산출물 명부를 확인하고 로그에 남긴다.
       - name: Build ZIP, MSI and headless ZIP (x64)
+        if: steps.reuse.outputs.reused != 'true'
         shell: pwsh
+        working-directory: ${{ steps.package-tree.outputs.path }}
         run: ./scripts/build-windows.ps1 -Arch x64
 
       - name: Upload to release
         if: github.event_name == 'push'
         shell: pwsh
+        working-directory: ${{ steps.package-tree.outputs.path }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -97,17 +182,20 @@ jobs:
           gh release upload --clobber "v${VERSION}" "dist/tasty-headless-${VERSION}-windows-x64.zip"
           gh release upload --clobber "v${VERSION}" "dist/SHA256SUMS-windows.txt"
 
-      - name: Clean up dist
-        if: always()
+      - name: Clean up packaging worktree
+        if: ${{ always() && steps.package-tree.outcome == 'success' }}
+        continue-on-error: true
         shell: pwsh
-        run: Remove-Item -Recurse -Force dist -ErrorAction SilentlyContinue
+        env:
+          PACKAGE_WORKTREE: ${{ steps.package-tree.outputs.path }}
+        run: git worktree remove --force -- $env:PACKAGE_WORKTREE
 
   build-windows-arm64:
     needs: create-release
     if: ${{ always() && (needs.create-release.result == 'success' || github.event_name == 'workflow_dispatch') }}
-    runs-on: [self-hosted, Windows]
-    # build-windows 대리 실측 최대 11.4분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 60
+    runs-on: [win-arm64]
+    # build-check build-windows-arm64(2026-11-30 제거) 대리 실측 최대 36.3분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    timeout-minutes: 185
     steps:
       - uses: actions/checkout@v4
 
@@ -137,8 +225,8 @@ jobs:
     needs: create-release
     if: ${{ always() && (needs.create-release.result == 'success' || github.event_name == 'workflow_dispatch') }}
     runs-on: [self-hosted, Linux, X64]
-    # 실측 최대 9.3분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 50
+    # 실측 최대 18.1분 × 3. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
 
@@ -147,7 +235,20 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      # 같은 커밋의 Build Check 실행에서 이 잡이 성공했고 패키지 아티팩트가 남아 있으면 받아서 검증한다.
+      # 검증을 지나면 dist에 두고 빌드를 건너뛴다. 없거나 검증에 실패하면, 또는 이 스텝이 실패하면 아래에서 빌드한다. 수동 실행은 늘 빌드한다.
+      # 기준: docs/dev-guide/release.md#build-check-패키지-재사용
+      - name: Reuse Build Check packages
+        id: reuse
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: bash scripts/release-reuse-packages.sh fetch build-linux-x64 "$VERSION" dist
+
       - name: Build tar.gz + deb + rpm + AppImage + headless tar.gz
+        if: steps.reuse.outputs.reused != 'true'
         run: bash scripts/build-linux.sh
 
       - name: Upload to release
@@ -170,16 +271,23 @@ jobs:
   build-linux-arm64:
     needs: create-release
     if: ${{ always() && (needs.create-release.result == 'success' || github.event_name == 'workflow_dispatch') }}
-    runs-on: [self-hosted, Linux, ARM64]
-    # 실측 최대 7.2분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 40
+    # GitHub 호스트 러너. 빌드 도구를 러너 홈에 두지 않으므로 잡마다 설치한다.
+    runs-on: ubuntu-24.04-arm
+    # build-check 수동 실행 46363813746(시험 브랜치, 같은 러너·같은 스크립트) 33.3분(1회) × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    timeout-minutes: 170
     steps:
+      # 서드파티 도구를 받아 설치하는 잡이라 checkout 자격증명을 작업 트리에 남기지 않는다. 업로드는 GH_TOKEN으로 따로 인증한다.
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup PATH
         run: |
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install build tools
+        run: bash scripts/ci-install-linux-build-tools.sh
 
       - name: Build tar.gz + deb + rpm + AppImage + headless tar.gz
         run: bash scripts/build-linux.sh
@@ -204,8 +312,8 @@ jobs:
   publish-release:
     needs: [create-release, build-macos, build-windows, build-windows-arm64, build-linux-x64, build-linux-arm64]
     if: github.event_name == 'push'
-    runs-on: [self-hosted, Linux]
-    # 실측 최대 0.2분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    runs-on: [self-hosted, Linux, X64]
+    # 실측 최대 0.2분 × 3. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

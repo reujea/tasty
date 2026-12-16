@@ -6,6 +6,13 @@ headless(`--no-default-features`)는 IPC/CLI 와 attach 서버를 실행하는 �
 
 결정과 그 근거는 [헤드리스 IPC 지원 범위](headless-ipc-surface.md).
 
+## Linux CI의 패키지 경계
+
+`tasty-gallery`는 자체적으로 `wgpu`를 의존한다. [Linux 헤드리스 단계](ci-gates.md#linux-갤러리-검사)는
+`--workspace --exclude tasty-gallery --no-default-features`로 앱과 나머지 멤버를 선택한다. 갤러리의
+별도 패키지 선택은 앱이 켜는 `tasty-font/gpu`, `tasty-platform/gui`, `tasty-key-match/egui-input`과
+독립적으로 갤러리를 검사한다. GUI workspace는 이 세 feature를 통합한 검사도 제공한다.
+
 ## 세 갈래
 
 **① GUI 전용 정의 — `cfg(feature = "gui")`**
@@ -28,8 +35,10 @@ View의 비동기 파일 읽기 receipt와 대기 스크립트는 GUI 전용이�
 
 빼면 동작이 바뀌므로 제외하지 않는다. 자리마다 `cfg_attr(not(feature = "gui"), expect(...))`
 로 그 항목에 필요한 이유를 설명한다. 조건이 달라져 진단이 사라지면
-`unfulfilled_lint_expectations` 가 해당 항목을 **경고한다** — 빌드·CI 를 막지는 않는다
-(그 lint 는 warn 이고 `Cargo.toml` 의 deny 목록 밖이며, CI 는 `-D warnings` 를 안 쓴다). 모듈이나 crate 전체를 덮는
+`unfulfilled_lint_expectations` 가 해당 항목을 **경고한다**. 그 lint 는 warn 이고 `Cargo.toml` 의
+deny 목록 밖이라 `cargo check`(pre-push B.6 포함)에서는 경고로만 보이지만, CI 의 headless clippy
+스텝(`check-headless`·`check-windows` 의 `cargo clippy (headless)` 와 `cargo clippy (headless, release)`)은
+`-D warnings` 로 돌아 **실패한다**. 모듈이나 crate 전체를 덮는
 dead_code 예외는 쓰지 않는다.
 
 모듈·crate 단위 `dead_code` 억제는 이 경계 밖의 두 부류에만 남는다 — 통합 시험 공용 모듈
@@ -49,7 +58,7 @@ dead_code 예외는 쓰지 않는다.
 | 파일 열기 요청의 주체(`FileDispatchOrigin`, `core/origin.rs`) | 도메인의 `DispatchFile` intent 가 headless 에도 컴파일되지만 값을 만드는 자리(explorer·링크·드롭·picker·`file_handler.dispatch` arm)가 전부 GUI 다. `file::dispatch` 모듈 자체는 headless 라이브러리에 없다(링크 해석·대상 판정을 시험이 부르므로 ②) |
 | `App` 의 필드(`src/app.rs`) | headless boot 도 `App` 을 세워 Core 를 쓰지만, 일부 필드를 읽는 자는 gui 이벤트 루프뿐이다 |
 | `AppEvent::Shutdown` · `AppEvent::QuitRequested`(`src/app/event.rs`) | 만드는 자리가 gui 창 라이프사이클·종료 경로뿐이다. 열거와 그 match 는 headless 도 컴파일한다 |
-| 사용자가 발생시킨 intent 의 variant(`Intent` 의 단축키·메뉴 variant · `UiIntent` · `OpenPopupMode` · `ConvertTarget` · 도메인의 `IntentOrigin::User` · `UserSource`) | 만드는 자리(단축키·메뉴·우클릭·popup)가 GUI 뿐이다. 열거와 그 match 는 headless 의 intent drain 도 컴파일한다. `IntentOrigin::User` 는 headless 시험이 만들므로 `not(test)` 도 조건이다 |
+| 사용자가 발생시킨 intent 의 variant(`Intent` 의 단축키·메뉴 variant · `UiIntent` · `OpenRequest` · `ConvertTarget` · 도메인의 `IntentOrigin::User` · `UserSource`) | 만드는 자리(단축키·메뉴·우클릭·popup)가 GUI 뿐이다. 열거와 그 match 는 headless 의 intent drain 도 컴파일한다. `IntentOrigin::User` 는 headless 시험이 만들므로 `not(test)` 도 조건이다 |
 
 ## 판정은 바깥에서 안으로
 
@@ -81,9 +90,13 @@ cargo check --workspace --release --all-targets
 정상이더라도 release 헤드리스에서 미사용으로 판정될 수 있다. 해당 정의에는 호출자 조건을
 합친 `cfg(any(feature = "gui", debug_assertions))`를 적용하고, 테스트가 호출하면 `test`도 더한다.
 
-커밋 전에 여덟 조합을 모두 실행하는 자동 검사는 없다. headless debug 컴파일은 pre-push 와
-`check-headless` 가, release gui 라이브러리는 pre-push 와 `check-release` 가 본다
-([ci-gates](ci-gates.md)). release headless 두 칸과 release gui `--all-targets` 칸은 자동 검사에 포함되지 않으므로 직접 실행한다.
+커밋 전에 여덟 조합을 모두 실행하는 자동 검사는 없다. headless debug 컴파일은 `check-headless` 가
+workspace 전체를, pre-push B.6 이 루트 패키지와 그 의존을 본다(두 범위의 차이는 [ci-gates](ci-gates.md#로컬-훅이-앞당겨-주는-것)). release gui 라이브러리는 pre-push 와 `check-release` 가 보고, macOS 에서는 `check-macos` 의 `cargo check (release)` 가 본다.
+release headless `--all-targets` 칸은 `check-headless`(Linux)·`check-windows`(Windows) 의 `cargo clippy (headless, release)` 가 본다
+([ci-gates](ci-gates.md)). 타깃 옵션 없는 release headless 칸은 lib·bin 만 선택하고 시험·예제에 필요한
+dev-dependency 를 선택하지 않아(예: 루트의 `tokio/test-util`) feature 집합이 다르므로 별도 검사다. 이 칸은
+macOS 에서만 `check-macos` 의 `cargo check (headless, release)` 가 보고 Linux·Windows 에서는 자동 검사에 포함되지 않으므로 직접 실행한다. release gui `--all-targets` 칸은 Windows 에서만 `check-windows` 의
+`cargo clippy (release)` 가 보고 Linux·macOS 에서는 자동 검사에 포함되지 않으므로 직접 실행한다.
 
 ## 두 조합이 같게 하는 것
 

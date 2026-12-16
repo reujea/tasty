@@ -3,24 +3,28 @@
 
 pub(crate) mod base;
 pub(crate) mod file_chooser;
+pub(crate) mod judged_event;
 pub(crate) mod main;
 pub(crate) mod modal;
+pub(crate) mod os_resize_press;
 pub(crate) mod plugins;
 pub(crate) mod preset;
 pub(crate) mod quit;
-pub(crate) mod repaint;
 pub(crate) mod settings;
-pub(crate) mod state;
+pub(crate) mod sync_hold;
 pub(crate) mod ui;
+pub(crate) mod window_input;
 
 pub(crate) use base::ViewBase;
+pub(crate) use judged_event::judged_window_event;
 pub(crate) use main::MainView;
 pub(crate) use modal::ModalView;
 pub(crate) use plugins::PluginsView;
 pub(crate) use preset::PresetView;
 pub(crate) use quit::QuitView;
-pub(crate) use repaint::RepaintSource;
+pub(crate) use repaint::{RepaintSource, install_redraw_caps};
 pub(crate) use settings::SettingsView;
+pub(crate) use tasty_view::{key_event, repaint, state};
 
 use std::collections::HashMap;
 
@@ -39,22 +43,51 @@ pub(crate) fn unbox_main(w: Box<dyn ui::View>) -> Option<Box<MainView>> {
     any.downcast::<MainView>().ok()
 }
 
-/// 이벤트 처리 결과로 View 가 요청하는 동작.
-#[must_use]
-pub(crate) enum ViewAction {
-    /// 아무 일도 하지 않음.
-    None,
-    /// 이 View 를 닫음.
-    Close,
-    /// 이 View 를 닫고 AppEvent를 발행함.
-    CloseWithEvent(AppEvent),
+/// 자체 키 처리를 가진 egui 전용 창(설정·종료 확인·Preset·Plugins)이 다시 그리기 전에 부른다. 편집 키
+/// 판정이 보류했다 푼 이벤트를 받은 순서대로 `handle`(egui와 창 자체 처리)에 다시 준다. 원래 키는 판정한
+/// 편집으로 한 번만 넘기고, 보류 중에 온 이벤트는 그 도착 시각으로 판정부터 다시 거친다. 창이 닫히면 그 결과를
+/// 돌려준다.
+pub(crate) fn replay_edit_keys<V: ui::View>(
+    view: &mut V,
+    handle: fn(
+        &mut V,
+        winit::event::WindowEvent,
+        Option<crate::adapters::ui::input::edit_key::EditKey>,
+    ) -> ViewAction,
+) -> Option<ViewAction> {
+    use crate::gfx::gpu::edit_keys::Replayed;
+    let release = view.base_mut().gpu.take_edit_release()?;
+    crate::gfx::gpu::edit_keys::replay_release(
+        release,
+        |action| !matches!(action, ViewAction::None),
+        |step| match step {
+            Replayed::Event(event, judged, at) => {
+                // 줄 선 사건은 처음 도착한 시각으로 다시 처리한다(더블탭·힌트 홀드 판정).
+                let before = view.base_mut().gpu.replace_event_arrival(at);
+                let action = handle(view, event, judged);
+                view.base_mut().gpu.replace_event_arrival(before);
+                action
+            }
+            // 줄 선 debug 주입은 그 창의 주입 입구를 다시 지난다.
+            #[cfg(debug_assertions)]
+            Replayed::Debug(input) => {
+                // 재생에는 IPC 응답이 없다. 줄에 다시 섰는지·넣은 것은 그 주입 입구가 처리했다.
+                let _ = window_input::enter_window_debug(view, input);
+                ViewAction::None
+            }
+        },
+    )
 }
+
+pub(crate) type ViewAction = tasty_view::key_event::ViewAction<AppEvent>;
 
 /// 이벤트 핸들러에 함께 전달되는 맥락.
 pub(crate) struct ViewCtx<'a> {
+    /// 이 창의 이번 키에 맞은 plugin 명령과 그 대상.
+    pub(crate) plugin_bindings: crate::app::plugin_glue::shortcut::WindowPluginBindings,
     /// 현재 모달 View 가 활성 상태인지. true면 비모달 View 는 입력을 차단해야 한다.
     pub(crate) modal_active: bool,
-    /// 이 창에 연결된 engine. App의 engine registry가 창 ID로 찾아 넘긴다. 모달 View는 None이다.
+    /// 이 창에 연결된 engine. App이 engine registry의 창 루트에서 찾아 넘긴다. 모달 View는 None이다.
     pub(crate) engine: Option<crate::runtime::engine_read::EngineRead<'a>>,
 }
 

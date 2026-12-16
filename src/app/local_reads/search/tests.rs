@@ -85,6 +85,7 @@ fn unreadable_subfolders_are_skipped_and_linked_folders_are_not_entered() {
     std::fs::write(private.join("report"), b"").unwrap();
     std::fs::write(dir.path().join("report.txt"), b"").unwrap();
     std::os::unix::fs::symlink(dir.path(), dir.path().join("loop")).unwrap();
+    let _restore = tasty_test_support::DirModeRestore::of([&private]);
     std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o000)).unwrap();
     // root 는 권한과 관계없이 읽으므로 그때는 건너뛴 폴더가 생기지 않는다.
     let readable_anyway = std::fs::read_dir(&private).is_ok();
@@ -275,6 +276,8 @@ fn a_slow_consumer_gets_every_event_in_order_under_backpressure() {
     };
     let mut seen = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(3);
+    // 원래 루프를 둔다. 완료(terminal_seen)를 볼 관측 전용 경로가 없다. poll 이 채널을 비우면
+    // Full 에서 재시도 중인 검색 생산자가 진행하므로, 기한 뒤 읽기도 관측만 하는 읽기가 될 수 없다.
     while !receipt.terminal_seen {
         assert!(Instant::now() < deadline);
         let batch = receipt.poll(&mut requests);

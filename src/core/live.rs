@@ -15,6 +15,8 @@ pub(crate) struct LiveDomainState {
     pub(crate) attention: crate::core::state::attention::AttentionStore,
     // busy 폴링에서 얻은 전경 이름으로 마우스 캡처 제한도 계산한다.
     pub(crate) mouse_capture_disabled_surfaces: std::collections::HashSet<u32>,
+    /// The shell hint timer runs later than the operation that created the terminal.
+    pub(crate) shell_origins: HashMap<u32, tasty_model::banner_kind::BannerOrigin>,
     /// 첫 출력 뒤 OSC 133 경계가 없는 surface에 셸 통합 안내를 고려할 기준 시각.
     pub(crate) shell_integration_first_output_at:
         std::collections::HashMap<u32, std::time::Instant>,
@@ -31,6 +33,10 @@ pub(crate) struct LiveDomainState {
     pub(crate) command_index: crate::core::command_index::CommandIndex,
     pub(crate) surface_messages: HashMap<u32, Vec<SurfaceMessage>>,
     pub(crate) surface_next_message_id: u32,
+    /// 큐 도착 알림 줄을 마지막으로 쓴 시각. 큐를 바꾸는 곳에서 함께 정리한다.
+    pub(crate) queue_notice_times: crate::core::state::queue_notice::QueueNoticeTimes,
+    /// surface별 공통 표시 모드(일반·최소화). 저장하지 않는다.
+    pub(crate) display_modes: crate::core::display_mode::DisplayModes,
 }
 
 impl Default for LiveDomainState {
@@ -47,6 +53,7 @@ impl Default for LiveDomainState {
             reported_busy_surfaces: HashMap::new(),
             attention: crate::core::state::attention::AttentionStore::default(),
             mouse_capture_disabled_surfaces: std::collections::HashSet::new(),
+            shell_origins: HashMap::new(),
             shell_integration_first_output_at: std::collections::HashMap::new(),
             shell_integration_boundary_seen: std::collections::HashSet::new(),
             shell_integration_hint_requested: std::collections::HashSet::new(),
@@ -56,6 +63,8 @@ impl Default for LiveDomainState {
             command_index: crate::core::command_index::CommandIndex::new(),
             surface_messages: HashMap::new(),
             surface_next_message_id: 0,
+            queue_notice_times: Default::default(),
+            display_modes: Default::default(),
         }
     }
 }

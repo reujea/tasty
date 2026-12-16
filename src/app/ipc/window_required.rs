@@ -96,8 +96,13 @@ pub(super) fn read_egui_modifiers(
                 m.ctrl = true;
                 m.command |= !cfg!(target_os = "macos");
             }
+            // egui-winit 은 macOS 에서 Cmd 를, 그 밖에서는 Ctrl 을 command 로 본다.
             Some("command") => {
-                m.mac_cmd = cfg!(target_os = "macos");
+                if cfg!(target_os = "macos") {
+                    m.mac_cmd = true;
+                } else {
+                    m.ctrl = true;
+                }
                 m.command = true;
             }
             _ => {
@@ -168,6 +173,97 @@ impl App {
                 return IpcStep::Handled;
             }
         };
+        self.ipc_step_main_window(cmd, focused_id, None)
+    }
+
+    /// 메인 창 egui 주입(포인터·글자·키)의 요청 값을 읽어 App 의 debug 주입 입구(`enter_debug_input`)로 넣는다. 입구
+    /// 맨 앞은 winit 사건과 같은 보류 줄 검사다. egui 주입 요청이 아니면 `None`. 창이 메인 창이 아니면 응답 없이
+    /// 처리됨이다.
+    #[cfg(debug_assertions)]
+    fn ipc_main_egui_injection(
+        &mut self,
+        cmd: &IpcCommand,
+        focused_id: winit::window::WindowId,
+        echo: impl Fn(serde_json::Value) -> serde_json::Value,
+    ) -> Option<IpcStep> {
+        use crate::view::main::debug_input::{DebugInput, ScrollUnit};
+        let params = &cmd.request.params;
+        let input = match cmd.request.method.as_str() {
+            // winit 이벤트 대신 egui 입력 큐에 넣어 popup 입력 전달을 시험한다.
+            "debug.inject_egui_mouse" => {
+                let unit = params
+                    .get("unit")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("point");
+                let Some(unit) = ScrollUnit::from_name(unit) else {
+                    return Some(reject_unknown_scroll_unit(cmd));
+                };
+                let (fx, fy, action) = match read_pointer_params(params, unit) {
+                    Ok(v) => v,
+                    Err(msg) => return Some(reject_bad_params(cmd, &msg)),
+                };
+                let surface_id = match params::read_u32(params, "surface_id") {
+                    Ok(v) => v,
+                    Err(msg) => return Some(reject_bad_params(cmd, &msg)),
+                };
+                let modifiers = match read_egui_modifiers(params) {
+                    Ok(v) => v,
+                    Err(msg) => return Some(reject_bad_params(cmd, &msg)),
+                };
+                Some(DebugInput::Pointer {
+                    fx,
+                    fy,
+                    surface_id,
+                    action,
+                    modifiers,
+                })
+            }
+            // TextEdit의 문자 입력은 키 이벤트와 별도의 Text 이벤트다.
+            "debug.inject_egui_text" => {
+                let Some(text) = params.get("text").and_then(|v| v.as_str()) else {
+                    return Some(reject_bad_params(cmd, "missing or non-string 'text'"));
+                };
+                Some(DebugInput::Text(text.to_string()))
+            }
+            // 메인 창의 키 주입은 창의 키처럼 입력 몫을 끊고 넣는다(`inject_key`).
+            "debug.inject_egui_key" => match super::debug_egui_key::key_input(params) {
+                Ok(input) => input,
+                Err(msg) => return Some(reject_bad_params(cmd, &msg)),
+            },
+            _ => return None,
+        };
+        let entered = match input {
+            Some(input) => self.enter_debug_input(focused_id, input)?,
+            // 매핑할 수 없는 키 이름(`debug_egui_key::key_input`)은 입구에 닿지 않는다.
+            None => crate::view::main::debug_input::DebugEntered::Done(false),
+        };
+        let response = host_ipc::protocol::JsonRpcResponse::success(
+            cmd.request.id.clone().unwrap_or(serde_json::Value::Null),
+            echo(entered.body()),
+        );
+        send_response(&cmd.response_tx, response);
+        Some(IpcStep::Handled)
+    }
+
+    /// 메인 창 `window` 에서 창 의존 메서드를 처리한다. 포커스 창 경로와 `window_id` 로 메인 창을 지정한 egui 주입
+    /// (`debug_methods`)이 같은 진입(포인터 `press_focus`, 글자·키 `key_focus`)을 거친다. `echo_window` 를 주면 egui
+    /// 주입 응답에 그 창 ID 를 싣는다.
+    #[cfg(debug_assertions)]
+    pub(crate) fn ipc_step_main_window(
+        &mut self,
+        cmd: &IpcCommand,
+        focused_id: winit::window::WindowId,
+        echo_window: Option<u64>,
+    ) -> IpcStep {
+        let echo = |mut body: serde_json::Value| {
+            if let Some(wid) = echo_window {
+                body["window_id"] = serde_json::json!(wid);
+            }
+            body
+        };
+        if let Some(step) = self.ipc_main_egui_injection(cmd, focused_id, echo) {
+            return step;
+        }
         let (w, mut engine) = match self.engines_mut().window_pair(focused_id) {
             Some(pair) => pair,
             // 현재 ID가 MainView를 가리키지 않으면 별도 응답 없이 처리됨으로 반환한다.
@@ -180,7 +276,7 @@ impl App {
                 &w.state,
                 &engine.read(),
                 Some(&w.base.gpu),
-                w.ime_active,
+                w.presentation.ime_active,
             );
             let response = host_ipc::protocol::JsonRpcResponse::success(
                 cmd.request.id.clone().unwrap_or(serde_json::Value::Null),
@@ -217,77 +313,9 @@ impl App {
             send_response(&cmd.response_tx, response);
             return IpcStep::Handled;
         }
-        // winit 이벤트 대신 egui 입력 큐에 넣어 popup 입력 전달을 시험한다.
-        #[cfg(debug_assertions)]
-        if cmd.request.method == "debug.inject_egui_mouse" {
-            use crate::view::main::debug_input::ScrollUnit;
-            let params = &cmd.request.params;
-            let Some(unit) = ScrollUnit::from_name(
-                params
-                    .get("unit")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("point"),
-            ) else {
-                return reject_unknown_scroll_unit(cmd);
-            };
-            let (fx, fy, action) = match read_pointer_params(params, unit) {
-                Ok(v) => v,
-                Err(msg) => return reject_bad_params(cmd, &msg),
-            };
-            let surface_id = match params::read_u32(params, "surface_id") {
-                Ok(v) => v,
-                Err(msg) => return reject_bad_params(cmd, &msg),
-            };
-            let modifiers = match read_egui_modifiers(params) {
-                Ok(v) => v,
-                Err(msg) => return reject_bad_params(cmd, &msg),
-            };
-            let ok =
-                w.debug_inject_egui_pointer(&engine.read(), fx, fy, surface_id, action, modifiers);
-            let response = host_ipc::protocol::JsonRpcResponse::success(
-                cmd.request.id.clone().unwrap_or(serde_json::Value::Null),
-                serde_json::json!({ "injected": ok }),
-            );
-            send_response(&cmd.response_tx, response);
-            return IpcStep::Handled;
-        }
-        // TextEdit의 문자 입력은 키 이벤트와 별도의 Text 이벤트다.
-        #[cfg(debug_assertions)]
-        if cmd.request.method == "debug.inject_egui_text" {
-            let params = &cmd.request.params;
-            let Some(text) = params.get("text").and_then(|v| v.as_str()) else {
-                return reject_bad_params(cmd, "missing or non-string 'text'");
-            };
-            let ok = w.debug_inject_egui_text(text);
-            let response = host_ipc::protocol::JsonRpcResponse::success(
-                cmd.request.id.clone().unwrap_or(serde_json::Value::Null),
-                serde_json::json!({ "injected": ok }),
-            );
-            send_response(&cmd.response_tx, response);
-            return IpcStep::Handled;
-        }
-        #[cfg(debug_assertions)]
-        if cmd.request.method == "debug.inject_egui_key" {
-            let params = &cmd.request.params;
-            let key = params
-                .get("key")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Escape");
-            let pressed = params
-                .get("pressed")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            let ok = w.debug_inject_egui_key(key, pressed);
-            let response = host_ipc::protocol::JsonRpcResponse::success(
-                cmd.request.id.clone().unwrap_or(serde_json::Value::Null),
-                serde_json::json!({ "injected": ok }),
-            );
-            send_response(&cmd.response_tx, response);
-            return IpcStep::Handled;
-        }
         #[cfg(debug_assertions)]
         if cmd.request.method == "debug.selection" {
-            let sel = w.text_selection.as_ref();
+            let sel = w.presentation.selection.mouse.as_ref();
             let body = match sel {
                 Some(s) => {
                     let n = s.normalized();
@@ -389,11 +417,21 @@ impl App {
                 w.compute_terminal_rect(),
                 scale_factor,
             );
+            // 띠 kind면 띠 행의 아래 경계(물리 px), 아니면 null. 주소 띠 높이(물리 px)는 그 아래에 더한다.
+            let edge_bottom = rect
+                .filter(|_| crate::state::surface_focus::reserves_edge(&engine.read(), surface_id))
+                .map(|r| {
+                    crate::state::surface_focus::edge_rows(&crate::theme::theme(), r, scale_factor)
+                        .bottom
+                });
+            let content_top = w.html_content_top(surface_id, f64::from(scale_factor));
             let response = host_ipc::protocol::JsonRpcResponse::success(
                 cmd.request.id.clone().unwrap_or(serde_json::Value::Null),
                 serde_json::json!({
                     "surface_id": surface_id,
                     "scale_factor": scale_factor,
+                    "edge_bottom": edge_bottom,
+                    "content_top": content_top,
                     "rect": rect.map(|r| serde_json::json!({
                         "x": r.x.value(),
                         "y": r.y.value(),

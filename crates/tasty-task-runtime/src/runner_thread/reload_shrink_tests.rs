@@ -23,6 +23,8 @@ fn fresh_ctx() -> (tempfile::TempDir, RunnerContext) {
         agent_turns: Default::default(),
         completion: Arc::new(crate::completion::fixture::Resolver::default()),
         report_limits: Default::default(),
+        budget: Default::default(),
+        host_dispatch_timeout: crate::runner_host::HOST_DISPATCH_TIMEOUT,
     };
     (td, ctx)
 }
@@ -43,6 +45,7 @@ fn a_reload_failure_with_a_long_single_line_reason_is_stored_after_one_shrink() 
     let id = store_op(&ctx, |s| {
         let t = s
             .create(TaskCreateOpts {
+                created_by_surface: None,
                 workspace_id: 1,
                 name: "t".into(),
                 command: TaskCommand::Run {

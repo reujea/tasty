@@ -6,7 +6,7 @@ use tasty_agent::task::postprocess::{PostprocessOutcome, PostprocessReport};
 use tasty_agent::task::{Completion, TaskGraphSpec};
 use tasty_memory::{MemoryValue, PutOpts};
 
-use super::super::runner_host::{handle_value, postprocess_result_key};
+use super::super::runner_host::{handle_value, postprocess_result_key, resumes_after_restart};
 use super::*;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
@@ -26,6 +26,8 @@ fn fresh_ctx() -> (tempfile::TempDir, RunnerContext) {
         agent_turns: Default::default(),
         completion: Arc::new(crate::completion::fixture::Resolver::default()),
         report_limits: Default::default(),
+        budget: Default::default(),
+        host_dispatch_timeout: crate::runner_host::HOST_DISPATCH_TIMEOUT,
     };
     (td, ctx)
 }
@@ -133,7 +135,10 @@ fn restart_and_finish(ctx: &RunnerContext) -> Task {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    panic!("judge did not finish: {:?}", judge(ctx).state);
+    // 마지막 sleep 뒤 러너를 더 돌리지 않고 저장된 상태를 한 번 더 읽는다.
+    let t = judge(ctx);
+    assert!(t.state.is_terminal(), "judge did not finish: {:?}", t.state);
+    t
 }
 
 fn runs(log: &std::path::Path) -> usize {
@@ -243,23 +248,34 @@ fn dropping_the_registry_waits_until_the_postprocess_is_stopped_and_recorded() {
     let registry = RunnerRegistry::new();
     assert!(registry.start(ctx.clone(), 1));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !pidfile.exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "postprocess did not start: {:?}",
-            judge(&ctx).state
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    assert!(
+        tasty_utils::test_wait::holds_by_every(
+            deadline,
+            std::time::Duration::from_millis(10),
+            |_| pidfile.exists()
+        ),
+        "postprocess did not start: {:?}",
+        judge(&ctx).state
+    );
     let child: i32 = std::fs::read_to_string(&pidfile)
         .unwrap()
         .trim()
         .parse()
         .unwrap();
+    // 레지스트리가 손자를 빠뜨려도 시험이 남기지 않는다.
+    let mut leftovers = crate::process_gone_tests_support::Leftovers::default();
+    leftovers.push(child as u32);
     // 앱 종료 때 서비스 소유자가 사라지는 경로. 돌아온 뒤에는 프로세스 종료가 이어져도 된다.
     drop(registry);
+    // SIGKILL 은 보낸 뒤 대상이 다시 스케줄돼야 끝나므로 곧바로 읽지 않고 기다린다. 기한(20초)은
+    // 손자의 sleep 30 보다 짧아 그룹을 종료하지 않았으면 여전히 드러난다.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     assert!(
-        gone(child),
+        tasty_utils::test_wait::holds_by_every(
+            deadline,
+            std::time::Duration::from_millis(10),
+            |_| gone(child)
+        ),
         "postprocess grandchild {child} survived the shutdown"
     );
     let stored = ctx.with_store(|mem| {
@@ -393,15 +409,16 @@ fn tick_until(
     done: impl Fn() -> bool,
 ) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !done() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{what}: {:?}",
-            judge(ctx).state
-        );
-        tick(ctx, runner);
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let mut started = false;
+    let held =
+        tasty_utils::test_wait::holds_by_every(deadline, std::time::Duration::ZERO, |last| {
+            if !last && std::mem::replace(&mut started, true) {
+                tick(ctx, runner);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            done()
+        });
+    assert!(held, "{what}: {:?}", judge(ctx).state);
 }
 
 /// 재시작 뒤에도 살아 있는 후처리는 끝날 때까지 permit 을 쥔다. 끝나면 결과를 받을 수 없어 결과
@@ -464,9 +481,9 @@ fn a_postprocess_that_ended_during_the_restart_ends_unknown_at_the_cleanup() {
     assert!(gpu_holders(&ctx).is_empty());
 }
 
-/// Linux 에서 호스트가 비정상 종료하면 리더만 PDEATHSIG 로 끝나고 리더가 띄운 프로세스는 남는다.
-/// 재시작 판정은 리더만 보므로 task 는 결과 불명으로 끝나고 permit 을 반환한다. 남은 그룹 구성원은
-/// 정리하지 않는다(docs/dev-guide/agent-runner.md 의 비정상 종료 한계).
+/// 리더는 끝났는데 그룹 구성원이 남은 채 재시작한 경우(`/bin/sh` 가 없어 리더만 호스트 수명에
+/// 묶었거나, 구성원이 감시자의 유예 안에 아직 끝나지 않은 경우). 재시작 판정은 리더만 보므로 task 는 결과 불명으로 끝나고 permit 을 반환한다. 리더가
+/// 끝난 그룹에는 신호를 보내지 않는다(그 id 가 다시 쓰였을 수 있다).
 #[cfg(target_os = "linux")]
 #[test]
 fn a_dead_leader_ends_unknown_even_while_its_group_member_lives() {
@@ -485,17 +502,22 @@ fn a_dead_leader_ends_unknown_even_while_its_group_member_lives() {
     let pid = leader.id();
     let started_at = tasty_agent::platform::process_start::start_time(pid).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let member: i32 = loop {
-        if let Some(p) = std::fs::read_to_string(&pidfile)
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-        {
-            break p;
-        }
-        assert!(std::time::Instant::now() < deadline, "member never started");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    };
-    // 비정상 종료 때 PDEATHSIG 가 리더에게만 보내는 신호를 흉내 낸다.
+    let mut member = None;
+    assert!(
+        tasty_utils::test_wait::holds_by_every(
+            deadline,
+            std::time::Duration::from_millis(10),
+            |_| {
+                member = std::fs::read_to_string(&pidfile)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<i32>().ok());
+                member.is_some()
+            }
+        ),
+        "member never started"
+    );
+    let member: i32 = member.expect("member pid");
+    // 리더에게만 간 종료 신호를 흉내 낸다.
     // SAFETY: 이 시험이 띄운 리더에게만 보낸다.
     assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
     leader.wait().unwrap();

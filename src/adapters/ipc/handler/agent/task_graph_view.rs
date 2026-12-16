@@ -1,4 +1,4 @@
-//! task_graph·dag_get 응답의 그래프 렌더(json 노드·엣지와 dot)를 만든다.
+//! task_graph·workflow_get 응답의 그래프 렌더(json 노드·엣지와 dot)를 만든다.
 
 use serde_json::{Value, json};
 use tasty_agent::{AgentError, Task, TaskGraph, TaskState};
@@ -9,7 +9,7 @@ use tasty_task_runtime::graph_view::{
 
 use super::escape_dot;
 
-/// task_graph와 dag_get의 공통 dot 렌더. 엣지 수집은 json과 collect_graph_edges를 공유한다.
+/// task_graph와 workflow_get의 공통 dot 렌더. 엣지 수집은 json과 collect_graph_edges를 공유한다.
 /// depends_on/Reduce.inputs는 의존성 엣지다. fallback도 표시하지만 사이클 검사 대상은 아니다.
 pub(super) fn render_graph_dot(tasks: &[Task]) -> String {
     let mut out = String::from("digraph G {\n  rankdir=LR;\n");
@@ -76,14 +76,19 @@ pub(super) fn render_graph_nodes(tasks: &[Task]) -> Vec<Value> {
     tasks
         .iter()
         .map(|t| {
-            json!({
+            let mut node = json!({
                 "id": t.id,
                 "name": t.name,
                 "state": t.state.name(),
                 "command_kind": task_command_kind(&t.command),
                 "on_failure_kind": on_failure_kind(&t.on_failure),
                 "skip": t.skip,
-            })
+            });
+            if let tasty_agent::TaskState::Failed { error } = &t.state {
+                node["error"] = json!(error);
+            }
+            super::task::with_task_status(&mut node, t);
+            node
         })
         .collect()
 }
@@ -137,16 +142,19 @@ pub(super) fn graph_response(
 }
 
 /// 목록 조회의 전송량을 줄이기 위해 요청한 경우에만 task_ids를 포함한다.
-pub(super) fn dag_summary_json(dag: &tasty_agent::DagSummary, include_tasks: bool) -> Value {
-    let mut v = serde_json::to_value(dag).unwrap_or(Value::Null);
+pub(super) fn workflow_summary_json(
+    workflow: &tasty_agent::WorkflowSummary,
+    include_tasks: bool,
+) -> Value {
+    let mut v = serde_json::to_value(workflow).unwrap_or(Value::Null);
     if !include_tasks && let Some(obj) = v.as_object_mut() {
         obj.remove("task_ids");
     }
     v
 }
 
-/// 명시적으로 묶은 DAG는 다른 그룹의 작업에 의존할 수 있다.
-/// 이 경우 UnknownDependency를 사이클로 보고하지 않는다. DagSummary::has_cycle과 같은 기준이다.
+/// 명시적으로 묶은 workflow는 다른 그룹의 작업에 의존할 수 있다.
+/// 이 경우 UnknownDependency를 사이클로 보고하지 않는다. WorkflowSummary::has_cycle과 같은 기준이다.
 /// workspace 전체 조회에서는 실제 끊어진 참조이므로 이 예외를 적용하지 않는다.
 pub(super) fn subset_cycle(tasks: &[Task]) -> Option<AgentError> {
     match TaskGraph::build(tasks).detect_cycles() {
@@ -155,22 +163,22 @@ pub(super) fn subset_cycle(tasks: &[Task]) -> Option<AgentError> {
     }
 }
 
-pub(super) fn dag_response(
+pub(super) fn workflow_response(
     id: Value,
     format: &str,
-    dag: &tasty_agent::DagSummary,
+    workflow: &tasty_agent::WorkflowSummary,
     tasks: &[Task],
     runner: Value,
 ) -> JsonRpcResponse {
     let cycle = subset_cycle(tasks);
-    let summary = dag_summary_json(dag, true);
+    let summary = workflow_summary_json(workflow, true);
 
     match format {
         "dot" => JsonRpcResponse::success(
             id,
             json!({
                 "format": "dot",
-                "dag": summary,
+                "workflow": summary,
                 "dot": render_graph_dot(tasks),
                 "cycle": cycle.as_ref().map(|e| e.to_string()),
                 "runner": runner,
@@ -180,7 +188,7 @@ pub(super) fn dag_response(
             id,
             json!({
                 "format": "json",
-                "dag": summary,
+                "workflow": summary,
                 "nodes": render_graph_nodes(tasks),
                 "edges": render_graph_edges(tasks),
                 "cycle": cycle.as_ref().map(|e| e.to_string()),

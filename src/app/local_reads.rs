@@ -1,9 +1,6 @@
 //! App-owned bounded local reads. Views keep receipts; discarded receipts cannot update a new View.
-use crate::core::fs_list::DirEntryInfo;
-use crate::i18n::t;
+use crate::ports::directory::{DirectoryReader, DirectoryRequest};
 use crate::state::branch::HeadState;
-use crate::state::{FpLoadState, MainViewState};
-use crate::view::ui::View;
 use std::{
     io,
     path::PathBuf,
@@ -58,17 +55,28 @@ pub(crate) struct ReadRequests {
     available: usize,
 }
 impl ReadRequests {
-    fn push(&mut self, request: Request) -> Result<(), Request> {
+    fn push<R: Into<Request>>(&mut self, request: R) -> Result<(), R> {
         if self.pending.len() >= self.available {
             return Err(request);
         }
-        self.pending.push(request);
+        self.pending.push(request.into());
         Ok(())
     }
 }
 
+impl DirectoryReader for ReadRequests {
+    fn submit_directory(&mut self, request: DirectoryRequest) -> Result<(), DirectoryRequest> {
+        self.push(request)
+    }
+}
+impl From<DirectoryRequest> for Request {
+    fn from(request: DirectoryRequest) -> Self {
+        Self::Directory(request)
+    }
+}
+
 enum Request {
-    Directory(PathBuf, mpsc::SyncSender<io::Result<Vec<DirEntryInfo>>>),
+    Directory(DirectoryRequest),
     StampedDirectory(PathBuf, mpsc::SyncSender<io::Result<StampedListing>>),
     DirStamps(
         Vec<PathBuf>,
@@ -100,7 +108,7 @@ impl Request {
             Self::Blocked(wait, sender) => {
                 sender.send(wait.recv().map_err(io::Error::other)).is_ok()
             }
-            Self::Directory(path, sender) => sender
+            Self::Directory(DirectoryRequest { path, reply }) => reply
                 .send(crate::core::fs_list::read_dir_entries(&path).map_err(|e| missing(&path, e)))
                 .is_ok(),
             Self::StampedDirectory(path, sender) => sender
@@ -126,17 +134,19 @@ impl Request {
             Self::Writable(path, sender) => sender.send(Ok(can_write(&path))).is_ok(),
             Self::Script(path, sender) => {
                 use std::io::Read;
-                let result = std::fs::File::open(&path).and_then(|file| {
-                    let mut text = String::new();
-                    file.take(MAX_SCRIPT_BYTES + 1).read_to_string(&mut text)?;
-                    if text.len() as u64 > MAX_SCRIPT_BYTES {
-                        return Err(io::Error::other("script exceeds 8 MiB"));
-                    }
-                    Ok(ScriptSource {
-                        hash: tasty_settings::hash_bytes(text.as_bytes()),
-                        source: text,
-                    })
-                });
+                let result = tasty_settings::ScriptEntry::resolve_path(&path)
+                    .and_then(std::fs::File::open)
+                    .and_then(|file| {
+                        let mut text = String::new();
+                        file.take(MAX_SCRIPT_BYTES + 1).read_to_string(&mut text)?;
+                        if text.len() as u64 > MAX_SCRIPT_BYTES {
+                            return Err(io::Error::other("script exceeds 8 MiB"));
+                        }
+                        Ok(ScriptSource {
+                            hash: tasty_settings::hash_bytes(text.as_bytes()),
+                            source: text,
+                        })
+                    });
                 sender.send(result).is_ok()
             }
         };
@@ -177,9 +187,6 @@ fn missing(path: &std::path::Path, error: io::Error) -> io::Error {
         },
     )
 }
-pub(crate) fn directory(path: PathBuf) -> Query<Vec<DirEntryInfo>> {
-    Query::new(|sender| Request::Directory(path, sender))
-}
 /// 탐색기 목록. 읽기 직전의 폴더 표지를 함께 돌려준다.
 pub(crate) fn stamped_directory(path: PathBuf) -> Query<StampedListing> {
     Query::new(|sender| Request::StampedDirectory(path, sender))
@@ -213,9 +220,34 @@ fn can_write(path: &std::path::Path) -> bool {
     // SAFETY: c is a valid nul-terminated path for the duration of the call.
     unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
 }
-/// Windows 폴더의 읽기 전용 속성은 쓰기 권한을 뜻하지 않고 ACL 판정은 비싸다.
-/// 쓸 수 있다고 보고 거부는 만들 때의 오류로 알린다.
-#[cfg(not(unix))]
+/// A successful directory open can bypass a deny ACE with backup privileges.
+/// Disable creation only when AccessCheck actually returned a denial.
+#[cfg(windows)]
+fn can_write(path: &std::path::Path) -> bool {
+    tasty_utils::windows_private_file::can_create_children(path).unwrap_or(true)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn directory_creation_checks_both_rights_and_leaves_unknown_paths_enabled() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(can_write(root.path()));
+    assert!(can_write(&root.path().join("missing")));
+    for right in ["WD", "AD"] {
+        let path = root.path().join(right);
+        std::fs::create_dir(&path).unwrap();
+        assert!(can_write(&path));
+        let output = std::process::Command::new("icacls.exe")
+            .arg(&path)
+            .args(["/deny", &format!("*S-1-1-0:({right})")])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(!can_write(&path), "{right}");
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn can_write(_path: &std::path::Path) -> bool {
     true
 }
@@ -354,35 +386,43 @@ impl LocalReads {
     #[cfg(test)]
     pub(crate) fn wait_idle(&mut self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            self.reap();
-            if self.jobs.is_empty() {
-                return;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "local reads did not finish"
-            );
-            std::thread::yield_now();
-        }
+        // reap 은 끝난 worker 를 join 할 뿐 새 작업을 만들지 않는다.
+        assert!(
+            tasty_utils::test_wait::holds_by(deadline, || {
+                self.reap();
+                self.jobs.is_empty()
+            }),
+            "local reads did not finish"
+        );
     }
     #[cfg(test)]
-    pub(crate) fn finish<T>(&mut self, query: &mut Query<T>) -> io::Result<T> {
+    fn finish<T>(
+        &mut self,
+        mut poll: impl FnMut(&mut ReadRequests) -> Option<io::Result<T>>,
+    ) -> io::Result<T> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            self.reap();
-            let mut requests = self.requests();
-            let result = query.poll(&mut requests);
-            self.run_requests(requests);
-            if let Some(result) = result {
-                return result;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "local query did not complete"
-            );
-            std::thread::yield_now();
-        }
+        let mut result = None;
+        // 기한 뒤 마지막 확인은 용량 0 요청 상자로 결과 채널만 읽는다. 새 읽기 worker 는 띄우지 않는다.
+        assert!(
+            tasty_utils::test_wait::holds_by_every(deadline, std::time::Duration::ZERO, |last| {
+                self.reap();
+                let mut requests = if last {
+                    ReadRequests {
+                        pending: Vec::new(),
+                        available: 0,
+                    }
+                } else {
+                    self.requests()
+                };
+                result = poll(&mut requests);
+                if !last {
+                    self.run_requests(requests);
+                }
+                result.is_some()
+            }),
+            "local query did not complete"
+        );
+        result.expect("the wait held")
     }
 }
 impl Drop for LocalReads {
@@ -417,125 +457,21 @@ impl super::App {
         self.local_reads.reap();
         let mut requests = self.local_reads.requests();
         for view in self.view.views.values_mut() {
-            view.poll_local_reads(&mut requests);
+            if let Some(main) = view.as_main_mut() {
+                main.poll_local_read_results(&mut requests);
+            } else {
+                view.poll_directory_reads(&mut requests);
+            }
         }
         self.local_reads.run_requests(requests);
     }
 }
 
-impl crate::view::MainView {
-    pub(crate) fn poll_local_read_results(
-        &mut self,
-        owner: &mut crate::app::local_reads::ReadRequests,
-    ) {
-        let mut changed = self.state.tutorial.poll_progress();
-        changed |= self.state.explorer_views.poll_local_reads(owner);
-        changed |= self.state.report_explorer_create_refusals();
-        changed |= self.state.poll_branch_read(owner);
-        changed |= poll_file_picker_reads(&mut self.state, owner);
-        changed |= crate::adapters::ui::popup::explorer_properties::poll(&mut self.state, owner);
-        if self.state.dialogs.pending_script_confirm.is_none()
-            && let Some(result) = self
-                .state
-                .script_reads
-                .front_mut()
-                .and_then(|request| request.query.poll(owner))
-        {
-            let request = self.state.script_reads.pop_front().expect("script receipt");
-            match result {
-                Ok(read) if read.hash == request.stored_hash => {
-                    if self
-                        .proxy
-                        .send_event(crate::AppEvent::RunLuaScript {
-                            source: read.source,
-                            name: request.name,
-                            window: self.base.winit.id(),
-                        })
-                        .is_err()
-                    {
-                        tracing::warn!("script execution request after shutdown");
-                    }
-                }
-                Ok(read) => {
-                    self.state.dialogs.pending_script_confirm =
-                        Some(crate::state::PendingScriptConfirm {
-                            script_id: request.script_id,
-                            name: request.name,
-                            source: read.source,
-                            new_hash: read.hash,
-                            result: None,
-                            content_height: None,
-                        });
-                    self.state.dispatch_intent(
-                        crate::intent::UiIntent::OpenPopup {
-                            id: "script_changed_confirm",
-                            mode: crate::intent::OpenPopupMode::CenteredFocused,
-                        }
-                        .from_user_menu("script_tofu_gate"),
-                    );
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "script read failed");
-                    let text = crate::hooks::lua_runs::shortcut_failure_text(
-                        &request.name,
-                        &crate::hooks::lua_runs::ShortcutFailure::ReadFailed(&error.to_string()),
-                    );
-                    self.state.toasts.push(
-                        text,
-                        crate::adapters::ui::ToastKind::Error,
-                        crate::adapters::ui::ToastScope::Window,
-                    );
-                }
-            }
-            changed = true;
-        }
-        if changed {
-            self.mark_dirty();
-        }
-    }
-}
-
-fn poll_file_picker_reads(
-    state: &mut MainViewState,
-    owner: &mut crate::app::local_reads::ReadRequests,
-) -> bool {
-    let Some(d) = state.dialogs.file_picker.as_mut() else {
-        return false;
-    };
-    let Some(result) = d.local_query.as_mut().and_then(|query| query.poll(owner)) else {
-        return false;
-    };
-    d.local_query = None;
-    match result {
-        Ok(mut entries) => {
-            crate::core::fs_list::sort_entries(
-                &mut entries,
-                tasty_model::SortColumn::Name,
-                tasty_model::SortDir::Asc,
-            );
-            d.load = if entries.is_empty() {
-                FpLoadState::Empty
-            } else {
-                FpLoadState::Loaded
-            };
-            d.entries = entries;
-        }
-        Err(e) => {
-            let msg = if e.kind() == std::io::ErrorKind::PermissionDenied {
-                t("filepicker.error_perm.reason_permission").to_string()
-            } else {
-                e.to_string()
-            };
-            d.entries.clear();
-            d.load = FpLoadState::ErrorPerm(msg);
-        }
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ports::directory::DirectoryRead;
+
     #[test]
     fn replaced_directory_receipt_cannot_publish_its_old_result() {
         let dir = tempfile::tempdir().unwrap();
@@ -546,12 +482,12 @@ mod tests {
         std::fs::write(a.join("old"), b"old").unwrap();
         std::fs::write(b.join("new"), b"new").unwrap();
         let mut owner = LocalReads::default();
-        let mut query = directory(a);
+        let mut query = DirectoryRead::new(a);
         let mut requests = owner.requests();
         let _result = query.poll(&mut requests);
         owner.run_requests(requests);
-        query = directory(b);
-        let result = owner.finish(&mut query).unwrap();
+        query = DirectoryRead::new(b);
+        let result = owner.finish(|requests| query.poll(requests)).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].name, "new");
         while owner.poll_shutdown() != 0 {
@@ -565,7 +501,8 @@ mod tests {
         let mut owner = LocalReads::default();
         for size in [MAX_SCRIPT_BYTES - 1, MAX_SCRIPT_BYTES, MAX_SCRIPT_BYTES + 1] {
             std::fs::write(&path, vec![b'x'; size as usize]).unwrap();
-            let result = owner.finish(&mut script(path.clone()));
+            let mut query = script(path.clone());
+            let result = owner.finish(|requests| query.poll(requests));
             if size <= MAX_SCRIPT_BYTES {
                 assert_eq!(result.unwrap().source.len() as u64, size);
             } else {
@@ -596,7 +533,7 @@ mod tests {
             release.send(()).unwrap();
         }
         for query in &mut queries {
-            owner.finish(query).unwrap();
+            owner.finish(|requests| query.poll(requests)).unwrap();
         }
         while owner.poll_shutdown() != 0 {
             std::thread::yield_now();
@@ -609,7 +546,8 @@ mod tests {
         let gone = dir.path().join("gone").join("inner");
         let text = std::fs::read_dir(&gone).unwrap_err().to_string();
         let mut owner = LocalReads::default();
-        let error = owner.finish(&mut directory(gone.clone())).err().unwrap();
+        let mut query = DirectoryRead::new(gone.clone());
+        let error = owner.finish(|requests| query.poll(requests)).err().unwrap();
         while owner.poll_shutdown() != 0 {
             std::thread::yield_now();
         }

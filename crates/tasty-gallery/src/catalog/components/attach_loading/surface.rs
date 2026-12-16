@@ -4,22 +4,23 @@
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
 use tasty_ui_widgets::{
-    LoadingPlacement, paint_dashed_outline, paint_loading_overlay, paint_move_source_ring,
+    LoadingPlacement, PendingIndicator, RowState, paint_dashed_outline, paint_loading_overlay,
+    paint_move_source_ring,
 };
 
-use crate::catalog::components::rail_marks::{self, Avatar};
-use crate::catalog::components::sidebar::{self, RowState, WsRowSpec};
+use crate::catalog::components::sidebar::{self, WsRowSpec};
 use crate::catalog::components::tab_bar::{self, CellCfg};
 use crate::catalog::components::{empty_surface, search_bar};
 use crate::catalog::spec::{self, StageVariant, TokenChip};
 
-use super::matrix::{SCALE_TAB_W, lnb_bed, pair, per_theme, rail_bed, row, tab_bed};
+use super::matrix::{NARROW_TAB_W, SCALE_TAB_W, lnb_bed, pair, per_theme, row, tab_bed};
 
 // 시안 예제 틀의 크기(`--tasty-size-*`)다. 제품 치수가 아니다.
 const TERM_W: LogicalPx = LogicalPx(288.0);
 const TERM_H: LogicalPx = LogicalPx(140.0);
 const WINDOW_W: LogicalPx = LogicalPx(560.0);
 const WINDOW_H: LogicalPx = LogicalPx(200.0);
+const WINDOW_LNB_W: LogicalPx = LogicalPx(160.0);
 /// 시안 터미널 예제의 출력 줄.
 const TERM: [&str; 5] = [
     "$ tasty remote attach build-01",
@@ -205,50 +206,46 @@ pub(super) fn surfaces(ui: &mut egui::Ui, theme: &Theme) {
     );
 }
 
-/// 시안 `MiniWindow`: 레일 + 탭 줄 + 터미널 서피스. 세 자리가 함께 켜진다.
+/// 시안 `MiniWindow`: LNB + 탭 줄 + 터미널 서피스. 세 자리가 함께 켜진다.
 fn mini_window(ui: &mut egui::Ui, th: &Theme, loading: bool) {
     let w = WINDOW_W.value().min(ui.available_width());
     let (frame, _) = ui.allocate_exact_size(egui::vec2(w, WINDOW_H.value()), egui::Sense::hover());
-    // 레일 폭은 레일 표지 예제의 접힌 레일과 같은 식이다.
-    let rail_w =
-        th.sidebar_collapsed_slot_width.value() + th.spacing_lg.value() + th.spacing_xs.value();
-    let rail = egui::Rect::from_min_size(frame.min, egui::vec2(rail_w, frame.height()));
+    let lnb =
+        egui::Rect::from_min_size(frame.min, egui::vec2(WINDOW_LNB_W.value(), frame.height()));
     let p = ui.painter_at(frame);
-    p.rect_filled(rail, 0.0, egui::Color32::from(th.bg_sidebar()));
+    p.rect_filled(lnb, 0.0, egui::Color32::from(th.bg_sidebar()));
     p.vline(
-        rail.right(),
-        rail.y_range(),
+        lnb.right(),
+        lnb.y_range(),
         egui::Stroke::new(
             th.border_width.value(),
             th.separator.to_egui_premultiplied(),
         ),
     );
-    let size = rail_marks::avatar_size(th);
-    let gap = th.spacing_xs.value();
-    let avatars = [
-        Avatar {
-            letter: "T",
-            ..Avatar::NONE
-        },
-        Avatar {
-            letter: "B",
-            active: true,
+    let rows = [
+        row("tasty"),
+        WsRowSpec {
+            state: RowState::Selected,
             mirror: true,
             loading,
-            ..Avatar::NONE
+            ..row("build-server")
         },
-        Avatar {
-            letter: "S",
-            notif: true,
-            ..Avatar::NONE
+        WsRowSpec {
+            badge: Some("1"),
+            ..row("scratch")
         },
     ];
-    for (i, av) in avatars.into_iter().enumerate() {
-        let top = rail.top() + th.spacing_sm.value() + (size.y + gap) * i as f32;
-        let rect = egui::Rect::from_min_size(egui::pos2(rail.center().x - size.x * 0.5, top), size);
-        rail_marks::paint_avatar(ui, th, rect, av);
+    let mut top = LogicalPx(lnb.top()) + th.spacing_xs;
+    for spec_row in &rows {
+        let h = th.item_height_interactive + LogicalPx(sidebar::ws_row_extra_h(th, spec_row));
+        let card = egui::Rect::from_min_size(
+            egui::pos2(lnb.left(), top.value()),
+            egui::vec2(lnb.width(), h.value()),
+        );
+        sidebar::paint_ws_row(ui, th, card, spec_row);
+        top += h;
     }
-    let body = egui::Rect::from_min_max(egui::pos2(rail.right(), frame.top()), frame.max);
+    let body = egui::Rect::from_min_max(egui::pos2(lnb.right(), frame.top()), frame.max);
     let strip =
         egui::Rect::from_min_size(body.min, egui::vec2(body.width(), th.tab_height().value()));
     p.rect_filled(strip, 0.0, egui::Color32::from(th.surface_raised()));
@@ -294,6 +291,103 @@ fn mini_window(ui: &mut egui::Ui, th: &Theme, loading: bool) {
     );
 }
 
+/// 시안 `Frame`(loading-prelayout.jsx): LNB + 탭 줄 + 터미널 서피스. `chip`은 탭 줄 아래 알림 열에 놓인다.
+pub(super) fn notice_window(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    size: [LogicalPx; 2],
+    chip: &PendingIndicator<'_>,
+) {
+    let w = size[0].min(LogicalPx(ui.available_width()));
+    let (frame, _) =
+        ui.allocate_exact_size(egui::vec2(w.value(), size[1].value()), egui::Sense::hover());
+    let p = ui.painter_at(frame);
+    p.rect_filled(frame, 0.0, egui::Color32::from(th.bg_app()));
+    let sep = egui::Stroke::new(
+        th.border_width.value(),
+        th.separator.to_egui_premultiplied(),
+    );
+    // 시안 `LRow` 폭은 size-200이다.
+    let lnb = egui::Rect::from_min_size(
+        frame.min,
+        egui::vec2(th.field_width_lg.value(), frame.height()),
+    );
+    p.rect_filled(lnb, 0.0, egui::Color32::from(th.bg_sidebar()));
+    p.vline(lnb.right(), lnb.y_range(), sep);
+    let rows = [
+        WsRowSpec {
+            state: RowState::Selected,
+            mirror: true,
+            ..row("build-farm")
+        },
+        WsRowSpec {
+            running: 0,
+            ..row("local")
+        },
+    ];
+    let mut top = LogicalPx(lnb.top());
+    for spec_row in &rows {
+        let h = th.item_height_interactive + LogicalPx(sidebar::ws_row_extra_h(th, spec_row));
+        let card = egui::Rect::from_min_size(
+            egui::pos2(lnb.left(), top.value()),
+            egui::vec2(lnb.width(), h.value()),
+        );
+        sidebar::paint_ws_row(ui, th, card, spec_row);
+        top += h;
+    }
+    let body = egui::Rect::from_min_max(egui::pos2(lnb.right(), frame.top()), frame.max);
+    let strip =
+        egui::Rect::from_min_size(body.min, egui::vec2(body.width(), th.tab_height().value()));
+    p.rect_filled(strip, 0.0, egui::Color32::from(th.surface_raised()));
+    let tabs = [
+        CellCfg {
+            label: "vim",
+            active: true,
+            ..CellCfg::TERMINAL
+        },
+        CellCfg {
+            label: "logs",
+            ..CellCfg::TERMINAL
+        },
+    ];
+    // 시안 `Pane`의 탭 폭 기본값(size-120)이다. 탭은 스트립 밖에 칠하지 않는다.
+    let mut strip_ui = ui.new_child(egui::UiBuilder::new().max_rect(strip));
+    strip_ui.set_clip_rect(strip.intersect(ui.clip_rect()));
+    for (i, cfg) in tabs.into_iter().enumerate() {
+        let left = LogicalPx(strip.left()) + NARROW_TAB_W * i as f32;
+        let cell = egui::Rect::from_min_size(
+            egui::pos2(left.value(), strip.top()),
+            egui::vec2(NARROW_TAB_W.value(), strip.height()),
+        );
+        tab_bar::tab_cell(&strip_ui, th, cell, cfg);
+    }
+    // raised 탭 띠 아래선은 border-strong이다. 공용 `sep`는 mantle 사이드바 세로선이 쓰므로 둔다.
+    p.hline(
+        strip.x_range(),
+        strip.bottom(),
+        egui::Stroke::new(th.border_width.value(), th.border_strong().to_egui()),
+    );
+    let surface = egui::Rect::from_min_max(egui::pos2(body.left(), strip.bottom()), body.max);
+    paint_term(ui, th, surface, Term::default());
+    let column = tasty_ui_widgets::notice_column_rect(th, body, strip.bottom());
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(column)
+            .layout(egui::Layout::right_to_left(egui::Align::Min)),
+    );
+    child.shrink_clip_rect(frame);
+    chip.show(&mut child, th);
+    p.rect_stroke(
+        frame,
+        th.corner_radius.value(),
+        egui::Stroke::new(
+            th.border_width.value(),
+            egui::Color32::from(th.border_frame()),
+        ),
+        egui::StrokeKind::Inside,
+    );
+}
+
 pub(super) fn together(ui: &mut egui::Ui, theme: &Theme) {
     spec::spec(
         ui,
@@ -308,8 +402,8 @@ pub(super) fn together(ui: &mut egui::Ui, theme: &Theme) {
     per_theme(ui, theme, |ui, th| {
         // 창 예제 둘을 나란히 두면 문서 칸(1000)을 넘으므로 off·on을 세로로 쌓는다.
         for (label, on) in [
-            ("rail + tab + surface · off", false),
-            ("rail + tab + surface · on", true),
+            ("LNB card + tab + surface · off", false),
+            ("LNB card + tab + surface · on", true),
         ] {
             tab_bar::caption(ui, th, label);
             mini_window(ui, th, on);
@@ -338,20 +432,11 @@ pub(super) fn together(ui: &mut egui::Ui, theme: &Theme) {
                         ui,
                         &th,
                         WsRowSpec {
-                            state: RowState::Active,
+                            state: RowState::Selected,
                             loading: true,
                             ..row("build-farm")
                         },
                     );
-                    let av = Avatar {
-                        letter: "B",
-                        active: true,
-                        mirror: true,
-                        notif: true,
-                        loading: true,
-                        ..Avatar::NONE
-                    };
-                    rail_bed(ui, &th, av);
                 });
             });
         }
@@ -384,4 +469,46 @@ pub(super) fn together(ui: &mut egui::Ui, theme: &Theme) {
             TokenChip::without_color("spinner-duration", "→ duration-900"),
         ],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::components::painted::paint;
+
+    /// 알림 열 창 표본: raised 탭 띠 아래선은 border-strong, mantle 사이드바 오른쪽 세로선은 separator다.
+    #[test]
+    fn the_notice_window_strip_rule_is_border_strong_and_the_sidebar_line_stays_separator() {
+        for th in [
+            tasty_themes::mocha_fallback(),
+            crate::host_shell::latte_theme(),
+        ] {
+            let strong = th.border_strong().to_egui();
+            let sep = th.separator.to_egui_premultiplied();
+            assert_ne!(strong, sep);
+            let size = [LogicalPx(560.0), LogicalPx(180.0)];
+            let chip = PendingIndicator {
+                label: "Copying",
+                time: "2s",
+                compact: false,
+                details: "Copying · 2s",
+                open: false,
+            };
+            let p = paint(|ui| notice_window(ui, &th, size, &chip));
+            let lnb_w = th.field_width_lg.value();
+            let segs = p.segments();
+            let strip_rule: Vec<_> = segs
+                .iter()
+                .filter(|(a, b, _)| a.y == b.y && (b.x - a.x).abs() == 560.0 - lnb_w)
+                .collect();
+            assert_eq!(strip_rule.len(), 1, "띠 아래선 하나: {strip_rule:?}");
+            assert_eq!(strip_rule[0].2, strong);
+            let side: Vec<_> = segs
+                .iter()
+                .filter(|(a, b, _)| a.x == b.x && (b.y - a.y).abs() == 180.0)
+                .collect();
+            assert_eq!(side.len(), 1, "사이드바 세로선 하나: {side:?}");
+            assert_eq!(side[0].2, sep);
+        }
+    }
 }

@@ -1,4 +1,4 @@
-//! 실행한 서버에 loopback TcpStream으로 attach해 attention과 cwd 프레임을 확인한다.
+//! 실행한 서버에 loopback handshake v2 링크로 attach해 attention과 cwd 프레임을 확인한다.
 //! 서버 인스턴스는 이 시험 바이너리에서 공유하고 각 시험은 별도 workspace를 만든다.
 //! 실제 클라이언트 GUI의 배지 렌더링을 검증하는 시험은 아니다.
 //! cwd는 명시한 시작 경로와 holder의 cd 입력으로 확인해 OSC 7에 의존하지 않는다.
@@ -6,8 +6,6 @@
 mod attach_common;
 mod common;
 
-use std::io::Read;
-use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use attach_common::{TAG_CONTROL, open_workspace_attach, read_frame, write_workspace_input};
@@ -16,23 +14,15 @@ use serde_json::{Value, json};
 /// 중복 프레임이 없는지 볼 때는 여러 forward tick 동안 기다리며 읽기 타임아웃을 정상 종료로 처리한다.
 const QUIET_WINDOW: Duration = Duration::from_millis(3_000);
 
-/// 읽기 타임아웃이면 None을 반환한다.
-fn try_read_frame(stream: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
-    let mut hdr = [0u8; 5];
-    if stream.read_exact(&mut hdr).is_err() {
-        return None;
-    }
-    let tag = hdr[0];
-    let len = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
-    let mut payload = vec![0u8; len];
-    if len > 0 && stream.read_exact(&mut payload).is_err() {
-        return None;
-    }
-    Some((tag, payload))
+/// 읽기 타임아웃이나 연결 종료면 None을 반환한다.
+fn try_read_frame(stream: &mut attach_common::AttachStream) -> Option<(u8, Vec<u8>)> {
+    attach_common::read_frame_result(stream).ok()
 }
 
 /// 점유 직후 kind:null baseline이 올 수 있어 실제 attention이 담긴 첫 프레임을 기다린다.
-fn wait_for_raised_attention(stream: &mut TcpStream) -> Value {
+fn wait_for_raised_attention(stream: &mut attach_common::AttachStream) -> Value {
+    // 전체 기한 없이 프레임마다 프레임 읽기 timeout 이 새로 시작된다. 기한 뒤 재읽기 꼴로 바꾸면 프레임 소비와
+    // 읽기 대기 계약이 달라지므로 원래 루프를 둔다.
     loop {
         let (tag, payload) = attach_common::read_frame(stream);
         if tag != TAG_CONTROL {
@@ -50,7 +40,8 @@ fn wait_for_raised_attention(stream: &mut TcpStream) -> Value {
 }
 
 /// kind와 무관하게 다음 attention 프레임을 반환한다.
-fn wait_for_attention_frame(stream: &mut TcpStream) -> Value {
+fn wait_for_attention_frame(stream: &mut attach_common::AttachStream) -> Value {
+    // 전체 기한 없이 프레임마다 프레임 읽기 timeout 이 새로 시작된다. 위 대기와 같은 이유로 원래 루프를 둔다.
     loop {
         let (tag, payload) = attach_common::read_frame(stream);
         if tag != TAG_CONTROL {
@@ -64,7 +55,7 @@ fn wait_for_attention_frame(stream: &mut TcpStream) -> Value {
 }
 
 /// 미러에서 확인한 attention을 해제하는 client→server 프레임.
-fn send_attention_clear(stream: &mut TcpStream, remote_surface_id: u64) {
+fn send_attention_clear(stream: &mut attach_common::AttachStream, remote_surface_id: u64) {
     attach_common::write_control_frame(
         stream,
         &json!({ "event": "client_attention_clear", "surface_id": remote_surface_id }),
@@ -302,13 +293,15 @@ fn attention_clear_is_rejected_while_hard_occupied() {
 
 /// 해당 surface의 예상 cwd를 기다린다. 실패하면 관측한 값들도 출력한다.
 fn wait_for_cwd(
-    stream: &mut TcpStream,
+    stream: &mut attach_common::AttachStream,
     surface_id: u64,
     expected: &str,
     limit: Duration,
 ) -> Vec<Value> {
     let start = Instant::now();
     let mut seen = Vec::new();
+    // 기한 검사가 프레임 소비 앞에 있다. 기한 뒤 재읽기는 프레임 읽기 timeout 까지 막히는 읽기로 프레임을 하나 더
+    // 소비하게 되어 읽기 계약이 달라지므로 원래 루프를 둔다.
     while start.elapsed() < limit {
         let (tag, payload) = read_frame(stream);
         if tag != TAG_CONTROL {
@@ -331,28 +324,23 @@ fn wait_for_cwd(
     );
 }
 
-fn temp_dir(tag: &str, server_pid: u32) -> std::path::PathBuf {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "tasty_cwd_push_{tag}_{}_{server_pid}_{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("이전 실행의 잔여 디렉토리 정리");
-    }
-    std::fs::create_dir_all(&dir).unwrap();
+/// 시험 폴더와 그 소유 객체. 앞 값이 drop될 때(단언 실패·panic 포함) 지워진다.
+fn temp_dir(tag: &str, server_pid: u32) -> (tempfile::TempDir, std::path::PathBuf) {
+    let owned = tempfile::Builder::new()
+        .prefix(&format!("tasty_cwd_push_{tag}_{server_pid}_"))
+        .tempdir()
+        .unwrap();
     // 서버가 보고한 cwd의 심볼릭 링크 해석과 맞추기 위해 경로를 정규화한다.
-    dir.canonicalize().unwrap()
+    let dir = owned.path().canonicalize().unwrap();
+    (owned, dir)
 }
 
 /// 첫 cwd는 workspace.create로 지정해야 생성 시점의 경로 전달도 검증된다. 나중의 cd로 대체하면 이 검증이 빠진다.
 #[test]
 fn server_pushes_the_occupied_terminal_cwd_and_follows_cd() {
     let server = common::shared();
-    let start_dir = temp_dir("start", server.pid());
-    let moved_dir = temp_dir("moved", server.pid());
+    let (_start_owned, start_dir) = temp_dir("start", server.pid());
+    let (_moved_owned, moved_dir) = temp_dir("moved", server.pid());
 
     let created = server.call(
         "workspace.create",
@@ -383,7 +371,4 @@ fn server_pushes_the_occupied_terminal_cwd_and_follows_cd() {
         &moved_dir.to_string_lossy(),
         Duration::from_secs(10),
     );
-
-    std::fs::remove_dir_all(&start_dir).expect("임시 디렉토리 정리");
-    std::fs::remove_dir_all(&moved_dir).expect("임시 디렉토리 정리");
 }

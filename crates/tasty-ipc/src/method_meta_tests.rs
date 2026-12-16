@@ -208,37 +208,54 @@ fn the_output_scan_cursor_is_callable_with_the_permission_its_only_caller_holds(
 }
 
 #[test]
-fn terminal_star_is_plugin_callable_within_agent_plugin_permissions() {
-    use Permission::*;
-    let held = [
-        SurfaceRead,
-        SurfaceWrite,
-        TerminalSpawn,
-        TerminalWrite,
-        TerminalRead,
-    ];
+fn terminal_star_is_plugin_callable() {
     for method in [
         "terminal.spawn",
         "terminal.tell",
         "terminal.children",
+        "terminal.tree",
         "terminal.parent",
         "terminal.kill",
         "terminal.respawn",
         "terminal.broadcast",
         "terminal.set_state",
+        "terminal.set_nickname",
         "terminal.adopt",
         "terminal.release",
     ] {
         let m = method_meta(method).unwrap_or_else(|| panic!("{method} not registered"));
         assert!(m.plugin_callable, "{method} must be plugin-callable");
-        for needed in m.required {
-            assert!(
-                held.contains(needed),
-                "{method} requires '{}' which codex/claude do not hold",
-                needed.as_token()
-            );
-        }
     }
+}
+
+/// nickname 변경은 같은 registry를 바꾸는 `terminal.set_state`와 같은 쓰기 권한을 요구한다.
+#[test]
+fn set_nickname_needs_surface_write_from_an_agent() {
+    let meta = method_meta("terminal.set_nickname").expect("registered");
+    assert_eq!(meta.required, &[Permission::SurfaceWrite]);
+    // 같은 값을 다시 대입해도 결과가 같으므로 키를 보존하지 않는다. 재시도는 부모·번호를 다시 해석한다.
+    assert_eq!(meta.key_contract, crate::method_meta::KeyContract::Unneeded);
+    let err = gated("agent", "child:1", &[Permission::SurfaceRead])
+        .ensure_allowed("terminal.set_nickname")
+        .expect_err("a read-only agent must not rename a child");
+    assert!(
+        matches!(
+            &err,
+            crate::caller::CallerError::MissingPermission { permission, .. }
+                if *permission == Permission::SurfaceWrite
+        ),
+        "{err:?}"
+    );
+    assert!(
+        gated("agent", "child:1", &[Permission::SurfaceWrite])
+            .ensure_allowed("terminal.set_nickname")
+            .is_ok()
+    );
+    assert!(
+        gated("plugin", "com.tasty.claude", &[])
+            .ensure_allowed("terminal.set_nickname")
+            .is_ok()
+    );
 }
 
 #[test]
@@ -293,9 +310,11 @@ fn agent_task_methods_require_agent_manage() {
         "agent.task_cancel",
         "agent.task_retry",
         "agent.task_graph",
-        "agent.dag_list",
-        "agent.dag_get",
-        "agent.dag_report",
+        "agent.workflow_list",
+        "agent.workflow_get",
+        "agent.workflow_report",
+        "agent.workflow_submit",
+        "agent.workflow_delete",
         "agent.report_append",
         "agent.task_run",
         "agent.task_delete",
@@ -306,6 +325,18 @@ fn agent_task_methods_require_agent_manage() {
         assert!(
             m.required.contains(&Permission::AgentManage),
             "{name} should require AgentManage"
+        );
+    }
+}
+
+/// 이름을 workflow 로 바꾼 뒤 옛 `agent.dag_*` 는 별칭 없이 등록되지 않는다.
+#[test]
+fn old_dag_methods_are_not_registered() {
+    for old in ["agent.dag_list", "agent.dag_get", "agent.dag_report"] {
+        assert!(method_meta(old).is_none(), "{old} must not be registered");
+        assert!(
+            !METHOD_TABLE.iter().any(|(name, _)| *name == old),
+            "{old} must not be in METHOD_TABLE"
         );
     }
 }
@@ -356,6 +387,28 @@ fn agent_barrier_semaphore_methods_require_agent_manage() {
             "{name} should require AgentManage"
         );
     }
+}
+
+#[test]
+fn agent_budget_methods_require_agent_manage_and_keep_their_keys() {
+    use crate::method_meta::{KeyContract, MethodEffect};
+    for (name, effect) in [
+        ("agent.budget_reserve", MethodEffect::Mutate),
+        ("agent.budget_get", MethodEffect::Idempotent),
+        ("agent.budget_release", MethodEffect::Mutate),
+        ("agent.budget_list", MethodEffect::Read),
+        ("agent.budget_set", MethodEffect::Mutate),
+    ] {
+        let m = method_meta(name).unwrap_or_else(|| panic!("registered: {name}"));
+        assert!(m.plugin_callable, "{name} should be plugin-callable");
+        assert!(m.required.contains(&Permission::AgentManage), "{name}");
+        assert_eq!(m.effect, effect, "{name}");
+    }
+    // 첫 등록 응답을 잃은 CLI 가 같은 키로 다시 보내 같은 예약 id 를 받는다.
+    assert!(matches!(
+        method_meta("agent.budget_reserve").unwrap().key_contract,
+        KeyContract::Kept { .. }
+    ));
 }
 
 #[test]
@@ -454,15 +507,13 @@ fn plugin_prefix_registration_resolves() {
 }
 
 fn gated(kind: &str, id: &str, perms: &[Permission]) -> crate::caller::CallerContext {
-    let permissions = std::sync::Arc::new(perms.iter().cloned().collect());
     match kind {
         "plugin" => crate::caller::CallerContext::Plugin {
             plugin_id: id.into(),
-            permissions,
         },
         _ => crate::caller::CallerContext::Agent {
             agent_id: id.into(),
-            permissions,
+            permissions: std::sync::Arc::new(perms.iter().cloned().collect()),
         },
     }
 }
@@ -501,7 +552,8 @@ fn a_gated_caller_needs_the_namespace_token_to_reach_a_plugin_namespace() {
     assert!(
         gated("plugin", "com.other.plugin", &[])
             .ensure_allowed("codex.spawn")
-            .is_err()
+            .is_ok(),
+        "an installed plugin reaches another plugin's namespace without a token"
     );
     assert!(
         crate::caller::CallerContext::local()
@@ -512,7 +564,7 @@ fn a_gated_caller_needs_the_namespace_token_to_reach_a_plugin_namespace() {
 }
 
 #[test]
-fn only_the_owning_plugin_process_is_exempt_from_the_namespace_token() {
+fn an_agent_named_after_the_owner_still_needs_the_namespace_token() {
     let _g = test_lock();
     ns_clear();
     ns_register("codex");
@@ -538,7 +590,7 @@ fn a_table_name_under_a_plugin_prefix_keeps_the_table_requirement_only() {
     ns_clear();
     ns_register("image");
 
-    let m = method_meta("image.open").expect("static");
+    let m = method_meta("image.reload").expect("static");
     assert!(!m.namespace_forward);
     assert!(
         gated(
@@ -546,7 +598,7 @@ fn a_table_name_under_a_plugin_prefix_keeps_the_table_requirement_only() {
             "child:1",
             &[Permission::SurfaceWrite, Permission::FsRead]
         )
-        .ensure_allowed("image.open")
+        .ensure_allowed("image.reload")
         .is_ok()
     );
     ns_clear();
@@ -566,7 +618,7 @@ fn static_table_wins_over_plugin_prefix() {
     let _g = test_lock();
     ns_clear();
     ns_register("image");
-    let m = method_meta("image.open").expect("static");
+    let m = method_meta("image.reload").expect("static");
     assert!(m.required.contains(&Permission::SurfaceWrite));
     ns_clear();
 }
@@ -767,9 +819,9 @@ fn a_host_method_declaration_follows_its_effect() {
         }
     }
     assert_eq!(
-        crate::method_meta::key_contract("image.open"),
+        crate::method_meta::key_contract("surface.file.open"),
         KeyContract::Kept {
-            since: KEY_KEPT_ON_EVERY_HOST_PATH
+            since: crate::method_meta::KEY_KEPT_IN_STRUCTURE_JOURNAL
         }
     );
     assert_eq!(
@@ -804,7 +856,7 @@ fn a_host_mutation_under_a_claimable_prefix_is_kept_from_version_three() {
         .collect();
     // 빈 목록끼리의 비교가 통과하지 않도록 예약 밖 Mutate 개수도 확인한다.
     assert!(
-        claimable.len() >= 6,
+        claimable.len() >= 5,
         "예약 밖 prefix 의 Mutate 를 {} 개만 읽었다: {claimable:?}",
         claimable.len()
     );
@@ -894,41 +946,39 @@ fn window_list_debug_method_absent_in_release() {
     );
 }
 
-/// 원격 사용자를 강제로 끊는 공개 메서드는 release 표에 없다. 로컬 사용자는 GUI로 끊는다.
+/// GUI의 강제 끊기와 같은 일을 release IPC로도 한다(docs/principles/control-and-data.md).
+/// 겹치던 debug 재현 메서드는 어느 빌드에도 없다.
 #[test]
-fn release_table_has_no_force_detach_method() {
-    let offenders: Vec<&str> = METHOD_TABLE
-        .iter()
-        .map(|(name, _)| *name)
-        .filter(|name| name.contains("force_detach"))
-        .collect();
-    assert!(offenders.is_empty(), "release force-detach: {offenders:?}");
-    #[cfg(not(debug_assertions))]
+fn force_detach_methods_are_in_the_release_table() {
+    for name in ["attach.force_detach", "attach.force_detach_workspace"] {
+        assert!(
+            METHOD_TABLE.iter().any(|(n, _)| *n == name),
+            "{name} must be in the release table"
+        );
+        let m = method_meta(name).expect("registered");
+        assert!(m.plugin_callable, "{name} follows attach.release");
+        assert_eq!(
+            m.effect,
+            crate::method_meta::MethodEffect::Idempotent,
+            "{name}"
+        );
+    }
     for name in [
-        "attach.force_detach",
-        "attach.force_detach_workspace",
         "debug.attach.force_detach",
         "debug.attach.force_detach_workspace",
     ] {
-        assert!(
-            method_meta(name).is_none(),
-            "{name} must not exist in release"
-        );
+        assert!(method_meta(name).is_none(), "{name} must not exist");
     }
 }
 
-/// debug 빌드는 로컬 사용자의 강제 끊기를 local 전용 메서드로 재현한다.
+/// 실행 중 배율은 소유 plugin 만 정한다. 에이전트·CLI 경로가 없어야 한다.
 #[test]
-#[cfg(debug_assertions)]
-fn force_detach_reproduction_is_debug_local_only() {
-    for name in [
-        "debug.attach.force_detach",
-        "debug.attach.force_detach_workspace",
-    ] {
-        let m = method_meta(name).expect("registered (debug build)");
-        assert!(!m.plugin_callable, "{name} must be local_only");
-    }
-    for name in ["attach.force_detach", "attach.force_detach_workspace"] {
-        assert!(method_meta(name).is_none(), "{name} must stay unregistered");
-    }
+fn webview_set_zoom_is_plugin_only() {
+    let m = method_meta("webview.set_zoom").expect("registered");
+    assert!(m.plugin_callable);
+    assert!(
+        m.plugin_only,
+        "외부 dispatch 경로가 없는 plugin 전용 메서드다"
+    );
+    assert_eq!(m.required, &[Permission::SurfaceWrite]);
 }

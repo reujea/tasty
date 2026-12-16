@@ -143,7 +143,7 @@ fn the_action_buttons_end_at_the_bar_inset_and_follow_screen_order() {
     assert!(configure.right() < uninstall.left());
     let pad_x = ControlSize::Md.pad_x(&theme);
     // 응답 rect 는 내용 폭으로 줄어들 수 있어 바에 준 폭을 기준으로 잰다.
-    let expected_right = bar_rect.left() + width - PLUGIN_ADD_INSET.value();
+    let expected_right = bar_rect.left() + width - theme.plugins_inset().value();
     assert!(
         (uninstall.right() + pad_x - expected_right).abs() <= 1.0,
         "uninstall button ends at {} but the bar inset is at {expected_right}",
@@ -227,8 +227,8 @@ fn keycaps_are_split_trimmed_and_title_cased() {
 #[test]
 fn the_homepage_link_drops_only_the_web_scheme() {
     assert_eq!(
-        homepage_display("https://github.com/zilhak/tasty"),
-        "github.com/zilhak/tasty"
+        homepage_display("https://github.com/tasty-terminal/tasty"),
+        "github.com/tasty-terminal/tasty"
     );
     assert_eq!(homepage_display("http://example.com"), "example.com");
     assert_eq!(homepage_display("HTTPS://Example.com/A"), "Example.com/A");
@@ -245,7 +245,7 @@ fn the_attention_bar_shares_the_installed_bar_height() {
     let color = theme.accent_warning().to_egui();
     for action in [
         None,
-        Some(PluginAttentionBarAction::Reapprove("Re-approve")),
+        Some(PluginAttentionBarAction::RegisterAnyway("Register anyway")),
         Some(PluginAttentionBarAction::Configure("Configure")),
     ] {
         let rect = drawn_rect(540.0, |ui, theme| {
@@ -267,7 +267,7 @@ fn the_attention_bar_shares_the_installed_bar_height() {
 #[test]
 fn only_http_and_https_homepages_are_links() {
     for url in [
-        "https://github.com/zilhak/tasty",
+        "https://github.com/tasty-terminal/tasty",
         "http://example.com",
         "HTTPS://Example.com",
     ] {
@@ -436,7 +436,7 @@ fn two_meta_lines_with_one_homepage_do_not_share_a_link_id() {
     let view = PluginMetaView {
         authors: "tasty",
         id: "com.tasty.git-viewer",
-        homepage: "https://github.com/zilhak/tasty",
+        homepage: "https://github.com/tasty-terminal/tasty",
         wrap_long: false,
     };
     let ctx = egui::Context::default();
@@ -456,7 +456,7 @@ fn two_meta_lines_with_one_homepage_do_not_share_a_link_id() {
     assert_eq!(
         texts
             .iter()
-            .filter(|t| *t == "github.com/zilhak/tasty")
+            .filter(|t| *t == "github.com/tasty-terminal/tasty")
             .count(),
         2,
         "{texts:?}"
@@ -475,7 +475,7 @@ fn the_attention_bar_spans_the_column_without_a_button() {
     let color = theme.accent_danger().to_egui();
     for action in [
         None,
-        Some(PluginAttentionBarAction::Reapprove("Re-approve")),
+        Some(PluginAttentionBarAction::RegisterAnyway("Register anyway")),
     ] {
         let rect = drawn_rect(540.0, |ui, theme| {
             plugin_attention_bar(
@@ -523,7 +523,7 @@ fn other_platforms_keep_word_keycaps_in_manifest_order() {
 fn macos_sorts_modifiers_in_apple_order() {
     let style = PluginKeycapStyle::from_setting_names(true, "alt", "option", "shift");
     assert_eq!(
-        caps("Shift + ALT + k + ctrl + option", &style),
+        caps("Shift + ALT + k + ctrl + extra", &style),
         [
             text("Ctrl"),
             text("Option"),
@@ -555,7 +555,7 @@ fn macos_modifiers_follow_the_display_style_and_ctrl_stays_a_word() {
         ]
     );
     assert_eq!(
-        caps("option + alt + k", &symbols),
+        caps("extra + alt + k", &symbols),
         [
             PluginKeycap::Icon(tasty_icons::OPTION_KEY),
             PluginKeycap::Icon(tasty_icons::CMD_KEY),
@@ -744,4 +744,63 @@ fn only_a_wrapping_meta_line_grows_for_a_long_id() {
         .height()
     };
     assert!(height(true) > height(false));
+}
+
+/// 그린 글자와 그 첫 조각의 family.
+fn text_families(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::FontFamily)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::FontFamily)>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => out.push((
+                t.galley.text().to_string(),
+                t.galley.job.sections[0].format.font_id.family.clone(),
+            )),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for c in shapes {
+        walk(&c.shape, &mut out);
+    }
+    out
+}
+
+/// 이름은 굵기 600이라 앱 글꼴에서는 굵은 UI family로, 그 family가 없는 컨텍스트에서는 Proportional로
+/// 그린다. 버전 Tag는 고정폭 그대로다.
+#[test]
+fn the_name_draws_in_the_bold_ui_family_when_the_app_fonts_have_it() {
+    let theme = theme();
+    for (app_fonts, expected) in [
+        (true, tasty_egui_theme::app_fonts::ui_bold_family()),
+        (false, egui::FontFamily::Proportional),
+    ] {
+        let ctx = egui::Context::default();
+        if app_fonts {
+            ctx.set_fonts(tasty_egui_theme::app_fonts::app_font_definitions("en", None).fonts);
+        }
+        let mut shapes = Vec::new();
+        // set_fonts는 다음 프레임부터 보인다.
+        for _ in 0..2 {
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    plugin_detail_name_row(ui, &theme, "Clipboard", "1.2.3", None);
+                });
+            });
+            shapes = out.shapes;
+        }
+        let families = text_families(&shapes);
+        let family_of = |text: &str| {
+            families
+                .iter()
+                .find(|(t, _)| t == text)
+                .map(|(_, f)| f.clone())
+                .unwrap_or_else(|| panic!("{text} not drawn: {families:?}"))
+        };
+        assert_eq!(family_of("Clipboard"), expected, "app fonts {app_fonts}");
+        assert_eq!(
+            family_of("v1.2.3"),
+            egui::FontFamily::Monospace,
+            "app fonts {app_fonts}"
+        );
+    }
 }

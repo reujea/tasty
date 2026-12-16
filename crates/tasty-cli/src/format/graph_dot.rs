@@ -1,4 +1,4 @@
-//! `task-graph`·`dag-get` 의 `--format dot` 출력. stdout 에는 Graphviz 에 바로 넘길 수 있는
+//! `task-graph`·`workflow-get` 의 `--format dot` 출력. stdout 에는 Graphviz 에 바로 넘길 수 있는
 //! DOT 본문만 쓰고, 순환과 runner 상태는 stderr 에 쓴다. JSON 응답 전체가 필요하면
 //! `--format json` 을 쓴다.
 
@@ -15,6 +15,11 @@ pub(super) fn split_dot_response(result: &serde_json::Value) -> Option<(String, 
     if !body.ends_with('\n') {
         body.push('\n');
     }
+    Some((body, graph_notes(result)))
+}
+
+/// stdout 본문과 나눠 stderr 에 쓰는 순환과 runner 요약 줄.
+pub(super) fn graph_notes(result: &serde_json::Value) -> Vec<String> {
     let mut notes = Vec::new();
     if let Some(cycle) = result.get("cycle").and_then(|v| v.as_str()) {
         notes.push(format!("cycle: {cycle}"));
@@ -22,7 +27,7 @@ pub(super) fn split_dot_response(result: &serde_json::Value) -> Option<(String, 
     if let Some(runner) = result.get("runner").filter(|v| v.is_object()) {
         notes.push(super::format_runner_summary(runner));
     }
-    Some((body, notes))
+    notes
 }
 
 /// DOT 응답이면 나눠 쓰고 true, 아니면 아무것도 쓰지 않고 false.

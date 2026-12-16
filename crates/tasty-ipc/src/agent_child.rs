@@ -13,8 +13,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 서버가 원격 자식 에이전트 요청과 완료 통지를 지원한다는 capability 이름.
-pub const CAPABILITY: &str = "ipc.stream.agent-children";
+// 이름은 tasty-attach-protocol이 정의하고 이 경로로 다시 내보낸다.
+pub use tasty_attach_protocol::AGENT_CHILDREN_CAPABILITY as CAPABILITY;
 /// [`CAPABILITY`] 의 버전.
 pub const VERSION: u32 = 1;
 
@@ -25,6 +25,10 @@ pub const VERSION: u32 = 1;
 /// 원격 자식의 프로세스 종료. host 가 PTY 종료에서 만든다.
 pub const PROCESS_EXIT: &str = "process-exit";
 
+/// host 가 확인한 새 자식 cwd 상속 원본을 싣는 plugin 인자 이름. 값은 [`crate::stream::InheritCwd`] 의
+/// wire 형태다. plugin 은 이 값을 host `terminal.spawn` 에 그대로 넘긴다. client 가 `params` 에 같은 이름을
+/// 넣어도 서버가 지운다.
+pub const INHERIT_CWD_PARAM: &str = "inherit_cwd";
 /// 원격 holder call 문맥을 host 가 넣는 plugin 인자 이름. 일반 namespace 요청은 이 이름을 쓸 수 없다.
 pub const CONTEXT_PARAM: &str = "attach_context";
 /// host 가 확인한 원격 자식 surface 를 싣는 plugin 인자 이름.
@@ -87,6 +91,10 @@ pub enum AgentClientMsg {
         target_surface_id: Option<u32>,
         #[serde(default)]
         params: serde_json::Value,
+        /// 새 자식 터미널의 cwd 상속 원본(원격 surface 또는 상속 안 함). 생략하면 서버가 자기 View
+        /// 선택과 자기 설정을 쓴다. 서버는 이 값을 확인해 host 예약 인자로 넘긴다.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inherit_cwd: Option<crate::stream::InheritCwd>,
     },
     /// 이 call 로 생긴 자식의 부모 경로를 client 가 다 준비했다. 서버는 그 전까지 그 자식의 통지를
     /// 보관만 하고 보내지 않는다. 준비 전에 온 완료가 수신처 없이 버려지지 않게 한다.
@@ -267,5 +275,37 @@ mod tests {
         assert_eq!(parent_key(3), "attach:o3");
         assert!(is_attach_parent("attach:o3"));
         assert!(!is_attach_parent("codex:t1"));
+    }
+
+    /// 원격 자식 요청도 같은 값 형태를 쓰고, 모르는 값이 메시지 전체를 깨지 않는다.
+    #[test]
+    fn agent_calls_read_the_same_shapes() {
+        use serde_json::json;
+        let call = |inherit_cwd: serde_json::Value| {
+            let mut msg = json!({
+                "event": "agent_call_request", "call_id": 1, "namespace": "claude",
+                "method": "spawn", "anchor_surface_id": 3, "params": {},
+            });
+            if !inherit_cwd.is_null() {
+                msg["inherit_cwd"] = inherit_cwd;
+            }
+            match serde_json::from_value::<AgentClientMsg>(msg).expect("call") {
+                AgentClientMsg::AgentCallRequest { inherit_cwd, .. } => inherit_cwd,
+                other => panic!("not a call: {other:?}"),
+            }
+        };
+        assert_eq!(call(serde_json::Value::Null), None);
+        assert_eq!(
+            call(json!({"surface": 5})),
+            Some(crate::stream::InheritCwd::Surface(5))
+        );
+        assert_eq!(
+            call(json!("none")),
+            Some(crate::stream::InheritCwd::NoInherit)
+        );
+        assert_eq!(
+            call(json!(1)),
+            Some(crate::stream::InheritCwd::Unknown(json!(1)))
+        );
     }
 }

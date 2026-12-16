@@ -32,11 +32,11 @@ IPC 메서드 이름과 CLI 이름이 다를 수 있다. 예: `pty.wait`는 즉�
 `agent.task_await`는 실제로 기다리며, 결과의 `outcome`(`terminal`·`timed_out`·`not_found`)이 모두 성공 응답이므로
 CLI 종료 코드 0이 작업 성공을 뜻하지 않는다.
 
-namespace 별 메서드 수는 `tests/cli_naming_count_drift.rs` 가 강제한다 — 추가는 같은 minor 내 OK(테이블 동기화 필요). 제거·이름 변경을 낼지는 버전 단계와 관계없이 개발자가 판단한다([안정성 정책](#안정성-정책)). 낼 때는 `(BREAK)` 로 적고 같은 커밋에서 이 기록과 0.7.0 기준 목록(`crates/tasty-ipc/fixtures/method_baseline_0_7.txt`, 절차는 그 파일 머리 주석)을 고친다. 메서드 수는 테스트의 snapshot에서 관리하며 이 문서에 중복 기록하지 않는다.
+namespace 별 메서드 수는 `crates/tasty-ipc/tests/cli_naming_count_drift.rs` 가 강제한다 — 추가는 같은 minor 내 OK(테이블 동기화 필요). 제거·이름 변경을 낼지는 버전 단계와 관계없이 개발자가 판단한다([안정성 정책](#안정성-정책)). 낼 때는 `(BREAK)` 로 적고 같은 커밋에서 이 기록과 0.7.0 기준 목록(`crates/tasty-ipc/fixtures/method_baseline_0_7.txt`, 절차는 그 파일 머리 주석)을 고친다. 메서드 수는 테스트의 snapshot에서 관리하며 이 문서에 중복 기록하지 않는다.
 
 ## verb 화이트리스트
 
-새 메서드는 적합한 카테고리의 verb 를 고르고, 밖이면 PR description 에서 이유를 설명한다(별도 ADR 파일은 필요 없다).
+새 메서드는 적합한 카테고리의 verb 를 고르고, 밖이면 PR description 에서 이유를 설명한다.
 
 | 카테고리 | verb |
 |----------|------|
@@ -44,7 +44,7 @@ namespace 별 메서드 수는 `tests/cli_naming_count_drift.rs` 가 강제한�
 | **Write** | `create` · `update` · `set`/`unset` · `move` · `close`(소프트) · `clear` · `remove`(closed 안 남김) · `destroy`(영구, 예약) |
 | **Send/외부** | `send` · `paste` · `wait` · `wake` |
 | **프로세스/세션** | `spawn` · `launch` · `kill` · `respawn` · `shutdown` |
-| **권한/관리**(local-only) | `install`/`enable`/`disable`/`grant`/`revoke`/`permissions` |
+| **관리**(local-only) | `install`/`enable`/`disable`, Agent 세션 권한의 `grant_agent_permission`/`revoke_agent_permission` |
 
 **modifier 패턴** `<verb>_<modifier>` 로 변종 표현(`send_key`/`send_combo`/`read_since_mark`). 한 verb 에 modifier 5개 이상 누적되면 namespace 한 단계 분리 검토.
 
@@ -63,7 +63,7 @@ namespace 별 메서드 수는 `tests/cli_naming_count_drift.rs` 가 강제한�
 |---|---|---|---|---|
 | `close workspace` | `--workspace`(`--id`) | u32, 필수 | workspace ID | `workspace.close`의 `id` |
 | `close window` | `--window`(`--id`) | u64, 필수 | window ID | `window.close`의 `id` |
-| `agent` 하위 명령 전체 | `--workspace`(`--workspace-id`) | u32. 명령마다 필수 또는 선택 | workspace ID. `dag-list` 등 선택인 명령은 생략 시 모든 live workspace | 각 메서드의 `workspace_id` |
+| `agent` 하위 명령 전체 | `--workspace`(`--workspace-id`) | u32. 명령마다 필수 또는 선택 | workspace ID. `workflow-list` 등 선택인 명령은 생략 시 모든 live workspace | 각 메서드의 `workspace_id` |
 | `approval request`·`list`·`history`·`summary set`·`summary get` | `--workspace`(`--workspace-id`) | u32. `summary set`·`get`은 필수, 나머지는 선택 | workspace ID. `request`는 생략 시 `--surface`의 workspace, 그다음 활성 workspace. `list`·`history`는 생략 시 필터 없음 | 각 메서드의 `workspace_id` |
 | `approval request` | `--surface`(`--surface-id`) | u32, 선택 | 요청을 묶을 surface ID | `approval.request`의 `surface_id` |
 | `split` | `--surface`(`--target-surface`) | 문자열, 선택 | 숫자 surface ID, `this`, nickname. 해석은 기존 resolver·서버 계약 | `split`의 `target_surface` |
@@ -94,13 +94,13 @@ child index와 surface ID는 서로 바꿔 넣지 않는다. `this`·nickname은
 
 `crates/tasty-cli` 의 plugin CLI 빌더는 **top/sub 2단만** 지원 — plugin 이 `x.meta.set` 을 노출하려면 `tasty <plugin> meta-set` 같은 2단으로 매핑. 호스트 본체 CLI 는 3단 직접 빌드 가능.
 
-`attach.*` IPC namespace 는 `tasty attach` 로 노출되지 않고 용도별 CLI 로 갈린다: `tasty remote attach`/`remote check`(release, 원격 SSH), `tasty debug attach`(debug 전용, 로컬 loopback). 근거·동작은 [attach-behavior](attach-behavior.md), 격리는 [debug-ipc](debug-ipc.md).
+`attach.*` IPC namespace 는 `tasty attach` 로 노출되지 않고 용도별 CLI 로 갈린다: `tasty remote attach`/`remote check`(release, 원격 SSH), `tasty remote detach`(release, 이 인스턴스의 점유 강제 해제 — `attach.force_detach*`), `tasty debug attach`(debug 전용, 로컬 loopback). 근거·동작은 [attach-behavior](attach-behavior.md), 격리는 [debug-ipc](debug-ipc.md).
 
 <a id="cli--ipc-표면--무엇이-cli-로-닿고-무엇이-왜-안-닿는가"></a>
 
 ### IPC 메서드를 CLI로 제공하는 기준
 
-에이전트가 자기 작업에 사용하는 기능은 **IPC 와 CLI 양면**으로 제공한다(저장소 `CLAUDE.md` 의 핵심 개발 규칙). 이 문서는 그 대조를 **어떻게 판정하고 어떻게 세는지**를 적는다.
+에이전트가 자기 작업에 사용하는 기능은 **IPC 와 CLI 양면**으로 제공한다([작업 규칙](working-rules.md) "핵심 원칙"). 이 문서는 그 대조를 **어떻게 판정하고 어떻게 세는지**를 적는다.
 결정의 근거·대안·재검토 조건은
 [CLI 크레이트 내부 구조 — 세 갈래 대칭](cli-structure.md).
 
@@ -136,7 +136,7 @@ CLI 진입점이 없다고 판단하지 않는다. 인자를 맞추지 못해 �
 가드가 소스에서 판정할 때 쓰는 "CLI 로 닿는다" 의 정의는 세 갈래다
 (`cli_reachable_methods`): CLI 의 요청 조립 자리에 있는 인자 값의 문자열 리터럴, 크레이트 전체의
 `method: "…"` 필드, 그리고 **번들 plugin 매니페스트의 `ipc_method`**. 마지막 것이 없으면
-`tasty image open` 처럼 plugin 이 기여하는 명령이 전부 "진입점 없음" 으로 잘못 잡힌다.
+`tasty image save`처럼 plugin 이 기여하는 명령이 전부 "진입점 없음" 으로 잘못 잡힌다.
 
 #### 선행 작업이 필요해 미룬 것
 
@@ -157,41 +157,45 @@ CLI 진입점이 없다고 판단하지 않는다. 인자를 맞추지 못해 �
 
 그래서 "release 표에 있는데 CLI 가 없다" 는 그 자체로 결함이 아니다. 아래가 현재 그런 메서드 전부이고, 각 행이 왜 그 기준 밖인지 또는 어떻게 이미 충족되는지를 적는다. **새로 그런 메서드를 만들면 여기에 행을 추가한다** — `tests/cli_method_table_parity.rs` 가 이 표와 실제 집합을 양방향으로 대조하므로, 빠뜨리면 테스트가 떨어진다. 아래 개수와, 사유 열이 "대신 이걸 쓰라" 고 든 명령이 실재하는지도 같은 가드가 본다. 개수는 표에서 파생되지 않는 값이라(마크다운 표는 스스로 세지 않는다) 행을 고칠 때 함께 고쳐야 하고, 안 고치면 그 가드가 실제 값을 알려준다.
 
-총 39개.
+총 46개.
 
 | 이유 | 메서드 | 왜 CLI 가 없나 |
 |---|---|---|
-| plugin → host 서비스 †plugin-only | `banner.open` · `banner.close` · `popup.close` | plugin 이 **자기** contribute UI 인스턴스를 여닫는다. 대상 식별이 caller plugin 자신이라 CLI 호출자가 존재하지 않는다 |
-| plugin → host 서비스 | `agent.task_turn_report` | provider 플러그인(namespace 를 소유하고 `agent.turn_report` 를 가진 플러그인. 번들은 claude·codex)이 자기 훅에서 agent task 의 턴 시작·끝을 알린다. 핸들러가 호출자가 그 provider namespace 를 소유한 플러그인인지 확인하므로 CLI 호출자는 쓸 수 없다. 에이전트가 결과를 내는 경로는 `tasty agent task-submit` 이다 |
+| 플러그인 파일 작업 후 동기화 | `plugin.rescan` | 헤드리스 CLI가 플러그인 설치·업데이트·제거 과정에서 호스트에 파일을 다시 읽고 재시작 결과를 알려 달라고 요청한다. Windows에서는 파일 교체 전에 실행 중인 플러그인을 종료할 때도 쓴다. 이 요청은 파일 작업의 일부이므로 별도 명령으로 제공하지 않는다. |
+| plugin → host 서비스 †plugin-only | `banner.declare` · `banner.open` · `banner.close` · `popup.declare` · `popup.show` · `popup.close` | plugin 이 **자기** contribute UI 를 선언하고 그 인스턴스를 여닫는다. 대상 식별이 caller plugin 자신이라 CLI 호출자가 존재하지 않는다 |
+| plugin → host 서비스 | `agent.task_turn_report` | provider 플러그인(namespace 를 소유한 활성 플러그인. 번들은 claude·codex)이 자기 훅에서 agent task 의 턴 시작·끝을 알린다. 핸들러가 호출자가 그 provider namespace 를 소유한 플러그인인지 확인하므로 CLI 호출자는 쓸 수 없다. 에이전트가 결과를 내는 경로는 `tasty agent task-submit` 이다 |
 | plugin → host 서비스 | `file_picker.trigger` | plugin 프로세스가 못 여는 host 소유 popup 을 대신 연다. 결과는 응답이 아니라 `event.dispatch` 로 그 plugin 에 push 된다. 외부 arm 은 있지만 CLI·agent 호출은 popup 을 안 열고 `-32016` 을 받는다(아래 †plugin-only 절 끝, [파일 핸들러 (File handler)](../features/file-handler/index.md)) |
-| plugin → host 서비스 | `git_viewer.query` · `markdown.navigate` | 특정 plugin(git-viewer · markdown 주소창·파일열기 팝업)이 자기 surface 를 위해 부른다. `git_viewer.query` 는 `request_id` 만 회신하고 결과를 그 plugin 에 unicast push 하므로 셸이 결과를 받을 수 없고, `markdown.navigate` 는 그 namespace 를 번들 plugin 이 점유해 외부 호출이 plugin 으로 forward 된다([플러그인 제작 가이드](plugin-development.md)) |
+| plugin → host 서비스 | `mirror.git.query` · `markdown.navigate` | 특정 plugin(git-viewer · markdown 주소창·파일열기 팝업)이 자기 surface 를 위해 부른다. `mirror.git.query` 는 `request_id` 만 회신하고 결과를 그 plugin 에 unicast push 하므로 셸이 결과를 받을 수 없고, `markdown.navigate` 는 그 namespace 를 번들 plugin 이 점유해 외부 호출이 plugin 으로 forward 된다([플러그인 제작 가이드](plugin-development.md)) |
 | plugin → host 서비스 | `attach.agent_call` · `attach.agent_commit` · `attach.child_notice` · `attach.child_notices` | claude·codex 같은 provider plugin 이 attach mirror 에 원격 자식을 만들고(`agent_call`·`agent_commit`), 서버 쪽에서 그 자식의 결과를 맡긴다(`child_notice`). 호출 plugin 자신의 namespace 와 부모 경로가 대상이라 CLI 호출자가 없고, 핸들러가 plugin 이 아닌 호출을 거절한다. 사용자 진입점은 `tasty claude spawn`·`tasty codex spawn` 이다. `child_notices` 는 서버에 남은 통지를 보는 진단 조회이며 `attach.list` 와 같은 진단 용도다([Attach 메커니즘](attach-behavior.md#원격-자식-에이전트-ipcstreamagent-children)) |
-| plugin → host 서비스 | `markdown_mirror.content_request` | markdown plugin 이 attach mirror 문서의 원격 원문을 요청한다. `git_viewer.query` 와 같은 비동기 accept 라 `request_id` 만 회신하고 원문은 그 plugin 에 unicast push 되므로 셸이 결과를 받을 수 없다([원격 attach (Remote attach)](../features/remote-attach/index.md)) |
+| plugin → host 서비스 | `mirror.content.request` | markdown plugin 이 attach mirror 문서의 원격 원문을 요청한다. `mirror.git.query` 와 같은 비동기 accept 라 `request_id` 만 회신하고 원문은 그 plugin 에 unicast push 되므로 셸이 결과를 받을 수 없다([원격 attach (Remote attach)](../features/remote-attach/index.md)) |
 | plugin → host 서비스 | `webview.post_message` | plugin 이 **자기** webview surface 의 문서에 JSON 메시지를 보낸다(페이지는 `tasty:message` 이벤트로 받는다). 대상이 caller plugin 소유 surface 이고 매니페스트가 스크립트를 켠 kind 여야 한다. 문서를 그린 plugin 이 화면을 다시 싣지 않고 갱신하는 길이라 에이전트가 자기 작업에 쓰는 능력이 아니다 |
-| 열면 그 능력이 깨진다 | `surface.read_since_scan_mark` | 출력 스캐너 전용 커서라 **읽으면 커서가 전진한다.** CLI로 읽으면 스캐너보다 먼저 커서가 전진해 감시할 출력을 놓칠 수 있다. 에이전트가 출력을 읽을 때는 커서를 움직이지 않는 `tasty read since-mark`를 쓴다([터미널 (Terminal)](../surfaces/terminal/index.md)) |
+| 열면 그 능력이 깨진다 | `surface.read_since_scan_mark` | 출력 스캐너 전용 커서라 **읽으면 커서가 전진한다.** CLI로 읽으면 스캐너보다 먼저 커서가 전진해 감시할 출력을 놓칠 수 있다. 에이전트가 출력을 읽을 때는 커서를 움직이지 않는 `tasty read since-mark`를 쓴다([터미널 출력 구조화 (Terminal output)](../features/terminal-output/index.md#출력-스캐너-전용-커서)) |
 | plugin → host 서비스 | `settings.get_keybinding` | markdown plugin 이 문서 페이지에 넣을 `find` 바인딩을 읽는다. 페이지는 host 설정을 직접 받지 못해서 생긴 plugin용 조회이며, 바뀌면 `command.host_shortcut_changed` 를 그 plugin 이 구독해 받는다. 셸에서는 같은 값을 config.toml 의 `[keybindings]` 에서 읽는다 |
 | plugin → host 서비스 | `settings.get_plugin_setting` | `caller_plugin_id` 를 요청 파라미터가 아니라 `CallerContext` 에서 강제 도출한다 — CLI 호출자는 plugin 신원이 없어 호출할 수 없다 |
 | plugin → host 서비스 †plugin-only | `webview.open_external` | plugin 이 **자기** webview surface 안에서 클릭된 외부 링크를 host 의 OS 열기 자리로 넘긴다. 대상이 caller plugin 소유 surface 여야 하고, 사용자 브라우저를 여는 것은 에이전트가 자기 작업에 쓰는 능력이 아니다([플러그인 제작 가이드](plugin-development.md)) |
+| plugin → host 서비스 †plugin-only | `webview.set_zoom` | plugin 이 **자기** WebView surface 의 실행 중 배율을 정한다. 대상이 caller plugin 소유의 WebView surface 여야 하고, 값은 설정에 쓰지 않는 그 plugin 의 임시값이라 CLI 호출자가 정할 값이 아니다([API 레퍼런스](../reference/api.md)) |
 | plugin → host 서비스 †plugin-only | `webview.context_menu` | plugin 이 **자기** webview 페이지의 우클릭 위치에 host 네이티브 메뉴를 연다. 대상이 caller plugin 소유이며 화면에 드러난 webview 여야 한다. 사용자 우클릭을 잇는 자리라 에이전트가 자기 작업에 쓰는 능력이 아니다([컨텍스트 메뉴 구현](context-menu.md)) |
 | plugin → host 서비스 †plugin-only | `host.shared_buffer.create` | 응답이 main 채널 하나로 끝나지 않는다 — 공유 메모리 핸들(Unix fd / Windows HANDLE)이 그 plugin 프로세스의 **보조 채널**로 함께 전달되고, 받는 쪽은 그것을 자기 주소공간에 매핑한다. CLI 프로세스에는 그 채널도 매핑 대상도 없어 결과를 받을 수 없다 |
+| CLI 가 다른 명령 안에서 부른다 | `agent.task_input_state` | `tasty agent task-await-input --wait` 가 대기를 연 뒤 이 메서드를 0.5초마다 읽어 답을 기다린다. 사람이나 에이전트가 대기를 볼 때는 `tasty agent task-get` 의 `awaiting_input`(열린 대기)과 `attempt.input_waits_closed`(닫힌 대기와 답)를 읽는다([agent runner — 입력 대기](agent-runner.md#입력-대기)) |
 | CLI 는 있고 IPC 를 안 탄다 | `remote.workspaces` | `tasty remote workspaces` 가 SSH 터널을 직접 열고 클라이언트 주도로 실행한다. 이 IPC 는 같은 작업을 원격 호출자나 에이전트가 요청할 때 사용한다 |
 | CLI 는 있고 IPC 를 안 탄다 | `remote.profile.add` · `remote.profile.get` · `remote.profile.list` · `remote.profile.list_local` · `remote.profile.detect` · `remote.profile.import` · `remote.profile.remove` | `tasty tool remote-profile …` 이 로컬 프로필 파일을 직접 다룬다(IPC 없음). 인스턴스가 떠 있지 않아도 되어야 하는 명령이라 그쪽이 옳다 |
 | CLI 는 있고 IPC 를 안 탄다 | `remote.passkey.add` · `remote.passkey.get` · `remote.passkey.list` · `remote.passkey.remove` | `tasty tool passkey …` 가 같은 이유로 로컬 처리한다 |
 | 다른 이름으로 이미 있다 | `view.create` · `view.close` · `view.list` | `window.*` 의 어휘 통일 alias 로 동작이 동등하다. CLI 는 `tasty new window` · `tasty close window` · `tasty list windows` 쪽 한 벌만 노출한다 |
 | 같은 능력을 다른 명령이 준다 | `surface.send_combo` | `surface.send_key` 가 `"ctrl+c"` 형태를 파싱하므로 `tasty send key ctrl+c` 로 덮인다. 이쪽은 modifier 를 배열로 받는 JSON 친화 변종이다 |
 | 같은 능력을 다른 명령이 준다 | `surface.send_to` | `surface.send` 와 동형이라 `tasty send text --surface <id>` 로 덮인다 |
+| 같은 능력을 다른 명령이 준다 | `workspace.overview` | 원격 client(모바일 앱 등)가 워크스페이스·서피스·점유를 한 번의 상태 읽기로 받는 조회다. 셸에서는 `tasty list workspaces` · `tasty list surfaces` 로 기본 목록을 따로 읽는다(점유 client 와 부여 순번은 없다) |
 | 연결 경계가 대신한다 | `attach.acquire` · `attach.release` · `attach.list` | 위 "CLI vs IPC" 의 `attach.*` 항목 참조. `client_id`는 `stream.open` 핸드셰이크에서 발급하므로 단발성 CLI 호출로 점유를 유지할 수 없다. CLI에서는 `tasty remote attach` / `tasty tool attach`가 세션 전체를 처리한다 |
 
 #### † plugin-only — 외부 호출자는 무엇을 받는가
 
-위 표에서 †plugin-only 로 표시한 여섯(`banner.open` · `banner.close` · `popup.close` ·
-`webview.open_external` · `webview.context_menu` · `host.shared_buffer.create`)은 **CLI 명령뿐 아니라 외부 dispatch arm도
+위 표에서 †plugin-only 로 표시한 열(`banner.declare` · `banner.open` · `banner.close` · `popup.declare` ·
+`popup.show` · `popup.close` · `webview.open_external` · `webview.set_zoom` · `webview.context_menu` · `host.shared_buffer.create`)은 **CLI 명령뿐 아니라 외부 dispatch arm도
 없다.** plugin host-call 진입부가 직접 인터셉트하기 때문이다. 나머지 행들은 사정이 다르다 —
-`git_viewer.query` · `markdown.navigate` · `settings.get_plugin_setting` 같은 것은 외부에서
+`mirror.git.query` · `markdown.navigate` · `settings.get_plugin_setting` 같은 것은 외부에서
 호출하면 실제로 라우팅되어 인자 오류나 plugin 의 답이 돌아온다. 두 부류가 같은 표에 있는 것은 이
 표가 **CLI 진입점 유무**를 분류하기 때문이다.
 
-이 다섯은 `METHOD_TABLE` 에 `plugin_only(&[…])` 로 등재되고, 외부 호출자는 `-32601`("그런
+이 아홉은 `METHOD_TABLE` 에 `plugin_only(&[…])` 로 등재되고, 외부 호출자는 `-32601`("그런
 메서드 없다")이 아니라 다음을 받는다:
 
     -32016  method '<name>' is plugin-only: only the plugin host-call path dispatches it,
@@ -235,7 +239,7 @@ arm(gui 창 라우터)이 있어 `plugin_only` 표식을 달지 않는다. 그�
 |---|---|---|
 | `-32003` | plugin.* | 대상 plugin이 설치돼 있지 않다 |
 | `-32003` | plugin namespace 로 넘기는 호출 | plugin에 요청을 보내지 못했다 |
-| `-32004` | agent.*, memory.* 등 | 대상이 없다(not found) |
+| `-32004` | agent.*, memory.*, popup.show 등 | 대상이 없다(not found). `popup.show` 는 없는 창·surface, 포커스된 창 없음 |
 | `-32005` | memory.* | 버전 비교 쓰기 충돌(cas_conflict) |
 | `-32006` | memory.* | 다른 소유자의 값이다(owned_by_other) |
 | `-32007` | memory.* | 용량·크기 상한 초과(quota_exceeded·value_too_large) |
@@ -251,14 +255,17 @@ arm(gui 창 라우터)이 있어 `plugin_only` 표식을 달지 않는다. 그�
 | `-32012` | approval.* | 응답 대기 시간 초과(timed_out) |
 | `-32013` | approval.* | 요청이 취소됐다(cancelled) |
 | `-32014` | approval.* | 승인 저장소 락이 poison 됐다(store_poisoned) |
-| `-32018` | agent.* | 회차에 묶인 결과 쓰기(`task_set_result` 완료 보고·`task_submit_result` 제출)를 거절했다. `data` 에 `reason`·`attempt_id`·`current_attempt_id` |
+| `-32018` | agent.* | 회차에 묶인 결과 쓰기(`task_set_result` 완료 보고·`task_submit_result` 제출)나 agent task 의 입력 대기 선언(`task_await_input`)을 거절했다. `data` 에 `reason`·`attempt_id`·`current_attempt_id` |
 | `-32019` | approval.* | host 가 발행한 권한 상승 요청에 사용자가 아닌 caller 가 응답·취소했다(user_response_required) |
 | `-32020` | attach.*, terminal 점유 | 다른 소유자가 이미 점유했다 |
 | `-32021` | attach.release | 해제하지 못했다(점유자가 아니다 등) |
+| `-32025` | agent.task_answer · agent.task_await_input | 입력 대기의 답이나 선언을 받지 않았다. `data` 에 `reason`·`task_id`. 답은 `not_waiting`·`already_answered`·`wait_closed`·`self_answer`·`invalid_answer` 와 `wait_id`, 사유에 따라 `closed`·`answer`·`by`. 선언은 `not_running`·`stale_attempt`·`unsupported_kind`·`input_wait_open`(`wait_id`)·`invalid_wait` |
+| `-32023` | agent.* | workflow 실행이 요청을 받지 않았다. `data` 에 `reason`(`job_not_open`·`job_result_frozen`·`workflow_owned`·`workflow_not_finished`·`run_not_found`)·`run_id`·`job_id`·`task_id` |
 | `-32040` | passkey.*, remote.profile.* | 이름으로 찾지 못했다 |
 | `-32041` | remote.profile.* | 이름이 이미 쓰인다 |
-| `-32022` | surface.html_script_allow · surface.html_remote_allow | html 문서 스크립트·원격 콘텐츠 허용을 거절했다. `data` 에 `reason`(`document_changed`·`loading`·`no_document`·`no_fingerprint`, 원격 허용은 `unsupported_view`·`globally_allowed` 도)·`surface_id`·`document` |
+| `-32022` | surface.script_gate_allow · surface.html_remote_allow | html 문서 스크립트·원격 콘텐츠 허용을 거절했다. `data` 에 `reason`(`document_changed`·`loading`·`no_document`·`no_fingerprint`, 원격 허용은 `unsupported_view`·`globally_allowed` 도)·`surface_id`·`document` |
 | `-32023` | plugin.disable · plugin.remove · plugin.upgrade_builtins(`restart_running`) | 내리려는 plugin 이 바쁘다고 답했다 — 아무것도 바뀌지 않았다. `data.busy` 에 `plugin_id`·`reason`. 끝나기를 기다리거나 `ignore_busy` 로 밀어붙인다 |
+| `-32024` | settings.initialize_input_rule(plugin 호출) | plugin 의 `on_start` 밖 호출이다. 시작 단계가 끝났거나 plugin 이 끝 이벤트를 알리지 않았다 |
 | `-32050` | remote 조회 | 원격 호출이 실패했다 |
 
 - 새 도메인 오류를 만들 때는 이 표에서 뜻이 같은 코드를 쓰고, 같은 뜻이 없으면 표에 없는 코드를 새로 잡는다. 이미 다른 뜻으로 쓰이는 코드를 다시 쓰지 않는다.
@@ -282,7 +289,7 @@ arm(gui 창 라우터)이 있어 `plugin_only` 표식을 달지 않는다. 그�
 
 `-32061`은 이미 시작된 작업의 결과를 모른다는 뜻이며 취소를 뜻하지 않는다. 이 구분은 서버의 `ipc.response-timeout.not-run` capability로 확인한다. 구 서버는 시작 전 만료도 결과 불명으로 답할 수 있다.
 
-`-32060`·`-32066`은 완전한 요청을 읽지 못했으므로 응답 ID가 `null`이다. 연결 포화 응답 `-32062`는 accept를 막지 않는 최선 노력 전송이어서 EOF로 보일 수 있다. stream client는 이 JSON을 프레임 오류로 해석할 수도 있다. 큐 포화 `-32065`는 정상 요청을 지금 수용하지 못한 것이며 연결은 유지한다.
+`-32060`·`-32066`은 완전한 요청을 읽지 못했으므로 응답 ID가 `null`이다. 표준 파싱 오류 `-32700`은 대개 연결을 유지하지만, 연결의 첫 줄이 요청이 아니어서 나온 것이면 아무것도 실행하지 않았고 연결은 닫힌다(메시지가 그렇게 말한다). 연결 포화 응답 `-32062`는 accept를 막지 않는 최선 노력 전송이어서 EOF로 보일 수 있다. stream client는 이 JSON을 프레임 오류로 해석할 수도 있다. 큐 포화 `-32065`는 정상 요청을 지금 수용하지 못한 것이며 연결은 유지한다.
 
 수신·쓰기 상한, 첫 줄 기한과 내부 주입 동작은 [IPC 서버](../architecture/ipc-server.md)에 정리한다.
 
@@ -354,12 +361,13 @@ IPC·CLI 양면 기준은 debug 빌드에서 에이전트가 사용하는 기능
 아래 표는 `DEBUG_METHODS`에 있으면서 `tasty debug …`로 호출할 수 없는 메서드다.
 위 release 메서드 목록과는 빌드 조건이 달라 따로 정리한다.
 
-debug 표 기준 총 3개.
+debug 표 기준 총 4개.
 
 | 이유 | debug 메서드 | 왜 CLI 가 없나 |
 |---|---|---|
 | 사용자 행동 | `system.shutdown` | 호스트 종료는 사용자가 직접 하는 동작이다. debug IPC 에 local 전용으로만 있고 CLI 진입점은 두지 않는다 |
 | 사용자 행동 | `window.focus` · `view.focus` | 포커스 전환은 사용자의 단축키/마우스 영역이다([포커스 정책](../design/policies/focus.md)). debug IPC 에 재현 수단이 있는 것과, 그것을 CLI 한 줄로 상시 노출하는 것은 다르다 |
+| 사용자 행동 | `debug.surface.set_display_mode` | surface 최소화는 사용자가 메뉴·단축키·CLI로 켜고 끄는 명령이다. 그 공개 진입은 요약 화면과 함께 열고, 그 전에는 debug IPC 로만 재현한다 |
 
 ## 응답 계약 — mirror 워크스페이스로 간 구조 op
 
@@ -408,13 +416,17 @@ child terminal 의 파생 상태 `stale`([child-terminal (호스트 내재화 �
 
 `claude spawn`/`tell`과 `codex spawn`/`tell`은 auto_wait 대신 완료 알림 훅을 쓴다.
 Claude는 `claude-idle`/`needs-input`/`process-exit` 훅에서 `claude.notify_done`을 호출한다
-(`crates/tasty-plugin-claude/src/notifications.rs`의 `register_notify_hooks`).
-Codex는 대응 훅에서 `codex notify-caller`를 호출한다([Codex](../plugins/codex/index.md)).
+(`tasty-official-plugins/crates/tasty-plugin-claude/src/notifications.rs`의 `register_notify_hooks`).
+Codex는 대응 훅에서 `codex notify-caller`를 호출한다([Codex](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/docs/plugins/codex/index.md)).
 두 핸들러는 알림 뒤 `surface.locate`로 대상 생존을 확인하고, 살아 있으면 형제 훅을
 다시 등록한다. 따라서 spawn/tell마다 한 번만 알리는 것이 아니라 자식이 종료할 때까지
 상태가 바뀔 때마다 알린다.
 
 현재 번들 plugin은 auto_wait/polling을 사용하지 않는다. 스키마는 외부 plugin을 위해 유지한다.
+
+### 응답 출력 선언
+
+매니페스트 서브커맨드의 `output = "child_table"`은 호스트 CLI가 그 응답을 JSON 대신 [부모 ID 표](cli-structure.md#부모-id-표-formatparent_tablers)로 찍게 한다. 응답은 `terminal.children` 항목의 배열이거나 `{"children": […]}`이다. 같은 그룹에 문자열 인자 `format`을 두면 `--format json`으로 JSON을 받는다. `table`과 `json` 밖의 값은 요청을 보내기 전에 거절한다. `polling`이나 `auto_wait`와 함께 선언할 수 없다. 번들 plugin에서는 `claude children`과 `codex children`이 쓴다.
 
 ---
 
@@ -436,8 +448,8 @@ Codex는 대응 훅에서 `codex notify-caller`를 호출한다([Codex](../plugi
   목록은 `crates/tasty-ipc` 의 `capability::CAPABILITIES` 하나다.
 - **이름을 더하는 것은 기능 추가**다. 패키지 버전 선택은 개발자 재량이다. 구 client 는 모르는 키·모르는 이름을 무시한다.
 - **구현된 기능만 선언한다.** 선언이 "곧 할 것" 을 담으면 그 목록으로 분기한 client 가 깨진다.
-- 기능 버전은 가능하면 **구현 상수에서 가져온다** — `ipc.stream`의 버전은 리터럴이 아니라 서버가
-  handshake 에서 비교하는 `stream::STREAM_PROTO` 다.
+- 기능 버전은 가능하면 **구현 상수에서 가져온다** — `ipc.stream`의 버전은 리터럴이 아니라 attach
+  handshake 의 판 `remote_link::PROTO`(tasty-net-transport 의 `PROTO`, 지금 2)다.
 - 뜻이 바뀌면 배열에서 빼지 말고 그 이름의 `version` 을 올린다.
 - **메서드 인자도 이름이 필요하다.** 봉투 필드와 같은 이유로 — 인자 객체에도 모르는 키 거절이
   없어 구 서버는 새 인자를 조용히 버리고 성공으로 답한다. `surface.read_since_mark` 의 위치 인자가
@@ -450,8 +462,8 @@ Codex는 대응 훅에서 `codex notify-caller`를 호출한다([Codex](../plugi
   한 줄을 쓴 뒤 종료 코드 1 로 끝난다. `found` 가 `null` 이면 이름이 없는 것이고, 수면 다른 버전으로
   선언된 것이다.
 - ★ **스트림에 기능을 더할 때 `ipc.stream` 버전 대신 별도 capability를 추가한다.**
-  바로 위 줄이 말하듯 그 버전은 `STREAM_PROTO` 이고, 서버는 그것을 handshake 에서 **동등
-  비교**해 다르면 연결을 거절한다(`validate_stream_proto`). 그래서 그 값을 올리면 **구 peer의 attach 연결이 거절된다**. 버전은 프레임의
+  바로 위 줄이 말하듯 그 버전은 handshake 판 `remote_link::PROTO` 이고, 라이브러리 handshake 는 그것을
+  **동등 비교**해 다르면 연결을 거절한다(옛 판 요청은 `legacy_protocol`, 다른 값은 `unsupported_protocol`). 그래서 그 값을 올리면 **구 peer의 attach 연결이 거절된다**. 버전은 프레임의
   *기존* 뜻이 바뀔 때만 움직이고, 더해지는 기능은 `ipc.stream.<기능>` 처럼 이름으로
   선언한다. 그 이름을 본 client 만 그 기능을 쓰고, 못 본 client 는 종전 동작을 받는다.
   본보기와 결정 근거는 [Attach 메커니즘](attach-behavior.md).
@@ -461,6 +473,10 @@ Codex는 대응 훅에서 `codex notify-caller`를 호출한다([Codex](../plugi
 `AfterFrozenBaseline`)으로 답하고, 미등재 이름에는 `None` 을 준다. 그 값은 손으로 적지
 않는다(동결 파일에서 대상 목록을 관리한다). 근거는
 이 문서.
+
+메서드를 모르는 서버는 `-32601` 로 답한다. 이 값은 `tasty-attach-protocol` 의 `METHOD_NOT_FOUND`
+이고 `tasty_ipc::protocol` 이 같은 이름으로 다시 내보낸다. 원격 client 는 새 메서드의 미지원을 오류
+메시지 문자열이 아니라 이 코드로 판정한다.
 
 ### Deprecation 절차
 
@@ -481,12 +497,12 @@ Codex는 대응 훅에서 `codex notify-caller`를 호출한다([Codex](../plugi
 
 ### 자동화 보조
 
-`tests/changelog_unreleased.rs`(CHANGELOG `[Unreleased]` 절 존재 검증) + `cli_naming_count_drift.rs`(메서드 카운트 drift) + `ipc_router_table_parity.rs`(라우터 팔 ↔ 권한 표 등재 대조, 위 "권한 표 등재"). PR 템플릿·`git-cliff` 초안·경로 기반 규칙은 점진 도입 대상.
+`crates/tasty-doc-guards/tests/changelog_unreleased.rs`(CHANGELOG `[Unreleased]` 절 존재 검증) + `crates/tasty-ipc/tests/cli_naming_count_drift.rs`(메서드 카운트 drift) + `ipc_router_table_parity.rs`(라우터 팔 ↔ 권한 표 등재 대조, 위 "권한 표 등재"). PR 템플릿·`git-cliff` 초안·경로 기반 규칙은 점진 도입 대상.
 
 ## 관련
 
 - [reference/api](../reference/api.md) — 전체 IPC/CLI 메서드 카탈로그
-- [plugin-development](plugin-development.md) · [plugin-packaging 생태계 정책](plugin-packaging.md#생태계-정책--자동-upgrade--호환성-분류) · [release](release.md)
+- [plugin-development](plugin-development.md) · [plugin-packaging 생태계 정책](plugin-packaging.md#생태계-정책--업데이트--호환성-분류) · [release](release.md)
 
 ### child 상태 전달의 채널
 

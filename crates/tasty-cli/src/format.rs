@@ -1,21 +1,30 @@
+pub(crate) mod child_table;
 mod graph_dot;
+pub(crate) mod graph_table;
+mod parent_table;
 
 use anyhow::Result;
 
-use super::{AgentCommands, Commands, ListCommands};
+use super::{AgentCommands, Commands, ListCommands, TerminalCommands};
 use crate::out::outln;
 
 pub fn format_output(command: &Commands, result: &serde_json::Value) -> Result<()> {
     match command {
         Commands::List { command } => format_list_output(command, result),
         Commands::Agent { command } => format_agent_output(command, result),
+        Commands::Terminal {
+            command: TerminalCommands::Children { format, .. },
+        } if format == child_table::TABLE_FORMAT && child_table::write_table(result)? => Ok(()),
+        Commands::Terminal {
+            command: TerminalCommands::Tree { format, .. },
+        } if format == child_table::TABLE_FORMAT && child_table::write_table(result)? => Ok(()),
         _ => {
             outln!("{}", serde_json::to_string_pretty(result).unwrap())
         }
     }
 }
 
-/// 작업 목록·상세(`--json` 이 없을 때)·runner 상태는 텍스트로, 그래프의 DOT 응답은 DOT 본문으로 표시하고 나머지는 JSON으로 출력한다.
+/// 작업 목록·상세(`--json` 이 없을 때)·runner 상태는 텍스트로, 그래프는 기본 부모 ID 표나 DOT 본문으로 표시하고 나머지는 JSON으로 출력한다.
 fn format_agent_output(command: &AgentCommands, result: &serde_json::Value) -> Result<()> {
     // 목록·상세는 `--json` 이 없을 때만 텍스트다. 나머지 경우는 아래 기본 갈래의 JSON 이다.
     match task_text(command) {
@@ -28,13 +37,23 @@ fn format_agent_output(command: &AgentCommands, result: &serde_json::Value) -> R
         // 성공하면 아무것도 쓰지 않는다. 이 명령을 부르는 후처리·reduce 셸에서는 표준 출력이
         // 작업의 결과다. 오류는 다른 명령처럼 표준 오류로 나간다.
         AgentCommands::Report { .. } => Ok(()),
-        AgentCommands::TaskGraph { .. } | AgentCommands::DagGet { .. }
+        _ if graph_wants_table(command) && graph_table::write_table_response(result)? => Ok(()),
+        AgentCommands::TaskGraph { .. } | AgentCommands::WorkflowGet { .. }
             if graph_dot::write_dot_response(result)? =>
         {
             Ok(())
         }
         _ => outln!("{}", serde_json::to_string_pretty(result).unwrap()),
     }
+}
+
+/// `task-graph`·`workflow-get` 을 부모 ID 표로 낼지.
+fn graph_wants_table(command: &AgentCommands) -> bool {
+    matches!(
+        command,
+        AgentCommands::TaskGraph { format, .. } | AgentCommands::WorkflowGet { format, .. }
+            if format == graph_table::TABLE_FORMAT
+    )
 }
 
 /// 텍스트로 내는 작업 명령.
@@ -53,9 +72,9 @@ fn task_text(command: &AgentCommands) -> Option<TaskText> {
     }
 }
 
-/// runner 요약 한 줄 — `{running, crashed, ready_count, running_count, store_error,
+/// runner 요약 한 줄 — `{running, crashed, state, ready_count, running_count, store_error,
 /// list_failures}` 형태의 `runner` 서브객체를 공유(`task_list`/`task_graph`/`task_run`
-/// 응답 공통 shape).
+/// 응답 공통 shape). `state` 가 없는 옛 호스트 응답은 `running`·`crashed` 로 상태를 정한다.
 ///
 /// 카운트는 **`null` 일 수 있다** — store 를 못 읽었다는 뜻이라 `?` 로 렌더하고
 /// `store_error` 를 붙인다. 0 으로 렌더하면 "task 가 없다" 와 구분이 안 된다.
@@ -75,13 +94,13 @@ fn format_runner_summary(runner: &serde_json::Value) -> String {
         .get("list_failures")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
-    let status = if crashed {
-        "crashed"
-    } else if running {
-        "running"
-    } else {
-        "stopped"
+    let status = match runner.get("state").and_then(|v| v.as_str()) {
+        Some(state) => state,
+        None if crashed => "crashed",
+        None if running => "running",
+        None => "stopped",
     };
+    let stopping = status == "stopping";
     let fmt_count = |c: Option<u64>| c.map_or_else(|| "?".to_string(), |v| v.to_string());
     let mut line = format!(
         "runner: {status} (ready={} running={})",
@@ -90,6 +109,11 @@ fn format_runner_summary(runner: &serde_json::Value) -> String {
     );
     if let Some(err) = store_error {
         line.push_str(&format!(" — task store unreadable: {err}"));
+    } else if stopping {
+        line.push_str(
+            " — stop requested; the runner sends no more ready tasks but may still finish work \
+             in progress; check `agent task-run --action status` until it reads stopped",
+        );
     } else if !running && (ready.unwrap_or(0) > 0 || inflight.unwrap_or(0) > 0) {
         line.push_str(" — pending work but no runner; `agent task-run --action start` to resume");
     }
@@ -190,6 +214,10 @@ fn format_command_summary(command: &serde_json::Value) -> String {
                 .unwrap_or("<input>");
             format!("wait_barrier: {name}")
         }
+        "human_input" => {
+            let prompt = command.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+            format!("human_input: {prompt}")
+        }
         "agent" => {
             let provider = command
                 .get("provider")
@@ -197,9 +225,16 @@ fn format_command_summary(command: &serde_json::Value) -> String {
                 .unwrap_or("?");
             let session = command.get("session");
             let num = |k: &str| session.and_then(|s| s.get(k)).and_then(|v| v.as_u64());
-            match (num("surface_id"), num("parent_surface")) {
-                (Some(s), _) => format!("agent: {provider} (surface {s})"),
-                (None, Some(p)) => format!("agent: {provider} (new session under surface {p})"),
+            let source = session.and_then(|s| s.get("task")).and_then(|v| v.as_str());
+            match (num("surface_id"), num("parent_surface"), source) {
+                (Some(s), _, _) => format!("agent: {provider} (surface {s})"),
+                (None, Some(p), _) => format!("agent: {provider} (new session under surface {p})"),
+                (None, None, Some(t)) => format!("agent: {provider} (session of task {t})"),
+                _ if session.and_then(|s| s.get("kind")).and_then(|v| v.as_str())
+                    == Some("new") =>
+                {
+                    format!("agent: {provider} (new session)")
+                }
                 _ => format!("agent: {provider}"),
             }
         }
@@ -217,6 +252,44 @@ fn task_agent_line(task: &serde_json::Value) -> Option<String> {
         line.push_str(&format!(", awaiting input since {since}"));
     }
     Some(line)
+}
+
+/// 입력을 기다리는 task 의 내용과 답할 명령. 응답의 `awaiting_input` 을 그대로 풀어 쓴다.
+pub fn task_awaiting_input_lines(task: &serde_json::Value) -> Vec<String> {
+    let Some(wait) = task.get("awaiting_input").filter(|v| !v.is_null()) else {
+        return Vec::new();
+    };
+    let text = |k: &str| wait.get(k).and_then(|v| v.as_str());
+    let source = text("source").unwrap_or("?");
+    let mut lines = vec![match text("prompt") {
+        Some(prompt) => format!("awaiting input ({source}): {prompt}"),
+        None => format!("awaiting input ({source})"),
+    }];
+    if let Some(choices) = wait.get("choices").and_then(|v| v.as_array()) {
+        let shown: Vec<String> = choices
+            .iter()
+            .filter_map(|c| {
+                let key = c.get("key")?.as_str()?;
+                Some(match c.get("label").and_then(|v| v.as_str()) {
+                    Some(label) => format!("{key} ({label})"),
+                    None => key.to_string(),
+                })
+            })
+            .collect();
+        lines.push(format!("choices: {}", shown.join(", ")));
+    }
+    if let Some(deadline) = wait.get("deadline_ms").and_then(|v| v.as_u64()) {
+        let passed = wait.get("deadline_passed").and_then(|v| v.as_bool()) == Some(true);
+        lines.push(if passed {
+            format!("deadline: {deadline} (passed; the next write or runner tick fails the task)")
+        } else {
+            format!("deadline: {deadline}")
+        });
+    }
+    if let Some(command) = text("answer_command") {
+        lines.push(format!("answer with: {command}"));
+    }
+    lines
 }
 
 /// 실패 정책의 한 줄 요약.
@@ -411,6 +484,9 @@ fn format_task_get(result: &serde_json::Value) -> Result<()> {
         outln!("{line}")?;
     }
     if let Some(line) = task_agent_line(result) {
+        outln!("{line}")?;
+    }
+    for line in task_awaiting_input_lines(result) {
         outln!("{line}")?;
     }
     for line in task_typed_lines(result) {
@@ -878,12 +954,39 @@ fn format_notification_list(result: &serde_json::Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        TaskText, format_runner_summary, format_workspace_row, render_layout, task_agent_line,
+        TaskText, format_command_summary, format_runner_summary, format_workspace_row,
+        graph_wants_table, render_layout, task_agent_line, task_awaiting_input_lines,
         task_holding_warning_lines, task_list_row, task_postprocess_lines, task_route_line,
         task_skip_line, task_text, task_typed_lines, timer_hard_deadline_line, timer_row_line,
         timer_row_text,
     };
+    use clap::Parser;
     use serde_json::json;
+
+    fn agent_command(args: &[&str]) -> crate::AgentCommands {
+        match crate::Cli::try_parse_from(args).expect("parse").command {
+            Some(crate::Commands::Agent { command }) => command,
+            _ => panic!("not an agent command: {args:?}"),
+        }
+    }
+
+    #[test]
+    fn only_a_graph_command_without_another_format_is_written_as_a_table() {
+        let graph = ["tasty", "agent", "task-graph", "--workspace", "1"];
+        let workflow = ["tasty", "agent", "workflow-get", "--id", "c:a"];
+        for base in [&graph[..], &workflow[..]] {
+            assert!(graph_wants_table(&agent_command(base)), "{base:?}");
+            for format in ["json", "dot"] {
+                let args = [base, &["--format", format][..]].concat();
+                assert!(!graph_wants_table(&agent_command(&args)), "{args:?}");
+            }
+        }
+        assert!(!graph_wants_table(&agent_command(&[
+            "tasty",
+            "agent",
+            "workflow-list"
+        ])));
+    }
 
     #[test]
     fn task_list_and_task_get_print_text_unless_json_is_asked() {
@@ -918,6 +1021,35 @@ mod tests {
         assert_eq!(row, "running    judge  Judge  (awaiting_input)");
         let row = task_list_row(&json!({"id": "a", "name": "A", "state": {"kind": "ready"}}));
         assert_eq!(row, "ready      a  A");
+    }
+
+    #[test]
+    fn task_get_shows_what_an_input_wait_asks_and_the_command_that_answers_it() {
+        let task = json!({"state": {"kind": "running"}, "phase": "awaiting_input",
+            "awaiting_input": {"source": "node", "prompt": "Ship it?", "since": 5, "wait_id": "1.1",
+                "choices": [{"key": "pass", "label": "Ship"}, {"key": "revise"}],
+                "deadline_ms": 90, "deadline_passed": true,
+                "answer_command": "tasty agent task-answer --workspace 1 --id ask --wait-id 1.1 --choice <pass|revise>"}});
+        assert_eq!(
+            task_awaiting_input_lines(&task),
+            [
+                "awaiting input (node): Ship it?",
+                "choices: pass (Ship), revise",
+                "deadline: 90 (passed; the next write or runner tick fails the task)",
+                "answer with: tasty agent task-answer --workspace 1 --id ask --wait-id 1.1 --choice <pass|revise>",
+            ]
+        );
+        // provider 출처는 사람이 세션에 직접 답한다. 명령이 없다.
+        let provider = json!({"awaiting_input": {"source": "provider", "since": 5}});
+        assert_eq!(
+            task_awaiting_input_lines(&provider),
+            ["awaiting input (provider)"]
+        );
+        assert!(task_awaiting_input_lines(&json!({"state": {"kind": "running"}})).is_empty());
+        assert_eq!(
+            format_command_summary(&json!({"kind": "human_input", "prompt": "Ship it?"})),
+            "human_input: Ship it?"
+        );
     }
 
     #[test]
@@ -1077,9 +1209,9 @@ mod tests {
     #[test]
     fn timer_summary_names_what_is_waking_the_instance() {
         let line = timer_hard_deadline_line(&json!({
-            "hard_deadline": {"key": "DagGraph(41)", "hub": "app", "in_ms": 200},
+            "hard_deadline": {"key": "WorkflowGraph(41)", "hub": "app", "in_ms": 200},
         }));
-        assert_eq!(line, "\u{2500} hard deadline: +200ms (DagGraph(41))");
+        assert_eq!(line, "\u{2500} hard deadline: +200ms (WorkflowGraph(41))");
     }
 
     #[test]
@@ -1163,6 +1295,21 @@ mod tests {
             s,
             "runner: stopped (ready=2 running=1) — pending work but no runner; \
              `agent task-run --action start` to resume"
+        );
+    }
+
+    /// stop 은 바로 응답한다. 러너가 끝나기 전까지는 재개 안내 대신 확인 방법을 낸다.
+    #[test]
+    fn runner_summary_stopping_points_to_status_instead_of_resume() {
+        let s = format_runner_summary(&json!({
+            "running": false, "crashed": false, "state": "stopping",
+            "ready_count": 2, "running_count": 0,
+        }));
+        assert_eq!(
+            s,
+            "runner: stopping (ready=2 running=0) — stop requested; the runner sends no more \
+             ready tasks but may still finish work in progress; check \
+             `agent task-run --action status` until it reads stopped"
         );
     }
 

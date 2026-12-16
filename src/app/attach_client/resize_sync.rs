@@ -16,12 +16,21 @@ impl App {
     /// 마감이 지난 요청을 처리하고 가장 이른 다음 마감에 루프를 깨우도록 타이머를 맞춘다.
     /// 연결이 없는 세션은 응답이 올 수 없으므로 대기를 버린다. 재연결 설치가 크기를 다시 맞춘다.
     pub(crate) fn poll_attach_resize_sync(&mut self, now: Instant) {
+        let view = self.mirror_view();
         for sess in &mut self.remote.sessions {
             if sess.state.phase != SessionState::Connected {
                 sess.state.resize_sync.forget_pending();
                 continue;
             }
             let failed_before: Vec<u32> = sess.state.resize_sync.failed().collect();
+            // 숨은 mirror와 목표가 바뀐 자동 요청의 마감은 재전송도 실패도 아니다. 보이는 목표는 스윕이 다시
+            // 요청한다. 배너의 다시 시도는 목표가 바뀌어도 판정한다.
+            let local = |remote: u32| sess.state.remote_to_local.get(&remote).copied();
+            sess.state.resize_sync.abandon_due(
+                now,
+                |remote| view.hides(local(remote)),
+                |remote, target| view.retargets(local(remote), target),
+            );
             for resend in sess.state.resize_sync.take_due(now) {
                 if send_resize(sess, resend) {
                     sess.state.resize_sync.note_resent(resend, now);
@@ -82,24 +91,7 @@ impl App {
             .remote
             .sessions
             .iter()
-            .filter_map(|sess| {
-                let state = &sess.state;
-                let surfaces: Vec<u32> = state
-                    .resize_sync
-                    .banner_surfaces()
-                    .into_iter()
-                    .filter_map(|remote| state.remote_to_local.get(&remote).copied())
-                    .collect();
-                (!surfaces.is_empty()).then(|| {
-                    (
-                        state.local_workspace,
-                        SizeSyncFailure {
-                            surfaces,
-                            retrying: state.resize_sync.retrying(),
-                        },
-                    )
-                })
-            })
+            .filter_map(|sess| size_failure(&sess.state))
             .collect();
         for (_, main, _) in self.engines_mut().window_pairs() {
             if main.state.attach_size_syncs.replace(failures.clone()) {
@@ -129,4 +121,25 @@ fn send_resize(sess: &mut AttachClientSession, resend: Resend) -> bool {
             false
         }
     }
+}
+
+pub(super) fn size_failure(
+    state: &tasty_remote::client_session::ClientSessionState,
+) -> Option<(u32, SizeSyncFailure)> {
+    let surfaces: Vec<u32> = state
+        .resize_sync
+        .banner_surfaces()
+        .into_iter()
+        .filter_map(|remote| state.remote_to_local.get(&remote).copied())
+        .collect();
+    (!surfaces.is_empty()).then(|| {
+        (
+            state.local_workspace,
+            SizeSyncFailure {
+                origin: state.resize_origin,
+                surfaces,
+                retrying: state.resize_sync.retrying(),
+            },
+        )
+    })
 }

@@ -1,16 +1,15 @@
-//! 시안 Layouts › Loading overlay의 일곱 예제. 탭·LNB 카드·레일 아바타는 갤러리 kit의 칸 함수로,
+//! 시안 Layouts › Loading overlay의 예제. 탭·LNB 카드는 갤러리 kit의 칸 함수로,
 //! 서피스는 빈 서피스·검색줄 예제의 부품으로 그린다. 스피너는 본체와 같은 공용 오버레이다.
 //! 모든 예제는 같은 기하의 off/on 쌍이며 Mocha·Latte 두 테마를 차례로 보인다.
 
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
 use tasty_ui_widgets::{
-    Attention, HtmlScriptMarkerKind, TabScrollArrowInk, TabScrollArrowSide, Tooltip,
+    Attention, HtmlScriptMarkerKind, RowState, TabScrollArrowInk, TabScrollArrowSide, Tooltip,
     TooltipPlacement, paint_tab_scroll_arrow,
 };
 
-use crate::catalog::components::rail_marks::{self, Avatar};
-use crate::catalog::components::sidebar::{self, RowState, WsRowSpec};
+use crate::catalog::components::sidebar::{self, WsRowSpec};
 use crate::catalog::components::tab_bar::{self, CellCfg};
 use crate::catalog::spec::{self, StageVariant, TokenChip};
 use crate::i18n::t;
@@ -19,7 +18,7 @@ use tasty_ui_widgets::tokens::STRUCT_GAP_2;
 use super::surface::{Term, term_size, term_surface};
 
 // 시안 예제 틀의 크기(`--tasty-size-*`)다. 제품 치수가 아니다.
-const NARROW_TAB_W: LogicalPx = LogicalPx(120.0);
+pub(super) const NARROW_TAB_W: LogicalPx = LogicalPx(120.0);
 pub(super) const SCALE_TAB_W: LogicalPx = LogicalPx(140.0);
 const OVERFLOW_W: LogicalPx = LogicalPx(460.0);
 
@@ -77,28 +76,12 @@ pub(super) fn lnb_bed(ui: &mut egui::Ui, th: &Theme, row: WsRowSpec) {
     sidebar::ws_column(ui, th, &[row]);
 }
 
-/// 시안 `RailBed`: bg-sidebar 위의 레일 아바타 하나.
-pub(super) fn rail_bed(ui: &mut egui::Ui, th: &Theme, avatar: Avatar) {
-    let size = rail_marks::avatar_size(th);
-    let pad = th.spacing_sm.value();
-    let (bed, _) =
-        ui.allocate_exact_size(size + egui::Vec2::splat(pad * 2.0), egui::Sense::hover());
-    ui.painter()
-        .rect_filled(bed, 0.0, egui::Color32::from(th.bg_sidebar()));
-    rail_marks::paint_avatar(
-        ui,
-        th,
-        egui::Rect::from_center_size(bed.center(), size),
-        avatar,
-    );
-}
-
 pub(super) fn row(name: &'static str) -> WsRowSpec<'static> {
     WsRowSpec {
         name,
         badge: None,
-        state: RowState::Inactive,
-        busy: true,
+        state: RowState::Rest,
+        running: 1,
         attached: false,
         mirror: false,
         subtitle: None,
@@ -125,11 +108,11 @@ pub(super) fn placements(ui: &mut egui::Ui, theme: &Theme) {
     spec::spec(
         ui,
         theme,
-        "Loading overlay — four placements over existing content",
+        "Loading overlay — three placements over existing content",
         Some(
             "The overlay is drawn on top of what is already there and adds no tab, slot or \
-             title. Dashed = the overlay rect: surface rect · 14 kind-icon slot · 16 dot slot · \
-             36 avatar. No hit-test, no focus.",
+             title. Dashed = the overlay rect: surface rect · 14 kind-icon slot · 16 dot slot. \
+             No hit-test, no focus.",
         ),
     );
     per_theme(ui, theme, |ui, th| {
@@ -154,20 +137,10 @@ pub(super) fn placements(ui: &mut egui::Ui, theme: &Theme) {
         });
         pair(ui, th, "LNB card", |ui, on| {
             let mut r = row("build-farm");
-            r.state = RowState::Active;
+            r.state = RowState::Selected;
             r.loading = on;
             r.boxes = on;
             lnb_bed(ui, th, r);
-        });
-        pair(ui, th, "rail avatar", |ui, on| {
-            let av = Avatar {
-                letter: "B",
-                active: true,
-                loading: on,
-                boxes: on,
-                ..Avatar::NONE
-            };
-            rail_bed(ui, th, av);
         });
     });
     spec::meta(
@@ -186,7 +159,6 @@ pub(super) fn placements(ui: &mut egui::Ui, theme: &Theme) {
                 "LNB card",
                 "rect = dot slot 16 × title line · bed = row fill · spinner 14",
             ),
-            ("rail", "rect = avatar 36 · no bed · ring 28, 2px"),
             ("mask", "none — no dim, no scrim, nothing outside the box"),
             ("geometry", "unchanged on/off"),
         ],
@@ -208,7 +180,6 @@ pub(super) fn placements(ui: &mut egui::Ui, theme: &Theme) {
             ),
             TokenChip::without_color("loading-overlay-tab-size", "→ tab-icon-size 14"),
             TokenChip::without_color("loading-overlay-lnb-size", "→ icon-size-sm 14"),
-            TokenChip::without_color("loading-overlay-rail-size", "→ size-28"),
             TokenChip::without_color("loading-overlay-surface-inset", "→ space-sm 8"),
         ],
     );
@@ -317,13 +288,11 @@ fn overflow_strip(ui: &mut egui::Ui, th: &Theme, loading: &[usize]) {
         TabScrollArrowInk::Enabled,
         false,
     );
+    // raised 띠 아래선이라 border-strong이다.
     ui.painter().hline(
         rect.x_range(),
         rect.max.y - th.border_width.value() * 0.5,
-        egui::Stroke::new(
-            th.border_width.value(),
-            th.separator.to_egui_premultiplied(),
-        ),
+        egui::Stroke::new(th.border_width.value(), th.border_strong().to_egui()),
     );
 }
 
@@ -353,10 +322,10 @@ pub(super) fn tabs(ui: &mut egui::Ui, theme: &Theme) {
                 );
             });
         }
+        // 앱은 활성 탭에 move 글리프를 두지 않으므로 move를 단 좁은 탭은 비활성이다.
         pair(ui, th, "narrow 120 · long title", |ui, on| {
             let cfg = CellCfg {
                 label: "remote-attach-build-farm-eu",
-                active: true,
                 busy: true,
                 mv: true,
                 loading: on,
@@ -406,7 +375,7 @@ pub(super) fn lnb(ui: &mut egui::Ui, theme: &Theme) {
     );
     per_theme(ui, theme, |ui, th| {
         let idle = WsRowSpec {
-            busy: false,
+            running: 0,
             ..row("build-farm")
         };
         let cases: [(&str, WsRowSpec); 6] = [
@@ -414,7 +383,7 @@ pub(super) fn lnb(ui: &mut egui::Ui, theme: &Theme) {
             (
                 "active",
                 WsRowSpec {
-                    state: RowState::Active,
+                    state: RowState::Selected,
                     ..row("build-farm")
                 },
             ),
@@ -447,7 +416,7 @@ pub(super) fn lnb(ui: &mut egui::Ui, theme: &Theme) {
             (
                 "Alt held · keycap above",
                 WsRowSpec {
-                    state: RowState::Active,
+                    state: RowState::Selected,
                     keycap: Some("2"),
                     ..row("build-farm")
                 },
@@ -482,114 +451,13 @@ pub(super) fn lnb(ui: &mut egui::Ui, theme: &Theme) {
             ("Alt keycap", "above the spinner"),
             (
                 "collapsed category",
-                "card not drawn · header and rail --- show nothing",
+                "card not drawn · header shows nothing",
             ),
         ],
         &[
             TokenChip::without_color("loading-overlay-lnb-size", "→ icon-size-sm 14"),
             TokenChip::without_color("workspace-dot-slot", "→ size-16 (rect)"),
         ],
-    );
-}
-
-pub(super) fn rail(ui: &mut egui::Ui, theme: &Theme) {
-    spec::spec(
-        ui,
-        theme,
-        "Rail avatar — a ring around the initial",
-        Some(
-            "The spinner is a 28 ring around the initial with no bed. Corner chips (refusal · \
-             attention · move · mirror) and the attached ring draw above it; the switch keycap \
-             draws above everything.",
-        ),
-    );
-    let base = Avatar {
-        letter: "B",
-        ..Avatar::NONE
-    };
-    let cases: [(&str, Avatar); 10] = [
-        ("idle", base),
-        (
-            "active",
-            Avatar {
-                active: true,
-                ..base
-            },
-        ),
-        (
-            "hover",
-            Avatar {
-                hover: true,
-                ..base
-            },
-        ),
-        (
-            "notif",
-            Avatar {
-                notif: true,
-                ..base
-            },
-        ),
-        ("attached ring", Avatar { ring: true, ..base }),
-        (
-            "mirror",
-            Avatar {
-                mirror: true,
-                ..base
-            },
-        ),
-        ("move", Avatar { mv: true, ..base }),
-        (
-            "refused",
-            Avatar {
-                refused: true,
-                ..base
-            },
-        ),
-        (
-            "all marks",
-            Avatar {
-                active: true,
-                notif: true,
-                ring: true,
-                mirror: true,
-                mv: true,
-                refused: true,
-                ..base
-            },
-        ),
-        (
-            "keycap above",
-            Avatar {
-                keycap: Some("2"),
-                ..base
-            },
-        ),
-    ];
-    per_theme(ui, theme, |ui, th| {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::Vec2::splat(th.spacing_lg.value());
-            for (label, av) in cases {
-                pair(ui, th, label, |ui, on| {
-                    rail_bed(ui, th, Avatar { loading: on, ..av });
-                });
-            }
-        });
-    });
-    spec::meta(
-        ui,
-        theme,
-        &[
-            ("ring", "28 · 2px · centred on the 36 avatar"),
-            ("initial", "kept, inside the ring"),
-            ("corner chips", "above the ring (halo cuts it)"),
-            ("attached ring", "unchanged, outside"),
-            ("collapsed category", "avatar not drawn · nothing on ---"),
-        ],
-        &[TokenChip::without_color(
-            "loading-overlay-rail-size",
-            "→ size-28",
-        )],
     );
 }
 
@@ -645,4 +513,30 @@ pub(super) fn labels(ui: &mut egui::Ui, theme: &Theme) {
         "Don't write the loading label into the tab title or workspace name, and don't add a \
          slot beside the title for it.",
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::components::painted::paint;
+
+    /// 넘친 탭 띠(raised)의 아래선은 border-strong이다.
+    #[test]
+    fn the_overflow_strip_rule_is_border_strong() {
+        for th in [
+            tasty_themes::mocha_fallback(),
+            crate::host_shell::latte_theme(),
+        ] {
+            let strong = th.border_strong().to_egui();
+            assert_ne!(strong, th.separator.to_egui_premultiplied());
+            let p = paint(|ui| overflow_strip(ui, &th, &[1]));
+            let rules: Vec<_> = p
+                .segments()
+                .into_iter()
+                .filter(|(a, b, _)| a.y == b.y && (b.x - a.x).abs() == OVERFLOW_W.value())
+                .collect();
+            assert_eq!(rules.len(), 1, "아래선 하나: {rules:?}");
+            assert_eq!(rules[0].2, strong);
+        }
+    }
 }

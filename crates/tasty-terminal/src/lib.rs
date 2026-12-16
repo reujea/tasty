@@ -10,19 +10,23 @@ mod io;
 mod modes;
 mod mouse_report;
 mod output_buffer;
+mod output_origins;
 mod pty;
 mod resize;
+mod resize_redraw;
 mod screen;
 mod scrollback;
 mod sink;
 mod snapshot;
 mod spawn_error;
+mod text_origins;
 mod viewport;
 mod vte_handler;
 
 pub mod cwd;
 pub mod disk_scrollback;
 pub mod foreground_process;
+pub mod lock_timing;
 pub mod search;
 pub mod waker_factory;
 
@@ -46,12 +50,18 @@ pub use io::WriteAck;
 pub use mouse_report::encode_mouse_report;
 pub use output_buffer::{
     OUTPUT_RETENTION_MAX_BYTES, OutputCursor, OutputRead, OutputReadError, OutputReadRequest,
+    ScanRead,
 };
 pub use pty::{
-    Pty, PtyExit, PtyObservation, PtyPhase, PtyRetirement, PtyState, StandalonePty, pty_drop_totals,
+    PlannedResize, Pty, PtyExit, PtyObservation, PtyPhase, PtyRetirement, PtyState, StandalonePty,
+    pty_drop_totals,
 };
+pub use resize_redraw::{ResizeWindowToken, flush_os_resize};
 pub use scrollback::ScrollbackLine;
 pub use spawn_error::{SpawnError, SpawnStage};
+pub use text_origins::{
+    GapReason, OriginGap, OriginRange, TEXT_ORIGINS_MAX_ENTRIES, TextOrigin, TextOrigins,
+};
 pub use viewport::{ContentCut, ContentEpoch, TerminalViewport, ViewportInfo};
 
 /// Configuration for creating a new Terminal.
@@ -117,7 +127,13 @@ const RESIZE_TAP_CAP: usize = 8;
 /// 렌더·IPC·리사이즈도 같은 락을 사용하므로 경합할 수 있다.
 pub(crate) struct TerminalState {
     connection: binding::ConnectionLease,
+    /// A mirror lost part of its stream. Delayed responses wait for the next connection,
+    /// which clears this; user input still flows to the current one.
+    responses_retired: bool,
     content_revision: u64,
+    /// 화면의 글자를 다른 칸으로 옮기거나 화면 전체를 다시 시작한 횟수.
+    /// 칸 안의 변경(출력·덮어쓰기·부분 소거)은 세지 않는다. 증가 지점은 [`TerminalState::note_relayout`]의 호출부다.
+    relayout_seq: u64,
     alternate_epoch: ContentEpoch,
     /// Primary screen buffer.
     pub(crate) primary_surface: Surface,
@@ -138,6 +154,9 @@ pub(crate) struct TerminalState {
     /// detached terminal and in the common no-subscriber case (zero overhead).
     output_taps: Vec<OutputTap>,
     attach_streams: Vec<attach_stream::AttachStreamTap>,
+    /// Parser state of the bytes handed to an effects owner. Kept after the owner goes away
+    /// until the sequence it had started ends, so that tail stays the owner's effect.
+    effects_scan: Option<attach_stream::EffectsScan>,
     /// Server-side resize subscribers. Each tap receives `(cols, rows)` whenever
     /// the grid actually changes so an attached client can keep its mirror grid
     /// in lockstep with the authoritative remote size. Empty in the common
@@ -183,13 +202,18 @@ pub(crate) struct TerminalState {
     /// Note: changes are always applied immediately regardless of this flag.
     /// See apply_or_stage_change() for rationale.
     pub(crate) synchronized_output: bool,
+    /// Count of synchronized output blocks entered (off to on transitions of mode 2026).
+    /// A consumer that only sees the mode after a batch of output compares this value to
+    /// tell a new block from the one it saw before, even when one batch ended a block and
+    /// began the next.
+    pub(crate) synchronized_output_block: u64,
     /// Scrollback buffer (memory + optional disk).
     scrollback: scrollback::Scrollback,
     /// CWD cached from OSC 7 (CurrentWorkingDirectory) sequences emitted by the shell.
     /// Used by get_cwd() to avoid spawning external processes.
     pub(crate) cached_cwd: Option<std::path::PathBuf>,
-    /// Saved right-side cells for each line, preserved when cols shrink.
-    saved_line_tails: Vec<Vec<(String, CellAttributes)>>,
+    /// Saved right-side cells for each screen row, preserved when cols shrink.
+    saved_line_tails: Vec<resize::LineTail>,
     /// Number of scrollback lines pushed by `handle_rows_shrink` awaiting a
     /// symmetric `handle_rows_grow` to restore them.
     restorable_scrollback_count: usize,
@@ -199,8 +223,17 @@ pub(crate) struct TerminalState {
     first_output_at: Option<std::time::Instant>,
     /// busy 판정이 쓰는 마지막 활동 출력 시각. 제목만 바꾸는 action 뿐인 출력은 갱신하지 않는다.
     last_activity_at: std::time::Instant,
+    /// None until the first activity. Later input cannot reclassify earlier output.
+    last_activity_echo: Option<bool>,
+    /// 마지막 활동 청크를 받은 시각(청크마다 한 번 잡아 `last_output_at`과 같은 값). OS 크기 통지 뒤
+    /// 재그리기 구간 판정은 이 값을 써서 침묵 판정과 같은 청크를 같은 쪽으로 가른다.
+    last_activity_chunk_at: std::time::Instant,
+    /// OS 크기 통지 뒤 재그리기 구간(`resize_redraw.rs`). 없으면 모든 출력이 일반 출력이다.
+    resize_redraw: Option<resize_redraw::ResizeRedraw>,
+    /// 진행 중인 로컬 OS 크기 적용이 열기 전에 두었던 구간(`resize_redraw.rs`). 적용 중이 아니면 None.
+    resize_in_flight: Option<Option<resize_redraw::ResizeRedraw>>,
     /// Timestamp of the most recent user input sent to the PTY.
-    last_input_at: std::time::Instant,
+    last_input_at: Option<std::time::Instant>,
     /// Timestamp of the most recent output action that repositioned the cursor
     /// or edited the screen.
     last_screen_control_at: Option<std::time::Instant>,
@@ -329,13 +362,16 @@ impl pty::PtyOutput for TerminalIngest {
         let Some(state) = self.state.upgrade() else {
             return false;
         };
+        let lock_requested = lock_timing::requested();
         let mut state =
             tasty_utils::poison::recover_mutex(state.lock(), STATE_WHAT, &STATE_POISON_REPORTED);
+        let lock_acquired = lock_timing::acquired(lock_requested);
         if state.connection.generation() != self.generation || !state.connection.is_active() {
             return false;
         }
         state.ingest(data);
         drop(state);
+        lock_timing::released(lock_timing::LockSite::Ingest, lock_requested, lock_acquired);
         self.dirty.store(true, Ordering::Release);
         self.wake_now();
         true
@@ -395,7 +431,9 @@ impl TerminalState {
     fn new(cols: usize, rows: usize) -> Self {
         Self {
             connection: binding::ConnectionLease::new(),
+            responses_retired: false,
             content_revision: 0,
+            relayout_seq: 0,
             primary_surface: Surface::new(cols, rows),
             alternate_surface: None,
             use_alternate: false,
@@ -405,6 +443,7 @@ impl TerminalState {
             enqueued_count: 0,
             output_taps: Vec::new(),
             attach_streams: Vec::new(),
+            effects_scan: None,
             resize_taps: Vec::new(),
             cols,
             rows,
@@ -423,6 +462,7 @@ impl TerminalState {
             insert_mode: false,
             scroll_region: None,
             synchronized_output: false,
+            synchronized_output_block: 0,
             scrollback: scrollback::Scrollback::new(),
             cached_cwd: None,
             saved_line_tails: Vec::new(),
@@ -430,8 +470,12 @@ impl TerminalState {
             last_output_at: std::time::Instant::now(),
             first_output_at: None,
             last_activity_at: std::time::Instant::now(),
+            last_activity_echo: None,
+            last_activity_chunk_at: std::time::Instant::now(),
+            resize_redraw: None,
+            resize_in_flight: None,
             // Start in the past so the first PTY output is never mistaken for echo.
-            last_input_at: std::time::Instant::now() - INPUT_ECHO_WINDOW,
+            last_input_at: None,
             last_screen_control_at: None,
             emit_output_events: false,
             current_pen: CellAttributes::default(),
@@ -454,23 +498,61 @@ impl TerminalState {
     /// `process_bytes` (test injection) so all three take an identical path.
     /// Returns true if the surface changed.
     pub(crate) fn ingest(&mut self, data: &[u8]) -> bool {
+        self.ingest_at(data, std::time::Instant::now())
+    }
+
+    /// [`TerminalState::ingest`]와 같고 출력 시각을 `chunk_at`으로 센다. mirror는 reader가 받은 시각을 넘긴다.
+    pub(crate) fn ingest_at(&mut self, data: &[u8], chunk_at: std::time::Instant) -> bool {
         if !data.is_empty() {
             self.content_revision = self.content_revision.wrapping_add(1);
         }
         if data.is_empty() {
             return false;
         }
-        self.output.append(data);
-        self.last_output_at = std::time::Instant::now();
+        self.output.append(data, self.chunk_origin(chunk_at));
+        self.last_output_at = chunk_at;
         self.first_output_at.get_or_insert(self.last_output_at);
         self.fan_out_to_taps(data);
 
+        // 효과 소유자가 받은 바이트(소유자가 떠난 뒤 그가 시작한 시퀀스의 끝까지 포함)의 사건은
+        // attach 표지를 단다. 뒤의 바이트는 따로 파싱해 서버 몫으로 남긴다.
+        let owned = self.has_effects_owner_stream();
+        let held = self.effects_held_prefix(data, owned);
+        let first_event = self.events.len();
+        let mut changed = self.apply_bytes(&data[..held], chunk_at);
+        for event in &mut self.events[first_event..] {
+            event.attach_streamed = true;
+        }
+        changed |= self.apply_bytes(&data[held..], chunk_at);
+        if changed {
+            self.flush_surface_change_logs();
+        }
+        self.fan_out_attach_output(data);
+        changed
+    }
+
+    fn record_activity(&mut self, chunk_at: std::time::Instant) {
+        self.last_activity_chunk_at = chunk_at;
+        self.last_activity_echo = Some(
+            self.last_input_at
+                .and_then(|at| chunk_at.checked_duration_since(at))
+                .is_some_and(|elapsed| elapsed <= INPUT_ECHO_WINDOW),
+        );
+    }
+
+    /// Parse raw VT bytes and apply them to the surface. Returns true if the surface changed.
+    fn apply_bytes(&mut self, data: &[u8], chunk_at: std::time::Instant) -> bool {
         let mut changed = false;
+        let mut recorded = false;
         let actions = self.parser.parse_as_vec(data);
         for action in actions {
             // Mode 분기의 continue 보다 앞에서 판정해야 동기화 출력 같은 Mode action 도 활동이 된다.
             if !is_busy_neutral_action(&action) {
                 self.last_activity_at = std::time::Instant::now();
+                if !recorded {
+                    self.record_activity(chunk_at);
+                    recorded = true;
+                }
             }
             if is_screen_repaint_action(&action) {
                 self.last_screen_control_at = Some(std::time::Instant::now());
@@ -490,11 +572,6 @@ impl TerminalState {
                 changed = true;
             }
         }
-
-        if changed {
-            self.flush_surface_change_logs();
-        }
-        self.fan_out_attach_output(data);
         changed
     }
 
@@ -670,6 +747,7 @@ impl Terminal {
             surface_id: 0,
             generation,
             kind: TerminalEventKind::ProcessExited,
+            attach_streamed: false,
         });
         true
     }
@@ -737,7 +815,13 @@ impl Terminal {
     /// as if they had arrived from a PTY. Returns true if the surface changed.
     /// Mirror ingestion path: a detached terminal has the caller supply bytes.
     pub fn feed_bytes(&mut self, data: &[u8]) -> bool {
-        let changed = self.lock_state().ingest(data);
+        self.feed_bytes_at(data, std::time::Instant::now())
+    }
+
+    /// [`Terminal::feed_bytes`]와 같고 출력 시각을 `received`로 센다. attach mirror가 적용이 밀려도
+    /// 서버 출력을 받은 시각으로 침묵을 재도록 쓴다.
+    pub fn feed_bytes_at(&mut self, data: &[u8], received: std::time::Instant) -> bool {
+        let changed = self.lock_state().ingest_at(data, received);
         if changed {
             self.dirty.store(true, Ordering::Release);
         }
@@ -779,9 +863,8 @@ pub struct AttachSubscription {
     pub resize: mpsc::Receiver<(usize, usize)>,
 }
 
-/// Read-only render view over a terminal's shared [`TerminalState`], exposing
-/// exactly what the GPU renderer needs while the state lock is held (see
-/// [`Terminal::with_view`]).
+/// Coherent read of the grid, history and modes under the terminal state lock.
+/// The GUI captures visible rows here and submits them to the GPU after the read.
 pub struct TerminalReadView<'a> {
     state: &'a TerminalState,
     viewport: ViewportInfo,
@@ -880,6 +963,8 @@ impl TerminalReadView<'_> {
     }
 }
 
+#[cfg(test)]
+mod relayout_tests;
 #[cfg(test)]
 mod tests;
 

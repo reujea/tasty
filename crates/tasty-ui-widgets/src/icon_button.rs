@@ -23,6 +23,11 @@ pub struct IconButton {
     active: bool,
     enabled: bool,
     ground: crate::Ground,
+    /// 키보드 포커스 링을 버튼이 직접 그린다(기본). 링을 다른 조건으로 그리는 호출자는 끈다.
+    focus_ring: bool,
+    /// 클릭·포커스·호버를 받는다(기본). 거짓이면 같은 모양만 그린다.
+    interactive: bool,
+    stepper: bool,
 }
 
 impl Default for IconButton {
@@ -33,11 +38,20 @@ impl Default for IconButton {
             active: false,
             enabled: true,
             ground: crate::Ground::Panel,
+            focus_ring: true,
+            interactive: true,
+            stepper: false,
         }
     }
 }
 
 impl IconButton {
+    /// Allow held Enter for previous, next and zoom controls. Space acts on release.
+    pub fn stepper(mut self, enabled: bool) -> Self {
+        self.stepper = enabled;
+        self
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -69,6 +83,18 @@ impl IconButton {
         self
     }
 
+    /// 키보드 포커스 링을 그릴지(기본 참). 접힌 팝업처럼 링 조건이 다른 호출자가 끈다.
+    pub fn focus_ring(mut self, focus_ring: bool) -> Self {
+        self.focus_ring = focus_ring;
+        self
+    }
+
+    /// 거짓이면 같은 모양만 그리고 클릭·포커스·호버를 받지 않는다(기본 참). 갤러리의 고정 상태 표가 쓴다.
+    pub(crate) fn interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
+    }
+
     /// 그리고 클릭 응답을 반환한다. `paint_icon` 으로 글리프를 주입.
     pub fn show(
         self,
@@ -77,12 +103,13 @@ impl IconButton {
         paint_icon: IconPainter<'_>,
     ) -> egui::Response {
         let side = self.size.height(theme);
-        let sense = if self.enabled {
+        let sense = if self.enabled && self.interactive {
             egui::Sense::click()
         } else {
             egui::Sense::hover()
         };
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), sense);
+        let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(side, side), sense);
+        crate::button::filter_activation(ui, &mut resp, self.stepper);
         let radius = theme.icon_button_radius().value();
 
         // solid 배경과 테두리는 대응 컴포넌트 토큰이 없어 의미별 토큰을 사용한다.
@@ -110,8 +137,8 @@ impl IconButton {
                 variant: self.variant,
                 enabled: self.enabled,
                 active: self.active,
-                hovered: resp.hovered(),
-                pressed: resp.is_pointer_button_down_on(),
+                hovered: self.interactive && resp.hovered(),
+                pressed: self.interactive && resp.is_pointer_button_down_on(),
                 ground: self.ground,
             },
         );
@@ -119,6 +146,17 @@ impl IconButton {
         let glyph = self.size.icon_glyph(theme);
         let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(glyph, glyph));
         paint_icon(ui, icon_rect, color);
+        // 키보드 포커스: 상자에서 focus-ring-offset 띄운 컨트롤 링, 색은 바탕으로 정한다(정본 IconButton.jsx:32).
+        if self.focus_ring && crate::focus_ring::shows_focus(ui, &resp, self.enabled) {
+            crate::focus_ring::paint_control_ring(
+                ui.painter(),
+                theme,
+                rect,
+                radius,
+                crate::focus_ring::control_ring_gap(theme),
+                crate::focus_ring::control_ring_color(theme, self.ground),
+            );
+        }
         resp
     }
 }

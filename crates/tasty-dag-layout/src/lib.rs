@@ -15,6 +15,9 @@
 
 mod engine;
 mod routing;
+mod run;
+#[cfg(test)]
+mod run_tests;
 #[cfg(test)]
 mod tests;
 
@@ -37,15 +40,17 @@ pub struct LayoutConfig {
     pub orientation: Orientation,
     /// 노드 카드 크기 `(width, height)` — **화면 기준**이다. 방향을 바꿔도 카드가
     /// 회전하지는 않으므로 orientation 과 무관하게 고정이다.
-    /// 디자인 확정: 168 × 48 (`component.dag-node-width/height`).
+    /// 디자인 확정: 168 × 48 (`component.workflow-node-width/height`).
     pub node_size: (LogicalPx, LogicalPx),
-    /// 이웃한 두 레이어 사이의 빈 간격. 디자인 확정: 32 (`component.dag-layer-gap`).
+    /// 이웃한 두 레이어 사이의 빈 간격. 디자인 확정: 32 (`component.workflow-layer-gap`).
     pub layer_gap: LogicalPx,
     /// 같은 레이어 안 이웃한 두 노드 사이의 빈 간격.
-    /// 디자인 확정: 24 (`component.dag-sibling-gap`).
+    /// 디자인 확정: 24 (`component.workflow-sibling-gap`).
     pub sibling_gap: LogicalPx,
     /// 서로 연결되지 않은 컴포넌트 사이의 간격. 대응하는 디자인 토큰은 없다.
     pub component_gap: LogicalPx,
+    /// 틀과 틀 사이 선의 치수. [`layout_run`] 만 읽는다.
+    pub run: RunLayoutConfig,
 }
 
 impl Default for LayoutConfig {
@@ -56,6 +61,7 @@ impl Default for LayoutConfig {
             layer_gap: LogicalPx(32.0),
             sibling_gap: LogicalPx(24.0),
             component_gap: LogicalPx(48.0),
+            run: RunLayoutConfig::default(),
         }
     }
 }
@@ -107,6 +113,10 @@ pub struct GraphLayout {
     pub height: LogicalPx,
     /// 입력에 자기 참조를 포함한 사이클이 있었는지. 렌더러가 경고 여부를 정할 수 있다.
     pub has_cycle: bool,
+    /// 노드를 묶는 틀. [`layout_run`] 만 채운다.
+    pub frames: Vec<FrameBox>,
+    /// 틀에서 나가는 선. [`layout_run`] 만 채운다.
+    pub frame_edges: Vec<FrameEdgeRoute>,
 }
 
 /// 노드 id 목록 + `(from, to)` 엣지 목록 → 좌표 + 엣지 폴리라인.
@@ -138,3 +148,8 @@ pub fn layout_dag(
     }
     engine::run(node_ids, edges, cfg)
 }
+
+pub use engine::layout_ordered_tree;
+pub use run::{
+    FrameBox, FrameEdgeRoute, FrameEdgeTarget, RunJob, RunLayoutConfig, RunShape, layout_run,
+};

@@ -3,6 +3,35 @@
 
 mod common;
 
+#[cfg(all(unix, feature = "gui", debug_assertions))]
+#[path = "e2e_tests/engine_during_present.rs"]
+mod engine_during_present;
+
+#[cfg(all(target_os = "linux", feature = "gui", debug_assertions))]
+#[path = "e2e_tests/linux_webview_ime.rs"]
+mod linux_webview_ime;
+#[cfg(all(target_os = "macos", feature = "gui", debug_assertions))]
+#[path = "e2e_tests/macos_webview_input.rs"]
+mod macos_webview_input;
+#[cfg(all(feature = "gui", debug_assertions))]
+#[path = "e2e_tests/native_tab_menu.rs"]
+mod native_tab_menu;
+#[cfg(all(feature = "gui", debug_assertions))]
+#[path = "e2e_tests/popup_workspace.rs"]
+mod popup_workspace;
+#[cfg(all(feature = "gui", debug_assertions))]
+#[path = "e2e_tests/runtime_popups.rs"]
+mod runtime_popups;
+#[cfg(all(feature = "gui", debug_assertions))]
+#[path = "e2e_tests/tab_shortcuts.rs"]
+mod tab_shortcuts;
+#[cfg(all(windows, feature = "gui", debug_assertions))]
+#[path = "e2e_tests/windows_webview_input.rs"]
+mod windows_webview_input;
+#[cfg(all(windows, feature = "gui", debug_assertions))]
+#[path = "e2e_tests/windows_window.rs"]
+mod windows_window;
+
 use common::{TastyInstance, TestWorkspace};
 use serde_json::json;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -19,6 +48,37 @@ fn lane() -> RwLockReadGuard<'static, ()> {
 
 fn exclusive_lane() -> RwLockWriteGuard<'static, ()> {
     WINDOW_EXCLUSIVE.write().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 공용 셸 설정을 하네스 값으로 되돌린다. panic 중에는 인스턴스가 응답하지 않을 수 있어
+/// 실패를 stderr에 남기기만 하고 다시 panic하지 않는다.
+#[cfg(any(not(windows), feature = "gui"))]
+struct RestoreShell(&'static TastyInstance);
+
+#[cfg(any(not(windows), feature = "gui"))]
+impl Drop for RestoreShell {
+    fn drop(&mut self) {
+        use std::io::Write as _;
+
+        let params = json!({ "settings": { "general": { "shell": common::ISOLATED_SHELL } } });
+        if !std::thread::panicking() {
+            self.0.call("debug.settings.apply", params);
+            return;
+        }
+        let outcome = common::exchange(
+            self.0.port(),
+            "debug.settings.apply",
+            &params,
+            common::RESPONSE_WAIT,
+        );
+        let applied = matches!(&outcome, Ok(resp) if resp["result"]["applied"] == true);
+        if !applied {
+            // eprintln!은 stderr 쓰기 실패에 panic하므로, unwind 중에는 쓰기 실패를 흡수한다.
+            match writeln!(std::io::stderr(), "셸 설정 복원 실패: {outcome:?}") {
+                Ok(()) | Err(_) => {}
+            }
+        }
+    }
 }
 
 /// 반환한 잠금 가드는 시나리오가 끝날 때까지 _lane에 보관한다.
@@ -101,47 +161,238 @@ fn read_only_queries() {
     assert!(!tabs["tabs"].as_array().unwrap().is_empty());
 }
 
+/// an_osc7_cwd_becomes_the_tab_name의 전제 검사가 셸 출력 원문에서 OSC 제목을 판정하는 규칙.
+#[cfg(not(windows))]
+mod osc7_precondition {
+    /// 원문 출력을 Tasty와 같은 termwiz 파서로 읽어 OSC 7 수신 여부와 OSC 0/2 제목 본문을 돌려준다.
+    /// 7비트(ESC ])와 8비트 C1 OSC 형식을 터미널과 같은 규칙으로 구분한다.
+    fn osc_seen(raw: &str) -> (bool, Vec<String>) {
+        use termwiz::escape::{Action, OperatingSystemCommand as Osc};
+        let mut cwd = false;
+        let mut titles = Vec::new();
+        for action in termwiz::escape::parser::Parser::new().parse_as_vec(raw.as_bytes()) {
+            if let Action::OperatingSystemCommand(osc) = action {
+                match *osc {
+                    Osc::CurrentWorkingDirectory(_) => cwd = true,
+                    Osc::SetIconNameAndWindowTitle(t)
+                    | Osc::SetWindowTitle(t)
+                    | Osc::SetWindowTitleSun(t) => titles.push(t),
+                    _ => {}
+                }
+            }
+        }
+        (cwd, titles)
+    }
+
+    /// surface.read_since_mark 응답으로 셸이 OSC 0/2 제목을 보냈다고 단정할 수 있는지 판정한다.
+    /// `shown`이 있으면 그 이름과 같은 제목만, 없으면 아무 제목이나 본다. 보관 범위가 잘렸거나(앞부분의
+    /// OSC 7을 볼 수 없다) 손실 변환된 바이트가 있거나(8비트 C1 OSC 형식을 확인할 수 없다) OSC 7이 함께
+    /// 왔으면(이름이 cwd에서 왔을 수 있다) 단정하지 않는다. 원문은 tree 뒤에 읽어 그 시점까지의 출력을 담는다.
+    pub(super) fn shell_sent_title(read: &serde_json::Value, shown: Option<&str>) -> bool {
+        let raw = read["text"].as_str().unwrap_or_default();
+        let whole = read["retention_start"] == 0
+            && read["cursor"] == 0
+            && read["next_cursor"] == read["retention_end"]
+            && !raw.contains('\u{FFFD}');
+        if !whole {
+            return false;
+        }
+        let (cwd_seen, titles) = osc_seen(raw);
+        !cwd_seen
+            && match shown {
+                Some(name) => titles.iter().any(|t| t == name),
+                None => !titles.is_empty(),
+            }
+    }
+
+    fn read_of(text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "text": text,
+            "cursor": 0,
+            "retention_start": 0,
+            "next_cursor": text.len(),
+            "retention_end": text.len(),
+        })
+    }
+
+    /// 제목 본문이 원본 탭 이름과 같으면 표시 이름 비교로는 드러나지 않으므로, OSC 7 직전의 제목 검사가 잡아야 한다.
+    #[test]
+    fn a_title_equal_to_the_raw_tab_name_is_still_a_shell_title() {
+        let read = read_of("\x1b]0;Shell\x07osc7-ready> ");
+        assert!(shell_sent_title(&read, None));
+        assert!(shell_sent_title(&read, Some("Shell")));
+    }
+
+    #[test]
+    fn the_title_check_does_not_decide_when_the_output_is_incomplete_or_carries_osc7() {
+        assert!(!shell_sent_title(&read_of("osc7-ready> "), None));
+        assert!(!shell_sent_title(
+            &read_of("\x1b]7;file://h/tmp/repo\x07\x1b]0;repo\x07"),
+            Some("repo")
+        ));
+        // UTF-8로 인코딩된 C1 OSC 7(U+009D)도 터미널과 같은 규칙으로 OSC 7로 본다.
+        assert!(!shell_sent_title(
+            &read_of("\u{9d}7;file://h/tmp/repo\x07\x1b]0;repo\x07"),
+            Some("repo")
+        ));
+        let mut cut = read_of("\x1b]0;Shell\x07");
+        cut["retention_start"] = serde_json::json!(4);
+        assert!(!shell_sent_title(&cut, None));
+        assert!(!shell_sent_title(
+            &read_of("\u{FFFD}\x1b]0;Shell\x07"),
+            None
+        ));
+    }
+}
+
 /// OSC 7의 cwd가 표시 이름에 반영되는지 GUI와 헤드리스에서 확인한다.
-/// 하네스의 /bin/sh는 OSC 제목을 자동 전송하지 않으므로 제목 우선순위와 섞이지 않는다.
-/// printf의 이스케이프 해석이 다른 Windows는 제외한다.
+/// OSC 제목은 cwd보다 우선하므로 셸이 제목을 보내면 이 시험의 전제가 깨진다. 하네스의 `/bin/sh -li`는
+/// 배포판에 따라 시스템 시작 스크립트에서 제목을 보낸다(Fedora는 /bin/sh가 bash이고 /etc/bashrc가
+/// OSC 0 PROMPT_COMMAND를 설정한다). 그래서 시작 스크립트를 읽지 않는 비login 대화형 sh 래퍼로 띄우고,
+/// 준비 신호 뒤 제목이 오지 않았는지 먼저 확인한다. 공용 셸 설정을 바꾸므로 단독 lane에서 실행하고
+/// panic 중에도 되돌린다. printf의 이스케이프 해석이 다른 Windows는 제외한다.
 #[cfg(not(windows))]
 #[test]
 fn an_osc7_cwd_becomes_the_tab_name() {
-    // 표시 이름은 tree에서 읽는다. tab.list는 원본 name을 반환한다.
-    fn tab_names(v: &serde_json::Value, out: &mut Vec<String>) {
-        match v {
-            serde_json::Value::Object(o) => {
-                if o.contains_key("surface")
-                    && let Some(n) = o.get("name").and_then(|n| n.as_str())
-                {
-                    out.push(n.to_string());
-                }
-                o.values().for_each(|c| tab_names(c, out));
-            }
-            serde_json::Value::Array(a) => a.iter().for_each(|c| tab_names(c, out)),
-            _ => {}
+    use std::os::unix::fs::PermissionsExt;
+
+    // surface.screen_text는 행 끝 공백을 지우므로 준비 신호는 PS1의 후행 공백을 뺀 문자열로 찾는다.
+    const PS1: &str = "osc7-ready> ";
+    const READY: &str = "osc7-ready>";
+
+    let _lane = exclusive_lane();
+    let tasty = common::shared();
+    let shell_dir = tempfile::tempdir().expect("wrapper shell dir");
+    // 이름을 bash로 지으면 --rcfile 통합 경로로 바뀌므로 sh로 짓는다. exec 대상은 절대 경로라 자기 자신을 부르지 않는다.
+    let shell = shell_dir.path().join("sh");
+    std::fs::write(
+        &shell,
+        format!(
+            "#!/bin/sh\n\
+             # Tasty가 붙인 -li를 버리고 비login 대화형으로 띄워 /etc/profile과 /etc/bashrc를 읽지 않는다.\n\
+             unset PROMPT_COMMAND ENV BASH_ENV\n\
+             PS1='{PS1}'\n\
+             export PS1\n\
+             exec /bin/sh -i\n"
+        ),
+    )
+    .expect("write wrapper shell");
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755))
+        .expect("make wrapper shell executable");
+    let shell = shell
+        .to_str()
+        .expect("wrapper shell path is UTF-8")
+        .to_string();
+    let _restore = RestoreShell(tasty);
+    tasty.call(
+        "debug.settings.apply",
+        json!({ "settings": { "general": { "shell": shell } } }),
+    );
+
+    let ws = tasty.create_workspace("e2e-osc7-tab-name");
+    let sid = ws.surface_id;
+    // 아래 시간은 모두 폴링 기한이다. 호출마다의 응답 대기는 하네스 상한을 따른다.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    assert!(
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(50), |_| tasty
+            .screen_text_of(sid)
+            .contains(READY)),
+        "래퍼 셸 프롬프트가 나오지 않았다: {}",
+        tasty.screen_text_of(sid)
+    );
+
+    // 공유 트리 전체가 아니라 이 workspace의 이 탭 하나만 본다. tab.list는 원본 이름, tree는 표시 이름이다.
+    let pid = tasty.first_pane_id_in_workspace(ws.id);
+    let tabs = tasty.call("tab.list", json!({ "pane_id": pid }));
+    let tab = tabs["tabs"]
+        .as_array()
+        .and_then(|tabs| tabs.iter().find(|t| t["surface_id"].as_u64() == Some(sid)))
+        .unwrap_or_else(|| panic!("tab.list에서 surface {sid}의 탭을 찾지 못했다: {tabs}"));
+    let tab_id = tab["id"].as_u64().expect("tab.list returns tab id");
+    let raw_name = tab["name"]
+        .as_str()
+        .expect("tab.list returns name")
+        .to_string();
+    let shown = || -> String {
+        let tree = tasty.call("tree", json!({}));
+        let by_id = |v: &serde_json::Value, key: &str, id: u64| {
+            v[key]
+                .as_array()
+                .and_then(|items| items.iter().find(|i| i["id"].as_u64() == Some(id)))
+                .cloned()
+        };
+        let ws_node = tree
+            .as_array()
+            .and_then(|all| all.iter().find(|w| w["id"].as_u64() == Some(ws.id)))
+            .unwrap_or_else(|| panic!("tree에서 workspace {}를 찾지 못했다", ws.id));
+        let pane = by_id(ws_node, "panes", pid)
+            .unwrap_or_else(|| panic!("tree에서 pane {pid}를 찾지 못했다: {ws_node}"));
+        let tab = by_id(&pane, "tabs", tab_id)
+            .unwrap_or_else(|| panic!("tree에서 tab {tab_id}를 찾지 못했다: {pane}"));
+        tab["name"]
+            .as_str()
+            .unwrap_or_else(|| panic!("tree 탭에 name이 없다: {tab}"))
+            .to_string()
+    };
+
+    let read_raw = || {
+        tasty.call(
+            "surface.read_since_mark",
+            json!({ "surface_id": sid, "strip_ansi": false }),
+        )
+    };
+    let check_name = |name: &str| {
+        if name == raw_name {
+            return;
         }
+        let read = read_raw();
+        // GUI만 OSC 제목을 탭 이름에 투영하고 cwd보다 우선한다.
+        let cause =
+            if cfg!(feature = "gui") && osc7_precondition::shell_sent_title(&read, Some(name)) {
+                "셸이 제목을 보냈다"
+            } else {
+                "OSC 7 전 탭 표시 이름이 바뀌었다"
+            };
+        panic!(
+            "{cause}: 표시 {name:?} / 원본 {raw_name:?} / 셸 출력 {:?}",
+            read["text"]
+        );
+    };
+
+    // GUI는 제목을 별도 intent로 늦게 반영할 수 있어 한 번이 아니라 짧은 시간 동안 본다.
+    let settle = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < settle {
+        check_name(&shown());
+        std::thread::sleep(Duration::from_millis(100));
     }
-    let (tasty, _ws, sid, _pid, _lane) = scenario("e2e-osc7-tab-name");
+    // 마지막 표본 뒤에 반영된 제목과, 원본 이름(Shell)과 같아 표시 이름으로는 드러나지 않는 제목을
+    // OSC 7을 보내기 직전에 한 번 더 본다. 이 검사는 표시 이름과 관계없이 원문의 제목을 본다.
+    check_name(&shown());
+    if cfg!(feature = "gui") {
+        let read = read_raw();
+        assert!(
+            !osc7_precondition::shell_sent_title(&read, None),
+            "셸이 제목을 보냈다: 표시 {:?} / 원본 {raw_name:?} / 셸 출력 {:?}",
+            shown(),
+            read["text"]
+        );
+    }
+
     let dir = format!("tasty-osc7-{}", std::process::id());
     tasty.send_text(
         sid,
         &format!("printf '\\033]7;file://localhost/tmp/{dir}\\007'\r"),
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        let mut names = Vec::new();
-        tab_names(&tasty.call("tree", json!({})), &mut names);
-        if names.iter().any(|n| n == &dir) {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "OSC 7 cwd({dir}) 가 탭 이름이 되지 않았다: {names:?} / 화면: {}",
-            tasty.screen_text_of(sid)
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let mut name = String::new();
+    assert!(
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(100), |_| {
+            name = shown();
+            name == dir
+        }),
+        "OSC 7 cwd({dir}) 가 탭 이름이 되지 않았다: {name:?} / 화면: {}",
+        tasty.screen_text_of(sid)
+    );
 }
 
 #[test]
@@ -228,6 +479,51 @@ fn terminal_echo_and_mark_read() {
     assert!(output.contains("test_marker"));
 }
 
+/// 최소화는 이 창의 로컬 그리기·입력만 끊는다. debug 진입이 보낸 의도가 실제 인스턴스에서 적용되고, 그동안 에이전트
+/// 입력과 PTY 출력은 그대로 돈다. 일반으로 돌리면 기록이 풀린다. debug 진입은 debug 빌드에만 있다.
+#[cfg(debug_assertions)]
+#[test]
+fn a_minimized_terminal_keeps_running_and_takes_agent_input() {
+    let (tasty, _ws, sid, _pid, _lane) = scenario("e2e-minimized-terminal");
+    let set = |mode: &str| {
+        tasty.call(
+            "debug.surface.set_display_mode",
+            json!({"surface_id": sid, "mode": mode}),
+        )["previous"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert_eq!(set("minimized"), "normal");
+    // 응답의 previous 는 요청 시점 값이다. 같은 요청을 다시 보내 의도가 적용됐는지 본다.
+    assert!(
+        tasty_utils::test_wait::holds_by_every(
+            std::time::Instant::now() + Duration::from_secs(5),
+            Duration::from_millis(50),
+            |_| set("minimized") == "minimized",
+        ),
+        "최소화 의도가 적용되지 않았다"
+    );
+    tasty.set_mark(sid);
+    let echo_cmd = if cfg!(windows) {
+        "echo minimized_ok\r\n"
+    } else {
+        "echo minimized_ok\n"
+    };
+    tasty.send_text(sid, echo_cmd);
+    let output = tasty.wait_for_output(sid, "minimized_ok", Duration::from_secs(5));
+    assert!(output.contains("minimized_ok"));
+    assert_eq!(set("normal"), "minimized");
+    assert!(
+        tasty_utils::test_wait::holds_by_every(
+            std::time::Instant::now() + Duration::from_secs(5),
+            Duration::from_millis(50),
+            |_| set("normal") == "normal",
+        ),
+        "일반 의도가 적용되지 않았다"
+    );
+}
+
 /// 실제 IPC로 출력 스캐너 커서의 전진과 에이전트 mark와의 독립성을 확인한다.
 #[test]
 fn terminal_scan_cursor_is_separate_from_the_agent_mark() {
@@ -242,6 +538,11 @@ fn terminal_scan_cursor_is_separate_from_the_agent_mark() {
         "surface.read_since_scan_mark 응답에 text가 없다: {first:?}"
     );
     assert_eq!(first["surface_id"].as_u64(), Some(sid));
+    // 실제 PTY 터미널은 연속성 키와 출처 정보도 싣는다(키를 더하기만 한 응답).
+    for key in ["stream", "next_cursor", "skipped", "text_origins"] {
+        assert!(first.get(key).is_some(), "{key} 가 없다: {first:?}");
+    }
+    assert_eq!(first["cursor"].as_u64(), Some(0));
 
     let scan = |strip_ansi: bool| -> String {
         tasty.call(
@@ -252,6 +553,8 @@ fn terminal_scan_cursor_is_separate_from_the_agent_mark() {
             .unwrap_or_default()
             .to_string()
     };
+    // 기한 뒤 읽기 하나로 바꾸지 않는다. read_since_scan_mark 는 scan 커서를 전진시키는 쓰기라
+    // 기한 뒤 읽기가 상태를 바꾸게 된다.
     // 커서가 전진하므로 출력이 나뉘어 오면 읽은 조각을 이어 붙인다.
     let wait_scan = |needle: &str| -> String {
         let start = std::time::Instant::now();
@@ -774,6 +1077,15 @@ fn tab_close_guard_is_tab_scoped_not_pane_scoped() {
 fn renderer_resolves_dim_and_plain_glyph_colors() {
     let (tasty, _ws, sid, _pid, _lane) = scenario("e2e-glyph-color");
 
+    // Shell startup can repaint the prompt after the first nonempty screen.
+    // Wait for a marker absent from the echoed command and leave the PTY
+    // reading silently until this test workspace is destroyed.
+    #[cfg(unix)]
+    {
+        tasty.set_mark(sid);
+        tasty.send_text(sid, "printf '%s%s\\n' GLYPH_ READY; exec cat\n");
+        tasty.wait_for_output(sid, "GLYPH_READY", Duration::from_secs(5));
+    }
     // 화면을 지우고 첫 행에 일반 Z와 dim Z를 순서대로 주입한다.
     let dim_seq = "1b5b324a1b5b485a1b5b326d5a1b5b306d";
     let fed = tasty.call(
@@ -967,6 +1279,8 @@ fn headless_pty_spawn_write_wait_kill() {
         "pty.write",
         json!({ "id": pty_id, "text": "echo PTY_E2E_MARK\n" }),
     );
+    // 기한 뒤 읽기 하나로 바꾸지 않는다. pty.read 와 pty.wait 는 조회지만 standalone pty 의 idle 시각을
+    // 갱신하는 쓰기를 함께 하므로, 기한 뒤 읽기가 상태를 바꾸게 된다.
     let read_start = std::time::Instant::now();
     loop {
         let r = tasty.call("pty.read", json!({ "id": pty_id }));
@@ -1097,43 +1411,30 @@ fn x11_window_is_viewable(xid: u64) -> Result<Option<bool>, String> {
 /// 5초 안에 창이 보이는지 확인한다. Wayland로 조회를 생략하면 경고를 남긴다.
 #[cfg(all(target_os = "linux", feature = "gui"))]
 fn wait_x11_window_viewable(xid: u64) {
-    let start = std::time::Instant::now();
-    loop {
-        match x11_window_is_viewable(xid) {
-            Ok(None) => {
-                tracing::warn!("inherit + Wayland — skipping the agent window map state check");
-                return;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let viewable =
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(100), |_| {
+            match x11_window_is_viewable(xid) {
+                Ok(None) => {
+                    tracing::warn!("inherit + Wayland — skipping the agent window map state check");
+                    true
+                }
+                Ok(Some(v)) => v,
+                Err(e) => panic!("에이전트 창 0x{xid:x} 의 map state 를 못 읽었다: {e}"),
             }
-            Ok(Some(true)) => return,
-            Ok(Some(false)) if start.elapsed() < Duration::from_secs(5) => {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Ok(Some(false)) => {
-                panic!("에이전트 창 0x{xid:x} 이 5 초 안에 보이지(IsViewable) 않았다")
-            }
-            Err(e) => panic!("에이전트 창 0x{xid:x} 의 map state 를 못 읽었다: {e}"),
-        }
-    }
+        });
+    assert!(
+        viewable,
+        "에이전트 창 0x{xid:x} 이 5 초 안에 보이지(IsViewable) 않았다"
+    );
 }
 
 /// 새 창의 첫 workspace가 셸을 시작하지 못하면 workspace 없는 창을 등록하지 않고 창 생성이
 /// 실패한다. 앱은 계속 응답하고 기존 창만 남는다. 셸 설정을 바꾸는 동안 다른 시험이 터미널을
-/// 만들지 않도록 단독 lane에서 실행하고, 끝나면 격리 설정의 셸로 되돌린다.
+/// 만들지 않도록 단독 lane에서 실행하고, panic 중에도 격리 설정의 셸로 되돌린다.
 #[cfg(feature = "gui")]
 #[test]
 fn a_new_window_whose_first_workspace_fails_is_refused_and_the_app_keeps_running() {
-    struct RestoreShell(&'static common::TastyInstance);
-    impl Drop for RestoreShell {
-        fn drop(&mut self) {
-            // 실패한 시험에서는 인스턴스가 응답하지 않을 수 있어 복원 호출로 다시 panic하지 않는다.
-            if !std::thread::panicking() {
-                self.0.call(
-                    "debug.settings.apply",
-                    json!({ "settings": { "general": { "shell": common::ISOLATED_SHELL } } }),
-                );
-            }
-        }
-    }
     let _lane = exclusive_lane();
     let tasty = common::shared();
     let before = tasty.call("window.list", json!({}));
@@ -1220,30 +1521,32 @@ fn multi_window_owner_routing() {
             .expect("window.create 성공 응답에 window_id 가 있어야 한다"),
     );
 
-    let start = std::time::Instant::now();
-    let new_sid = loop {
-        let arr = tasty
-            .call("surface.list", json!({}))
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let new_ids: Vec<u64> = arr
-            .iter()
-            .filter_map(|s| s["id"].as_u64())
-            .filter(|id| !ids_before.contains(id))
-            .collect();
-        if let Some(&id) = new_ids.first()
-            && arr
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut arr = Vec::new();
+    let mut found = None;
+    let appeared =
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(100), |_| {
+            arr = tasty
+                .call("surface.list", json!({}))
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let new_ids: Vec<u64> = arr
                 .iter()
-                .any(|s| s["id"].as_u64() == Some(id) && s["pty_ready"].as_bool() == Some(true))
-        {
-            break id;
-        }
-        if start.elapsed() > Duration::from_secs(10) {
-            panic!("second window surface did not appear in 10s. surface.list = {arr:?}");
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
+                .filter_map(|s| s["id"].as_u64())
+                .filter(|id| !ids_before.contains(id))
+                .collect();
+            found = new_ids.first().copied().filter(|&id| {
+                arr.iter()
+                    .any(|s| s["id"].as_u64() == Some(id) && s["pty_ready"].as_bool() == Some(true))
+            });
+            found.is_some()
+        });
+    assert!(
+        appeared,
+        "second window surface did not appear in 10s. surface.list = {arr:?}"
+    );
+    let new_sid = found.expect("appeared implies a ready new surface");
 
     let surfaces = tasty
         .call("surface.list", json!({}))
@@ -1316,22 +1619,103 @@ fn multi_window_owner_routing() {
         close_resp.get("error").is_none(),
         "만든 창을 닫지 못하면 잔여가 남는다: {close_resp}"
     );
-    let closing = std::time::Instant::now();
-    loop {
-        let n = tasty
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut n = 0;
+    assert!(
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(100), |_| {
+            n = tasty
+                .call("window.list", json!({}))
+                .as_array()
+                .map(|a| a.len())
+                .unwrap_or(0);
+            n <= 1
+        }),
+        "창을 닫으라고 했는데 5 초가 지나도 window.list 가 {n} 이다"
+    );
+}
+
+/// 창이 둘일 때 라우터는 어느 창에도 없는 `workspace`를 포커스 창으로 보낸다. `terminal.tree`는 그 요청을
+/// 포커스 창의 사본으로 답하지 않고 -32602로 거절한다. 같은 External 키와 맞는 `workspace`는 답한다.
+/// 거절이 받은 창의 registry를 정리하지 않는 것은 handler 시험(`a_refused_tree_request_leaves_the_registry_as_it_was`)이
+/// 본다. 자식 탭을 닫으면 닫기 정리가 그 기록을 바로 지우므로, IPC만으로는 정리 전의 닫힌 자식 기록을 만들 수 없다.
+#[cfg(feature = "gui")]
+#[test]
+fn a_tree_request_for_a_missing_workspace_is_refused_with_two_windows() {
+    let _lane = exclusive_lane();
+    let tasty = common::shared();
+    let ws = tasty.create_workspace("e2e-tree-missing-ws");
+    tasty.wait_for_shell(ws.surface_id);
+    // 자식이 없는 External 키. 기준이 External이면 라우터는 workspace로 창을 고른다.
+    let key = "codex:e2e-tree-missing-ws";
+
+    let create_resp = tasty.call("window.create", json!({}));
+    let win_id = create_resp["window_id"]
+        .as_u64()
+        .expect("window.create 성공 응답에 window_id 가 있어야 한다");
+    // 단정이 실패해도 둘째 창이 남아 뒤 시나리오를 깨지 않도록 닫는다. 정상 경로는 아래에서 닫힘까지 본다.
+    struct CloseWindow<'a>(&'a common::TastyInstance, u64);
+    impl Drop for CloseWindow<'_> {
+        #[allow(clippy::let_underscore_must_use)]
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                // 이미 실패한 시험의 정리라 닫기 응답으로 판정하지 않는다. 원래 panic을 가리지 않는다.
+                let _ = self.0.call_raw("window.close", json!({ "id": self.1 }));
+            }
+        }
+    }
+    let _close_on_panic = CloseWindow(tasty, win_id);
+    #[cfg(target_os = "linux")]
+    wait_x11_window_viewable(win_id);
+    assert_eq!(
+        tasty
             .call("window.list", json!({}))
             .as_array()
-            .map(|a| a.len())
-            .unwrap_or(0);
-        if n <= 1 {
-            break;
-        }
-        assert!(
-            closing.elapsed() < Duration::from_secs(5),
-            "창을 닫으라고 했는데 5 초가 지나도 window.list 가 {n} 이다"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+            .map(Vec::len),
+        Some(2),
+        "둘째 창이 열려 있어야 라우터의 포커스 대체 경로를 탄다"
+    );
+
+    let missing = "e2e-no-such-workspace";
+    let refused = tasty.call_raw(
+        "terminal.tree",
+        json!({ "parent_external": key, "workspace": missing }),
+    );
+    assert_eq!(
+        refused["error"]["code"], -32602,
+        "없는 workspace를 준 terminal.tree는 -32602여야 한다: {refused}"
+    );
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains(missing)),
+        "거절 문구가 그 workspace를 가리켜야 한다: {refused}"
+    );
+
+    let accepted = tasty.call(
+        "terminal.tree",
+        json!({ "parent_external": key, "workspace": ws.id.to_string() }),
+    );
+    assert_eq!(accepted["base"], json!(key), "{accepted}");
+
+    let close_resp = tasty.call_raw("window.close", json!({ "id": win_id }));
+    assert!(
+        close_resp.get("error").is_none(),
+        "만든 창을 닫지 못하면 잔여가 남는다: {close_resp}"
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut n = 0;
+    assert!(
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(100), |_| {
+            n = tasty
+                .call("window.list", json!({}))
+                .as_array()
+                .map(|a| a.len())
+                .unwrap_or(0);
+            n <= 1
+        }),
+        "창을 닫으라고 했는데 5 초가 지나도 window.list 가 {n} 이다"
+    );
+    tasty.call("workspace.close", json!({ "id": ws.id }));
 }
 
 /// 플러그인 매니저를 실제로 초기화한 인스턴스에서 목록 조회 응답을 확인한다.
@@ -1401,25 +1785,23 @@ fn lifecycle_toggles_answer_without_a_window() {
     }
 }
 
-/// 헤드리스의 remove·grant는 지원하지 않는다. 조회·토글 허용 범위와 구별해 검사한다.
+/// 헤드리스의 remove는 지원하지 않는다. 조회·토글 허용 범위와 구별해 검사한다.
 #[cfg(not(feature = "gui"))]
 #[test]
 fn the_remaining_lifecycle_methods_are_still_absent_in_a_headless_daemon() {
     let _lane = lane();
     let tasty = common::shared();
-    for method in ["plugin.remove", "plugin.grant"] {
-        let resp = tasty.call_raw(method, json!({"id": "anything"}));
-        let code = resp
-            .get("error")
-            .and_then(|e| e.get("code"))
-            .and_then(|c| c.as_i64());
-        assert_eq!(
-            code,
-            Some(-32017),
-            "헤드리스에서 {method} 는 아직 arm 이 없는 메서드여야 한다. `-32601` 이 \
-             왔다면 표에서 이름이 빠진 것이고, 그러면 호출자가 오타와 구분할 수 없다: {resp}"
-        );
-    }
+    let resp = tasty.call_raw("plugin.remove", json!({"id": "anything"}));
+    let code = resp
+        .get("error")
+        .and_then(|e| e.get("code"))
+        .and_then(|c| c.as_i64());
+    assert_eq!(
+        code,
+        Some(-32017),
+        "헤드리스에서 plugin.remove 는 아직 arm 이 없는 메서드여야 한다. `-32601` 이 \
+         왔다면 표에서 이름이 빠진 것이고, 그러면 호출자가 오타와 구분할 수 없다: {resp}"
+    );
 }
 
 /// 헤드리스에는 파일 식별 결과를 열 창이 없으므로 dispatch를 수락하면 안 된다.
@@ -1488,13 +1870,10 @@ fn mirror_forward_requests_are_refused_by_name_in_a_headless_daemon() {
     let mut messages = Vec::new();
     for (method, params) in [
         (
-            "git_viewer.query",
+            "mirror.git.query",
             json!({"kind": "status", "local_surface_id": surface_id}),
         ),
-        (
-            "markdown_mirror.content_request",
-            json!({"surface_id": surface_id}),
-        ),
+        ("mirror.content.request", json!({"surface_id": surface_id})),
     ] {
         let resp = tasty.call_raw(method, params);
         let error = resp.get("error");
@@ -1553,17 +1932,16 @@ fn a_headless_daemon_warns_at_boot_that_restore_layout_is_ignored() {
     // 메인 루프 응답을 기다려 부팅 안내 이후에 검사한다. 이어지는 폴링은 stderr 수집 지연을 기다린다.
     tasty.call("system.info", json!({}));
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let line = loop {
-        if let Some(line) = tasty.find_stderr(|l| l.contains("general.restore_layout is on")) {
-            break line;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "헤드리스 부팅 로그에서 restore_layout 미지원 안내를 찾지 못했다. 호출·로그 레벨·수집 상태를 확인한다:\n{}",
-            tasty.startup_diagnostics()
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    let mut found = None;
+    assert!(
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(50), |_| {
+            found = tasty.find_stderr(|l| l.contains("general.restore_layout is on"));
+            found.is_some()
+        }),
+        "헤드리스 부팅 로그에서 restore_layout 미지원 안내를 찾지 못했다. 호출·로그 레벨·수집 상태를 확인한다:\n{}",
+        tasty.startup_diagnostics()
+    );
+    let line = found.expect("held implies a found line");
     // 파이프에도 ANSI 색이 들어올 수 있어 레벨 토큰 비교 전에 제거한다.
     let mut plain = String::with_capacity(line.len());
     let mut chars = line.chars();
@@ -1609,21 +1987,16 @@ fn directory_dispatch_is_recorded_instead_of_opened_under_the_harness() {
     let log = tasty.os_open_log();
     let needle = dir.to_str().unwrap().to_string();
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        let text = std::fs::read_to_string(&log).unwrap_or_default();
-        if text
-            .lines()
-            .any(|l| l.starts_with("open_uri\t") && l.contains(&needle))
-        {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "디렉토리 OS 열기가 {} 에 기록되지 않았다 — 기록 대신 실제로 띄웠을 수 있다. 기록 내용: {text:?}",
-            log.display()
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let mut text = String::new();
+    assert!(
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(100), |_| {
+            text = std::fs::read_to_string(&log).unwrap_or_default();
+            text.lines()
+                .any(|l| l.starts_with("open_uri\t") && l.contains(&needle))
+        }),
+        "디렉토리 OS 열기가 {} 에 기록되지 않았다 — 기록 대신 실제로 띄웠을 수 있다. 기록 내용: {text:?}",
+        log.display()
+    );
 }
 
 /// 공유 user 설정을 바꾸므로 단독 실행하고 파일 삭제·reload로 복구한다.
@@ -1781,12 +2154,12 @@ fn a_request_naming_an_unowned_target_is_rejected() {
         "에러가 무엇을 못 찾았는지 말해야 고칠 수 있다: {resp}"
     );
 
-    // image namespace에 있지만 GUI 호스트가 직접 변환하는 호출도 확인한다. 헤드리스에는 해당 host 핸들러가 없어 이 경우는 GUI에서만 검사한다.
+    // GUI 호스트가 직접 변환하는 호출도 확인한다. 헤드리스에는 해당 host 핸들러가 없어 이 경우는 GUI에서만 검사한다.
     #[cfg(feature = "gui")]
     {
         let converted = tasty.call_raw(
-            "image.open",
-            json!({ "surface_id": 999_999, "path": "/tmp/does-not-exist.png" }),
+            "surface.file.open",
+            json!({ "surface_id": 999_999, "kind":"drawing", "path": "/tmp/does-not-exist.png" }),
         );
         let via_msg = converted
             .get("error")
@@ -1824,6 +2197,8 @@ fn settled_plugin_round_trips(tasty: &TastyInstance) -> u64 {
             .expect("system.pressure 에 plugin_round_trip.matched 가 있어야 한다")
     };
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    // 기한 뒤 읽기 하나로 바꾸지 않는다. 안정 판정은 표본 사이 간격이 계약이라 기한 뒤 표본은 새 간격 대기와
+    // 새 조회를 열어야 하고, 이미 뜬 표본만으로는 안정을 관측할 수 없다.
     let mut last = read();
     loop {
         std::thread::sleep(Duration::from_millis(500));
@@ -1964,21 +2339,40 @@ fn an_engine_query_that_reads_no_window_answers_in_both_combos() {
         "webview.set_url records source in both builds and validates parameters: {resp}"
     );
 
-    let resp = tasty.call_raw("surface.html_script", json!({}));
+    let resp = tasty.call_raw("surface.script_gate", json!({}));
     let code = resp["error"]["code"].as_i64();
     #[cfg(feature = "gui")]
     assert_eq!(
         code,
         Some(-32602),
-        "gui 는 surface.html_script 에 답하고 빠진 surface_id 를 거절한다: {resp}"
+        "gui 는 surface.script_gate 에 답하고 빠진 surface_id 를 거절한다: {resp}"
     );
     #[cfg(not(feature = "gui"))]
     assert_eq!(
         code,
         Some(-32017),
-        "헤드리스의 surface.html_script는 빌드 미지원 오류여야 한다: {resp}"
+        "헤드리스의 surface.script_gate는 빌드 미지원 오류여야 한다: {resp}"
     );
 }
+
+#[cfg(not(feature = "gui"))]
+#[test]
+fn file_surface_actions_do_not_convert_a_headless_terminal() {
+    let _lane = lane();
+    let tasty = common::shared();
+    let target = tasty.create_workspace("headless-file-actions").surface_id;
+    for (method, params) in [
+        (
+            "surface.file.open",
+            json!({"surface_id":target,"kind":"drawing","path":"example.svg"}),
+        ),
+        ("surface.file.list", json!({"kind":"drawing"})),
+    ] {
+        let reply = tasty.call_raw(method, params);
+        assert_eq!(reply["error"]["code"], -32017, "{method}: {reply}");
+    }
+}
+
 /// 여러 대상 종류에 없는 ID를 지정했을 때 거절하는지 확인하고, 있는 ID의 일부 요청도 함께 검사한다.
 #[test]
 fn an_unowned_target_is_rejected_for_every_resource_kind() {
@@ -2003,7 +2397,7 @@ fn an_unowned_target_is_rejected_for_every_resource_kind() {
         ("surface", "surface_id", "surface.close", json!({})),
         ("surface", "surface", "terminal.children", json!({})),
         ("surface", "parent", "terminal.kill", json!({})),
-        ("surface", "target", "surface.split", json!({})),
+        ("surface", "target", "split", json!({ "level": "surface" })),
         (
             "surface",
             "to_surface_id",
@@ -2012,7 +2406,7 @@ fn an_unowned_target_is_rejected_for_every_resource_kind() {
         ),
         ("tab", "tab_id", "tab.close", json!({})),
         ("pane", "pane_id", "pane.close", json!({})),
-        ("pane", "pane", "tab.new", json!({})),
+        ("pane", "pane", "tab.list", json!({})),
         (
             "pane",
             "target_pane_id",
@@ -2077,7 +2471,7 @@ fn an_unowned_target_is_rejected_for_every_resource_kind() {
             live_ws,
         ),
         ("surface", "terminal.children", json!({}), live_surface),
-        ("pane", "tab.new", json!({}), live_pane),
+        ("pane_id", "tab.list", json!({}), live_pane),
     ];
     for (key, method, base, id) in live {
         let mut params = base.clone();
@@ -2522,17 +2916,23 @@ fn webview_page_viewport_fills_its_native_window_under_gtk_scale_two() {
         .expect("window.list 에 창이 있어야 한다");
 
     // 페이지가 그려질 때까지 왼쪽 변의 파랑을 기다린다. 왼쪽 변은 배율과 무관하게 창 안에 있다.
-    let start = std::time::Instant::now();
-    let edges = loop {
-        match x11_capture_webview(&display, window).map(|c| c.map(|c| c.child_edges())) {
-            Ok(Some(e)) if e[0] == BLUE => break e,
-            Ok(_) if start.elapsed() < Duration::from_secs(30) => {
-                std::thread::sleep(Duration::from_millis(250));
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut seen = None;
+    let painted =
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(250), |_| {
+            match x11_capture_webview(&display, window).map(|c| c.map(|c| c.child_edges())) {
+                Ok(edges) => {
+                    seen = edges;
+                    seen.is_some_and(|e| e[0] == BLUE)
+                }
+                Err(e) => panic!("WebView 창을 읽지 못했다: {e}"),
             }
-            Ok(other) => panic!("30 초 안에 WebView 창에 페이지가 그려지지 않았다: {other:?}"),
-            Err(e) => panic!("WebView 창을 읽지 못했다: {e}"),
-        }
-    };
+        });
+    assert!(
+        painted,
+        "30 초 안에 WebView 창에 페이지가 그려지지 않았다: {seen:?}"
+    );
+    let edges = seen.expect("painted implies captured edges");
     let names = ["left", "right", "top", "bottom"];
     let missing: Vec<_> = names
         .iter()
@@ -2661,20 +3061,39 @@ fn x11_pointer(display: &str, steps: &[Pointer]) -> Result<(), String> {
     Ok(())
 }
 
-/// WebView 창이 surface 사각형(`debug.surface_rect`)과 물리 px 단위로 같은지. 반올림 차이만 둔다.
+/// WebView 창이 surface 사각형(`debug.surface_rect`)의 좌우·아래를 물리 px 단위로 채우는지. 반올림 차이만 둔다.
+/// 위쪽은 html이 띠 kind라 포커스 띠 행 아래 경계(`edge_bottom`)에 주소 띠·배너 높이(`content_top`)를 더한
+/// 자리에서 시작한다. native 창은 정수 px에 놓이므로 0.5 px 안이어야 한다. 창의 위 끝(물리 px)을 돌려준다.
 #[cfg(all(target_os = "linux", feature = "gui"))]
-fn assert_webview_fills_surface(tasty: &TastyInstance, sid: u64, capture: &X11WebViewCapture) {
+fn assert_webview_fills_surface(
+    tasty: &TastyInstance,
+    sid: u64,
+    capture: &X11WebViewCapture,
+) -> f32 {
     let reply = tasty.call("debug.surface_rect", json!({ "surface_id": sid }));
     let r = &reply["rect"];
-    let surface =
+    let [sx, sy, sw, sh] =
         ["x", "y", "width", "height"].map(|k| r[k].as_f64().expect("surface rect") as f32);
+    let edge_bottom = reply["edge_bottom"].as_f64().expect("html은 띠 kind다") as f32;
+    let content_top = reply["content_top"].as_f64().expect("content_top") as f32;
     let (cx, cy, cw, ch) = capture.child;
-    let child = [cx, cy, cw, ch].map(|v| v as f32);
+    let [cx, cy, cw, ch] = [cx, cy, cw, ch].map(|v| v as f32);
     assert!(
-        surface.iter().zip(child).all(|(s, c)| (s - c).abs() < 1.0),
-        "WebView 창 {:?} 이 surface 사각형 {surface:?} 과 다르다",
-        capture.child
+        (sx - cx).abs() < 1.0 && (sw - cw).abs() < 1.0 && (sy + sh - (cy + ch)).abs() < 1.0,
+        "WebView 창 {:?} 이 surface 사각형 {:?} 의 좌우·아래와 다르다",
+        capture.child,
+        [sx, sy, sw, sh]
     );
+    assert!(
+        edge_bottom > sy,
+        "띠 행 아래 경계 {edge_bottom} 가 surface 위 끝 {sy} 아래여야 한다"
+    );
+    assert!(
+        (cy - (edge_bottom + content_top)).abs() <= 0.5,
+        "WebView 창 위 끝 {cy} 이 띠 행 아래 경계 {edge_bottom} + 주소 띠 {content_top} 과 다르다(surface {:?})",
+        [sx, sy, sw, sh]
+    );
+    cy
 }
 
 /// 화면 좌표 (`px`, `py`)가 WebView 창 기준으로 입력 영역 안인지.
@@ -2686,7 +3105,7 @@ fn webview_takes_input_at(display: &str, capture: &X11WebViewCapture, px: i32, p
 
 /// html WebView 는 surface 를 꽉 채우고, 분할선 hit 띠와 창 가장자리 리사이즈 밴드만 입력에서
 /// 빼서 host 에 남긴다(`state::webview_edges`). 분할 배치와 단일 pane 배치를 차례로 잰다.
-/// - 두 배치 모두 WebView X 창 = `debug.surface_rect`.
+/// - 두 배치 모두 WebView X 창이 `debug.surface_rect`의 좌우·아래를 채우고 위쪽 포커스 띠 행을 비운다.
 /// - 분할: WebView 왼쪽 끝(분할선 hit 띠)과 오른쪽 8 px(창 리사이즈 밴드)은 입력 영역 밖이고 가운데는 안.
 ///   XTest 로 왼쪽 끝을 눌러 끌면 분할선이 움직이고, 가운데 링크를 누르면 페이지가 바뀐다.
 /// - 단일 pane(왼쪽 pane 을 닫는다): 왼쪽 끝은 사이드바와 닿아 입력 영역 안, 오른쪽 밴드는 밖.
@@ -2729,17 +3148,24 @@ fn webview_fills_its_surface_and_leaves_host_input_bands_to_the_host() {
         .and_then(|ws| ws.first().and_then(|w| w["id"].as_u64()))
         .expect("window.list 에 창이 있어야 한다");
     let wait_for = |what: &str, pred: &dyn Fn(&X11WebViewCapture) -> bool| {
-        let start = std::time::Instant::now();
-        loop {
-            match x11_capture_webview(&display, window) {
-                Ok(Some(c)) if pred(&c) => break c,
-                Ok(_) if start.elapsed() < Duration::from_secs(30) => {
-                    std::thread::sleep(Duration::from_millis(250));
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut seen = None;
+        let held =
+            tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(250), |_| {
+                match x11_capture_webview(&display, window) {
+                    Ok(c) => {
+                        seen = c;
+                        seen.as_ref().is_some_and(pred)
+                    }
+                    Err(e) => panic!("WebView 창을 읽지 못했다: {e}"),
                 }
-                Ok(c) => panic!("30 초 안에 {what}: {:?}", c.map(|c| c.child)),
-                Err(e) => panic!("WebView 창을 읽지 못했다: {e}"),
-            }
-        }
+            });
+        assert!(
+            held,
+            "30 초 안에 {what}: {:?}",
+            seen.as_ref().map(|c| c.child)
+        );
+        seen.expect("held implies a capture")
     };
 
     // 분할 배치
@@ -2749,7 +3175,55 @@ fn webview_fills_its_surface_and_leaves_host_input_bands_to_the_host() {
     });
     std::thread::sleep(Duration::from_millis(500));
     let c = x11_capture_webview(&display, window).unwrap().unwrap();
-    assert_webview_fills_surface(&tasty, html, &c);
+    let top = assert_webview_fills_surface(&tasty, html, &c);
+    // html 띠 행을 눌러 html에 포커스를 주고, 터미널을 눌러 포커스를 옮긴다. 두 상태 모두 페이지 위 끝은 그대로다.
+    // 띠 행은 포커스와 관계없이 예약한다. 띠 행은 host가 받으므로 누르면 포커스만 옮긴다.
+    let focused =
+        |t: &TastyInstance| t.call("debug.focused_surface", json!({}))["surface_id"].clone();
+    let origin = (c.child_root.0 - c.child.0, c.child_root.1 - c.child.1);
+    let click_into = |target: u64, row: Option<i32>| {
+        let r = tasty.call("debug.surface_rect", json!({ "surface_id": target }))["rect"].clone();
+        let [x, y, w, h] =
+            ["x", "y", "width", "height"].map(|k| r[k].as_f64().expect("surface rect") as i32);
+        let py = row.map_or(y + h / 2, |row| y + row);
+        x11_pointer(
+            &display,
+            &[
+                Pointer::Move(origin.0 + x + w / 2, origin.1 + py),
+                Pointer::Press,
+                Pointer::Release,
+            ],
+        )
+        .expect("click");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while focused(&tasty) != json!(target) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(
+            focused(&tasty),
+            json!(target),
+            "surface {target} 를 눌러도 포커스가 옮지 않았다"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        let c = x11_capture_webview(&display, window).unwrap().unwrap();
+        assert_eq!(
+            assert_webview_fills_surface(&tasty, html, &c),
+            top,
+            "surface {target} 로 포커스를 옮긴 뒤 WebView 창 위 끝이 바뀌었다"
+        );
+        c
+    };
+    // Give the application OS focus once. Moving the pointer later must preserve the terminal's keyboard focus.
+    assert!(
+        std::process::Command::new("xdotool")
+            .env("DISPLAY", &display)
+            .args(["windowfocus", "--sync", &window.to_string()])
+            .status()
+            .expect("focus the X11 window")
+            .success()
+    );
+    click_into(html, Some(1));
+    let c = click_into(sid, None);
     let (cx, _, w, h) = c.child;
     assert!(
         !webview_takes_input_at(&display, &c, 1, h / 2),
@@ -2768,8 +3242,45 @@ fn webview_fills_its_surface_and_leaves_host_input_bands_to_the_host() {
         "WebView 가운데가 입력 영역 밖이다"
     );
 
-    // 띠 밖 클릭은 페이지로 간다.
     let (rx, ry) = c.child_root;
+    x11_pointer(&display, &[Pointer::Move(rx + w / 2, ry + h / 2)]).expect("hover over WebView");
+    tasty.set_mark(sid);
+    let marker = "hoverkey";
+    assert!(
+        std::process::Command::new("xdotool")
+            .env("DISPLAY", &display)
+            .args(["type", marker])
+            .status()
+            .expect("send real X11 key events")
+            .success()
+    );
+    assert!(
+        tasty
+            .wait_for_output(sid, marker, Duration::from_secs(5))
+            .contains(marker)
+    );
+    assert_eq!(focused(&tasty), json!(sid));
+
+    // The hovered page must not take a shortcut from the focused terminal.
+    #[cfg(debug_assertions)]
+    for (key, open) in [("ctrl+shift+p", true), ("Escape", false)] {
+        assert!(
+            std::process::Command::new("xdotool")
+                .env("DISPLAY", &display)
+                .args(["key", key])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(tasty_utils::test_wait::holds_by_every(
+            std::time::Instant::now() + Duration::from_secs(5),
+            Duration::from_millis(50),
+            |_| debug_host_popup(&tasty, "command_palette")["open"] == open
+        ));
+    }
+    assert_eq!(focused(&tasty), json!(sid));
+
+    // 띠 밖 클릭은 페이지로 간다.
     x11_pointer(
         &display,
         &[
@@ -2817,6 +3328,83 @@ fn webview_fills_its_surface_and_leaves_host_input_bands_to_the_host() {
     assert!(
         !webview_takes_input_at(&display, &c, w - 2, h / 2),
         "창 오른쪽 리사이즈 밴드가 WebView 입력에 남았다"
+    );
+}
+
+/// 오른쪽 변의 사이드바(`[bars.left] on = false`, `[bars.right] on = true`와 기본 위젯) 옆 단일 pane WebView. WebView 는 창 왼쪽 끝에서 시작한다.
+/// - WebView X 창이 `debug.surface_rect`를 채운다.
+/// - 서쪽 창 리사이즈 밴드는 입력 영역 밖이고, 사이드바와 닿는 동쪽 끝과 가운데는 안이다.
+///
+/// 실행: 격리 Xvfb 와 번들 plugin(html) 준비 뒤
+/// `TASTY_E2E_DISPLAY=:<n> cargo test --locked --test e2e_tests -- --ignored --exact webview_beside_a_right_sidebar_leaves_the_west_band_to_the_host`.
+#[cfg(all(target_os = "linux", feature = "gui"))]
+#[test]
+#[ignore = "Linux X11 디스플레이와 번들 html plugin 이 필요하고 포인터를 움직여 기본 실행·CI 에서 돌리지 않는다"]
+fn webview_beside_a_right_sidebar_leaves_the_west_band_to_the_host() {
+    const LINK: u32 = 0x808000;
+    let display = x11_harness_display()
+        .expect("X11 디스플레이가 필요하다(inherit + Wayland 는 측정하지 않는다)");
+    let tasty = TastyInstance::spawn_with_config(
+        "\n[bars.left]\non = false\nwidgets = []\n[bars.right]\non = true\nwidgets = [\
+         { kind = \"logo\", length = 40 }, { kind = \"workspaces\", length = \"fill\" }, \
+         { kind = \"notifications\", length = 60 }, { kind = \"toolbar\", n = 1, length = 92 }]\n",
+    );
+    let page = tasty.tasty_home().join("webview-input.html");
+    std::fs::write(
+        &page,
+        "<!doctype html><html><head><style>html,body{margin:0;height:100%;background:#000080}\
+         #a{display:block;position:fixed;left:30%;top:30%;width:40%;height:40%;background:#808000}\
+         </style></head><body><a id=a href=\"#a\"></a></body></html>",
+    )
+    .expect("page");
+    let first_pane = tasty.first_pane_id();
+    let sid = tasty.first_surface_id();
+    let split = tasty.call(
+        "split",
+        json!({
+            "level": "pane",
+            "target_surface": sid.to_string(),
+            "direction": "vertical",
+            "type": "html",
+            "url": format!("file://{}", page.display()),
+        }),
+    );
+    let html = split["new_surface_id"].as_u64().expect("html split");
+    let window = tasty
+        .call("window.list", json!({}))
+        .as_array()
+        .and_then(|ws| ws.first().and_then(|w| w["id"].as_u64()))
+        .expect("window.list 에 창이 있어야 한다");
+    tasty.call("pane.close", json!({ "pane_id": first_pane }));
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut seen = None;
+    let held = tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(250), |_| {
+        seen = x11_capture_webview(&display, window).expect("WebView 창을 읽는다");
+        seen.as_ref().is_some_and(|c| {
+            let (x, _, w, h) = c.child;
+            x == 0 && c.child_at(w / 2, h / 2) == LINK
+        })
+    });
+    assert!(
+        held,
+        "30 초 안에 단일 pane WebView 가 창 왼쪽 끝에서 그려지지 않았다: {:?}",
+        seen.as_ref().map(|c| c.child)
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let c = x11_capture_webview(&display, window).unwrap().unwrap();
+    assert_webview_fills_surface(&tasty, html, &c);
+    let (_, _, w, h) = c.child;
+    assert!(
+        !webview_takes_input_at(&display, &c, 1, h / 2),
+        "창 왼쪽 리사이즈 밴드가 WebView 입력에 남았다"
+    );
+    assert!(
+        webview_takes_input_at(&display, &c, w - 2, h / 2),
+        "사이드바와 닿는 오른쪽 끝이 입력 영역 밖이다"
+    );
+    assert!(
+        webview_takes_input_at(&display, &c, w / 2, h / 2),
+        "WebView 가운데가 입력 영역 밖이다"
     );
 }
 
@@ -2870,17 +3458,24 @@ fn webview_lets_the_first_press_drag_the_pane_divider_below_it_at_scale_two() {
         .and_then(|ws| ws.first().and_then(|w| w["id"].as_u64()))
         .expect("window.list 에 창이 있어야 한다");
     let wait_for = |what: &str, pred: &dyn Fn(&X11WebViewCapture) -> bool| {
-        let start = std::time::Instant::now();
-        loop {
-            match x11_capture_webview(&display, window) {
-                Ok(Some(c)) if pred(&c) => break c,
-                Ok(_) if start.elapsed() < Duration::from_secs(30) => {
-                    std::thread::sleep(Duration::from_millis(250));
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut seen = None;
+        let held =
+            tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(250), |_| {
+                match x11_capture_webview(&display, window) {
+                    Ok(c) => {
+                        seen = c;
+                        seen.as_ref().is_some_and(pred)
+                    }
+                    Err(e) => panic!("WebView 창을 읽지 못했다: {e}"),
                 }
-                Ok(c) => panic!("30 초 안에 {what}: {:?}", c.map(|c| c.child)),
-                Err(e) => panic!("WebView 창을 읽지 못했다: {e}"),
-            }
-        }
+            });
+        assert!(
+            held,
+            "30 초 안에 {what}: {:?}",
+            seen.as_ref().map(|c| c.child)
+        );
+        seen.expect("held implies a capture")
     };
     wait_for("페이지가 그려지지 않았다", &|c| {
         let (_, _, w, h) = c.child;
@@ -3170,18 +3765,16 @@ fn typed_int64_outputs_survive_javascript_through_ipc_and_cli() {
 #[cfg(unix)]
 fn await_task_state(tasty: &TastyInstance, ws: u64, id: &str) -> serde_json::Value {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        let t = tasty.call("agent.task_get", json!({"workspace_id": ws, "id": id}));
-        let kind = t["state"]["kind"].as_str().unwrap_or_default().to_string();
-        if ["succeeded", "failed", "cancelled", "skipped"].contains(&kind.as_str()) {
-            return t;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "task {id} did not finish: {t}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let mut t = serde_json::Value::Null;
+    assert!(
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(50), |_| {
+            t = tasty.call("agent.task_get", json!({"workspace_id": ws, "id": id}));
+            let kind = t["state"]["kind"].as_str().unwrap_or_default();
+            ["succeeded", "failed", "cancelled", "skipped"].contains(&kind)
+        }),
+        "task {id} did not finish: {t}"
+    );
+    t
 }
 
 #[cfg(unix)]
@@ -3385,4 +3978,1570 @@ fn typed_task_graphs_submit_atomically_and_pass_inputs_by_value() {
         json!({"workspace_id": ws, "action": "stop"}),
     );
     tasty.call("workspace.close", json!({"id": ws}));
+}
+
+/// 같은 홈의 파일 상태. 파일은 상대 경로마다 (바이트, 수정 시각), 디렉터리는 `경로/` 키에 (항목 이름 목록, 없음).
+#[cfg(not(feature = "gui"))]
+type HomeFiles = std::collections::BTreeMap<String, (Vec<u8>, Option<std::time::SystemTime>)>;
+
+/// `rel`이 파일이면 그 파일을, 디렉터리면 디렉터리 자체(존재와 항목 목록)와 아래 모든 항목을 모은다.
+/// 없으면 아무것도 넣지 않는다.
+#[cfg(not(feature = "gui"))]
+fn collect_home_files(home: &std::path::Path, rel: &str, out: &mut HomeFiles) {
+    let path = home.join(rel);
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return;
+    };
+    if meta.is_dir() {
+        let mut names: Vec<String> = std::fs::read_dir(&path)
+            .expect("read_dir")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        out.insert(format!("{rel}/"), (names.join("\n").into_bytes(), None));
+        for name in names {
+            collect_home_files(home, &format!("{rel}/{name}"), out);
+        }
+        return;
+    }
+    let bytes = std::fs::read(&path).expect("read home file");
+    out.insert(
+        rel.to_string(),
+        (bytes, Some(meta.modified().expect("mtime"))),
+    );
+}
+
+/// 두 번째 호스트가 바꾸면 안 되는 파일. 실행 중인 호스트가 계속 쓰는 SQLite 파일과 로그는 따로 본다.
+#[cfg(not(feature = "gui"))]
+fn untouched_home_files(home: &std::path::Path) -> HomeFiles {
+    let mut out = HomeFiles::new();
+    for rel in [
+        "notify",
+        "tasty.port",
+        "config.toml",
+        "webhooks.toml",
+        "plugins",
+        "plugins-logs",
+        "structure/journal.json",
+        "layout.json",
+        "layouts",
+        "scrollback",
+    ] {
+        collect_home_files(home, rel, &mut out);
+    }
+    out
+}
+
+/// 실행 중인 호스트의 로그 파일(debug는 debug-dev.log, release는 debug.log).
+#[cfg(any(not(feature = "gui"), all(unix, debug_assertions)))]
+fn host_log(home: &std::path::Path) -> std::path::PathBuf {
+    let dev = home.join("debug-dev.log");
+    if dev.exists() {
+        dev
+    } else {
+        home.join("debug.log")
+    }
+}
+
+#[cfg(not(feature = "gui"))]
+fn instance_id_at(port: u16) -> Option<String> {
+    let resp = common::exchange(port, "system.info", &json!({}), Duration::from_secs(10)).ok()?;
+    resp["result"]["instance_id"].as_str().map(str::to_string)
+}
+
+/// 첫 호스트를 띄우고 기본 포트 파일로 응답할 때까지 기다린다. (포트, instance_id)를 돌려준다.
+#[cfg(not(feature = "gui"))]
+fn start_first_host(
+    shared: &common::SharedHome,
+) -> (
+    common::spawn_diag::ChildReaper,
+    common::spawn_diag::StderrCapture,
+    u16,
+    String,
+) {
+    use common::spawn_diag::{ChildReaper, STDERR_TAIL_LINES, StderrCapture, spawn_child};
+
+    let mut host = ChildReaper::new(spawn_child(shared.host_command()).expect("spawn first host"));
+    let mut stderr = StderrCapture::start(host.child().stderr.take(), STDERR_TAIL_LINES);
+    let deadline = std::time::Instant::now() + common::spawn_diag::SPAWN_PORT_TIMEOUT;
+    let mut ready = None;
+    let published =
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(100), |_| {
+            if let Some(port) = shared.published_port()
+                && let Some(id) = instance_id_at(port)
+            {
+                ready = Some((port, id));
+                return true;
+            }
+            assert!(
+                host.child().try_wait().unwrap().is_none(),
+                "첫 호스트가 준비 전에 끝났다:\n{}",
+                stderr.tail_after_exit(common::spawn_diag::STDERR_SETTLE_BUDGET)
+            );
+            false
+        });
+    assert!(
+        published,
+        "첫 호스트가 기본 포트 파일을 공개하지 않았다:\n{}",
+        stderr.tail()
+    );
+    let (port, id) = ready.expect("published implies a ready host");
+    (host, stderr, port, id)
+}
+
+/// 두 번째 호스트의 checkpoint 자취를 볼 수 있도록 WAL에 쓰기를 남긴다. 쓴 뒤의 WAL 크기를 돌려준다.
+#[cfg(not(feature = "gui"))]
+fn fill_memory_wal(port: u16, wal: &std::path::Path) -> u64 {
+    let len = || std::fs::metadata(wal).map(|m| m.len()).unwrap_or(0);
+    if len() == 0 {
+        let created = common::exchange(
+            port,
+            "workspace.create",
+            &json!({"name": "held-home"}),
+            common::RESPONSE_WAIT,
+        )
+        .expect("workspace.create");
+        let ws = created["result"]["id"].as_u64().expect("workspace id");
+        let board = common::exchange(
+            port,
+            "memory.bb_create",
+            &json!({"workspace_id": ws, "name": "held-home"}),
+            common::RESPONSE_WAIT,
+        )
+        .expect("memory.bb_create");
+        assert!(board.get("error").is_none(), "{board}");
+    }
+    len()
+}
+
+/// 첫 호스트의 비동기 부팅 쓰기(설정 저장 등)가 끝나 스냅숏이 멈출 때까지 기다린다.
+#[cfg(not(feature = "gui"))]
+fn settled_home_files(home: &std::path::Path) -> HomeFiles {
+    // 기한 뒤 읽기 하나로 바꾸지 않는다. 안정 판정은 표본 사이 간격이 계약이라 기한 뒤 표본은 새 간격 대기를
+    // 열어야 하고, 이미 뜬 표본만으로는 안정을 관측할 수 없다.
+    let mut before = untouched_home_files(home);
+    let settle = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let again = untouched_home_files(home);
+        if again == before {
+            return again;
+        }
+        assert!(
+            std::time::Instant::now() < settle,
+            "첫 호스트의 홈 파일이 10초 동안 계속 바뀐다"
+        );
+        before = again;
+    }
+}
+
+/// 두 번째 호스트를 끝날 때까지 돌린다. 도는 동안 기본 포트 파일이 첫 호스트를 가리키는지 계속 본다.
+/// (종료 상태, stderr)를 돌려준다.
+#[cfg(not(feature = "gui"))]
+fn run_second_host(
+    shared: &common::SharedHome,
+    command: std::process::Command,
+    port: u16,
+    first_id: &str,
+) -> (std::process::ExitStatus, String) {
+    use common::spawn_diag::{ChildReaper, STDERR_TAIL_LINES, StderrCapture, spawn_child};
+
+    let mut host = ChildReaper::new(spawn_child(command).expect("spawn second host"));
+    let mut stderr = StderrCapture::start(host.child().stderr.take(), STDERR_TAIL_LINES);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut exited = None;
+    let ended = tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(50), |_| {
+        exited = host.child().try_wait().unwrap();
+        if exited.is_some() {
+            return true;
+        }
+        assert_eq!(
+            shared.published_port(),
+            Some(port),
+            "두 번째 호스트 실행 중 기본 포트 파일이 첫 호스트를 가리키지 않는다"
+        );
+        assert_eq!(
+            shared.cli_instance_id().as_deref(),
+            Some(first_id),
+            "두 번째 호스트 실행 중 기본 포트 파일로 부른 tasty list info 가 첫 호스트를 가리키지 않는다"
+        );
+        false
+    });
+    assert!(
+        ended,
+        "두 번째 호스트가 30초 안에 끝나지 않았다:\n{}",
+        stderr.tail()
+    );
+    let status = exited.expect("ended implies an exit status");
+    (
+        status,
+        stderr.tail_after_exit(common::spawn_diag::STDERR_SETTLE_BUDGET),
+    )
+}
+
+/// 같은 홈을 쓰는 헤드리스가 이미 실행 중이면 두 번째 헤드리스는 writer 잠금을 선점하지 못하고,
+/// 그 홈의 `notify/`·포트 파일·설정·플러그인·로그를 바꾸지 않은 채 종료 코드 1로 끝난다.
+/// 첫 호스트는 내내 기본 포트 파일로 찾을 수 있어야 한다. 첫 부팅의 `notify/` 정리는 그대로다.
+#[cfg(not(feature = "gui"))]
+#[test]
+fn a_second_headless_host_on_a_held_home_leaves_it_untouched() {
+    let _lane = lane();
+    let shared = common::SharedHome::new();
+    let home = shared.tasty_home();
+    let notify = home.join("notify");
+
+    // 첫 부팅은 남아 있던 완료 로그를 지운다(회귀 확인).
+    std::fs::create_dir_all(&notify).unwrap();
+    std::fs::write(notify.join("7.log"), "stale line from a previous host\n").unwrap();
+    let (first, mut first_stderr, port, first_id) = start_first_host(&shared);
+    assert!(
+        !notify.join("7.log").exists(),
+        "첫 부팅이 남은 완료 로그를 지우지 않았다"
+    );
+
+    let wal = home.join("memory.db-wal");
+    assert!(
+        fill_memory_wal(port, &wal) > 0,
+        "시험 전제: B 직전 memory.db-wal 이 비어 있지 않아야 한다"
+    );
+    // 첫 부팅이 `notify/`를 폴더째 지웠으므로 다시 만든다.
+    std::fs::create_dir_all(&notify).unwrap();
+    std::fs::write(notify.join("42.log"), "line one of a live host\n").unwrap();
+    std::fs::write(notify.join("42.log.meta"), "retention_start=0\n").unwrap();
+    let before = settled_home_files(&home);
+    let log_path = host_log(&home);
+    let log_before = std::fs::read_to_string(&log_path).expect("host log");
+    let log_first_line = log_before.lines().next().unwrap_or_default().to_string();
+
+    // 두 번째 호스트 명령을 만드는 것만으로는 홈이 바뀌지 않는다(번들 준비는 SharedHome 생성 때 한 번).
+    let second = shared.host_command();
+    assert_eq!(
+        untouched_home_files(&home),
+        before,
+        "B 를 띄우기 전, 명령을 만드는 것만으로 홈 파일이 바뀌었다"
+    );
+    let (status, stderr) = run_second_host(&shared, second, port, &first_id);
+    assert_eq!(status.code(), Some(1), "거절 종료 코드는 1이다:\n{stderr}");
+    assert!(
+        stderr.contains("Data folder already in use"),
+        "stderr 에 홈 사용 중 문구가 없다:\n{stderr}"
+    );
+    assert!(
+        stderr.contains(&home.display().to_string()),
+        "stderr 에 홈 경로가 없다:\n{stderr}"
+    );
+
+    assert_eq!(
+        untouched_home_files(&home),
+        before,
+        "두 번째 호스트가 실행 중인 호스트의 홈 파일을 바꿨다"
+    );
+    let log_after = std::fs::read_to_string(&log_path).expect("host log after");
+    assert!(
+        log_after.len() >= log_before.len()
+            && log_after.lines().next().unwrap_or_default() == log_first_line,
+        "두 번째 호스트가 실행 중인 호스트의 로그를 잘랐다"
+    );
+    assert!(
+        std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0) > 0,
+        "두 번째 호스트가 memory.db-wal 을 checkpoint 했다"
+    );
+    assert_eq!(
+        shared.cli_instance_id().as_deref(),
+        Some(first_id.as_str()),
+        "두 번째 호스트 종료 뒤 기본 포트 파일로 부른 tasty list info 가 첫 호스트를 가리키지 않는다"
+    );
+
+    drop(first);
+    first_stderr.join();
+}
+
+/// 첫 줄이 JSON-RPC 요청이 아닌 연결의 뒤따르는 요청이 실행되지 않는지 실제 인스턴스에서 본다
+/// (docs/architecture/ipc-server.md "연결과 신뢰 범위"). 실행 여부는 memory 값이 생겼는지로 본다.
+mod ipc_first_line {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    use serde_json::{Value, json};
+
+    const CLOSE_WAIT: Duration = Duration::from_secs(10);
+
+    fn put_line(key: &str, value: &str) -> String {
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "memory.put",
+            "params": { "scope": "global", "key": key, "value": value },
+        })
+        .to_string()
+    }
+
+    /// HTTP 요청. 본문 줄은 그대로 첫 줄로 보내면 실행될 JSON-RPC 요청이다.
+    fn http_request(body_line: &str) -> Vec<u8> {
+        let body = format!("\n{body_line}\n");
+        format!(
+            "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    /// 보낸 뒤 서버가 연결을 닫을 때까지 읽는다. 연결 재설정도 닫힘이다. 받은 바이트를 돌려준다.
+    fn send_and_wait_closed(port: u16, bytes: &[u8]) -> Vec<u8> {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        stream.set_read_timeout(Some(CLOSE_WAIT)).expect("timeout");
+        stream.write_all(bytes).expect("send");
+        let mut got = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match stream.read(&mut buf) {
+                Ok(0) => return got,
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return got,
+                Err(e) => panic!(
+                    "the server kept the connection open past {CLOSE_WAIT:?} ({e}); read: {:?}",
+                    String::from_utf8_lossy(&got)
+                ),
+            }
+        }
+    }
+
+    /// 별도 정상 연결로 값을 읽는다. 없는 키는 오류가 아닌 성공 결과 null 이다.
+    fn stored(tasty: &crate::common::TastyInstance, key: &str) -> Value {
+        let resp = tasty.call_raw("memory.get", json!({ "scope": "global", "key": key }));
+        assert!(resp.get("error").is_none(), "memory.get failed: {resp}");
+        resp.get("result").cloned().expect("a result field")
+    }
+
+    #[test]
+    fn a_request_carried_in_an_http_body_does_not_run() {
+        let tasty = crate::common::shared();
+        let pid = std::process::id();
+        let refused = format!("ipc-first-line-refused-{pid}");
+        let garbage = format!("ipc-first-line-garbage-{pid}");
+        let allowed = format!("ipc-first-line-allowed-{pid}");
+
+        let got = send_and_wait_closed(tasty.port(), &http_request(&put_line(&refused, "x")));
+        assert!(
+            got.is_empty(),
+            "an HTTP client was answered: {:?}",
+            String::from_utf8_lossy(&got)
+        );
+        let got = send_and_wait_closed(
+            tasty.port(),
+            format!("not a request\n{}\n", put_line(&garbage, "x")).as_bytes(),
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&got).lines().count(),
+            1,
+            "expected one refusal line: {:?}",
+            String::from_utf8_lossy(&got)
+        );
+
+        // 양성 대조: 같은 요청을 첫 줄로 보내면 저장된다. 같은 큐 뒤에 오므로, 거절된 연결의 요청이
+        // 늦게 실행되는 경우였다면 이 쓰기 전에 이미 실행됐다.
+        let mut stream = TcpStream::connect(("127.0.0.1", tasty.port())).expect("connect");
+        stream
+            .set_read_timeout(Some(crate::common::RESPONSE_WAIT))
+            .expect("timeout");
+        stream
+            .write_all(format!("{}\n", put_line(&allowed, "y")).as_bytes())
+            .expect("send");
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).expect("read");
+        let resp: Value = serde_json::from_str(&line).expect("JSON line");
+        assert_eq!(
+            resp["result"]["ok"],
+            json!(true),
+            "memory.put failed: {resp}"
+        );
+        assert_eq!(stored(tasty, &allowed)["value"], json!("y"));
+
+        assert_eq!(stored(tasty, &refused), Value::Null, "the HTTP body ran");
+        assert_eq!(
+            stored(tasty, &garbage),
+            Value::Null,
+            "a line after a refused first line ran"
+        );
+    }
+}
+
+/// Requires a private X11 display and IBus session with the two-set Hangul engine in Korean mode.
+#[cfg(all(target_os = "linux", feature = "gui"))]
+#[test]
+#[ignore = "needs an isolated X11 display and the real IBus Hangul engine"]
+fn ibus_hangul_composes_text_in_the_focused_terminal() {
+    use std::process::Command;
+    let display = std::env::var("TASTY_E2E_DISPLAY").expect("isolated X11 display");
+    assert_eq!(Some(&display), std::env::var("DISPLAY").ok().as_ref());
+    let bus = Command::new("ibus")
+        .arg("engine")
+        .output()
+        .expect("ibus engine");
+    assert!(bus.status.success());
+    assert_eq!(String::from_utf8_lossy(&bus.stdout).trim(), "hangul");
+    let tasty = TastyInstance::spawn_with_env(&[]);
+    let sid = tasty.first_surface_id();
+    let window = tasty.call("window.list", json!({}))[0]["id"]
+        .as_u64()
+        .expect("window");
+    let xkey = |args: &[&str]| {
+        assert!(
+            Command::new("xdotool")
+                .args(args)
+                .status()
+                .expect("xdotool")
+                .success()
+        );
+    };
+    xkey(&["windowfocus", "--sync", &window.to_string()]);
+    tasty.set_mark(sid);
+    xkey(&["key", "--delay", "100", "r", "k"]);
+    let composed = tasty_utils::test_wait::holds_by_every(
+        std::time::Instant::now() + Duration::from_secs(5),
+        Duration::from_millis(50),
+        |_| tasty.call("surface.ime_status", json!({}))["has_preedit"] == json!(true),
+    );
+    assert!(
+        composed,
+        "the native IME must start a preedit before committing"
+    );
+    xkey(&["key", "space"]);
+    let output = tasty.wait_for_output(sid, "가", Duration::from_secs(5));
+    assert_eq!(output.matches('가').count(), 1);
+}
+
+#[cfg(all(feature = "gui", debug_assertions))]
+fn debug_host_popup(app: &TastyInstance, name: &str) -> serde_json::Value {
+    let list = app.call("debug.host_popup.list", json!({}));
+    list["popups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == name)
+        .unwrap()
+        .clone()
+}
+
+#[cfg(all(feature = "gui", debug_assertions))]
+fn open_debug_host_rank(app: &TastyInstance, name: &str) -> u64 {
+    app.call("debug.host_popup.open", json!({"popup_id": name}));
+    let mut rank = None;
+    assert!(
+        tasty_utils::test_wait::holds_by_every(
+            std::time::Instant::now() + Duration::from_secs(8),
+            Duration::from_millis(75),
+            |_| {
+                rank = debug_host_popup(app, name)["z_seq"].as_u64();
+                rank.is_some()
+            }
+        ),
+        "host popup {name} did not open"
+    );
+    rank.unwrap()
+}
+
+#[cfg(all(feature = "gui", debug_assertions))]
+fn open_debug_plugin_popup(
+    app: &TastyInstance,
+    plugin: &str,
+    popup: &str,
+    surface: Option<u64>,
+) -> serde_json::Value {
+    let mut response = serde_json::Value::Null;
+    assert!(
+        tasty_utils::test_wait::holds_by_every(
+            std::time::Instant::now() + Duration::from_secs(12),
+            Duration::from_millis(150),
+            |_| {
+                response = app.call_raw(
+                    "debug.popup.open",
+                    json!({"plugin_id":plugin, "popup_id":popup, "surface_id":surface}),
+                );
+                response["result"]["instance_id"].is_u64()
+            }
+        ),
+        "{plugin}/{popup}: {response}"
+    );
+    response["result"]["instance_id"].clone()
+}
+
+#[cfg(all(feature = "gui", debug_assertions))]
+fn open_debug_markdown_picker(app: &TastyInstance, surface: u64) -> serde_json::Value {
+    open_debug_plugin_popup(app, "com.tasty.markdown", "file-open", Some(surface))
+}
+
+#[cfg(all(feature = "gui", debug_assertions))]
+#[test]
+#[ignore = "requires a GUI display and the bundled Markdown plugin"]
+fn an_official_surface_popup_keeps_its_place_between_two_host_popups() {
+    let mut scenario = popup_workspace::PopupWorkspace::new("popup-order");
+    let app = common::shared();
+    let surface = scenario.workspace.surface_id;
+    let back = open_debug_host_rank(app, "command_palette");
+    scenario.restore(
+        "debug.host_popup.close",
+        json!({"popup_id":"command_palette"}),
+    );
+    let id = open_debug_markdown_picker(app, surface);
+    scenario.restore("debug.popup.close", json!({"instance_id":id}));
+    let front = open_debug_host_rank(app, "tutorial_topics");
+    scenario.restore(
+        "debug.host_popup.close",
+        json!({"popup_id":"tutorial_topics"}),
+    );
+    let list = app.call("debug.popup.list", json!({}));
+    let plugin = list["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["instance_id"] == id)
+        .unwrap();
+    assert_eq!(plugin["scope_surface"], json!(surface));
+    let middle = plugin["z_seq"].as_u64().unwrap();
+    assert!(
+        back < middle && middle < front,
+        "{back} < {middle} < {front}"
+    );
+    let list = app.call("debug.host_popup.list", json!({}));
+    for (name, rank) in [("command_palette", back), ("tutorial_topics", front)] {
+        assert!(
+            list["popups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["id"] == name && p["z_seq"] == rank),
+            "{list}"
+        );
+    }
+}
+
+/// Exercise both sides of the GTK key bridge using an editable page and a real host popup.
+#[cfg(all(target_os = "linux", feature = "gui", debug_assertions))]
+#[test]
+#[ignore = "requires private X11 and the bundled Markdown plugin"]
+fn a_host_cover_takes_the_click_and_escape_above_an_official_plugin_popup() {
+    let display = x11_harness_display().expect("private X11 display");
+    let app = TastyInstance::spawn_with_env(&[("WINIT_X11_SCALE_FACTOR", "1")]);
+    let window = app.call("window.list", json!({}))[0]["id"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let plugin = open_debug_markdown_picker(&app, app.first_surface_id());
+    let plugin_rank = || {
+        app.call("debug.popup.list", json!({}))["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["instance_id"] == plugin)
+            .and_then(|p| p["z_seq"].as_u64())
+    };
+    let original = plugin_rank().expect("mounted plugin");
+    let xdo = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("xdotool")
+                .env("DISPLAY", &display)
+                .args(args)
+                .status()
+                .unwrap()
+                .success(),
+            "{args:?}"
+        )
+    };
+    let host = "command_palette";
+    xdo(&["windowfocus", "--sync", &window]);
+    for click in [true, false] {
+        assert!(open_debug_host_rank(&app, host) > original);
+        if click {
+            let rect = &debug_host_popup(&app, host)["rect"];
+            let x = rect["x"].as_f64().unwrap().round() as i32 - 8;
+            let y = rect["y"].as_f64().unwrap().round() as i32 + 24;
+            assert!(x > 0, "palette must leave room for its scrim: {rect}");
+            xdo(&[
+                "mousemove",
+                "--window",
+                &window,
+                &x.to_string(),
+                &y.to_string(),
+                "click",
+                "1",
+            ]);
+        } else {
+            xdo(&["key", "--clearmodifiers", "Escape"]);
+        }
+        assert!(tasty_utils::test_wait::holds_by_every(
+            std::time::Instant::now() + Duration::from_secs(6),
+            Duration::from_millis(50),
+            |_| debug_host_popup(&app, host)["open"] == false
+        ));
+        assert_eq!(
+            plugin_rank(),
+            Some(original),
+            "background popup after click={click}"
+        );
+    }
+    xdo(&["key", "--clearmodifiers", "Escape"]);
+    assert!(
+        tasty_utils::test_wait::holds_by_every(
+            std::time::Instant::now() + Duration::from_secs(6),
+            Duration::from_millis(50),
+            |_| plugin_rank().is_none()
+        ),
+        "the next Escape belongs to the plugin"
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "gui", debug_assertions))]
+#[test]
+#[ignore = "requires a private X11 display, xdotool and the bundled HTML plugin"]
+fn webview_resumes_page_editing_after_the_keyboard_opened_popup_closes() {
+    let display = x11_harness_display().expect("private X11 display");
+    let mut scenario = popup_workspace::PopupWorkspace::new("popup-page-editing");
+    let app = common::shared();
+    let mut saved = serde_json::Map::new();
+    for action in ["toggle_command_palette", "toggle_settings"] {
+        let binding = app.call("settings.get_keybinding", json!({"action":action}));
+        saved.insert(action.to_owned(), binding["bindings"].clone());
+    }
+    scenario.restore(
+        "debug.settings.apply",
+        json!({"settings":{"keybindings":saved}}),
+    );
+    // Both bindings are live. The receiving page reaches the Window palette before Engine settings.
+    let settings = app.call(
+        "debug.settings.apply",
+        json!({"settings":{"keybindings":{
+            "toggle_command_palette":["ctrl+shift+p"],
+            "toggle_settings":["ctrl+shift+p"]
+        }}}),
+    );
+    assert_eq!(settings["applied"], true);
+    let dir = tempfile::tempdir_in(app.tasty_home()).unwrap();
+    let page = dir.path().join("popup-focus.html");
+    std::fs::write(
+        &page,
+        r#"<!doctype html><style>
+        input { position:fixed; inset:0; width:100%; height:100%; background:#808000 }
+        input:valid { background:#008080 }
+        </style><input required pattern="p">"#,
+    )
+    .unwrap();
+    let surface = scenario.workspace.surface_id;
+    app.call(
+        "split",
+        json!({
+            "level":"pane", "target_surface":surface.to_string(), "direction":"vertical",
+            "type":"html", "url":format!("file://{}", page.display()),
+        }),
+    );
+    let window = app.call("window.list", json!({}))[0]["id"]
+        .as_u64()
+        .unwrap();
+    let key = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("xdotool")
+                .env("DISPLAY", &display)
+                .args(args)
+                .status()
+                .unwrap()
+                .success(),
+            "{args:?}"
+        );
+    };
+    let page_color = |color, phase| {
+        let mut center = None;
+        let ready = tasty_utils::test_wait::holds_by_every(
+            std::time::Instant::now() + Duration::from_secs(12),
+            Duration::from_millis(100),
+            |_| {
+                let Some(c) = x11_capture_webview(&display, window).expect("read native WebView")
+                else {
+                    return false;
+                };
+                let (_, _, w, h) = c.child;
+                if c.child_at(w / 2, h / 2) == color {
+                    center = Some((c.child_root.0 + w / 2, c.child_root.1 + h / 2));
+                }
+                center.is_some()
+            },
+        );
+        assert!(ready, "{phase}: page did not show input color {color:#08x}");
+        center.unwrap()
+    };
+    let palette = |open| {
+        assert!(
+            tasty_utils::test_wait::holds_by_every(
+                std::time::Instant::now() + Duration::from_secs(6),
+                Duration::from_millis(75),
+                |_| app.call("debug.host_popup.list", json!({}))["popups"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p["id"] == "command_palette" && p["open"] == json!(open))
+            ),
+            "command palette open={open}"
+        );
+    };
+    let (x, y) = page_color(0x808000, "initial page");
+    key(&["windowfocus", "--sync", &window.to_string()]);
+    x11_pointer(
+        &display,
+        &[Pointer::Move(x, y), Pointer::Press, Pointer::Release],
+    )
+    .unwrap();
+    key(&["key", "p"]);
+    page_color(0x008080, "before opening the palette");
+    key(&["key", "BackSpace"]);
+    page_color(0x808000, "after clearing the page input");
+
+    app.call("clipboard.set_text", json!({"text":"before popup input"}));
+    key(&["key", "--delay", "0", "ctrl+shift+p", "x"]);
+    palette(true);
+    key(&["key", "ctrl+a", "ctrl+c"]);
+    let mut clipboard = arboard::Clipboard::new().unwrap();
+    assert!(
+        tasty_utils::test_wait::holds_by_every(
+            std::time::Instant::now() + Duration::from_secs(4),
+            Duration::from_millis(40),
+            |_| clipboard.get_text().is_ok_and(|text| text == "x")
+        ),
+        "the character following the opening shortcut must reach the palette field"
+    );
+    key(&["key", "Escape"]);
+    palette(false);
+    key(&["key", "p"]);
+    // Only the exact one-character value validates. A leaked x or a lost p stays yellow.
+    page_color(0x008080, "first key after closing the palette");
+}
+
+#[cfg(all(target_os = "linux", feature = "gui", debug_assertions))]
+#[test]
+#[ignore = "requires a private X11 display, xdotool and the bundled Markdown plugin"]
+fn debug_popup_stamps_compare_two_windows_after_a_real_press() {
+    let display = x11_harness_display().expect("private display");
+    let app = TastyInstance::spawn_with_env(&[("WINIT_X11_SCALE_FACTOR", "1")]);
+    let surface = app.first_surface_id();
+    let first = app.call("window.list", json!({}))[0]["id"]
+        .as_u64()
+        .unwrap();
+    let name = "notifications";
+    let initial = open_debug_host_rank(&app, name);
+    let second = app.call("window.create", json!({}))["window_id"]
+        .as_u64()
+        .unwrap();
+    wait_x11_window_viewable(second);
+    let xdo = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("xdotool")
+                .args(args)
+                .env("DISPLAY", &display)
+                .status()
+                .unwrap()
+                .success(),
+            "{args:?}"
+        );
+    };
+    let focus = |id: u64| {
+        xdo(&["windowraise", &id.to_string()]);
+        xdo(&["windowfocus", "--sync", &id.to_string()]);
+        assert!(
+            tasty_utils::test_wait::holds_by_every(
+                std::time::Instant::now() + Duration::from_secs(5),
+                Duration::from_millis(50),
+                |_| {
+                    app.call("window.list", json!({}))
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|w| w["id"] == id && w["focused"] == true)
+                }
+            ),
+            "focus window {id}"
+        );
+    };
+    focus(second);
+    assert_eq!(debug_host_popup(&app, name)["open"], false);
+    let other = open_debug_host_rank(&app, name);
+    let picker = open_debug_markdown_picker(&app, surface);
+    let list = app.call("debug.popup.list", json!({}));
+    let plugin = list["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["instance_id"] == picker)
+        .unwrap();
+    assert_eq!(plugin["scope_surface"], surface);
+    let middle = plugin["z_seq"].as_u64().unwrap();
+    assert!(initial < other && other < middle);
+
+    let rect = debug_host_popup(&app, name)["rect"].clone();
+    let x = (rect["x"].as_f64().unwrap() + rect["w"].as_f64().unwrap() / 2.0).round() as i32;
+    let y = rect["y"].as_f64().unwrap().round() as i32 + 12;
+    xdo(&[
+        "mousemove",
+        "--window",
+        &second.to_string(),
+        &x.to_string(),
+        &y.to_string(),
+        "click",
+        "1",
+    ]);
+    assert!(
+        tasty_utils::test_wait::holds_by_every(
+            std::time::Instant::now() + Duration::from_secs(5),
+            Duration::from_millis(60),
+            |_| debug_host_popup(&app, name)["z_seq"].as_u64().unwrap() > middle
+        ),
+        "the click must raise the second window's popup"
+    );
+    focus(first);
+    assert_eq!(debug_host_popup(&app, name)["z_seq"], initial);
+}
+
+#[cfg(all(feature = "gui", debug_assertions))]
+#[test]
+#[ignore = "requires a GUI display and the bundled Markdown and Clipboard Viewer plugins"]
+fn official_surface_popup_can_reopen_after_its_pane_and_workspace_are_removed() {
+    let mut scenario = popup_workspace::PopupWorkspace::new("popup-lifetime");
+    let app = common::shared();
+    let original = scenario.workspace.surface_id;
+    let host_rank = open_debug_host_rank(app, "notifications");
+    scenario.restore(
+        "debug.host_popup.close",
+        json!({"popup_id":"notifications"}),
+    );
+    let split = app.call(
+        "split",
+        json!({
+            "level": "pane", "direction": "vertical", "target_pane": app.first_pane_id_in_workspace(scenario.workspace.id)
+        }),
+    );
+    let pane = split["new_pane_id"].as_u64().unwrap();
+    let in_pane = split["new_surface_id"].as_u64().unwrap();
+    let workspace = app.call("workspace.create", json!({"name":"popup-owner"}))["id"]
+        .as_u64()
+        .unwrap();
+    let in_workspace = app.first_surface_id_in_workspace(workspace);
+
+    let instances = || {
+        app.call("debug.popup.list", json!({}))["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["plugin_id"] == "com.tasty.markdown" && p["popup_id"] == "file-open")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let viewer = open_debug_plugin_popup(app, "com.tasty.clipboard-viewer", "viewer", None);
+    scenario.restore("debug.popup.close", json!({"instance_id":viewer}));
+    let mut retired = Vec::new();
+    for (surface, method, params) in [
+        (in_pane, "pane.close", json!({"pane_id":pane})),
+        (in_workspace, "workspace.close", json!({"id":workspace})),
+    ] {
+        let id = open_debug_markdown_picker(app, surface);
+        assert!(!retired.contains(&id));
+        assert_eq!(open_debug_markdown_picker(app, surface), id);
+        let current = instances();
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0]["scope_surface"], surface);
+        app.call(method, params);
+        assert!(
+            tasty_utils::test_wait::holds_by_every(
+                std::time::Instant::now() + Duration::from_secs(8),
+                Duration::from_millis(60),
+                |_| instances().is_empty()
+            ),
+            "picker still live after {method}: {id}"
+        );
+        let refused = app.call_raw(
+            "debug.popup.open",
+            json!({
+                "plugin_id":"com.tasty.markdown", "popup_id":"file-open", "surface_id":surface
+            }),
+        );
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+        let popups = app.call("debug.popup.list", json!({}));
+        let windows: Vec<_> = popups["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| {
+                row["plugin_id"] == "com.tasty.clipboard-viewer" && row["popup_id"] == "viewer"
+            })
+            .collect();
+        assert_eq!(windows.len(), 1, "{method}: {popups}");
+        assert_eq!(windows[0]["instance_id"], viewer);
+        assert_eq!(windows[0]["scope"], "window");
+        retired.push(id);
+    }
+    let reopened = open_debug_markdown_picker(app, original);
+    scenario.restore("debug.popup.close", json!({"instance_id":reopened}));
+    assert!(!retired.contains(&reopened));
+    let current = instances();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0]["instance_id"], reopened);
+    assert_eq!(current[0]["scope_surface"], original);
+    assert_eq!(debug_host_popup(app, "notifications")["z_seq"], host_rank);
+}
+
+#[cfg(all(target_os = "linux", feature = "gui", debug_assertions))]
+#[test]
+#[ignore = "requires a private X11 display and xdotool"]
+fn popup_press_on_a_visible_surface_panel_closes_an_open_window_menu() {
+    let display = x11_harness_display().expect("private display");
+    let app = TastyInstance::spawn_with_env(&[("WINIT_X11_SCALE_FACTOR", "1")]);
+    let window = app.call("window.list", json!({}))[0]["id"]
+        .as_u64()
+        .unwrap();
+    let xdo = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("xdotool")
+                .args(args)
+                .env("DISPLAY", &display)
+                .status()
+                .unwrap()
+                .success(),
+            "{args:?}"
+        );
+    };
+    xdo(&["windowfocus", "--sync", &window.to_string()]);
+    app.call(
+        "debug.host_popup.open",
+        json!({"popup_id":"notifications","surface_scope":true}),
+    );
+    open_debug_host_rank(&app, "tools_menu");
+    let panel = debug_host_popup(&app, "notifications");
+    let menu = debug_host_popup(&app, "tools_menu");
+    assert_eq!(panel["open_scope_kind"], "surface");
+    assert_eq!(menu["open_scope_kind"], "window");
+    assert!(panel["z_seq"].as_u64().unwrap() < menu["z_seq"].as_u64().unwrap());
+    let rect = |v: &serde_json::Value| {
+        let [x, y, w, h] = ["x", "y", "w", "h"].map(|k| v["rect"][k].as_f64().unwrap() as f32);
+        egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+    };
+    let panel_rect = rect(&panel).shrink(10.0);
+    let menu_rect = rect(&menu);
+    let at = [
+        panel_rect.left_top(),
+        panel_rect.left_bottom(),
+        panel_rect.right_bottom(),
+    ]
+    .into_iter()
+    .find(|p| !menu_rect.expand(2.0).contains(*p))
+    .expect("exposed panel");
+    xdo(&[
+        "mousemove",
+        "--window",
+        &window.to_string(),
+        &(at.x.round() as i32).to_string(),
+        &(at.y.round() as i32).to_string(),
+        "click",
+        "1",
+    ]);
+    assert!(
+        tasty_utils::test_wait::holds_by_every(
+            std::time::Instant::now() + Duration::from_secs(5),
+            Duration::from_millis(60),
+            |_| debug_host_popup(&app, "tools_menu")["open"] == false
+        ),
+        "the window menu stayed open after the panel handled the click"
+    );
+    assert_eq!(
+        debug_host_popup(&app, "notifications")["instances"][0]["focused"],
+        true
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "gui", debug_assertions))]
+#[test]
+#[ignore = "requires a private X11 display and xdotool"]
+fn pointer_grab_crosses_a_host_popup_and_releases_in_the_original_pty() {
+    let display = x11_harness_display().expect("private display");
+    let app = TastyInstance::spawn_with_env(&[("WINIT_X11_SCALE_FACTOR", "1")]);
+    let sid = app.first_surface_id();
+    let window = app.call("window.list", json!({}))[0]["id"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let xdo = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("xdotool")
+                .args(args)
+                .env("DISPLAY", &display)
+                .status()
+                .unwrap()
+                .success(),
+            "{args:?}"
+        );
+    };
+    xdo(&["windowfocus", "--sync", &window]);
+    enable_drag_reports(&app, sid);
+    let wait = Duration::from_secs(6);
+    let r = app.call("debug.surface_rect", json!({"surface_id":sid}))["rect"].clone();
+    let start = |offset: &str, size: &str| {
+        (r[offset].as_f64().unwrap() + r[size].as_f64().unwrap() * 0.75).round() as i32
+    };
+    let move_to = |x: i32, y: i32| {
+        xdo(&[
+            "mousemove",
+            "--window",
+            &window,
+            &x.to_string(),
+            &y.to_string(),
+        ])
+    };
+    move_to(start("x", "width"), start("y", "height"));
+    xdo(&["mousedown", "2"]);
+    app.wait_for_output(sid, "^[[<1;", wait);
+    open_debug_host_rank(&app, "notifications");
+    let mut rect = serde_json::Value::Null;
+    assert!(tasty_utils::test_wait::holds_by_every(
+        std::time::Instant::now() + wait,
+        Duration::from_millis(50),
+        |_| {
+            rect = debug_host_popup(&app, "notifications")["rect"].clone();
+            rect["w"].as_f64().is_some_and(|w| w > 20.0)
+        }
+    ));
+    let center = |offset: &str, size: &str| {
+        (rect[offset].as_f64().unwrap() + rect[size].as_f64().unwrap() / 2.0).round() as i32
+    };
+    move_to(center("x", "w"), center("y", "h"));
+    app.wait_for_output(sid, "^[[<33;", wait);
+    xdo(&["mouseup", "2"]);
+    let output = app.wait_for_output(sid, "m", wait);
+    assert!(
+        regex::Regex::new(r"\^\[\[<1;\d+;\d+m")
+            .unwrap()
+            .is_match(&output),
+        "missing middle release: {output:?}"
+    );
+    app.call(
+        "debug.host_popup.close",
+        json!({"popup_id":"notifications"}),
+    );
+    assert!(tasty_utils::test_wait::holds_by_every(
+        std::time::Instant::now() + wait,
+        Duration::from_millis(50),
+        |_| debug_host_popup(&app, "notifications")["open"] == false
+    ));
+    // Keep a known root coordinate outside the client even on a small virtual display.
+    xdo(&["windowmove", "--sync", &window, "90", "90"]);
+    move_to(start("x", "width"), start("y", "height"));
+    app.set_mark(sid);
+    xdo(&["mousedown", "2"]);
+    app.wait_for_output(sid, "^[[<1;", wait);
+    xdo(&["mousemove", "5", "5", "mouseup", "2"]);
+    let outside = app.wait_for_output(sid, "m", wait);
+    assert!(
+        regex::Regex::new(r"\^\[\[<1;\d+;\d+m")
+            .unwrap()
+            .is_match(&outside),
+        "missing release outside the window: {outside:?}"
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "gui", debug_assertions))]
+fn enable_drag_reports(app: &TastyInstance, sid: u64) {
+    app.set_mark(sid);
+    app.send_text(
+        sid,
+        "stty -icanon -echo; printf '\\033[?1002h\\033[?1006h%s%s\\n' DRAG_ READY; cat -v\n",
+    );
+    app.wait_for_output(sid, "DRAG_READY", Duration::from_secs(6));
+    app.set_mark(sid);
+}
+
+#[cfg(all(target_os = "linux", feature = "gui", debug_assertions))]
+#[test]
+#[ignore = "requires a private GUI display"]
+fn pointer_grab_ends_when_the_original_tab_is_hidden_or_removed() {
+    let scenario = popup_workspace::PopupWorkspace::new("pointer-grab-tab");
+    let app = common::shared();
+    let pane = app.first_pane_id_in_workspace(scenario.workspace.id);
+    let original = scenario.workspace.surface_id;
+    let original_tab = app.call("tab.list", json!({"pane_id":pane}))["tabs"][0]["id"].clone();
+    enable_drag_reports(app, original);
+    let next = app.call("tab.create", json!({"pane_id":pane, "type":"terminal"}))["surface_id"]
+        .as_u64()
+        .unwrap();
+    enable_drag_reports(app, next);
+    let inject = |sid, event, fx| {
+        let reply = app.call(
+            "debug.inject_window_mouse",
+            json!({"surface_id":sid,"event_type":event,"button":1,"fx":fx,"fy":0.5}),
+        );
+        assert_eq!(reply["injected"], true, "{reply}");
+    };
+    let released = regex::Regex::new(r"\^\[\[<1;\d+;\d+m").unwrap();
+    for remove in [false, true] {
+        app.call("debug.switch_tab", json!({"index":0}));
+        app.set_mark(original);
+        inject(original, "press", 0.25);
+        app.wait_for_output(original, "^[[<1;", Duration::from_secs(5));
+        if remove {
+            assert_eq!(
+                app.call("tab.close", json!({"tab_id":original_tab}))["closed"],
+                true
+            );
+        } else {
+            app.call("debug.switch_tab", json!({"index":1}));
+        }
+        app.set_mark(next);
+        inject(next, "move", 0.75);
+        inject(next, "release", 0.75);
+        // A fresh middle drag on the displayed receiver establishes that its mode and the input path work.
+        inject(next, "press", 0.25);
+        inject(next, "move", 0.50);
+        inject(next, "release", 0.50);
+        let mut out = String::new();
+        assert!(
+            tasty_utils::test_wait::holds_by_every(
+                std::time::Instant::now() + Duration::from_secs(5),
+                Duration::from_millis(50),
+                |_| {
+                    out = app.read_since_mark(next);
+                    released.is_match(&out)
+                }
+            ),
+            "{out:?}"
+        );
+        assert_eq!(out.matches("^[[<33;").count(), 1, "{out:?}");
+        assert_eq!(released.find_iter(&out).count(), 1, "{out:?}");
+        if !remove {
+            let old = app.read_since_mark(original);
+            assert!(
+                !old.contains("^[[<33;") && !released.is_match(&old),
+                "{old:?}"
+            );
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "gui", debug_assertions))]
+#[test]
+#[ignore = "requires a private X11 display and xdotool"]
+fn popup_edit_keys_act_in_the_field_then_return_the_keyboard_to_the_pty() {
+    let app = TastyInstance::spawn_with_env(&[("WINIT_X11_SCALE_FACTOR", "1")]);
+    let display = x11_harness_display().expect("private X11 display");
+    let sid = app.first_surface_id();
+    let wait = Duration::from_secs(6);
+    let window = app.call("window.list", json!({}))[0]["id"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let xdo = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("xdotool")
+                .env("DISPLAY", &display)
+                .args(args)
+                .status()
+                .unwrap()
+                .success(),
+            "{args:?}"
+        )
+    };
+    let key = |combo: &str| {
+        xdo(&["key", "--clearmodifiers", combo]);
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    xdo(&["windowfocus", "--sync", &window]);
+    // Capture even Ctrl+Z and Escape literally. A leaked popup key shifts this five-byte read.
+    app.set_mark(sid);
+    app.send_text(
+        sid,
+        "stty raw -echo; printf '%s%s\\n' PTY_ READY; head -c5 | od -An -tx1; stty sane\n",
+    );
+    app.wait_for_output(sid, "PTY_READY", wait);
+    let bindings =
+        json!({"copy":["ctrl+l"], "cut":["ctrl+k"], "paste":["ctrl+j"], "new_window":["ctrl+l"]});
+    let applied = app.call(
+        "debug.settings.apply",
+        json!({"settings":{"keybindings":bindings}}),
+    );
+    assert_eq!(applied["applied"], true);
+    open_debug_host_rank(&app, "command_palette");
+    let panel = debug_host_popup(&app, "command_palette");
+    let rect = &panel["rect"];
+    let x = (rect["x"].as_f64().unwrap() + rect["w"].as_f64().unwrap() / 2.0).round() as i32;
+    let y = rect["y"].as_f64().unwrap().round() as i32 + 22;
+    xdo(&[
+        "windowfocus",
+        "--sync",
+        &window,
+        "mousemove",
+        "--window",
+        &window,
+        &x.to_string(),
+        &y.to_string(),
+        "click",
+        "1",
+    ]);
+    let mut clipboard = arboard::Clipboard::new().unwrap();
+    let mut expect_clip = |expected: &str| {
+        assert!(
+            tasty_utils::test_wait::holds_by_every(
+                std::time::Instant::now() + wait,
+                Duration::from_millis(40),
+                |_| clipboard.get_text().is_ok_and(|text| text == expected)
+            ),
+            "expected {expected:?}, got {:?}, palette {:?}",
+            clipboard.get_text(),
+            debug_host_popup(&app, "command_palette")["instances"]
+        );
+    };
+    let sample = "testpopupedit";
+    app.call("clipboard.set_text", json!({"text":"popupedit"}));
+    xdo(&["type", "--delay", "80", "test"]);
+    key("ctrl+a");
+    key("ctrl+c");
+    expect_clip("test");
+    key("End");
+    app.call("clipboard.set_text", json!({"text":"popupedit"}));
+    key("ctrl+j");
+    key("ctrl+a");
+    key("ctrl+c");
+    expect_clip(sample);
+    app.call("clipboard.set_text", json!({"text":"before binding check"}));
+    key("ctrl+l");
+    expect_clip(sample);
+    assert_eq!(
+        app.call("window.list", json!({})).as_array().unwrap().len(),
+        1
+    );
+
+    // TextEdit checkpoints the selected text after its undo stabilization interval.
+    std::thread::sleep(Duration::from_millis(1100));
+    app.call("clipboard.set_text", json!({"text":"before cut"}));
+    key("ctrl+k");
+    expect_clip(sample);
+    key("ctrl+z");
+    app.call("clipboard.set_text", json!({"text":"before undo check"}));
+    key("ctrl+l");
+    expect_clip(sample);
+    key("ctrl+shift+z");
+    key("End");
+    xdo(&["type", "suffix"]);
+    key("ctrl+a");
+    key("ctrl+l");
+    expect_clip("suffix");
+
+    key("Escape");
+    assert!(tasty_utils::test_wait::holds_by_every(
+        std::time::Instant::now() + wait,
+        Duration::from_millis(50),
+        |_| debug_host_popup(&app, "command_palette")["open"] == false
+    ));
+    for combo in ["ctrl+a", "ctrl+z", "ctrl+y", "Escape", "q"] {
+        key(combo);
+    }
+    app.wait_for_output(sid, "01 1a 19 1b 71", wait);
+
+    // The same binding now reaches the engine because the field has no selected text.
+    open_debug_host_rank(&app, "command_palette");
+    key("End");
+    key("ctrl+l");
+    assert!(tasty_utils::test_wait::holds_by_every(
+        std::time::Instant::now() + wait,
+        Duration::from_millis(50),
+        |_| app.call("window.list", json!({})).as_array().unwrap().len() == 2
+    ));
+}
+
+/// 붙여넣기 바인딩은 끝 목적지보다 먼저 키를 끝낸다. 최소화한 터미널에는 그 바인딩이 아무것도 넣지 않고, 일반으로
+/// 돌리면 같은 키가 클립보드 글자를 넣는다.
+#[cfg(all(target_os = "linux", feature = "gui", debug_assertions))]
+#[test]
+#[ignore = "requires a private X11 display and xdotool"]
+fn a_paste_binding_puts_nothing_into_a_minimized_terminal() {
+    let app = TastyInstance::spawn_with_env(&[("WINIT_X11_SCALE_FACTOR", "1")]);
+    let display = x11_harness_display().expect("private X11 display");
+    let sid = app.first_surface_id();
+    let wait = Duration::from_secs(6);
+    let window = app.call("window.list", json!({}))[0]["id"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let xdo = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("xdotool")
+                .env("DISPLAY", &display)
+                .args(args)
+                .status()
+                .unwrap()
+                .success(),
+            "{args:?}"
+        )
+    };
+    let set = |mode: &str| {
+        app.call(
+            "debug.surface.set_display_mode",
+            json!({"surface_id": sid, "mode": mode}),
+        )["previous"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let settle = |mode: &str| {
+        assert!(
+            tasty_utils::test_wait::holds_by_every(
+                std::time::Instant::now() + wait,
+                Duration::from_millis(50),
+                |_| set(mode) == mode,
+            ),
+            "{mode} 의도가 적용되지 않았다"
+        );
+    };
+    let applied = app.call(
+        "debug.settings.apply",
+        json!({"settings":{"keybindings":{"paste":["ctrl+j"]}}}),
+    );
+    assert_eq!(applied["applied"], true);
+    let mark = "MINIMIZED_PASTE_MARK";
+    app.call("clipboard.set_text", json!({ "text": mark }));
+    xdo(&["windowfocus", "--sync", &window]);
+
+    settle("minimized");
+    app.set_mark(sid);
+    xdo(&["key", "--clearmodifiers", "ctrl+j"]);
+    std::thread::sleep(Duration::from_millis(800));
+    let out = app.read_since_mark(sid);
+    assert!(
+        !out.contains(mark),
+        "최소화한 터미널에 붙여 넣었다: {out:?}"
+    );
+
+    settle("normal");
+    app.set_mark(sid);
+    xdo(&["key", "--clearmodifiers", "ctrl+j"]);
+    app.wait_for_output(sid, mark, wait);
+    app.send_text(sid, "\u{15}");
+}
+
+/// 최소화한 탐색기에서 파일 붙여넣기·휴지통 키는 파일 작업을 요청하지 않고, 그 키는 창 단위 단축키 판정으로 내려간다.
+/// 대조로 일반으로 돌린 같은 탐색기에서 같은 키가 작업을 한 번씩 한다.
+#[cfg(all(target_os = "linux", feature = "gui", debug_assertions))]
+#[test]
+#[ignore = "requires a private X11 display and xdotool"]
+fn explorer_keys_on_a_minimized_explorer_request_no_file_work() {
+    fn until(what: &str, mut ok: impl FnMut() -> bool) {
+        assert!(
+            tasty_utils::test_wait::holds_by_every(
+                std::time::Instant::now() + Duration::from_secs(10),
+                Duration::from_millis(50),
+                |_| ok(),
+            ),
+            "{what}"
+        );
+    }
+    let instance = TastyInstance::spawn_with_env(&[("WINIT_X11_SCALE_FACTOR", "1")]);
+    let app = &instance;
+    let display = x11_harness_display().expect("private X11 display");
+    let window = app.call("window.list", json!({}))[0]["id"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let xdo = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("xdotool")
+                .env("DISPLAY", &display)
+                .args(args)
+                .status()
+                .unwrap()
+                .success(),
+            "{args:?}"
+        )
+    };
+    let key = |k: &str| xdo(&["key", "--clearmodifiers", k]);
+    let settle = |sid: u64, mode: &str| {
+        until(mode, || {
+            app.call(
+                "debug.surface.set_display_mode",
+                json!({"surface_id": sid, "mode": mode}),
+            )["previous"]
+                .as_str()
+                == Some(mode)
+        });
+    };
+    let applied = app.call(
+        "debug.settings.apply",
+        json!({"settings":{"keybindings":{
+            "select_all":["ctrl+shift+a"], "copy":["ctrl+shift+c"], "paste":["ctrl+shift+v"],
+            "explorer_trash":["ctrl+shift+x"], "new_tab":["ctrl+shift+t"]
+        }}}),
+    );
+    assert_eq!(applied["applied"], true);
+
+    let source = app.user_home().join("minimized-explorer-source");
+    let first = app.user_home().join("minimized-explorer-first");
+    let destination = app.user_home().join("minimized-explorer-destination");
+    for dir in [&source, &first, &destination] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(source.join("a.txt"), b"a").unwrap();
+    let pane = app.first_pane_id();
+    let tabs = || {
+        app.call("tab.list", json!({"pane_id": pane}))["tabs"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    // 탐색기 탭을 만들고 목록이 보일 때까지 기다린다. 그 탭의 순서를 돌려준다.
+    let open = |folder: &std::path::Path| {
+        let created = app.call(
+            "tab.create",
+            json!({"pane_id": pane, "type": "explorer", "path": folder}),
+        );
+        let sid = created["surface_id"].as_u64().expect("explorer surface");
+        let index = created["tab_count"].as_u64().unwrap() - 1;
+        app.call("debug.switch_tab", json!({"index": index}));
+        let id = sid.to_string();
+        until("explorer listed", || {
+            app.call("ui.state", json!({}))["explorer_load_states"][id.as_str()] == json!("ok")
+        });
+        (sid, index)
+    };
+    // 그 탭으로 바꾸고 키보드 초점이 그 탐색기에 간 뒤 그 탭이 한 번 그려질 시간을 둔다.
+    let show = |index: u64, sid: u64| {
+        app.call("debug.switch_tab", json!({"index": index}));
+        until("explorer focused", || {
+            app.call("ui.state", json!({}))["focus_node"]
+                == json!({"kind": "surface", "surface": sid})
+        });
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    let (source_sid, source_tab) = open(&source);
+    let (first_sid, first_tab) = open(&first);
+    let (destination_sid, destination_tab) = open(&destination);
+    xdo(&["windowfocus", "--sync", &window]);
+
+    // X11 키와 IPC 탭 전환은 서로 다른 큐를 거친다. 복사 뒤 같은 입력 경로로 새 탭을 열고,
+    // 그 결과가 보인 다음에만 IPC로 붙여넣을 탐색기를 고른다.
+    show(source_tab, source_sid);
+    let before_copy = tabs();
+    xdo(&[
+        "key",
+        "--clearmodifiers",
+        "--delay",
+        "100",
+        "ctrl+shift+a",
+        "ctrl+shift+c",
+        "ctrl+shift+t",
+    ]);
+    tracing::debug!("post-copy: {}", app.call("ui.state", json!({})));
+    until("복사 뒤 새 탭", || tabs() == before_copy + 1);
+    show(first_tab, first_sid);
+    key("ctrl+shift+v");
+    until("일반 탐색기의 복사·붙여넣기", || {
+        first.join("a.txt").exists()
+    });
+    assert!(source.join("a.txt").exists());
+
+    // 붙여넣기: 최소화 중에는 0건, 일반으로 돌린 뒤 1건.
+    show(destination_tab, destination_sid);
+    settle(destination_sid, "minimized");
+    key("ctrl+shift+v");
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(
+        !destination.join("a.txt").exists(),
+        "최소화한 탐색기에 붙여 넣었다"
+    );
+    settle(destination_sid, "normal");
+    key("ctrl+shift+v");
+    until("일반으로 돌린 탐색기의 붙여넣기", || {
+        destination.join("a.txt").exists()
+    });
+
+    // 휴지통: 최소화 중에는 0건이고 창 단위 단축키는 실행된다. 일반으로 돌린 뒤 1건.
+    show(source_tab, source_sid);
+    settle(source_sid, "minimized");
+    key("ctrl+shift+x");
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(
+        source.join("a.txt").exists(),
+        "최소화한 탐색기에서 휴지통으로 옮겼다"
+    );
+    let before = tabs();
+    key("ctrl+shift+t");
+    until("창 단위 단축키(새 탭)", || tabs() == before + 1);
+    show(source_tab, source_sid);
+    settle(source_sid, "normal");
+    key("ctrl+shift+x");
+    until("일반 탐색기의 휴지통", || {
+        !source.join("a.txt").exists()
+    });
+}
+
+/// The fixed-screen tour stays in place, while the layout tour creates a single example.
+/// The remote tour can be completed on an isolated host with no SSH profiles.
+#[cfg(all(target_os = "linux", feature = "gui", debug_assertions))]
+#[test]
+#[ignore = "requires a private X11 display and xdotool"]
+fn tutorial_screen_layout_and_offline_attach() {
+    let display = x11_harness_display().expect("private X11 display");
+    let app = TastyInstance::spawn_with_env(&[("WINIT_X11_SCALE_FACTOR", "1")]);
+    let window = app.call("window.list", json!({}))[0]["id"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let xdo = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("xdotool")
+                .args(args)
+                .env("DISPLAY", &display)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    xdo(&["windowfocus", "--sync", &window]);
+    let state = || app.call("ui.state", json!({}));
+    let wait = |test: &dyn Fn(&serde_json::Value) -> bool| {
+        assert!(
+            tasty_utils::test_wait::holds_by_every(
+                std::time::Instant::now() + Duration::from_secs(12),
+                Duration::from_millis(80),
+                |_| test(&state())
+            ),
+            "UI state: {}",
+            state()
+        );
+    };
+    let enter = || xdo(&["key", "Return"]);
+    let at = |topic: u64, step: u64| {
+        wait(&|s| {
+            s["tutorial"]["active"] == json!({"topic":topic, "step":step})
+                && s["tutorial"]["ready"] == true
+                && s["tutorial"]["rect"].is_array()
+        })
+    };
+    let count = state()["workspace_count"].as_u64().unwrap();
+    open_debug_host_rank(&app, "tutorial_topics");
+    enter();
+    at(0, 0);
+    // Advancing requires the real sidebar anchor to be present.
+    enter();
+    at(0, 1);
+    assert_eq!(state()["workspace_count"], count);
+    xdo(&["key", "Escape"]);
+    wait(&|s| s["tutorial"]["catalog_open"] == true);
+    xdo(&["key", "Down", "Return"]);
+    at(1, 0);
+    let example = state();
+    assert_eq!(example["workspace_count"], count + 1);
+    assert_eq!(example["pane_count"], 2);
+    assert_eq!(example["tab_count"], 2);
+    assert!(example["explorer_load_states"].is_object());
+    xdo(&["key", "Escape"]);
+    wait(&|s| s["tutorial"]["catalog_open"] == true);
+    xdo(&["key", "Right", "Right", "Down", "Return"]);
+    for step in 0..3 {
+        at(8, step);
+        enter();
+    }
+    wait(&|s| s["tutorial"]["catalog_open"] == true);
+    assert_eq!(state()["workspace_count"], count + 1);
 }

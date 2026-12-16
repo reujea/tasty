@@ -1,102 +1,178 @@
-//! banner 인스턴스를 발급하고 중복 열기와 닫기를 처리한다.
+//! 호스트가 승인한 배너의 소유 창·플러그인을 기록하고 열기·닫기 메시지를 보낸다.
 //! 콘텐츠는 egui-mesh로 받으며 셸·위치·닫기 시점은 호스트가 관리한다.
 
 use serde_json::json;
 
 use crate::protocol;
 
-use super::{BannerInstance, PendingRequestKind, PluginManager};
+use super::{BannerRoute, PendingRequestKind, PluginManager};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InputOwner {
+    Surface(u32),
+    Popup(u64),
+    Banner(u64),
+}
+
+#[derive(Default)]
+pub(super) struct BannerInputs {
+    // Keep only outstanding input callbacks. A plugin which does not answer
+    // must not retain an unbounded number of old interactions.
+    pressed: std::collections::HashMap<String, [Option<InputOwner>; 3]>,
+    active: std::collections::HashMap<String, std::collections::VecDeque<u64>>,
+}
 
 impl PluginManager {
-    /// Plugin 이 contribute 한 banner 의 새 인스턴스를 연다. plugin process 에
-    /// `banner.open` IPC 를 보내고 host 발급 `instance_id` 를 돌려준다.
-    ///
-    /// surface_id는 호스트가 소유권을 확인한 대상이다. 이 크레이트는 surface 소유자를 조회하지 않는다.
-    /// debug 전용 트리거는 해당 검사를 우회할 수 있다.
-    ///
-    /// 같은 (plugin_id, banner_id) 인스턴스가 이미 열려 있으면 새로 열지 않고 기존
-    /// instance_id 를 돌려준다(단일 인스턴스 dedup — host 소유 정책).
-    /// plugin 이 실행 중이 아니거나 banner contribute 가 없으면 `None`.
-    pub fn open_banner_instance(
+    // Widget clicks can complete in a later frame than their initial press.
+    // Only a release on the same input owner completes that interaction.
+    pub(super) fn note_mesh_input(
+        &self,
+        plugin: &str,
+        id: u64,
+        owner: InputOwner,
+        raw: &tasty_plugin_protocol::RawInputWire,
+    ) {
+        use tasty_plugin_protocol::{PointerButtonWire as Button, RawInputEventWire as Event};
+        let mut activated = raw.is_user_activation();
+        for event in &raw.events {
+            if let Event::PointerButton {
+                button, pressed, ..
+            } = event
+            {
+                let index = match button {
+                    Button::Primary => 0,
+                    Button::Secondary => 1,
+                    Button::Middle => 2,
+                };
+                let mut inputs = self.banner_inputs.borrow_mut();
+                if *pressed {
+                    inputs.pressed.entry(plugin.to_owned()).or_default()[index] = Some(owner);
+                } else if let Some(buttons) = inputs.pressed.get_mut(plugin) {
+                    activated |= buttons[index].take() == Some(owner);
+                }
+            }
+        }
+        if activated {
+            self.note_banner_input(plugin, id);
+        }
+    }
+
+    pub(super) fn note_banner_input(&self, plugin: &str, id: u64) {
+        let mut inputs = self.banner_inputs.borrow_mut();
+        let active = inputs.active.entry(plugin.to_owned()).or_default();
+        if active.len() >= 128 {
+            active.pop_front();
+        }
+        active.push_back(id);
+    }
+
+    pub(super) fn finish_banner_input(&mut self, plugin: &str, id: u64) {
+        if let Some(active) = self.banner_inputs.get_mut().active.get_mut(plugin) {
+            active.retain(|request| *request != id);
+        }
+    }
+
+    pub fn has_banner_input(&self, plugin: &str, request: Option<u64>) -> bool {
+        request.is_some_and(|id| {
+            self.banner_inputs
+                .borrow()
+                .active
+                .get(plugin)
+                .is_some_and(|active| active.contains(&id))
+        })
+    }
+
+    pub fn declare_banner(
         &mut self,
         plugin_id: &str,
         banner_id: &str,
-        surface_id: u32,
-        context: serde_json::Value,
-    ) -> Option<u64> {
-        if !self.processes.contains_key(plugin_id) {
-            tracing::warn!(
-                "banner.open: plugin '{plugin_id}' is not running, dropping banner '{banner_id}'"
-            );
-            return None;
+        decl: tasty_plugin_protocol::BannerDecl,
+    ) -> Result<(), String> {
+        self.check_ui_declaration_owner(plugin_id)?;
+        if !tasty_plugin_manifest::is_valid_banner_id(banner_id) {
+            return Err(format!("invalid banner id '{banner_id}'"));
         }
-        if let Some(existing) = self.find_open_banner_instance(plugin_id, banner_id) {
-            return Some(existing);
+        self.banner_decls
+            .insert((plugin_id.into(), banner_id.into()), decl);
+        Ok(())
+    }
+
+    pub(super) fn forget_banners(&mut self, plugin_id: &str) {
+        self.banner_inputs.get_mut().active.remove(plugin_id);
+        self.banner_inputs.get_mut().pressed.remove(plugin_id);
+        self.banner_decls.retain(|(owner, _), _| owner != plugin_id);
+        self.banner_routes.retain(|id, inst| {
+            if inst.plugin_id != plugin_id {
+                return true;
+            }
+            self.retired_banners.push((inst.window, *id));
+            false
+        });
+        self.banner_mesh_frames
+            .retain(|_, frame| frame.plugin_id != plugin_id);
+        self.invalidated_banners
+            .retain(|id| self.banner_routes.contains_key(id));
+    }
+
+    /// Removed process-owned instances, drained once by the owner of the UI.
+    pub fn take_retired_banners(&mut self) -> Vec<(u64, u64)> {
+        std::mem::take(&mut self.retired_banners)
+    }
+
+    pub fn banner_decl(
+        &self,
+        plugin: &str,
+        banner: &str,
+        target: tasty_plugin_protocol::BannerTarget,
+    ) -> Option<tasty_plugin_protocol::BannerDecl> {
+        self.banner_decls
+            .get(&(plugin.into(), banner.into()))
+            .copied()
+            .filter(|d| d.scope_kind == target.scope_kind())
+    }
+
+    /// 창에서 이미 수락한 인스턴스만 전송한다. 전송 실패 때는 주소를 등록하지 않는다.
+    pub fn send_banner_open(
+        &mut self,
+        plugin: &str,
+        banner: &str,
+        target: tasty_plugin_protocol::BannerTarget,
+        window: u64,
+        instance_id: u64,
+    ) -> bool {
+        if self.banner_routes.contains_key(&instance_id)
+            || self.banner_decl(plugin, banner, target).is_none()
+        {
+            return false;
         }
-        let contribute = self.resolve_open_banner_contribute(plugin_id, banner_id)?;
-        let instance_id = self.next_banner_instance_id;
-        self.next_banner_instance_id = self.next_banner_instance_id.wrapping_add(1);
-        self.banner_instances.insert(
-            instance_id,
-            BannerInstance {
-                plugin_id: plugin_id.to_string(),
-                banner_id: banner_id.to_string(),
-                contribute,
-                surface_id,
-            },
-        );
-        self.send_surface_request(
-            plugin_id,
+        let sent = self.send_owned_surface_request(
+            plugin,
             protocol::METHOD_BANNER_OPEN,
             json!({
-                "banner_id": banner_id,
-                "instance_id": instance_id,
-                "context": context,
+                "banner_id":banner,"instance_id":instance_id,"target":target,"context":null
             }),
-            // banner.open 응답(BannerOpenResult)은 빈 결과 — 무시한다.
             PendingRequestKind::Other,
         );
-        Some(instance_id)
-    }
-
-    /// 단일 인스턴스 dedup: 같은 (plugin_id, banner_id) 가 이미 열려 있으면 그 id.
-    fn find_open_banner_instance(&self, plugin_id: &str, banner_id: &str) -> Option<u64> {
-        let (existing, _) = self
-            .banner_instances
-            .iter()
-            .find(|(_, inst)| inst.plugin_id == plugin_id && inst.banner_id == banner_id)?;
-        tracing::debug!(
-            "banner.open: '{plugin_id}/{banner_id}' already open (instance {existing}); dedup"
-        );
-        Some(*existing)
-    }
-
-    /// 매니페스트에 banner가 있고 mesh API 버전이 호환되면 정의를 반환한다.
-    fn resolve_open_banner_contribute(
-        &self,
-        plugin_id: &str,
-        banner_id: &str,
-    ) -> Option<tasty_plugin_manifest::BannerContribute> {
-        let pkg = self.packages.iter().find(|p| p.manifest.id == plugin_id)?;
-        let contribute = pkg
-            .manifest
-            .contributes
-            .banner
-            .iter()
-            .find(|b| b.id == banner_id)
-            .cloned()?;
-        if contribute.rendering == tasty_plugin_manifest::BannerRendering::EguiMesh
-            && pkg.manifest.api_version != tasty_plugin_manifest::HOST_API_VERSION
-        {
-            tracing::warn!(
-                "banner.open: egui-mesh banner '{plugin_id}/{banner_id}' has api_version '{}' \
-                 incompatible with host '{}'; ignoring",
-                pkg.manifest.api_version,
-                tasty_plugin_manifest::HOST_API_VERSION
-            );
-            return None;
+        if matches!(sent, super::RemotePublication::NeverSent) {
+            return false;
         }
-        Some(contribute)
+        self.banner_routes.insert(
+            instance_id,
+            BannerRoute {
+                plugin_id: plugin.into(),
+                window,
+            },
+        );
+        true
+    }
+
+    pub fn banner_window(&self, id: u64) -> Option<u64> {
+        self.banner_routes.get(&id).map(|r| r.window)
+    }
+    pub fn owns_banner(&self, plugin: &str, id: u64) -> bool {
+        self.banner_routes
+            .get(&id)
+            .is_some_and(|r| r.plugin_id == plugin)
     }
 
     /// banner 인스턴스를 닫는다. plugin 에 `banner.closed` fire-and-forget IPC 를 보내고
@@ -107,9 +183,10 @@ impl PluginManager {
         instance_id: u64,
         reason: tasty_plugin_protocol::BannerCloseReason,
     ) {
-        let Some(inst) = self.banner_instances.remove(&instance_id) else {
+        let Some(inst) = self.banner_routes.remove(&instance_id) else {
             return;
         };
+        self.invalidated_banners.retain(|&id| id != instance_id);
         // 닫은 banner의 프레임과 호스트 공유 매핑도 해제해 plugin 종료까지 쌓이지 않게 한다.
         if let Some(f) = self.banner_mesh_frames.remove(&instance_id) {
             self.release_plugin_buffer(&f.plugin_id, f.buffer_id);
@@ -126,10 +203,5 @@ impl PluginManager {
                 PendingRequestKind::Other,
             );
         }
-    }
-
-    /// 현재 활성 banner 인스턴스 목록. host 합성기 / debug IPC 가 사용.
-    pub fn banner_instances(&self) -> impl Iterator<Item = (u64, &BannerInstance)> {
-        self.banner_instances.iter().map(|(k, v)| (*k, v))
     }
 }

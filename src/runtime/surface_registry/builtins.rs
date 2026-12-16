@@ -5,25 +5,41 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::model::{
-    DagDirection, DagGraphSurface, EmptySurface, ExplorerPanel, ExplorerPreview, ExplorerTab,
-    ExplorerViewMode, SortColumn, SortDir, Surface, resolve_root,
+    EmptySurface, ExplorerPanel, ExplorerPreview, ExplorerTab, ExplorerViewMode, SortColumn,
+    SortDir, Surface, WorkflowDirection, WorkflowGraphSurface, resolve_root,
 };
 
 use super::{
-    KindSource, PresetFieldInput, PresetFieldSpec, PresetFieldTarget, RegisteredRendering,
-    SurfaceKindDef, SurfaceKindRegistry,
+    KindCapabilities, KindSource, PresetFieldInput, PresetFieldSpec, PresetFieldTarget,
+    RegisteredRendering, SurfaceKindDef, SurfaceKindRegistry,
+};
+
+/// host 내장 kind는 plugin kind와 같은 능력 스키마를 쓰고 어느 능력도 켜지 않는다.
+const HOST_KIND_CAPABILITIES: KindCapabilities = KindCapabilities {
+    address_band: false,
+    inset_notices: false,
+    script_gate: false,
+    opens_url: false,
+    remote_http_serve: false,
+    mirror_viewer: false,
+    mirror_content: false,
+    bed_focus: false,
 };
 
 pub fn register_builtin_kinds(registry: &SurfaceKindRegistry) {
     register_terminal(registry);
     register_empty(registry);
     register_explorer(registry);
-    register_dag_graph(registry);
+    register_workflow_graph(registry);
+    register_child_graph(registry);
 }
 
 /// plugin 등록 경로가 host 내장 종류를 덮어쓰지 않도록 확인하는 목록.
 pub fn is_host_builtin_kind(kind: &str) -> bool {
-    matches!(kind, "terminal" | "empty" | "explorer" | "dag_graph")
+    matches!(
+        kind,
+        "terminal" | "empty" | "explorer" | "workflow_graph" | "child_graph"
+    )
 }
 
 // Terminal의 PTY 생성·복원은 host가 별도로 처리하므로 이 등록의 create/restore는 오류를 반환한다.
@@ -69,6 +85,8 @@ fn register_terminal(registry: &SurfaceKindRegistry) {
         default_params: std::collections::HashMap::new(),
         // terminal 입력·줌·복사는 이 기능 플래그 대신 별도 PTY/GPU 경로를 쓴다.
         consumes_egui_input: false,
+        #[cfg(feature = "gui")]
+        key_handler: crate::input::tree::yielding_surface,
         zoomable: false,
         egui_copy: false,
         copy_path: false,
@@ -78,6 +96,7 @@ fn register_terminal(registry: &SurfaceKindRegistry) {
         records_recent: false,
         convert_requires_input: false,
         convert_input_popup: None,
+        capabilities: HOST_KIND_CAPABILITIES,
     });
 }
 
@@ -103,8 +122,13 @@ fn register_explorer(registry: &SurfaceKindRegistry) {
                     Box::new(explorer_panel_from_snapshot(sid, params)) as Box<dyn Surface>,
                 ));
             }
-            // 명시 path가 있으면 cwd보다 우선한다. 상대 path는 resolve_root가 기본 경로로 바꾸며 cwd로 재시도하지 않는다.
-            let root = resolve_root(explicit);
+            // 새 요청만 실행 폴더 기준으로 푼다. 복원 시에는 저장된 절대 경로만 사용한다.
+            let root = resolve_root(
+                explicit
+                    .as_deref()
+                    .map(tasty_utils::path_resolve::resolve_native_path)
+                    .transpose()?,
+            );
             let view_mode = params
                 .get("view_mode")
                 .and_then(|v| v.as_str())
@@ -169,6 +193,8 @@ fn register_explorer(registry: &SurfaceKindRegistry) {
             ("path".to_string(), "@home".to_string()),
         ]),
         consumes_egui_input: true,
+        #[cfg(feature = "gui")]
+        key_handler: crate::input::tree::egui_surface,
         zoomable: true,
         egui_copy: false,
         copy_path: true,
@@ -179,6 +205,7 @@ fn register_explorer(registry: &SurfaceKindRegistry) {
         records_recent: false,
         convert_requires_input: false,
         convert_input_popup: None,
+        capabilities: HOST_KIND_CAPABILITIES,
     });
 }
 
@@ -308,6 +335,8 @@ fn register_empty(registry: &SurfaceKindRegistry) {
         param_aliases: std::collections::HashMap::new(),
         default_params: std::collections::HashMap::new(),
         consumes_egui_input: false,
+        #[cfg(feature = "gui")]
+        key_handler: crate::input::tree::yielding_surface,
         zoomable: false,
         egui_copy: false,
         copy_path: false,
@@ -317,71 +346,74 @@ fn register_empty(registry: &SurfaceKindRegistry) {
         records_recent: false,
         convert_requires_input: false,
         convert_input_popup: None,
+        capabilities: HOST_KIND_CAPABILITIES,
     });
 }
 
-// DAG 데이터는 host가 보유하므로 내장 surface가 직접 조회한다.
+// workflow 데이터는 host가 보유하므로 내장 surface가 직접 조회한다.
 // 대상·방향은 저장하지만 달라진 그래프에 낡은 화면 위치를 적용하지 않도록 줌·팬·선택은 저장하지 않는다.
 
-fn register_dag_graph(registry: &SurfaceKindRegistry) {
+fn register_workflow_graph(registry: &SurfaceKindRegistry) {
     registry.register(SurfaceKindDef {
-        kind: "dag_graph",
+        kind: "workflow_graph",
         rendering: RegisteredRendering::HostEgui,
         source: KindSource::HostBuiltin,
-        display_name_i18n_key: "surface.kind.dag_graph",
+        display_name_i18n_key: "surface.kind.workflow_graph",
         icon: Some("git_tree".to_string()),
         create: Arc::new(|sid, _cwd, params| {
             Ok(crate::runtime::surface_registry::PreparedKind::local(
-                Box::new(DagGraphSurface::with_target(
+                Box::new(WorkflowGraphSurface::with_target(
                     sid,
-                    dag_id_param(params),
+                    workflow_id_param(params),
                     params.get("workspace_id").and_then(parse_workspace_id),
                     params
                         .get("direction")
                         .and_then(|v| v.as_str())
-                        .map(DagDirection::from_str)
+                        .map(WorkflowDirection::from_str)
                         .unwrap_or_default(),
                 )) as Box<dyn Surface>,
             ))
         }),
         restore: Arc::new(|sid, _cwd, data| {
             Ok(crate::runtime::surface_registry::PreparedKind::local(
-                Box::new(DagGraphSurface::with_target(
+                Box::new(WorkflowGraphSurface::with_target(
                     sid,
-                    dag_id_param(data),
+                    workflow_id_param(data),
                     data.get("workspace_id").and_then(parse_workspace_id),
                     data.get("direction")
                         .and_then(|v| v.as_str())
-                        .map(DagDirection::from_str)
+                        .map(WorkflowDirection::from_str)
                         .unwrap_or_default(),
                 )) as Box<dyn Surface>,
             ))
         }),
         snapshot: Arc::new(|s: &dyn Surface| {
-            let dag = s.as_any().downcast_ref::<DagGraphSurface>()?;
-            let mut obj = json!({ "direction": dag.direction.as_str() });
-            if let Some(id) = &dag.dag_id {
-                obj["dag_id"] = json!(id);
+            let workflow = s.as_any().downcast_ref::<WorkflowGraphSurface>()?;
+            let mut obj = json!({ "direction": workflow.direction.as_str() });
+            if let Some(id) = &workflow.workflow_id {
+                obj["workflow_id"] = json!(id);
             }
-            if let Some(ws) = dag.workspace_id {
+            if let Some(ws) = workflow.workspace_id {
                 obj["workspace_id"] = json!(ws);
             }
             Some(obj)
         }),
         // 프리셋은 관찰 대상만 받는다. 방향은 화면에서 바꾸는 설정이다.
         preset_fields: vec![PresetFieldSpec {
-            id: "dag_id".to_string(),
-            label_key: "preset.edit.dag_id".to_string(),
-            target: PresetFieldTarget::Params("dag_id".to_string()),
+            id: "workflow_id".to_string(),
+            label_key: "preset.edit.workflow_id".to_string(),
+            target: PresetFieldTarget::Params("workflow_id".to_string()),
             input: PresetFieldInput::Text,
             required: false,
-            placeholder_key: Some("preset.edit.dag_id_hint".to_string()),
+            placeholder_key: Some("preset.edit.workflow_id_hint".to_string()),
             default: None,
             derive_cwd: false,
         }],
-        param_aliases: std::collections::HashMap::from([("dag".to_string(), "dag_id".to_string())]),
+        param_aliases: std::collections::HashMap::new(),
         default_params: std::collections::HashMap::new(),
         consumes_egui_input: true,
+        #[cfg(feature = "gui")]
+        key_handler: crate::input::tree::egui_surface,
         // UI 폰트 줌과 그래프 줌은 다르므로 같은 입력으로 둘을 함께 바꾸지 않는다.
         zoomable: false,
         egui_copy: false,
@@ -392,11 +424,57 @@ fn register_dag_graph(registry: &SurfaceKindRegistry) {
         records_recent: false,
         convert_requires_input: false,
         convert_input_popup: None,
+        capabilities: HOST_KIND_CAPABILITIES,
     });
 }
 
-fn dag_id_param(v: &Value) -> Option<String> {
-    v.get("dag_id")
+fn register_child_graph(registry: &SurfaceKindRegistry) {
+    let make = |sid, _cwd: Option<&std::path::Path>, params: &Value| {
+        let surface = crate::model::ChildGraphSurface {
+            id: sid,
+            base: params.get("base").and_then(parse_workspace_id),
+            full_tree: params.get("full_tree").and_then(Value::as_bool),
+        };
+        Ok(crate::runtime::surface_registry::PreparedKind::local(
+            Box::new(surface),
+        ))
+    };
+    registry.register(SurfaceKindDef {
+        kind: "child_graph",
+        rendering: RegisteredRendering::HostEgui,
+        source: KindSource::HostBuiltin,
+        display_name_i18n_key: "child_graph.kind_name",
+        icon: Some("git_tree".into()),
+        create: Arc::new(make),
+        restore: Arc::new(make),
+        snapshot: Arc::new(|s| {
+            let panel = s
+                .as_any()
+                .downcast_ref::<crate::model::ChildGraphSurface>()?;
+            Some(json!({"base": panel.base, "full_tree": panel.full_tree}))
+        }),
+        preset_fields: vec![],
+        param_aliases: Default::default(),
+        default_params: std::collections::HashMap::new(),
+        consumes_egui_input: true,
+        #[cfg(feature = "gui")]
+        key_handler: crate::input::tree::egui_surface,
+        // UI 폰트 줌과 그래프 줌은 다르므로 같은 입력으로 둘을 함께 바꾸지 않는다.
+        zoomable: false,
+        egui_copy: false,
+        copy_path: false,
+        egui_paste: false,
+        name_from_param: None,
+        tab_name_from_params: None,
+        records_recent: false,
+        convert_requires_input: false,
+        convert_input_popup: None,
+        capabilities: HOST_KIND_CAPABILITIES,
+    });
+}
+
+fn workflow_id_param(v: &Value) -> Option<String> {
+    v.get("workflow_id")
         .and_then(|x| x.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -436,6 +514,44 @@ mod tests {
             reg.get("markdown").is_none(),
             "markdown kind must be registered via com.tasty.markdown plugin, not register_builtin_kinds"
         );
+    }
+
+    /// 이름을 workflow 로 바꾼 뒤 kind·파라미터·프리셋 필드는 새 이름만 받는다.
+    /// 옛 kind `dag_graph`, 파라미터 `dag_id`, 별칭 `dag` 는 받지 않는다(1.0 전 저장 형식).
+    #[test]
+    fn workflow_graph_takes_only_the_new_names() {
+        let reg = registry_with_builtins();
+        assert!(reg.get("dag_graph").is_none());
+        let def = reg
+            .get("workflow_graph")
+            .expect("workflow_graph is a host builtin kind");
+        assert!(def.param_aliases.is_empty(), "{:?}", def.param_aliases);
+        let ids: Vec<&str> = def.preset_fields.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, ["workflow_id"]);
+
+        let s = (def.create)(3, None, &json!({"workflow_id": "c:a", "workspace_id": 2}))
+            .and_then(|prepared| prepared.publish())
+            .unwrap();
+        assert_eq!(s.kind(), "workflow_graph");
+        assert_eq!(s.type_name(), "Workflow");
+        let tree = s.to_tree_json();
+        assert_eq!(tree["workflow_id"], json!("c:a"), "{tree}");
+        assert!(tree.get("dag_id").is_none(), "{tree}");
+        let snap = (def.snapshot)(s.as_ref()).unwrap();
+        assert_eq!(snap["workflow_id"], json!("c:a"), "{snap}");
+        assert!(snap.get("dag_id").is_none(), "{snap}");
+
+        for old in [json!({"dag_id": "c:a"}), json!({"dag": "c:a"})] {
+            let mut params = old.clone();
+            def.normalize_param_aliases(&mut params);
+            let s = (def.create)(4, None, &params)
+                .and_then(|prepared| prepared.publish())
+                .unwrap();
+            assert!(
+                s.to_tree_json().get("workflow_id").is_none(),
+                "{old} must be ignored"
+            );
+        }
     }
 
     #[test]
@@ -775,10 +891,10 @@ mod tests {
     }
 
     #[test]
-    fn explorer_create_rejects_relative_path_and_cwd() {
+    fn explorer_create_anchors_relative_path_and_cwd_at_launch() {
         let reg = registry_with_builtins();
         let def = reg.get("explorer").unwrap();
-        for s in [
+        for (relative, s) in [".", "sub/dir", "."].into_iter().zip([
             (def.create)(1, None, &json!({"path": "."}))
                 .and_then(|prepared| prepared.publish())
                 .unwrap(),
@@ -788,7 +904,7 @@ mod tests {
             (def.create)(3, Some(std::path::Path::new(".")), &json!({}))
                 .and_then(|prepared| prepared.publish())
                 .unwrap(),
-        ] {
+        ]) {
             let root = s
                 .as_any()
                 .downcast_ref::<crate::model::ExplorerPanel>()
@@ -797,8 +913,7 @@ mod tests {
                 .to_path_buf();
             assert_eq!(
                 root,
-                crate::model::default_root(),
-                "relative root must fall back"
+                tasty_utils::path_resolve::resolve_path(relative).unwrap()
             );
         }
     }

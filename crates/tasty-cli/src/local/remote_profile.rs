@@ -110,15 +110,10 @@ pub fn run(command: &RemoteProfileCommands) -> Result<()> {
             if let Some(idf) = identity {
                 p.passkey_ref = Some(link_identity_passkey(name, idf).0);
             }
-            let saved = save_profile(p, identity.as_ref(), ProfileCommand::Put)?;
+            let saved = save_profile(p, identity.as_ref(), ProfileCommand::Insert)?;
             let detect = detect_saved(saved.profile, false)
                 .context("profile save committed; detection status update failed")?;
-            let replaced = saved.replaced;
-            let key = if replaced {
-                "cli.remote_profile.ssh_updated"
-            } else {
-                "cli.remote_profile.ssh_added"
-            };
+            let key = "cli.remote_profile.ssh_added";
             outln!("{}", t_fmt2(key, name, host))?;
             report_detect(name, &detect)?;
             Ok(())
@@ -177,13 +172,8 @@ pub fn run(command: &RemoteProfileCommands) -> Result<()> {
             } else {
                 None
             };
-            let saved = save_profile(p, linked_identity, ProfileCommand::Put)?;
-            let replaced = saved.replaced;
-            let key = if replaced {
-                "cli.remote_profile.attach_updated"
-            } else {
-                "cli.remote_profile.attach_added"
-            };
+            save_profile(p, linked_identity, ProfileCommand::Insert)?;
+            let key = "cli.remote_profile.attach_added";
             outln!("{}", t_fmt(key, name))?;
             Ok(())
         }
@@ -515,7 +505,8 @@ fn detect_attach(profiles: &RemoteProfiles, p: &RemoteProfile) -> Result<()> {
     let mode = crate::ssh::PortMode::parse(&port_mode)?;
     let verify = std::env::var("TASTY_SSH_VERIFY").is_ok();
     let debug = cfg!(debug_assertions);
-    match crate::ssh::discover_remote_port(
+    // 레코드의 포트만 보인다. 토큰은 출력하지 않는다.
+    match crate::ssh::discover_remote_record(
         &ssh,
         &target,
         &remote_tasty,
@@ -524,13 +515,13 @@ fn detect_attach(profiles: &RemoteProfiles, p: &RemoteProfile) -> Result<()> {
         debug,
         port_file.as_deref(),
     ) {
-        Ok(port) => {
+        Ok(record) => {
             outln!(
                 "{}",
                 t_fmt2(
                     "cli.remote_profile.attach_detect_ok",
                     &p.name,
-                    &port.to_string()
+                    &record.port.to_string()
                 )
             )?;
             Ok(())

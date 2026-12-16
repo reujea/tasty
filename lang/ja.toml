@@ -61,12 +61,19 @@ hint = "ディスプレイ/コンポジタとグラフィックドライバを�
 [boot.shell_setup]
 title = "シェルを選択"
 subtitle = "新しいターミナルはこのシェルで起動します。あとで設定から変更できます。"
-git_bash_missing = "Git Bashが見つかりません。Git for Windowsをインストールするか、bash.exeのパスを入力してください。"
+git_bash_missing = "既定のインストール先にGit Bashが見つかりませんでした。Git for Windowsをインストールするか、別の場所にある場合はbash.exeのパスを入力してください。"
+git_bash_required = "WindowsではTastyはGit Bashのみ実行します。Git Bashのbash.exeのパスを入力してください。既定のインストール先で見つかったGit Bash：{}"
 check_missing = "このパスにファイルがありません"
-check_not_shell = "bashまたはzshの実行ファイルではありません"
+check_not_shell = "Git Bashではありません。Git for Windowsのbash.exeを指定"
 check_directory = "このパスはフォルダーで、実行ファイルではありません"
 check_not_executable = "このファイルには実行権限がありません"
 check_valid = "シェルが見つかりました"
+check_valid_git_bash = "Git Bashが見つかりました"
+
+[terminal_error]
+shell_not_git_bash = "設定したシェルはGit Bashではありません: {}。設定でGit for Windowsのbash.exeのパスを指定してください。"
+git_bash_not_found = "シェルが未設定で、既定のインストール先にGit Bashが見つかりませんでした。Git for Windowsをインストールするか、設定でそのbash.exeのパスを指定してください。"
+shell_missing_windows = "設定したシェルのパスにファイルがありません: {}。設定でGit for Windowsのbash.exeのパスを指定してください。"
 
 [window_error.new_window]
 title = "新しいウィンドウを開けません"
@@ -84,17 +91,31 @@ body = "プラグインウィンドウを開けませんでした。他のウィ
 skipped = "確認ウィンドウを開けなかったため、確認なしで終了します。"
 
 [plugins]
+attn_no_approval_label = "未承認"
+attn_no_approval_blurb = "このプラグインはインストール承認がないため実行されません。インストール承認の導入前にインストールされたプラグインもここに表示されます。"
+attn_files_changed_label = "ファイル変更あり"
+attn_files_changed_blurb = "現在のファイルがインストール時に承認されたファイルと異なるため、このプラグインは実行されません。"
+attn_record_damaged_label = "承認記録の読み取り不可"
+attn_record_damaged_blurb = "Tasty はこのプラグインのインストール承認記録を読み取れないため、プラグインは実行されません。"
+attn_not_started = "未起動"
+attn_reinstall = "再インストール"
+attn_reinstall_pick = "再インストール…"
+attn_approve_files = "現在のファイルを承認"
+attn_recover_note = "どちらの操作にもシステムによる確認が必要です。"
+attn_approve_title = "このフォルダー内の現在のファイルを承認しますか？"
+attn_approve_note = "承認後、プラグインはこれらのファイルで実行されます。"
+attn_approve = "承認"
+attn_approved = "「{}」を承認しました。"
+attn_reinstalled = "「{}」を再インストールしました。"
 title = "プラグイン"
 empty = "インストール済みのプラグインはありません。"
 none_selected = "左側からプラグインを選択してください。"
-none = "(なし)"
 enabled = "有効"
 disabled = "無効"
 running = "実行中"
 health_error = "接続に失敗しました。設定でプラグインの構成を確認してください。"
 homepage = "ホームページ"
 surface_kinds = "サーフェスの種類"
-permissions = "権限"
 log_path = "ログ"
 install = "インストール"
 install_path = "インストール先"
@@ -111,26 +132,19 @@ attn_empty_title = "確認が必要なプラグインはありません"
 attn_empty_body = "登録や実行に失敗したプラグインを、原因と対処方法とともに表示します。"
 attn_unknown_key_label = "署名が信頼されていません"
 attn_unknown_key_blurb = "信頼する鍵の一覧にない鍵で署名されているため、登録できませんでした。"
+artifact_uncertified = "パッケージ全体の認証がありません。"
 attn_sig_invalid_label = "署名が無効です"
 attn_sig_invalid_blurb = "署名がないか検証に失敗したため、登録できませんでした。"
 attn_sig_invalid_note = "署名がこのプラグインのファイルと一致しません。"
 attn_desc_hidden = "署名が無効なため説明を非表示にしています。"
-attn_perm_changed_label = "権限が変更されました"
-attn_perm_changed_blurb = "要求する権限が変わりました。再承認が必要です。"
 attn_health_label = "実行エラー"
 attn_health_blurb = "有効ですが実行中に失敗しています。詳細はログを確認してください。"
-attn_permission_changes = "権限の変更"
 attn_signature = "署名"
 attn_error = "ログ"
 attn_fingerprint = "フィンガープリント"
-attn_newly_requested = "新規要求"
-attn_no_longer_used = "使用されなくなりました"
 attn_not_registered = "未登録"
 attn_needs_review = "確認が必要"
-attn_reapprove = "再承認"
 attn_copy_fingerprint = "フィンガープリントをコピー"
-attn_reapproved = "'{}' を再承認しました。"
-attn_reapprove_failed = "再承認に失敗しました: {}"
 attn_register_anyway = "それでも登録"
 attn_registered = "'{}' を登録しました。"
 attn_register_failed = "登録に失敗しました: {}"
@@ -152,28 +166,24 @@ add_help = "`tasty-plugin.toml` を含むローカルフォルダを指定しま
 add_empty_hint = "フォルダを選んで {} を押すと、マニフェストを読み込みます。"
 add_source_path = "ソース"
 add_button = "プラグインを追加"
-add_trust_and_add = "信頼して追加"
 add_anyway = "それでも追加"
 add_trust_key_anyway = "鍵を信頼してそれでも追加"
 add_adding = "追加中…"
 add_none = "なし"
-add_grants_none = "権限なし"
-add_grants = "{} 件の権限を付与"
 add_read_error = "tasty-plugin.toml を読み込めません"
 add_invalid = "tasty-plugin.toml が正しくありません"
 add_blocked_installed = "インストール済み"
 add_install_failed = "インストール失敗: {}"
+requires_newer_tasty = "Tasty {} 以上が必要です (現在は Tasty {})"
 add_installed = "プラグインを追加しました: {}"
 trust_trusted_body = "信頼済みの配布元が署名しています。この鍵は信頼リストにあります。"
 trust_unverified_title = "未検証のプラグイン"
-trust_unverified_risk = "Tasty はこのプラグインの作成者も、ファイルが改変されていないことも確認できません。プラグインはあなたのアカウントの権限で動くプログラムで、ファイルの読み書き、ネットワークの使用、他のプログラムの起動ができます。上の権限一覧は、プラグインが Tasty に要求できる範囲を制限するだけです。入手元を信頼できる場合にのみ追加してください。"
+trust_unverified_risk = "Tasty はこのプラグインの作成者も、ファイルが改変されていないことも確認できません。プラグインはあなたのアカウントの権限で動くプログラムで、ファイルの読み書き、ネットワークの使用、他のプログラムの起動ができます。入手元を信頼できる場合にのみ追加してください。"
 trust_key_note = "追加すると、この鍵も信頼済みになります。"
 trust_cause_unknown_key = "信頼済みでない鍵で署名されています。"
 trust_cause_missing_pubkey = "署名はありますが、発行者の公開鍵ファイル (tasty-plugin.toml.pub) がないか読み取れません。"
 trust_cause_unsigned = "署名がありません。"
 trust_cause_signature_error = "これらのファイルで署名を検証できませんでした。"
-trust_permissions_changed_title = "権限が変更されました"
-trust_permissions_changed_body = "信頼済みの配布元ですが、このバージョンは信頼したバージョンになかった権限を要求しています。上の一覧を確認してください。追加すると新しい権限の組を信頼します。 これらの権限はプラグインが Tasty に要求できる範囲を制限するだけで、プラグインのプログラムをあなたのファイル・ネットワーク・他のプログラムから隔離するものではありません。"
 configure = "設定"
 commands = "コマンド"
 filter_placeholder = "インストール済みを絞り込み…"
@@ -206,6 +216,13 @@ no_matches = "一致なし"
 
 [settings.plugin]
 empty = "項目がありません。"
+
+[settings.relation]
+save_blocked = "保存できませんでした。{} 件の設定がルールを満たしていません。"
+save_blocked_outside = "このウィンドウの外で変更された値は、ここでは修正できません。その値が依存する設定を変更するか、設定を開き直してください。"
+show = "表示"
+changed_outside = "このウィンドウの外で変更された値です。その値が依存する設定を変更するか、設定を開き直してください。"
+tab_mark = "ここにはルールを満たしていない設定があります"
 
 [settings.accessibility]
 heading = "アクセシビリティ"
@@ -240,6 +257,8 @@ max_capacity_desc = "フォルダが保持できる合計容量です。この�
 section = "アタッチ接続"
 heartbeat_timeout = "切断までの待機時間"
 heartbeat_timeout_desc = "相手からこの時間何も受信しなければ、アタッチ接続を切断します。保存した値は再起動なしで新しい接続から適用され、すでに開いている接続は変わりません。相手の Tasty は自身の値を使うため、先に切断することがあります。既定値 30。"
+reconnect_window = "再接続の試行時間"
+reconnect_window_desc = "Tasty が接続の切断を判定した時点から、再接続を試みる時間です。たとえば「切断までの待機時間」が過ぎたとき、相手が接続を閉じたとき、読み書きに失敗したときに切断と判定します。0 で自動再接続を無効にします。この自動再試行は、手動で切断した接続と、相手の Tasty が強制切断した接続には適用されません。既定値 300。"
 
 [settings.file_handler]
 coming_soon = "このサブタブは今後のアップデートで利用可能になります。"
@@ -413,22 +432,23 @@ input_placeholder = "実行ファイル名（例: claude）"
 input_notice = "オンの場合はLFを送信し、オフの場合はプラットフォームの標準キー形式を使用します。大文字・小文字と.exeを除いた実行ファイル名で完全一致します。アプリの検出には最大1秒かかり、nodeなどのランチャーをClaudeとして自動認識しません。Claude Codeプラグインは初回のみ既定のルールを登録し、その後の変更を保持します。"
 heading = "ターミナル"
 shell_label = "シェル:"
-shell_not_found_windows = "⚠ Git Bashが見つかりません。Git for Windowsをインストールするか、bashのパスを手動で設定してください。"
+shell_not_found_windows = "⚠ 既定のインストール先にGit Bashが見つかりませんでした。Git for Windowsをインストールするか、そのbash.exeのパスを設定するまで、新しいターミナルを開けません。"
+shell_not_git_bash = "⚠ 設定したシェルはGit Bashではありません。Git for Windowsのbash.exeのパスを設定するまで、新しいターミナルを開けません。"
+shell_missing_windows = "⚠ 設定したシェルのパスにファイルがありません。Git for Windowsのbash.exeのパスを設定するまで、新しいターミナルを開けません。"
 shell_not_found_unix = "⚠ 設定したパスにシェルが見つかりません。存在するシェルのパスを設定するまで、新しいターミナルはTastyが見つけた別のシェルで開きます。"
 shell_is_directory = "⚠ 設定したシェルのパスはフォルダーです。シェルの実行ファイルのパスに直すまで、新しいターミナルを開けません。"
 shell_not_executable = "⚠ 設定したシェルのファイルに実行権限がありません。実行権限を付ける(chmod +x)か別のシェルを選ぶまで、新しいターミナルを開けません。"
 shell_confirm = "このシェルを使用"
-shell_mode_label = "シェルモード:"
-shell_mode_default = "デフォルト (フルrc)"
-shell_mode_tasty = "Tasty (Tasty rc)"
 startup_command_label = "起動コマンド:"
 scrollback_lines_label = "スクロールバック行数:"
 confirm_close_label = "実行中プロセスの終了確認:"
 inherit_cwd_label = "作業ディレクトリの継承:"
 reverse_screen_label = "画面反転フラッシュ (DECSCNM):"
-bell_notification_label = "ベル通知を表示:"
+bell_sound_label = "ベル音:"
 link_modifier_label = "リンククリック修飾キー:"
 link_modifier_ctrl = "Ctrl"
+link_modifier_cmd = "Cmd"
+link_modifier_option = "Option"
 link_modifier_alt = "Alt"
 link_modifier_none = "左クリックで開く：オフ"
 allow_clipboard_read_label = "クリップボード読み取りを許可 (OSC 52):"
@@ -467,6 +487,7 @@ ui_scale_label = "UIスケール"
 ui_scale_small = "小"
 ui_scale_medium = "中"
 ui_scale_large = "大"
+ui_scale_note = "サイドバー、上部バー、下部バー内のテキスト、アイコン、間隔を拡大・縮小します。サイドバーは倍率にかかわらず「バー」で選んだ幅を維持し、上部バーと下部バーの高さは倍率に応じて変わります。タイトルバー、タブ、ペインには影響しません。UIスケールを変えても、設定ウィンドウと終了確認ウィンドウのサイズは変わらず、内部のUIは倍率に応じて拡大・縮小します。アプリ内のポップアップとダイアログは、サイズも内部のUIも倍率に応じて拡大・縮小します。ファイル選択など、サイズが個別に決まっているポップアップはそのサイズを維持します。ターミナルの文字サイズは外観 › 一般 › フォントサイズで別途設定します。UIスケールにショートカットはありません。ここで変更します。"
 tab_width_label = "タブ幅:"
 tab_font_size_label = "タブのフォントサイズ:"
 preview_heading = "プレビュー"
@@ -477,7 +498,6 @@ font_search_placeholder = "フォントを検索"
 font_no_match = "一致するフォントがありません"
 font_loading = "フォントを読み込み中…"
 font_family_default = "monospace (既定)"
-font_override = "個別のフォント設定"
 
 [settings.appearance.colors]
 focused_heading = "フォーカス時"
@@ -505,6 +525,8 @@ theme = "テーマ"
 colors = "色"
 general = "一般"
 display = "ディスプレイ"
+bars = "バー"
+toolbars = "ツールバー"
 tasty = "Tasty"
 terminal = "ターミナル"
 explorer = "エクスプローラー"
@@ -534,6 +556,8 @@ dark = "ダーク"
 light = "ライト"
 
 [settings.appearance.font]
+custom_font_rejected = "このパスからフォントを読み込めませんでした。別のフォントで表示します。"
+family_rejected = "このフォントのファイルを読み込めませんでした。別のフォントで表示します。"
 default_heading = "デフォルトフォント設定"
 default_hint = "ターミナル、マークダウン、エクスプローラーに共通で適用します。各サブタブで項目ごとに別の値を指定できます。"
 override_heading = "個別のフォント設定"
@@ -546,13 +570,65 @@ override_size_label = "フォントサイズ"
 override_line_height_label = "行の高さ"
 override_scale_mode_label = "フォントDPIスケーリング"
 
+[settings.bars]
+picture = "メインウィンドウ"
+hint = "図の辺を選ぶと、その辺のバーを編集できます。角のボタンを押すと、その角が隣のバーに割り当てられます。"
+edge_left = "左サイドバー"
+edge_top = "上部バー"
+edge_right = "右サイドバー"
+edge_bottom = "下部バー"
+edge_off = "オフ"
+use_bar = "このバーを使用："
+width = "幅："
+width_narrow = "狭い"
+width_medium = "標準"
+width_wide = "広い"
+widgets = "ウィジェット"
+widget_logo = "ロゴ"
+widget_workspaces = "ワークスペース"
+widget_notifications = "通知"
+widget_toolbar = "ツールバー {}"
+length_fill = "空きを埋める"
+length_fixed = "固定"
+move_up = "上へ移動"
+move_down = "下へ移動"
+move_to = "別のバーへ移動"
+remove = "削除"
+add_widget = "ウィジェットを追加"
+no_widgets = "このバーにウィジェットはありません。"
+bar_off = "このバーはオフです。ウィジェットを配置するには、バーをオンにしてください。"
+reason_sidebars_only = "サイドバーにのみ配置可能"
+reason_bar_off = "このバーはオフ"
+reason_placed = "配置済み"
+corner_tl = "左上の角"
+corner_tr = "右上の角"
+corner_bl = "左下の角"
+corner_br = "右下の角"
+corner_taken_by = "{}に割り当て済み"
+
+[settings.toolbars]
+toolbar = "ツールバー："
+preview = "プレビュー"
+items = "項目"
+add_item = "項目を追加"
+kind_menu = "メニュー"
+reason_in_toolbar = "このツールバーに追加済み"
+no_items = "このツールバーに項目はありません。"
+no_toolbars = "配置されたツールバーはありません。「バー」で任意のバーにツールバーを追加してください。"
+
 [settings.notifications]
 heading = "通知"
 enabled = "通知を有効化"
 sound = "サウンド"
 coalesce_interval_label = "通知統合間隔 (ms):"
+bell_notification = "ベル通知を表示"
 
 [settings.keybindings]
+alt_key_label = "Alt キーの割り当て:"
+alt_key_desc = "保存済みのショートカットはそのままで、実際に押すキーだけが変わります。`alt` は選択したキー、`extra` はもう一方のキーを使います。"
+alt_key_cmd = "Cmd"
+alt_key_option = "Option"
+toggle_child_graph_label = "子グラフの切替:"
 heading = "キーバインド"
 new_workspace_label = "新しいワークスペース:"
 close_workspace_label = "ワークスペースを閉じる:"
@@ -568,7 +644,7 @@ split_surface_vertical_label = "サーフェス垂直分割:"
 split_surface_horizontal_label = "サーフェス水平分割:"
 toggle_settings_label = "設定の切替:"
 toggle_notifications_label = "通知の切替:"
-toggle_dag_list_label = "DAG 一覧の切替:"
+toggle_workflow_list_label = "ワークフロー一覧の切替:"
 open_port_scanner_label = "ポートスキャナを開く:"
 open_remote_tool_label = "リモートツールを開く:"
 open_preset_window_label = "プリセット窓を開く:"
@@ -617,14 +693,11 @@ new_window_label = "新しいウィンドウ:"
 minimize_window_label = "ウィンドウを最小化:"
 maximize_window_label = "ウィンドウを最大化/ズーム:"
 close_window_label = "ウィンドウを閉じる:"
-open_markdown_label = "マークダウンを開く:"
 open_explorer_label = "エクスプローラーを開く:"
 convert_surface_label = "サーフェス変換:"
-convert_to_markdown_label = "マークダウンに変換:"
 convert_to_explorer_label = "エクスプローラーに変換:"
 copy_label = "コピー:"
 copy_path_label = "パスをコピー:"
-copy_link_label = "リンクをコピー:"
 cut_label = "切り取り:"
 select_all_label = "すべて選択:"
 paste_label = "貼り付け:"
@@ -656,8 +729,10 @@ toggle_command_palette_label = "コマンドパレット:"
 apply_workspace_preset_label = "ワークスペースプリセット適用:"
 apply_tab_preset_label = "タブプリセット適用:"
 apply_pane_preset_label = "ペインプリセット適用:"
-toggle_sidebar_label = "サイドバー表示切替:"
-toggle_sidebar_collapse_label = "サイドバー折りたたみ:"
+toggle_left_sidebar_label = "左サイドバー表示切替:"
+toggle_right_sidebar_label = "右サイドバー表示切替:"
+toggle_top_bar_label = "上部バー表示切替:"
+toggle_bottom_bar_label = "下部バー表示切替:"
 enter_copy_mode_label = "コピーモード開始:"
 tab_switch_modifier_label = "タブ切替修飾キー:"
 workspace_switch_modifier_label = "ワークスペース切替修飾キー:"
@@ -678,6 +753,10 @@ hint_press_key = "キーの組み合わせを押してください..."
 hint_press_bare_key = "キーを1つ押してください (修飾キーなし)..."
 quick_switch_conflict_warning = "既存のショートカットと競合: {}"
 hint_none = "なし"
+hint_press_any_key = "キーを押してください..."
+key_recorder_clear = "クリア"
+key_recorder_cancel = "キャンセル"
+key_recorder_tooltip = "クリックしてからキーを押す"
 hint_esc_to_clear = "Esc を押すと割り当てを解除します。キーの組み合わせを押して再設定するか、+ で追加してください。"
 double_tap_rejected = "この操作はダブルタップでは実行されません。キーの組み合わせを押すか、Esc で解除してください。"
 double_tap_unusable = "保存済みのダブルタップのうち実行されないもの: {}"
@@ -750,6 +829,7 @@ ie_preview_intro = "{} — {}/{} 件のショートカットが異なり、{} �
 ie_show_all = "すべて表示 ({})"
 
 [settings.keybindings.subtab]
+alt_key = "Alt キー"
 general = "一般"
 workspace = "ワークスペース"
 pane = "ペイン"
@@ -788,6 +868,16 @@ scrollback_disk_lines_desc = "ディスクに残す行数です。メモリ行�
 no_limit = "無制限"
 disk_lines_range = "-1 または 0〜100000000 の数を入力してください。"
 
+[settings.frame_rate]
+output = "出力フレームレート"
+output_desc = "ターミナルの出力で画面が変わるときに、1秒間に描画する最大フレーム数です。"
+input = "入力フレームレート"
+input_desc = "入力に応じて1秒間に描画する最大フレーム数です。最後の描画からフレーム間隔以上たった画面では次の入力をすぐに描画し、入力直後に同じターミナルから返る出力も入力として扱います。"
+caption = "どちらも上限です。ウィンドウがあるモニターのリフレッシュレートより速くは描画しません。一覧には、接続中のモニターの最高リフレッシュレートまでの値と、それより高く保存された値が表示されます。"
+fps = "{} fps"
+match_monitor = "モニターに合わせる"
+fps_above_monitor = "{} fps (モニター超過)"
+
 [quit_modal]
 title = "Tasty を閉じる"
 message = "終了しますか、それともバックグラウンドに最小化しますか？"
@@ -799,7 +889,11 @@ cancel_button = "キャンセル"
 [sidebar]
 tools_button = "ツール"
 collapse_button = "折りたたむ"
+show_button = "サイドバーを表示"
+show_top_bar_button = "上部バーを表示"
+show_bottom_bar_button = "下部バーを表示"
 workspaces_heading = "ワークスペース"
+running_surfaces_tooltip = "実行中のサーフェス: {}個"
 
 [context_menu]
 rename_title = "名前の変更"
@@ -880,6 +974,8 @@ new_window_desc = "新しい Tasty ウィンドウを開く"
 [status_bar]
 palette_tooltip = "コマンドパレットを開く"
 theme_tooltip = "テーマを切り替え"
+remote_reconnecting = "再接続中"
+remote_disconnected = "切断済み"
 
 [notification]
 bell_title = "ベル"
@@ -890,6 +986,9 @@ pty_exited_removed_title = "終了したヘッドレス PTY を整理しまし�
 pty_exited_removed_body = "終了済みの PTY {} の終了結果を 5 分間保持した後に削除しました。"
 
 [notification_panel]
+source_plugin = "プラグイン {}"
+source_host = "Tasty"
+source_none = "発信元なし"
 errors = "エラー"
 warnings = "警告"
 info = "情報"
@@ -1129,6 +1228,9 @@ undo_stale = "元に戻せません。{}"
 op_copy = "{} 件のコピー"
 op_move = "{} 件の移動"
 history_busy = "実行中のファイル操作が終わるまで使えません"
+local_only_reason = "この操作の対象は、このコンピューター上のファイルとフォルダーに限られます。"
+new_tab_remote_reason = "ミラーされたリモートエクスプローラーのフォルダーは、まだ新しいタブで開けません。"
+undo_remote_reason = "ミラーされたリモートエクスプローラーでの変更は取り消し履歴に記録されないため、元に戻したりやり直したりできません。"
 op_rename = "名前の変更"
 op_new_folder = "新しいフォルダ"
 op_new_file = "新しいファイル"
@@ -1215,6 +1317,7 @@ copy_missing = "コピーが見つからないか種類が変わったため、�
 kept_not_in_copy = "コピーにない {} 件を残しました"
 remove_cancelled = "取り消したため、元の項目の全部または一部が残っています"
 same_as_copy = "コピーが元と同じファイルのため残しました"
+still_there_after_trash = "残っています（ゴミ箱への移動は成功との報告）"
 removed_originals = "元の {} 件を削除しました"
 more = "ほか {} 件"
 retry = "再試行 {}"
@@ -1244,7 +1347,11 @@ renaming = "{} で名前を変更中…"
 write_needs_update = "{} の Tasty を更新すると、リモートのファイルを変更できます。"
 queue_title = "{} · 一度に 1 件"
 lost_title = "{} との接続が切れたため結果が不明です"
-lost_body = "{}は処理中の項目で止まりました。一部の項目はすでに変更されている可能性があります。再接続するとフォルダーを再読み込みします。"
+write_needs_update_no_host = "リモートの Tasty を更新すると、リモートのファイルを変更できます。"
+waiting_no_host = "リモートの Tasty の応答を待っています"
+renaming_no_host = "リモートで名前を変更中…"
+lost_title_no_host = "リモートの Tasty との接続が切れたため結果が不明です"
+lost_body = "「{}」の操作は処理中の項目で止まりました。一部の項目はすでに変更されている可能性があります。再接続するとフォルダーを再読み込みします。"
 op_copy = "コピー"
 op_move = "移動"
 op_trash = "ゴミ箱への移動"
@@ -1275,6 +1382,11 @@ queue_full = "Lua のジョブキューがいっぱいのため、スクリプ�
 unavailable = "Lua を使用できないため、スクリプト '{}' を実行しませんでした"
 failed = "スクリプト '{}' が失敗しました: {}"
 timed_out = "スクリプト '{}' は実行時間の上限を超えたため停止しました"
+
+[empty_surface]
+reason_plugin_disabled = "プラグイン「{}」が無効になっているため、このサーフェスを表示できません。"
+reason_plugin_removed = "プラグイン「{}」がアンインストールされたため、このサーフェスを表示できません。"
+reason_plugin_disconnected = "プラグイン「{}」が応答しなくなったため、このサーフェスを表示できません。"
 
 [convert_popup]
 title = "サーフェスタイプ切替"
@@ -1309,16 +1421,35 @@ report_block = "試行 report 上限"
 report_block_desc = "タスクの試行 1 回分に保存する記録テキストの合計です。超えた記録は保存せず、件数だけを数えます。"
 
 [settings.misc.subtab]
+child_graph = "子グラフ"
 anomaly_detection = "異常検出"
 task_pipeline = "タスクパイプライン"
-tastyrc = "tastyrc"
 accessibility = "アクセシビリティ"
 performance = "パフォーマンス"
+frame_rate = "フレームレート"
+budget = "リソース上限"
 
-[settings.misc.bashrc]
-heading = "Tastyモードで適用される bashrc"
-description = "シェルモードを Tasty に設定したときに適用されます。Tasty の組み込みブロック（OSC 7、UTF-8、PATH）は自動的に先頭に追加されるため、ここに含める必要はありません。"
-reset_button = "デフォルトに戻す"
+[settings.budget]
+machine_section = "マシン全体のリソース上限"
+cpu = "CPU"
+cpu_desc = "コア数（2、0.5）またはミリコア数（1500m）を入力してください。空欄は無制限です。"
+memory = "メモリ"
+memory_desc = "値に Ki、Mi、Gi、Ti（1024 ベース）のいずれかを付けるか、単位なしでバイト数を入力してください。空欄は無制限です。"
+measured = "このマシン:"
+measured_cores = "論理コア {} 個"
+measured_memory = "合計 {}"
+unmeasurable = "測定不可"
+rounds_to_zero = "この値は 0 に切り捨てて保存されます。このリソースを要求するタスクは開始できません。"
+lower_note = "リソース上限を現在の使用量より低くしても、実行中の処理は続きます。キュー内のリクエストは、上限に余裕ができるまで待機します。"
+other_instance = "このマシンで実行中の別の Tasty インスタンスにもリソース上限が設定されています。"
+sessions_section = "セッションごとのリソース量"
+sessions_desc = "自分で開始したセッションも、ランナーのエージェントタスクが開いたセッションも、種類ごとの設定値をリソース上限に対する使用量として計上します。"
+sessions_apply = "変更後に開始するセッションから新しい値が適用されます。実行中のセッションは開始時の値を使い続けます。"
+claude_session = "Claude セッション"
+codex_session = "Codex セッション"
+unset = "0 として計上"
+average = "実測値の平均:"
+average_none = "測定値なし"
 
 [settings.scripts]
 description = "Lua スクリプトを登録し、キーバインド設定で実行用のキーを指定してください。登録時に保存した SHA ハッシュと比較して変更の有無を確認します。"
@@ -1344,40 +1475,33 @@ trigger_remove = "トリガーを削除"
 
 [image_viewer]
 no_image = "画像が読み込まれていません"
-prev = "前の画像"
-next = "次の画像"
-refresh = "更新"
-edit = "編集"
-new_image = "新規画像"
-save = "保存"
-cancel = "キャンセル"
-brush_size = "太さ:"
-color = "色:"
-new_image_title = "新規画像"
-width = "幅:"
-height = "高さ:"
-save_path_title = "名前を付けて保存"
-undo = "元に戻す"
-redo = "やり直し"
 
 [toast]
+font_rejected = "フォントを読み込めませんでした: {}。別のフォントで表示します。"
 action_failed = "要求された操作を完了できませんでした。"
 layout_failed = "レイアウトの変更を適用できませんでした。"
 divider_failed = "分割線の位置を適用できなかったため、元の位置に戻しました。"
 category_reset_failed = "カテゴリーを初期化できませんでした。設定は変更されていません。"
 remote_connect_failed = "リモート接続を開始できませんでした。"
-clipboard_wayland_unsupported = "ネイティブWaylandクリップボードは未対応で、X11クリップボードにもアクセスできません。"
+clipboard_wayland_unsupported = "XWaylandがなく、TastyがネイティブWaylandで動作しているため、他のアプリとのコピーと貼り付けはできません。Tastyの外部でXWaylandを有効にしてから、Tastyを再起動してください。"
+clipboard_wayland_x_failed = "DISPLAYのXサーバーに接続できず、TastyがネイティブWaylandで動作しているため、他のアプリとのコピーと貼り付けはできません。XサーバーまたはXWaylandの接続を確認してから、Tastyを再起動してください。"
+clipboard_primary_wayland_unsupported = "XWaylandがなく、TastyがネイティブWaylandで動作しているため、\"*でコピーしたテキストは他のアプリに渡りません。\"+でコピーするか、Tastyの外部でXWaylandを有効にしてから、Tastyを再起動してください。"
+clipboard_primary_wayland_x_failed = "DISPLAYのXサーバーに接続できず、TastyがネイティブWaylandで動作しているため、\"*でコピーしたテキストは他のアプリに渡りません。\"+でコピーするか、XサーバーまたはXWaylandの接続を確認してから、Tastyを再起動してください。"
 clipboard_unavailable = "システムクリップボードにアクセスできません。"
 clipboard_failed = "クリップボードの操作に失敗しました。もう一度お試しください。"
 clipboard_files_internal_copy = "ファイル一覧をこのTastyインスタンス内にのみ保存しました。システムクリップボードは更新できませんでした。"
 clipboard_files_internal_paste = "このTastyインスタンスに保存したファイルを貼り付けます。システムクリップボードは確認できませんでした。"
+clipboard_files_wayland_copy = "XWaylandがなく、TastyがネイティブWaylandで動作しているため、ファイルはこのTasty内にのみ保存され、ここでのみ貼り付けできます。Tastyの外部でXWaylandを有効にしてから、Tastyを再起動してください。"
+clipboard_files_wayland_paste = "XWaylandがなく、TastyがネイティブWaylandで動作しているため、他のアプリでコピーしたファイルを読み取れず、このTasty内に保存されたファイルを貼り付けます。Tastyの外部でXWaylandを有効にしてから、Tastyを再起動してください。"
+clipboard_files_wayland_x_failed_copy = "DISPLAYのXサーバーに接続できず、TastyがネイティブWaylandで動作しているため、ファイルはこのTasty内にのみ保存され、ここでのみ貼り付けできます。XサーバーまたはXWaylandの接続を確認してから、Tastyを再起動してください。"
+clipboard_files_wayland_x_failed_paste = "DISPLAYのXサーバーに接続できず、TastyがネイティブWaylandで動作しているため、他のアプリでコピーしたファイルを読み取れず、このTasty内に保存されたファイルを貼り付けます。XサーバーまたはXWaylandの接続を確認してから、Tastyを再起動してください。"
 input_queue_full = "処理中に入力が多く届いたため、一部を受け付けられませんでした。もう一度入力してください。"
-bashrc_save_failed = "Tastyモードの bashrc を保存できませんでした — 編集は反映されていません: {}"
 # 설정 변경 결과. 사용자가 바꾼 설정에만 띄운다. {} 에는 영어 사유가 들어간다.
 settings_not_applied = "設定を適用できませんでした: {}"
 settings_not_saved = "設定は今回の実行にだけ適用され、保存できなかったため再起動すると失われます: {}"
 char_limit_notice = "({}文字制限)"
 copied = "コピーしました"
+cut = "切り取りました"
 copied_osc52 = "コピーしました (OSC 52)"
 copied_path = "パスをコピーしました"
 copied_files = "ファイルをコピーしました"
@@ -1390,6 +1514,7 @@ screenshot_copied = "スクリーンショットの画像とパスをクリッ�
 screenshot_path_only = "スクリーンショットのパスをクリップボードにコピーしました。画像はコピーできませんでした: {}"
 screenshot_copy_failed = "スクリーンショットを保存しましたが、クリップボードにコピーできませんでした: {}"
 # 캡처 도구가 파일 없이 끝났다. 사용자가 취소했을 수도 있어 오류로 표현하지 않는다.
+screenshot_cancelled = "スクリーンショットをキャンセルしました。クリップボードは変更されませんでした。"
 screenshot_not_taken = "スクリーンショットは撮影されませんでした。"
 screenshot_tool_unavailable = "使用できるスクリーンショットツールがありません: {}"
 screenshot_tool_failed = "スクリーンショットツールが失敗しました: {}"
@@ -1430,6 +1555,7 @@ handler_refused = "ハンドラー '{}' はフックから実行できません:
 not_queued = "'{}' を実行できませんでした: {}"
 no_injector = "Tasty のコマンド経路の準備ができていなかったため、'{}' を実行できませんでした。"
 spawn_failed = "'{}' を起動できませんでした: {}"
+shell_not_queued = "'{}' は、すでに {} 件のフックコマンドが起動待ちだったため、実行できませんでした。"
 sequence = "'{}': {}"
 step_failed = "ステップ {} が失敗: {}"
 step_not_run = "ステップ {} は実行されず: {}"
@@ -1479,18 +1605,26 @@ body = "JavaScript が必要なボタンやメニューが反応しない場合�
 body_remote = "JavaScript が必要なボタンやメニューが反応しない場合があります。許可はこのドキュメントだけに、Tasty を再起動するまで適用されます。ドキュメント内のスクリプトは実行されますが、ネットワークのスクリプトにはリモートコンテンツの許可も必要です。"
 action = "このドキュメントで許可"
 reloading = "スクリプトを許可して再読み込み中"
-action_loading = "ドキュメントの読み込みが終わると使用できます"
+action_loading = "読み込みが終わると使用できます"
 marker_blocked = "スクリプトはブロックされています。クリックすると案内を再表示します。"
 marker_allowed = "Tasty を再起動するまで、このドキュメントのスクリプトは許可されています"
+title_web = "このページではスクリプトはブロックされます"
+body_web = "このページはスクリプトを使用している可能性があり、JavaScript が必要なボタンやメニューが反応しない場合があります。許可は今回のページ表示中のみ適用され、ページを再読み込みすると許可を再度確認します。"
+action_web = "このページのスクリプトを許可"
+marker_allowed_web = "今回のページ表示中のみスクリプトが許可され、ページを再読み込みすると再びブロックされます"
 
 [banner.html_remote]
 title = "このドキュメントのリモートコンテンツはブロックされています"
 body = "ネットワークのスタイルシート、画像、フォント、フレーム、スクリプトは読み込まれないため、ページが不完全に見える場合があります。許可はこのドキュメントだけに、Tasty を再起動するまで適用されます。"
 action = "リモートコンテンツを許可"
 reloading = "リモートコンテンツを許可して再読み込み中"
-action_loading = "ドキュメントの読み込みが終わると使用できます"
+action_loading = "読み込みが終わると使用できます"
 marker_blocked = "リモートコンテンツはブロックされています。クリックすると案内を表示します。"
 marker_allowed = "Tasty を再起動するまで、このドキュメントのリモートコンテンツは許可されています"
+title_web = "このページではリモートコンテンツはブロックされます"
+body_web = "ネットワークのスタイルシート、画像、フォント、フレーム、メディアは読み込まれないため、ページが不完全に見える場合があります。許可は今回のページ表示中のみ適用され、ページを再読み込みするとリモートコンテンツは再びブロックされます。スクリプトの実行許可は別途確認します。"
+body_web_sandbox_off = "ネットワークのスタイルシート、画像、フォント、フレーム、メディア、スクリプトは読み込まれないため、ページが不完全に見える場合があります。許可は今回のページ表示中のみ適用され、ページを再読み込みするとリモートコンテンツは再びブロックされます。"
+marker_allowed_web = "今回のページ表示中のみリモートコンテンツが許可され、ページを再読み込みすると再びブロックされます"
 
 [port_scanner]
 heading = "受信ポート"
@@ -1602,6 +1736,7 @@ filter_deselect_all = "すべて解除"
 filter_reset = "リセット"
 filter_apply = "適用"
 filter_unknown = "不明"
+filter_empty = "プロトコルがありません。"
 profile_filter_empty = "選択したプロトコルに一致するプロファイルがありません。フィルターを調整またはリセットしてください。"
 local_ssh_heading = "SSH 設定に登録されたホスト"
 local_ssh_empty = "~/.ssh/config にホストがありません。"
@@ -1634,6 +1769,7 @@ attach_profile_missing_hint = "参照する ssh プロファイルが見つか�
 err_ssh_ref_empty = "参照する ssh プロファイルを選択してください。"
 
 [command_palette]
+unavailable_no_surface = "このコマンドを実行するにはサーフェスを選択してください"
 heading = "コマンドパレット"
 placeholder = "入力してコマンドを検索…"
 no_results = "一致するコマンドがありません"
@@ -1663,6 +1799,14 @@ state_db_title = "最近使った項目とチュートリアルの進行状況�
 state_db_body = "{} Tasty は動作を続けます。ターミナルとレイアウトの復元には影響しませんが、以前に保存した最近使ったファイルの一覧とチュートリアルの進行状況を読み込めず、この実行中の変更は保存されません。ファイルはそのまま残しています。"
 memory_fallback_title = "エージェントのデータは Tasty を終了するまでしか保持されません"
 memory_fallback_body = "memory.db を開けませんでした ({})。Tasty は一時的なメモリ上のストアで動作を続けます。これ以降に保存する memory 項目、エージェントのタスク、承認、surface メタデータ、テレメトリ、セッションは Tasty を終了すると失われます。ファイルはそのまま残しています。"
+
+[telemetry_notice]
+anomaly_title = "異常検出: {0} ({1})"
+anomaly_window = "{0} 秒の判定ウィンドウ"
+anomaly_rss_samples = "連続増加サンプル {0} 個"
+cap_title = "'{0}' のコスト上限に到達"
+cap_approval_title = "'{0}' のコスト上限に到達 — 承認が必要"
+cap_approval_hint = "承認後、`tasty telemetry cap reset --id {0}` で上限の発動状態を解除してください。"
 
 [db_error]
 title = "データベース初期化エラー"
@@ -1749,7 +1893,7 @@ reason_permission = "このディレクトリを読み取る権限がありま�
 
 [filepicker.error_conn]
 title = "接続が切断されました"
-reconnect = "再接続"
+reconnect = "再試行"
 session_lost = "リモートセッションは既に切断されています。"
 timeout = "リモートホストが時間内に応答しませんでした。"
 
@@ -1791,8 +1935,8 @@ done = "完了"
 saved = "自動保存"
 
 [preset.edit]
-dag_id = "DAG ID"
-dag_id_hint = "空欄ならワークスペースの進行中 DAG に追従します"
+workflow_id = "ワークフロー ID"
+workflow_id_hint = "空欄ならワークスペースの進行中ワークフローに追従します"
 kind = "種類"
 cwd = "作業ディレクトリ"
 startup = "起動コマンド"
@@ -1849,7 +1993,7 @@ cancel_button = "キャンセル"
 
 # 호스트 종류의 표시명. 플러그인 종류는 플러그인의 surface.kind.* 번역을 사용한다.
 [surface.kind]
-dag_graph = "DAG"
+workflow_graph = "ワークフロー"
 terminal = "ターミナル"
 empty = "空"
 explorer = "エクスプローラー"
@@ -1859,6 +2003,7 @@ explorer = "エクスプローラー"
 withdrawn = "新しい '{}' サーフェスを開けません: 提供していたプラグイン ({}) がオフになっているか、まだ再接続されていません。"
 
 [attach]
+path_format_guessed = "リモートの Tasty がパス形式を通知しなかったため、{} と推定しました。"
 held_title = "別の場所で接続中"
 held_body = "この画面は別のクライアントが占有しています。"
 held_workspace_title = "ワークスペース接続中"
@@ -1897,10 +2042,7 @@ mirror_capture_unconfirmed = "スクリーンショットのコピーが確認�
 mirror_disconnected = "リモート接続が切断されました。ミラーワークスペースを閉じました。"
 # 매핑된 워크스페이스와 scrollback을 유지한 채 자동 재연결을 시도한다.
 mirror_reconnecting = "リモート接続が切断されました。再接続を試みています…"
-mirror_reconnected = "リモートワークスペースに再接続しました。"
 mirror_desynced = "リモート画面の一部を取りこぼしました。取り直しています…"
-# 자동 재시도는 끝났지만 워크스페이스를 다시 선택하면 재시도할 수 있다.
-mirror_reconnect_giveup = "何度か試しましたが再接続できませんでした。このワークスペースを離れてから戻ると再試行します。"
 # サーバーがミラーしたワークスペースとそのプロセスを閉じ、ローカルのミラーも片付けた。
 workspace_closed_on_server = "リモートの Tasty でワークスペースを閉じました。"
 # 接続がないか再接続中なので閉じる要求を送っていない。サーバーは変わっていない。
@@ -1917,6 +2059,10 @@ workspace_close_unknown = "サーバーが閉じたことを確認する前に�
 title = "ファイルを受信中"
 # 진행 상황 보기만 닫으며 전송은 계속한다.
 cancel = "キャンセル"
+# 다운로드 후 실행의 진행 제목이다.
+title_download_run = "ローカルで開くためにダウンロード中"
+# 다운로드를 멈추고 받은 부분을 지운다.
+stop = "ダウンロードを停止"
 
 [transfer.error]
 title = "転送に失敗しました"
@@ -1924,11 +2070,46 @@ title = "転送に失敗しました"
 body_suffix = " を受信できませんでした。"
 dismiss = "閉じる"
 retry = "再試行"
+# 다운로드 후 실행의 실패 제목이다.
+title_download_run = "ダウンロード失敗"
+
+[download_run.dialog]
+title = "リモートホストにこのファイルを開けるハンドラがありません"
+description = "このファイルをこのコンピュータにダウンロードし、ローカルに設定されたハンドラで開きますか？リモートホストのファイルはそのまま保持されます。"
+single_file = "ファイル1つのみ対応しています。フォルダーには対応していません。"
+run = "ダウンロードして実行"
+cancel = "キャンセル"
+unsupported_server = "リモートホストの Tasty が古いため、ファイルを送信できません。リモートホストの Tasty を更新すると「ダウンロードして実行」を使用できます。"
+
+[download_run.large]
+title = "1 MiB を超えるファイルをダウンロードしますか？"
+# {} 는 올림한 크기(예 3.2 MiB)다.
+body = "ファイルサイズは {} で、1 MiB を超えています。ダウンロードに時間がかかる場合があります。"
+
+[download_run.reason]
+directory = "フォルダーには対応していません。「ダウンロードして実行」はファイル1つのみ対応しています。"
+not_regular = "対象は通常のファイルではないため、ダウンロードできません。"
+not_found = "リモートホストにファイルが存在しなくなりました。"
+permission_denied = "リモートホストでファイルの読み取り権限が拒否されました。"
+changed = "ダウンロード中にリモートホストのファイルが変更されました。"
+io = "リモートホストでファイルを読み取れませんでした。"
+disconnected = "ダウンロード中にリモートホストとの接続が切れました。"
+local_write = "このコンピュータでファイルを書き込めませんでした。"
+timeout = "ダウンロード中にリモートホストが時間内に応答しませんでした。"
+bad_response = "リモートホストが想定と異なる形式のファイルデータを送信しました。"
+not_attached = "このクライアントがもうワークスペースに接続されていないため、リモートホストがダウンロードを拒否しました。"
 
 [webview]
 no_page = "ページが読み込まれていません"
 loading = "読み込み中…"
 error = "読み込みに失敗しました"
+native_wayland = "XWaylandがなく、TastyがネイティブWaylandで動作しているため、このビューを表示できません。"
+native_wayland_sub = "Tastyの外部でXWaylandを有効にしてから、Tastyを再起動してください。"
+native_wayland_x_failed = "DISPLAYのXサーバーに接続できず、TastyがネイティブWaylandで動作しているため、このビューを表示できません。"
+native_wayland_x_failed_sub = "XサーバーまたはXWaylandの接続を確認してから、Tastyを再起動してください。"
+gdk_backend = "Tastyの起動環境のGDK_BACKEND設定でX11が使えないため、このビューとトレイアイコンは使えません。"
+gdk_backend_sub = "Tastyの起動環境からGDK_BACKENDを削除してから、Tastyを再起動してください。"
+gtk_init_failed = "GTKの初期化に失敗したため、このビューとトレイアイコンは使えません。"
 
 [ssh.port_discovery]
 connection_failed = "SSH 接続に失敗しました(ネットワークまたは認証の問題の可能性があります)。"
@@ -1960,6 +2141,9 @@ header = "{} のリモートワークスペース (合計{}件):"
 row_free = "  #{} {} (pane={}, busy={}) — 未占有"
 row_attached = "  #{} {} (pane={}, busy={}) — client {} が占有中"
 
+[cli.remote_disconnect]
+already_disconnected = "ワークスペース {} はすでに接続が切れています。何も変更されていません。"
+
 [cli.remote_new_workspace]
 create_failed = "リモートワークスペースの作成に失敗しました (対象={})"
 serialize_failed = "作成したリモートワークスペースのJSONシリアライズに失敗しました"
@@ -1969,12 +2153,10 @@ created = "リモートワークスペース #{} '{}' を作成しました — 
 [cli.remote_profile]
 unknown_shell = "不明な --shell '{}' (powershell|cmd|bash|zsh|auto)"
 ssh_added = "追加: ssh プロファイル '{}' ({})。"
-ssh_updated = "更新: ssh プロファイル '{}' ({})。"
 attach_ref_xor_host = "--ssh-ref と --host は同時に指定できません。接続方法をどちらか選んでください。"
 attach_needs_ref_or_host = "tasty-attach には --ssh-ref <name> または直接指定した --host が必要です。"
 attach_ref_missing = "警告: 参照先の ssh プロファイル '{}' はまだ存在しません (後から追加できます)。"
 attach_added = "追加: tasty-attach プロファイル '{}'。"
-attach_updated = "更新: tasty-attach プロファイル '{}'。"
 list_empty = "保存されたリモートプロファイルがありません (tasty tool remote-profile add-ssh ...)。"
 list_header = "名前             種類          ホスト/参照              詳細             状態"
 not_found = "リモートプロファイル '{}' が見つかりません。"
@@ -2060,6 +2242,14 @@ scope_required = "エラー: 保存範囲を指定してください。--scope <
 goal_surface_required = "エラー: サーフェスを指定してください。--surface <id> を使うか、tasty ターミナル内で実行してください (TASTY_SURFACE_ID)。"
 
 [cli.agent]
+workflow_def_error = "エラー: {}"
+workflow_def_no_home = "Tasty データフォルダーを決定できません。"
+workflow_def_bad_name = "'{}' は定義名として使えません。英小文字、数字、'_'、'-' で 1〜64 文字にしてください。"
+workflow_def_bad_version = "'{}' はバージョンとして使えません。英字、数字、'.'、'_'、'-' で 1〜64 文字にし、'.' で始めないでください。"
+workflow_def_not_object = "ワークフロー定義は JSON オブジェクトでなければなりません。"
+workflow_def_no_name = "定義に `name` がありません。--name で名前を指定してください。"
+workflow_def_not_found = "'{}' に一致する保存済みワークフロー定義がありません。`tasty agent workflow-def-list` で確認してください。"
+workflow_def_delete_needs_version = "'{}@VERSION' でバージョンを指定するか、すべてのバージョンを削除するには --all を付けてください。"
 inputs_empty = "エラー: --inputs にタスク ID を 1 つ以上指定してください"
 command_workspace_id_overridden = "--command JSON の workspace_id({}) が --workspace フラグの値({}) と異なるため {} で上書きしました"
 flag_file_read_failed = "エラー: {} を読み込めませんでした ({} 用): {}"
@@ -2068,6 +2258,7 @@ purge_filter_required = "エラー: --states または --older-than-ms を指定
 metadata_not_object = "エラー: --concurrency-limit と併用するには --metadata は JSON オブジェクトである必要があります"
 metadata_semaphore_conflict = "エラー: --metadata に既に 'semaphore' が設定されています — 削除するか --concurrency-limit を外してください"
 report_address_missing = "エラー: report アドレスがありません。--address を指定するか、タスクランナーが起動したプロセス (TASTY_TASK_REPORT があります) から実行してください。"
+input_address_missing = "エラー: 入力待ちのアドレスがありません。--address を指定するか、タスクランナーが起動した `run` タスク (TASTY_TASK_INPUT があります) から実行してください。"
 report_address_invalid = "エラー: {}"
 report_usage = """
 タスク report: 実行中のタスク試行に記録を残します。
@@ -2082,7 +2273,7 @@ report_usage = """
 - append 上限 (設定で変えていなければ 1 KiB) を超える項目は切り詰められ omit_by_limit が付きます。試行のブロックがいっぱいになると、以降の記録は omitted_appends として数えるだけです。どちらの場合もコマンドは成功し何も出力しないため、標準出力がタスクの結果になるコマンドの中で使っても結果に影響しません。
 - 試行の実行中だけ受け付けます。試行が終わるとアドレスは閉じられ、コマンドは失敗します。
 - run タスクはこのコマンドの代わりに ::tasty-report:: で始まる標準エラー行を出力してもかまいません。
-- report の参照: tasty agent dag-report <DAG ID> [--task <タスク ID> [--attempt <番号>]]"""
+- report の参照: tasty agent workflow-report <ワークフロー ID> [--task <タスク ID> [--attempt <番号>]]"""
 
 [cli.telemetry]
 tags_not_object = "エラー: --tags は有効な JSON オブジェクトである必要があります: {}"
@@ -2120,6 +2311,7 @@ frame_tag_mismatch = "フレーム {}: Data タグではなく {} を受信し�
 frame_echo_mismatch = "フレーム {}: echo の値が一致しません — 送信 {}、受信 {}"
 
 [cli.plugin_cli]
+invalid_children_format = "`--format` の値 '{}' は無効です。`table` または `json` を使用してください"
 manifest_skipped = "警告: {} のプラグインマニフェストをスキップしました: {}"
 name_shadows_host_command = "警告: プラグイン CLI コマンド '{}' は登録しませんでした。同名の tasty 組み込みコマンドが既に存在します"
 no_subcommand = "サブコマンドが指定されていません"
@@ -2145,7 +2337,13 @@ enable_waiting = "プラグイン '{}' はまだ起動中です (起動の世代
 enable_failed = "プラグイン '{}' を起動できませんでした ({}): {}。詳細は tasty plugin logs {} で確認してください。"
 enable_cancelled = "プラグイン '{}' は接続する前にオフまたは再起動されました"
 enable_still_starting = "プラグイン '{}' は {} 秒経っても起動中です。tasty plugin show {} で確認してください"
-unverified_refused = "警告: プラグイン '{}' は未検証です — {} Tasty はこのプラグインの作成者も、ファイルが改変されていないことも確認できません。プラグインはあなたのアカウントの権限で動くプログラムで、ファイルの読み書き、ネットワークの使用、他のプログラムの起動ができます。権限一覧は、プラグインが Tasty に要求できる範囲を制限するだけです。何もインストールしていません。\n入手元を信頼できる場合は、次のコマンドでそれでもインストールできます:\n  tasty plugin install --allow-unverified {}"
+review_install = "{} {} をインストールします。{}"
+review_update = "{} {} を更新します。{}"
+review_remove = "{} {} を削除します。"
+review_excluded = "{} を除外しました。{}"
+review_certified = "パッケージ全体が認証済みです。"
+review_partial = "一部のプラグインを更新できませんでした。"
+unverified_refused = "警告: プラグイン '{}' は未検証です — {} Tasty はこのプラグインの作成者も、ファイルが改変されていないことも確認できません。プラグインはあなたのアカウントの権限で動くプログラムで、ファイルの読み書き、ネットワークの使用、他のプログラムの起動ができます。何もインストールしていません。\n入手元を信頼できる場合は、次のコマンドでそれでもインストールできます:\n  tasty plugin install --allow-unverified {}"
 unverified_cause_unknown_key = "信頼済みでない鍵で署名されています。"
 unverified_cause_missing_pubkey = "署名はありますが、発行者の公開鍵ファイル (tasty-plugin.toml.pub) がないか読み取れません。"
 unverified_cause_unsigned = "署名がありません。"
@@ -2175,16 +2373,16 @@ attach_profile_not_found = "tasty-attach プロファイル '{}' が見つかり
 surface_workspace_exclusive = "surface と --workspace は同時に使用できません。"
 raw_workspace_exclusive = "--raw は workspace attach と同時に使用できません (多重化ストリーム)。"
 attach_target_required = "attach 対象が必要です: <surface_id> または --workspace <id>。"
-ssh_profile_exclusive = "--ssh と --profile は同時に使用できません。"
-remote_attach_target_required = "リモート attach 対象が必要です (--ssh または --profile)。ローカル attach は `tasty debug attach` (debug ビルド) を使用してください。"
-remote_check_target_required = "リモート check 対象が必要です (--ssh または --profile)。"
+
+[cli.argv]
+not_utf8 = "エラー: {} 番目の引数に無効な UTF-8 が含まれています。プログラム名の直後の引数を 1 番として数えます。何も実行しておらず、送信もしていません。"
+program_not_utf8 = "エラー: プログラム名 (argv[0]) に無効な UTF-8 が含まれています。何も実行しておらず、送信もしていません。"
 
 [cli.attach]
 attached_surface = "サーフェス {} に接続しました (client_id={}, {}x{})"
 attached_workspace = "ワークスペース {} に接続しました (client_id={}, ターミナル {} 個、プレースホルダー {} 個)"
 port_discovery_failed_retry = "リモートポートの検出に失敗しました: {} — 少し待って再試行します"
 tunnel_failed_retry = "SSH トンネルの接続に失敗しました: {} — 少し待って再試行します"
-tunnel_established = "ssh トンネルを確立しました: 127.0.0.1:{} -> {}:{}"
 disconnected_reconnect = "接続が切断されました。少し待ってから再接続を試みます。"
 send_requires_send_to = "ワークスペースモードで --send を使うには --send-to <surface_id> が必要です。今回の --send は無視します。"
 force_detached = "サーバーが強制的に接続を切断しました"
@@ -2194,6 +2392,7 @@ unexpected_first_frame = "attach Control フレームを期待しましたが {}
 rejected = "attach が拒否されました: {}"
 workspace_rejected = "workspace attach が拒否されました: {}"
 unexpected_control_event = "予期しない attach control イベントです: {}"
+incompatible = "リモートの Tasty は実行中の Tasty と互換性がないため、attach しませんでした"
 
 [command_index.cap.soft]
 title = "コマンド履歴が大量です"
@@ -2208,7 +2407,6 @@ title = "コマンド履歴の上限に到達"
 body = "このサーフェスがコマンド履歴の上限に達したため、新しいコマンドは記録されません。"
 
 [workspace_category]
-heading = "カテゴリ"
 new_category = "新しいカテゴリ"
 rename_category = "カテゴリ名を変更"
 delete_category = "カテゴリを削除"
@@ -2216,8 +2414,6 @@ collapse_all = "すべて折りたたむ"
 expand_all = "すべて展開"
 move_to_category = "カテゴリへ移動"
 add_workspace = "ワークスペースを追加"
-collapse = "折りたたむ"
-expand = "展開"
 delete_confirm_title = "カテゴリを削除しますか？"
 delete_confirm_body = "{} を削除しますか？中の {} 個のワークスペースは削除されず、「ワークスペース」へ移動します。"
 
@@ -2239,16 +2435,6 @@ tab_switch = "タブ切り替え (タブ上に番号を表示)"
 workspace_switch = "ワークスペース切り替え (ワークスペース上に番号を表示)"
 category_switch = "カテゴリ切り替え (カテゴリヘッダー上に番号を表示)"
 link_click = "修飾キー+クリックでリンクを開く"
-
-[remote.refusal]
-# {} 자리에 매핑 대상(프로필 이름 또는 host:port)이 mono 글꼴로 들어간다.
-title = "リモートに接続していません — {}"
-self = "このマッピングは実行中の Tasty 自身を指しているため、接続しませんでした。"
-profile_missing = "この名前の SSH プロファイルはありません。"
-unresolved = "接続先を解決できませんでした。"
-hint = "このワークスペースのマッピングを変更するか削除してください。"
-remove = "マッピングを削除"
-dismiss = "閉じる"
 
 [remote.size_sync]
 # 원격 attach mirror 의 터미널 크기 동기화가 자동 재시도 뒤에도 실패했을 때의 Workspace 배너.
@@ -2291,6 +2477,7 @@ self_instance = "このプロファイルは実行中のこのTasty自身を指�
 try_again = "再試行"
 cancel = "キャンセル"
 stop = "中断"
+chain_badge = "ミラー"
 
 [tutorial]
 btn_try = "操作する"
@@ -2303,7 +2490,7 @@ btn_back = "戻る"
 btn_skip = "一覧"
 btn_done = "完了"
 topic_basics_title = "画面の構造を知る"
-topic_basics_desc = "ワークスペース・ペイン・タブ・サーフェスと2段階の分割。"
+topic_basics_desc = "ワークスペース一覧、ツール、プラグイン、設定の場所を確認します。"
 step_workspace_title = "ワークスペース"
 step_workspace_body = "作業に使うペインとタブをまとめる場所です。サイドバーでワークスペースを切り替えられます。"
 step_tab_title = "タブ"
@@ -2315,7 +2502,7 @@ step_surface_body = "ターミナルや文書を表示する作業領域です�
 
 step_summary_title = "2つの分割方法"
 step_summary_body = "ペイン分割では独立したタブバーができます。サーフェス分割では現在のタブ内を分けます。タブを切り替えると、そのタブの配置が表示されます。"
-topic_practice_title = "分割とタブ切り替えを練習する"
+topic_practice_title = "レイアウトを分割する"
 topic_practice_desc = "専用ワークスペースで2種類の分割を練習します。"
 step_prepare_title = "練習用ワークスペースを作る"
 step_prepare_body = "下のボタンで新しいターミナルワークスペースを作ります。終了後も残るので、そのまま使うか自分で閉じられます。再開時は新しい練習用ワークスペースを作ります。"
@@ -2326,11 +2513,9 @@ step_new_tab_body = "練習中のペインのタブバーで + を押すか、�
 step_switch_tab_title = "最初のタブに戻る"
 step_switch_tab_body = "最初にサーフェスを分割したタブをクリックしてください。そのタブの分割配置が戻ります。"
 step_split_pane_title = "ペインを分割する"
-step_split_pane_body = "練習中のペインで下のショートカットかタブバーメニューを使ってペインを分割してください。新しい領域に独立したタブバーができます。"
+step_split_pane_body = "練習中のペインで下のショートカットかコマンドパレットを使ってペインを分割してください。新しい領域に独立したタブバーができます。"
 step_practice_done_title = "2段階の分割を体験しました"
 step_practice_done_body = "ペインごとにタブがあり、タブごとにサーフェスの配置があります。練習用ワークスペースは残ります。サイドバーから元の作業に戻れます。"
-topic_commands_title = "コマンドとショートカットを探す"
-topic_commands_desc = "パレットと現在のショートカットを確認します。"
 step_palette_title = "コマンドパレットを開く"
 step_palette_body = "作業領域をクリックし、下のショートカットかツールメニューからコマンドパレットを開いてください。名前で検索できます。パレットを閉じると案内に戻ります。"
 step_bindings_title = "自分のショートカット"
@@ -2340,6 +2525,7 @@ step_commands_done_body = "パレットで機能を検索し、設定でショ�
 target_missing = "対象の領域が表示されていません。練習用ワークスペースに戻るか、一覧からやり直してください。"
 binding_label = "現在のショートカット"
 binding_unset = "未設定 — メニューを使ってください"
+binding_unset_palette = "未設定 — コマンドパレットを使ってください"
 action_done = "確認できました。「次へ」で進んでください。"
 save_error = "進行状況を保存できませんでした。一覧を開き直して再試行できます。"
 setup_error = "練習用ワークスペースを作成できませんでした。再試行してください。"
@@ -2350,18 +2536,91 @@ btn_replay = "もう一度"
 status_done = "完了"
 status_progress = "途中"
 status_new = "未開始"
+track_basic = "基本"
+track_advanced = "上級"
+track_depth = "応用"
+track_custom = "カスタム"
+custom_empty = "有効なプラグインが提供するチュートリアルはありません。"
+topic_layout_title = "レイアウトを理解する"
+topic_layout_desc = "サンプルでペイン、タブ、サーフェスの関係を確認します。"
+topic_workflow_title = "レイアウトで作業を効率化する"
+topic_workflow_desc = "作業とログを並べ、配置を再利用します。"
+topic_explore_title = "Explorer でファイルを探す"
+topic_explore_desc = "フォルダー移動とプレビューを学びます。"
+topic_handler_title = "ファイルハンドラーを設定する"
+topic_handler_desc = "形式ごとに開き方を選びます。"
+topic_capture_title = "Tasty で画面をキャプチャする"
+topic_capture_desc = "範囲を選んで撮影し、貼り付けます。"
+topic_pipeline_title = "タスクパイプラインを使う"
+topic_pipeline_desc = "タスクをつなぎ、ワークフローで結果を確認します。"
+topic_remote_title = "リモート環境を手元で使う"
+topic_remote_desc = "接続設定の順序とリモートの表示を確認します。"
+topic_extensions_title = "プラグインでカスタマイズする"
+topic_extensions_desc = "プラグインを有効にして機能を探します。"
+topic_scripts_title = "スクリプトでカスタマイズする"
+topic_scripts_desc = "Lua スクリプトを登録して繰り返し作業に使います。"
+step_sidebar_list_title = "ワークスペース一覧"
+step_sidebar_list_body = "この一覧でワークスペースを選ぶと、その作業画面が開きます。"
+step_sidebar_groups_title = "ワークスペースのグループ"
+step_sidebar_groups_body = "設定 → 一般でワークスペースのカテゴリーを有効にすると、プロジェクト別にまとめられます。"
+groups_enabled = "カテゴリーは有効です。設定 → 一般で無効にすると、グループが解除され、一つの一覧にまとまります。"
+step_sidebar_tools_title = "ツール"
+step_sidebar_tools_body = "ツールからコマンドパレット、待受ポート一覧、このチュートリアルを開けます。"
+step_sidebar_plugins_title = "プラグイン"
+step_sidebar_plugins_body = "インストール済みのプラグインを確認し、使うものを有効にします。"
+step_sidebar_settings_title = "設定"
+step_sidebar_settings_body = "ここで言語、テーマ、ショートカット、ワークスペースのグループ設定を変更できます。"
+step_example_intro_title = "サンプルワークスペース"
+step_example_intro_body = "この例には二つのペインがあります。一方のタブを切り替えても、もう一方は表示されたままです。"
+step_arrange_title = "作業とログを並べる"
+step_arrange_body = "片方のペインにログを開き、もう一方で作業します。ログを表示したまま作業タブだけ切り替えられます。"
+step_reuse_title = "配置を再利用する"
+step_reuse_body = "サイドバーのワークスペースを右クリックしてプリセットに保存します。次回はそのプリセットを適用して同じ配置で始められます。"
+step_browse_title = "Explorer を開く"
+step_browse_body = "コマンドパレットから Explorer を開きます。フォルダーをダブルクリックすると中身が表示されます。"
+step_preview_title = "ファイルをプレビューする"
+step_preview_body = "ファイルを選び、ツールバーでプレビューを有効にします。幅が狭い場合はその他メニューにあります。"
+step_associate_title = "形式とハンドラーを選ぶ"
+step_associate_body = "設定のファイルハンドラーで使う形式を選び、開く動作を指定します。"
+step_open_file_title = "関連付けを試す"
+step_open_file_body = "設定を保存し、Explorer で対象形式のファイルをダブルクリックします。例えば Markdown 文書を Markdown Viewer で開けます。"
+step_capture_area_title = "撮影範囲を選ぶ"
+step_capture_area_body = "コマンドパレットからスクリーンショットをクリップボードにコピーする操作を選び、範囲を指定します。"
+step_paste_capture_title = "結果を貼り付ける"
+step_paste_capture_body = "結果の通知を確認し、画像を扱えるアプリに貼り付けます。パスだけがコピーされた場合は、その場所のファイルを開きます。"
+step_define_tasks_title = "タスクをつなぐ"
+step_define_tasks_body = "各段階をタスクにします。例えばテストの depends_on にビルドを指定し、出力が必要なら bindings で入力につなぎます。"
+step_inspect_workflow_title = "ワークフローを確認する"
+step_inspect_workflow_body = "tasty agent task-graph-submit で v2 グラフを登録し、task-run でランナーを起動します。ツールのワークフローでタスクの状態と結果を確認します。"
+step_ssh_profile_title = "SSH 接続プロファイル"
+step_ssh_profile_body = "ツール → リモート接続のプロファイルでホスト、ユーザー、SSH ポートを登録します。このガイドは接続せずに読み進められます。"
+step_attach_profile_title = "Attach プロファイル"
+step_attach_profile_body = "SSH プロファイルを参照する Attach プロファイルを保存します。実際に使うときはリモートで Tasty を起動し、サイドバーのリモートワークスペース追加から対象を選びます。"
+step_remote_badge_title = "リモートの印を確認する"
+step_remote_badge_body = "画像の infra の下にある REMOTE がリモートワークスペースの印です。行を選ぶと手元のウィンドウにリモートの作業画面が表示されます。"
+step_plugin_manager_title = "プラグインを選ぶ"
+step_plugin_manager_body = "強調表示されたプラグインボタンからプラグインを開き、インストール済みのものを選びます。例えば Git Viewer を有効にすると変更を確認できます。"
+step_plugin_tools_title = "追加されたツールを探す"
+step_plugin_tools_body = "ツールの Git Viewer で変更ファイルを選ぶと差分を確認できます。プラグインが提供するガイドはカスタムタブにあります。"
+step_register_script_title = "Lua スクリプトを登録する"
+step_register_script_body = "設定のスクリプトで Lua ファイルを選び、名前を付けて保存します。ショートカット設定にその名前が表示されます。"
+step_bind_script_title = "繰り返す操作を割り当てる"
+step_bind_script_body = "ショートカットを割り当てて作業中に呼び出せます。イベントで実行する場合はフックに関連付けます。"
 
-[dag.header]
+[workflow.header]
 refresh = "今すぐ更新"
 progress = "{} / {} 完了"
-no_dag = "DAG なし"
+no_workflow = "ワークフローなし"
 entry = "{}（タスク {} 件）"
+# 자리표시자는 종결한 job 수와 전체 job 수다.
+job_progress = "ジョブ {} / {} 件完了"
 
-[dag.count]
+[workflow.count]
 skipped = "{} 件スキップ"
 not_selected = "(未選択 {} 件)"
+not_started = "{} 件未開始"
 
-[dag.runner]
+[workflow.runner]
 running = "ランナー · {} 件実行 · 待機 {} 件"
 idle = "ランナー停止 · 作業なし"
 stalled = "ランナー停止 · 待機 {} 件"
@@ -2370,32 +2629,32 @@ resume_hint_lead = "再開:"
 # 사용자가 셸에 붙여 넣는 명령이므로 번역하지 않는다.
 resume_hint_command = "tasty agent task-run --workspace <N> --action start"
 
-[dag.zoom]
+[workflow.zoom]
 in = "拡大"
 out = "縮小"
 fit = "全体表示"
 direction = "方向切替"
 
-[dag.lod]
+[workflow.lod]
 compact = "名前のみ表示 — 拡大すると状態が見えます"
 block = "状態ブロック表示 — 拡大すると名前が見えます"
 
-[dag.cycle]
+[workflow.cycle]
 lead = "循環依存を検出 — ランナーはタスク {} 件を進められません:"
 
-[dag.empty]
+[workflow.empty]
 none = "このワークスペースにタスクがありません"
 none_hint = "作成: `tasty agent task-create --workspace {} ...`"
-missing = "DAG が見つかりません: {}"
-missing_hint = "削除された可能性があります。ヘッダーから別の DAG を選択してください。"
+missing = "ワークフローが見つかりません: {}"
+missing_hint = "削除された可能性があります。ヘッダーから別のワークフローを選択してください。"
 
-[dag.popup]
-# DAG 목록 popup 의 검색 무매치. 자리표시자는 검색어다.
-no_match = "“{}” に一致する DAG はありません"
+[workflow.popup]
+# workflow 목록 popup 의 검색 무매치. 자리표시자는 검색어다.
+no_match = "“{}” に一致するワークフローはありません"
 no_match_hint = "フィルターを消すか、範囲をすべてのワークスペースに広げてください。"
-no_match_filtered = "現在のフィルターに一致する DAG はありません"
+no_match_filtered = "現在のフィルターに一致するワークフローはありません"
 
-[dag.status]
+[workflow.status]
 waiting = "待機"
 ready = "準備"
 running = "実行"
@@ -2406,29 +2665,33 @@ skipped = "スキップ"
 not_selected = "未選択"
 unknown = "不明"
 partially_failed = "一部失敗"
+job_not_started = "ジョブ未開始"
 
-[dag.rel]
+[workflow.rel]
 depends_on = "依存"
 fallback = "フォールバック"
 reduce = "結果をまとめる入力"
 binding = "入力の受け渡し"
 transition = "遷移"
+from_job = "ジョブの結果"
 
-[dag.kind]
+[workflow.kind]
 run = "実行"
 custom = "カスタム"
 reduce = "リデュース"
 wait_barrier = "バリア待機"
 agent = "エージェント"
+human_input = "手動入力"
 
-[dag.phase]
+[workflow.phase]
 # 실행 중 세부 단계. run 은 라벨 뒤에 붙는 후처리 실행 번호다.
 awaiting_input = "入力待ち"
 postprocessing = "後処理"
 retry_wait = "再試行待ち"
 run = " · {}回目"
+deadline_passed = "期限切れ"
 
-[dag.tooltip]
+[workflow.tooltip]
 # 노드 호버 첫 줄의 상태 라벨. 카드는 라틴 문자를 대문자로 쓰지만 툴팁은 시안 nodeTitle 처럼 문장형이다.
 waiting = "待機"
 ready = "準備"
@@ -2444,27 +2707,37 @@ awaiting_input = "入力待ち"
 postprocessing = "後処理"
 retry_wait = "再試行待ち"
 run = " · {}回目"
+job_not_started = "ジョブ未開始"
+deadline_passed = "期限切れ"
 
-[dag.why]
+[workflow.why]
 # 노드 호버의 이유 줄. lead 의 자리표시자는 이유 문구, awaiting 은 provider 와 대기 시간이다.
 lead = "理由: {}"
 not_selected = "上流の結果でこの経路は選ばれませんでした"
 upstream_failed = "上流のタスクが成功しませんでした"
 retry_or_cancel = "再実行またはキャンセルするとグラフが続行します。"
 awaiting = "{} セッションが入力を待っています · {}"
+# 자리표시자는 job 이름이다.
+job_not_started = "ジョブ {} が開始されなかったため"
+job_pending = "ジョブ {} の開始待ち"
+# input_* 의 마지막 자리표시자는 기다린 시간이고, declared_agent 의 첫 자리표시자는 provider 다.
+input_node = "応答待ち · {}"
+input_declared_agent = "{} セッションが応答を求めました · {}"
+input_declared_run = "コマンドが応答を求めました · {}"
+deadline_passed = "応答期限（{}）を経過"
 
-[dag.on_failure]
+[workflow.on_failure]
 abort = "中断"
 continue_downstream = "後続タスクを継続"
 fallback = "フォールバック"
 
-[dag.duration]
+[workflow.duration]
 sub_ten = "{}.{}秒"
 seconds = "{}秒"
 minutes = "{}分 {}秒"
 hours = "{}時間 {}分"
 
-[dag.detail]
+[workflow.detail]
 close = "詳細を閉じる"
 copy = "コピー"
 on_failure = "失敗時"
@@ -2482,25 +2755,118 @@ why_unknown = "不明の理由"
 # 자리표시자는 provider 와 대기 시간이다.
 awaiting_notice = "{} セッションが入力を待っています · {}。応答するとグラフが続行します。"
 open_session = "セッションを開く"
+job = "ジョブ"
+job_pending_note = "このタスクは保存済みで、ジョブ {} が開始されると利用できるようになります。実行に属するタスクを参照できるのは、同じ実行に属するタスクだけです。"
+job_not_started_note = "ジョブ {} が開始されなかったため、スキップしました。"
+wait_closed = "待機が終了した理由"
 
-[dag_list]
-tools_menu_item = "タスク DAG"
-title = "タスク DAG"
+[workflow.input.closed]
+input_timeout = "期限内に応答なし"
+cancelled = "応答待機中に取消"
+host_restart = "応答待機中に Tasty が再起動し、応答を求めたセッションが利用できなくなりました"
+
+[workflow.budget]
+label = "リソース待ち"
+tooltip = "リソース上限に余裕ができるまで待機"
+why_caption = "待機理由"
+held_for = "確保対象"
+
+[workflow.budget.why]
+insufficient_cpu = "リソース上限内で CPU の空き不足"
+insufficient_memory = "リソース上限内でメモリの空き不足"
+insufficient_both = "リソース上限内で CPU とメモリの両方が不足"
+protected_for = "より長く待っている別のリクエスト用に確保済み"
+no_candidate = "要求量がリソース上限を超えているため、上限の変更待ち"
+memory_pressure = "システムの空きメモリが新規リクエストの受付しきい値未満"
+blocked_by_direct = "このリクエスト用に確保したリソースを、直接開始したセッションが使用中"
+
+[workflow.input]
+# notice_* 의 마지막 자리표시자는 기다린 시간이고, declared_agent 의 첫 자리표시자는 provider 다.
+notice_node = "応答待ち · {}。下のコマンドで応答するとグラフが続行します。"
+notice_declared_agent = "{} セッションが応答を求めました · {}。下のコマンドで応答するとグラフが続行します。"
+notice_declared_run = "コマンドが応答を求めました · {}。下のコマンドで応答するとグラフが続行します。"
+prompt = "質問"
+choices = "選択肢"
+deadline = "応答期限"
+time_left = "残り {}"
+answer_with = "応答コマンド"
+copy_command = "応答コマンドをコピー"
+# 자리표시자는 기한 시각이다.
+deadline_passed_notice = "応答期限（{}）を過ぎました。応答は受け付けません。ランナーが再開すると待機が終了します。"
+
+[workflow.run_state]
+open = "ラン受付中"
+closed = "ラン終了"
+
+[workflow.job_detail.when]
+all_succeeded = "すべての依存ジョブが成功したとき"
+all_finished = "すべての依存ジョブが終了したとき"
+
+[workflow.job_detail]
+kind_tag = "ジョブ"
+start_condition = "開始条件"
+tasks = "タスク"
+# 자리표시자는 종결한 task 수와 전체 task 수다.
+tasks_value = "{} / {} 終了"
+job_id = "ジョブ ID"
+needs = "依存"
+needs_none = "依存ジョブなし · ワークフローの実行と同時に開始"
+why_not_started = "未開始の理由"
+not_started_body = "以下の依存ジョブが開始条件を満たさずに終了したため、このジョブとそのタスクは開始されませんでした。"
+why_active = "アクティブのままの理由"
+why_active_body = "以下のタスクを含め、このジョブのすべてのタスクが終了状態になるとジョブが終了します。"
+judgment_pending_notice = "すべてのタスクが終了状態です。ランナーはこのジョブの結果を確定する前に停止しました。次にランナーまたは Tasty が起動したときに結果が確定します。"
+
+[workflow.job_why]
+# 자리표시자는 기다리는 선행 job 이름들이다.
+pending = "{} の終了待ち"
+not_started = "依存ジョブが開始条件を満たさずに終了"
+# 자리표시자는 종결하지 않은 task 수다.
+waiting_on = "未終了のタスク {} 件"
+judgment_pending = "結果を確定する前にランナーが停止"
+
+[workflow.job_tooltip]
+pending = "待機"
+active = "アクティブ"
+succeeded = "成功"
+failed = "失敗"
+cancelled = "取消"
+not_started = "未開始"
+judgment_pending = "結果確定待ち"
+
+[workflow.job_status]
+pending = "待機"
+active = "アクティブ"
+succeeded = "成功"
+failed = "失敗"
+cancelled = "取消"
+not_started = "未開始"
+judgment_pending = "結果確定待ち"
+
+[workflow_list]
+tools_menu_item = "ワークフロー"
+title = "ワークフロー"
 back = "一覧に戻る"
-search_placeholder = "DAG を絞り込む…"
+search_placeholder = "ワークフローを絞り込む…"
 status_any = "すべての状態"
 # 자리표시자는 선택한 상태 개수다.
 status_some = "{}件の状態"
 status_all = "状態すべて"
 this_workspace_only = "このワークスペースのみ"
 row_meta = "{} · {}"
-derived = "派生"
-count = "{} / {} DAG"
+count = "{} / {} ワークフロー"
 close = "閉じる"
-empty_none = "DAG がありません"
+empty_none = "ワークフローがありません"
 empty_none_hint = "依存関係でまとまったタスクがここに表示されます。"
 # 자리표시자는 입력을 기다리는 task 수다.
 awaiting = "{} 件が入力待ち"
+# 자리표시자는 종결한 job 수와 전체 job 수다.
+job_count = "ジョブ {}/{}"
+
+[workflow_list.kind]
+run = "ラン"
+keyed = "キー別"
+connected = "連結"
 
 [fullscreen.blank]
 title = "全画面"
@@ -2513,6 +2879,15 @@ title = "通知"
 
 [popup.fullscreen_button]
 tooltip = "全画面で表示"
+
+# 범위에 들어가지 않아 접힌 팝업이 그 자리에 남기는 보기 버튼.
+[popup.collapsed_button]
+label = "ポップアップを表示"
+tooltip = "このサーフェスにはポップアップが収まりません。このボタンを押すと、アプリのウィンドウ上にポップアップを表示します。"
+
+[popup.collapse_button]
+label = "ポップアップを折りたたむ"
+tooltip = "ポップアップを表示ボタンに折りたたみ、ウィンドウの他の領域を操作できるようにします。ポップアップは開いたまま、入力内容も保持されます。"
 
 # 권한 상태는 추정값이다. 사용자가 시스템 설정에서 직접 권한을 추가한다.
 [settings.macos_permissions]
@@ -2599,7 +2974,7 @@ help = "新しいワークスペースの名前"
 help = "新しいワークスペースの作業ディレクトリ"
 
 [cli.help._root.new.workspace.arg.type]
-help = "サーフェス種別: terminal（既定）、markdown、explorer、html、image、dag_graph"
+help = "サーフェス種別: terminal（既定）、markdown、explorer、html、image、workflow_graph"
 
 [cli.help._root.new.workspace.arg.file]
 help = "ファイルパス（markdown/image 種別のとき）"
@@ -2609,15 +2984,6 @@ help = "ディレクトリパス（explorer 種別のとき）"
 
 [cli.help._root.new.workspace.arg.url]
 help = "URL（html 種別のとき）"
-
-[cli.help._root.new.workspace.arg.ssh_profile]
-help = "保存済み SSH プロファイルのリモートホストにこのワークスペースを対応づけます。このワークスペースを選択すると SSH トンネルで自動接続し、リモートワークスペースをミラーリングします。"
-
-[cli.help._root.new.workspace.arg.ssh]
-help = "保存済みプロファイルを使わずに SSH 接続先を直接指定します (例: --ssh user@host)。`--ssh-profile` とは併用できません。"
-
-[cli.help._root.new.workspace.arg.remote_workspace]
-help = "接続先となるリモート tasty のワークスペース ID"
 
 [cli.help._root.new.workspace.arg.category]
 help = "ワークスペースを入れるカテゴリ（名前または ID）。既定は normal"
@@ -2632,7 +2998,7 @@ about = "指定したペインに新しいタブを作成する"
 help = "対象ペイン ID（必須）"
 
 [cli.help._root.new.tab.arg.type]
-help = "サーフェス種別: terminal（既定）、markdown、explorer、html、image、dag_graph"
+help = "サーフェス種別: terminal（既定）、markdown、explorer、html、image、workflow_graph"
 
 [cli.help._root.new.tab.arg.cwd]
 help = "作業ディレクトリ: terminal の開始場所、--path がないときは explorer のルート"
@@ -2780,7 +3146,7 @@ about = "サーフェスに読み取りマークを設定する"
 help = "サーフェス ID (既定: $TASTY_SURFACE_ID、呼び出し元のサーフェス)"
 
 [cli.help._root.set.workspace]
-about = "ワークスペースの名前・サブタイトル・説明、または SSH アタッチのマッピングを更新する"
+about = "ワークスペースの名前・サブタイトル・説明、またはカテゴリを更新する"
 
 [cli.help._root.set.workspace.arg.id]
 help = "ワークスペース ID (必須)"
@@ -2793,18 +3159,6 @@ help = "新しいサブタイトル"
 
 [cli.help._root.set.workspace.arg.description]
 help = "新しい説明"
-
-[cli.help._root.set.workspace.arg.ssh_profile]
-help = "このワークスペースを保存済み SSH プロファイルのリモートホストに対応づけます。"
-
-[cli.help._root.set.workspace.arg.ssh]
-help = "SSH 接続先を直接指定します (例: --ssh user@host)。"
-
-[cli.help._root.set.workspace.arg.remote_workspace]
-help = "アタッチ先となるリモート tasty 側のワークスペース id"
-
-[cli.help._root.set.workspace.arg.clear_mapping]
-help = "既存の SSH アタッチのマッピングを消す"
 
 [cli.help._root.set.workspace.arg.category]
 help = "このワークスペースを別のカテゴリへ移す (名前または id)"
@@ -2886,7 +3240,7 @@ help = "対象ペイン: 数値のペイン ID（--level pane のときのみ）
 help = "分割方向: vertical（既定）または horizontal"
 
 [cli.help._root.split.arg.type]
-help = "サーフェス種別: terminal（既定）、markdown、explorer、html、image、dag_graph"
+help = "サーフェス種別: terminal（既定）、markdown、explorer、html、image、workflow_graph、child_graph"
 
 [cli.help._root.split.arg.meta]
 help = "新しいサーフェスに設定するメタデータ JSON（例: '{\"nickname\":\"build\"}'）"
@@ -2907,8 +3261,8 @@ help = "URL（html 種別のとき）"
 about = "別ホストのサーフェス・ワークスペースにリモート（SSH）で attach する — `remote attach`"
 
 [cli.help._root.remote.attach]
-about = "SSH経由でリモートのサーフェス/ワークスペースに一度だけattach"
-long = "SSH 経由でリモートのサーフェスやワークスペースに一時的に接続します。\n\n`ssh -L` トンネルを通して attach セッションを実行します。接続先は `--ssh` または `--profile` で指定してください。"
+about = "保存済みのプロファイルでリモートのサーフェスまたはワークスペースに接続します"
+long = "保存済みのプロファイルでリモートのサーフェスまたはワークスペースに接続します\n\n--profile <NAME> で保存済みの tasty-attach プロファイルを選択します。接続とポート検出の設定はプロファイルから読み込みます。"
 
 [cli.help._root.remote.attach.arg.surface]
 help = "対象サーフェスID（明示指定。フォーカスから推測しません）。`--workspace` と併用不可"
@@ -2928,29 +3282,23 @@ help = "ワークスペースモードで `--send` の入力を受け取るリ�
 [cli.help._root.remote.attach.arg.raw]
 help = "生のブリッジモード：stdin/stdoutをそのまま転送（Ctrl+\\\\でdetach）"
 
-[cli.help._root.remote.attach.arg.ssh]
-help = "リモートSSH接続先（例：--ssh user@host、--ssh gx10）。`--profile` と併用不可"
-
 [cli.help._root.remote.attach.arg.profile]
-help = "保存済みの tasty-attach プロファイルで接続します。`~/.tasty/remote-profiles.toml` からユーザー、ポート、認証鍵、追加オプションを読み取ります。`--ssh` とは併用できません。`--remote-tasty` と `--remote-port-mode` の代わりにプロファイルの値を使います。"
-
-[cli.help._root.remote.attach.arg.remote_tasty]
-help = "リモートホストの tasty 実行ファイルのパスです。ポート照会コマンド (`ssh host <path> port`) に使います。既定値は \"tasty\" で、リモートの PATH 上にある必要があります。"
-
-[cli.help._root.remote.attach.arg.remote_port_mode]
-help = "リモートのポート発見方式: auto (既定) | subcommand | file-unix | file-windows"
+help = "保存済みの tasty-attach プロファイル名"
 
 [cli.help._root.remote.attach.arg.no_reconnect]
 help = "自動再接続を無効化（既定ではSSH切断時に待機時間を延ばしながら再接続）"
 
 [cli.help._root.remote.attach.arg.into_gui]
-help = "ローカルGUIにクライアントとしてリモートワークスペースをミラーに再構成するよう要求します。フォーカスは移動しません。`--ssh` または `--profile` を指定するとGUIがトンネルを自分で開き（`remote.attach` IPC）、コマンドは接続結果を待ちます。`--target-port` を指定すると転送済みのポートに接続し（`attach.into_gui` IPC）、`--ssh`・`--profile` は使いません。`--workspace`、または `--ssh`・`--profile` と `--new-workspace` が必須"
+help = "フォーカスを移さずにローカル GUI でリモートのワークスペースをミラーします。--workspace または --new-workspace を指定します。接続結果を待ちます。"
 
 [cli.help._root.remote.attach.arg.target_port]
 help = "`--into-gui` 用のリモートtastyサーバーのループバックポート（GUIの接続先）"
 
+[cli.help._root.remote.attach.arg.record]
+help = "`--target-port` 用のリモートtastyサーバーの接続レコードファイル。省略時は、現在のユーザーの既知の Tasty のホームディレクトリからレコードを検索します"
+
 [cli.help._root.remote.attach.arg.new_workspace]
-help = "`--into-gui` と併用すると、リモートにワークスペースを作成してミラーします。応答に新しいリモートワークスペースIDが含まれます。`--workspace`・`--target-port` とは併用できません"
+help = "--into-gui でリモートのワークスペースを作成してミラーします。--workspace と併用できません。"
 
 [cli.help._root.remote.attach.arg.name]
 help = "`--new-workspace` で作成するワークスペース名（省略時はリモートの既定値）"
@@ -2962,33 +3310,15 @@ help = "`--new-workspace` で作成するワークスペースの作業ディレ
 about = "SSH経由でリモートtastyインスタンスの稼働を確認"
 long = "SSH 経由でリモートの tasty インスタンスに接続できるか確認します。\n\n`tasty port` またはポートファイルでリモートポートを探し、`ssh -L` トンネルを開いて `system.info` を要求します。成功応答を受け取ると接続可能と判断します。接続失敗、タイムアウト、不正な応答、エラー応答は確認に失敗したことを示しますが、それだけでサーバーの終了を意味するわけではありません。引数名は `remote attach` と同じです。"
 
-[cli.help._root.remote.check.arg.ssh]
-help = "リモートSSH接続先（例：--ssh user@host、--ssh gx10）。`--profile` と併用不可"
-
 [cli.help._root.remote.check.arg.profile]
-help = "保存済みの tasty-attach プロファイルで確認します。`~/.tasty/remote-profiles.toml` からユーザー、ポート、認証鍵、追加オプションを読み取ります。`--ssh` とは併用できません。`--remote-tasty` と `--remote-port-mode` の代わりにプロファイルの値を使います。"
-
-[cli.help._root.remote.check.arg.remote_tasty]
-help = "リモートホストの tasty 実行ファイルのパスです。ポート照会コマンド (`ssh host <path> port`) に使います。既定値は \"tasty\" で、リモートの PATH 上にある必要があります。"
-
-[cli.help._root.remote.check.arg.remote_port_mode]
-help = "リモートのポート発見方式: auto (既定) | subcommand | file-unix | file-windows"
+help = "保存済みの tasty-attach プロファイル名"
 
 [cli.help._root.remote.workspaces]
 about = "SSH経由でリモートtastyインスタンスのワークスペースを一覧表示"
-long = "SSH経由でリモートtastyインスタンスのワークスペースを一覧表示します。SSH接続先またはattachプロファイルに接続し、リモートの `workspace.list` と `attach.list` を統合します。各ワークスペースのID、名前、ペイン数、処理中フラグ、他クライアントのattach状態を表示します。`remote attach --workspace` のIDを探す際に使います。読み取り専用でローカルユーザーの状態（フォーカスなど）を変更しません。`--ssh 127.0.0.1:<port>` はトンネルなしでループバックへ直接接続します（ローカルのエンドツーエンド検証）。ローカルIPC `remote.workspaces` も同じ機能を提供します。"
-
-[cli.help._root.remote.workspaces.arg.ssh]
-help = "リモートSSH接続先（例：--ssh user@host、--ssh gx10、--ssh 127.0.0.1:45123）。`--profile` と併用不可"
+long = "ローカルの選択を維持したままリモートのワークスペース、ペイン数、占有状況を一覧表示します。\n\n--profile <NAME> で保存済みの tasty-attach プロファイルを選択します。接続とポート検出の設定はプロファイルから読み込みます。"
 
 [cli.help._root.remote.workspaces.arg.profile]
-help = "保存済みtasty-attachプロファイル名で一覧表示。`--ssh` と併用不可。プロファイルの値が `--remote-tasty` と `--remote-port-mode` を置き換えます"
-
-[cli.help._root.remote.workspaces.arg.remote_tasty]
-help = "リモートhostのtastyバイナリのパス（ポート探索サブコマンドで使用）。既定値は \"tasty\""
-
-[cli.help._root.remote.workspaces.arg.remote_port_mode]
-help = "リモートのポート発見方式: auto (既定) | subcommand | file-unix | file-windows"
+help = "保存済みの tasty-attach プロファイル名"
 
 [cli.help._root.remote.workspaces.arg.json]
 help = "人向けのテキストの代わりにJSON配列を出力（スクリプト・UI向け）"
@@ -2997,17 +3327,8 @@ help = "人向けのテキストの代わりにJSON配列を出力（スクリ�
 about = "SSH経由でリモートtastyインスタンスに新しいワークスペースを作成"
 long = "SSH経由でリモートtastyインスタンスに新しいワークスペースを作成します。`remote workspaces` に対応する書き込みコマンドです。出力されたIDを `tasty remote attach --workspace <id>` に渡すと、リモートで作成後にattachできます。リモートのアクティブワークスペースは変わりません。ローカルGUIにミラーするには `tasty remote attach --into-gui --new-workspace` を使います。"
 
-[cli.help._root.remote.new-workspace.arg.ssh]
-help = "リモートSSH接続先（例：--ssh user@host、--ssh gx10、--ssh 127.0.0.1:45123）。`--profile` と併用不可"
-
 [cli.help._root.remote.new-workspace.arg.profile]
-help = "保存済みtasty-attachプロファイル名で作成。`--ssh` と併用不可。プロファイルの値が `--remote-tasty` と `--remote-port-mode` を置き換えます"
-
-[cli.help._root.remote.new-workspace.arg.remote_tasty]
-help = "リモートhostのtastyバイナリのパス（ポート探索サブコマンドで使用）。既定値は \"tasty\""
-
-[cli.help._root.remote.new-workspace.arg.remote_port_mode]
-help = "リモートのポート発見方式: auto (既定) | subcommand | file-unix | file-windows"
+help = "保存済みの tasty-attach プロファイル名"
 
 [cli.help._root.remote.new-workspace.arg.name]
 help = "新しいワークスペース名（省略時はリモートの既定値）"
@@ -3020,7 +3341,34 @@ help = "人向けのテキストの代わりにJSONオブジェクトを出力�
 
 [cli.help._root.remote.refusals]
 about = "このインスタンス自身を対象にしたため拒否した最近のattach試行を一覧表示します"
-long = "このインスタンス自身を対象にしたため拒否した最近のattach試行を一覧表示します。\n\nエンドポイントの解決後に決まる拒否を表示します。このインスタンスを指す自動attachマッピングと、ホスト名やLAN IPでSSH経由でこのインスタンスに届いた既存ワークスペースへの `remote.attach`（応答は `attaching` で、拒否は非同期に続きます）が対象です。自身のポートを指すループバック対象はすぐにエラーで拒否します。各項目には、試行番号（`remote.attach` の応答の `attempt`）、マッピングのローカルワークスペース、リモートワークスペースID、ポート、SSHで判定したかどうかが含まれます。インスタンスが終了するまで最新の拒否を32件保持します。その他の接続失敗は表示しません。読み取り専用です。"
+long = "このインスタンス自身を対象にしたため拒否した最近のattach試行を一覧表示します。\n\nエンドポイントの解決後に判定した拒否を表示します。attachプロファイルがこのインスタンスを指す保存済みのリモートワークスペース行と、ホスト名やLAN IPを使いSSH経由でこのインスタンスに到達する既存ワークスペースへの `remote.attach` が対象です（応答は `attaching` で、拒否は非同期に続きます）。一方、自身のポートを指すループバック対象は即座にエラーで拒否します。各項目には、試行番号（`attempt`、`remote.attach` の応答に含まれます）、保存済みの行のローカルワークスペース（手動リクエストの場合はnull）、リモートワークスペースID、ポート、SSHで判定したかどうかが含まれます。インスタンスが終了するまで最新の拒否を最大32件保持します。その他の接続失敗は表示しません。読み取り専用です。"
+
+[cli.help._root.remote.disconnect]
+about = "ローカル GUI からミラーを切断し、リモートのワークスペースの実行を維持"
+long = "ローカル GUI からミラーを切断し、リモートのワークスペースは実行したままにします。\n\nミラーカードのメニュー項目「ワークスペースの接続を切る」と同じ動作をします。ローカルのミラーワークスペース、その attach セッション、再接続の試行を削除し、リモートのワークスペースとそのプロセスは実行を継続します。後で `tasty remote attach --into-gui --workspace <remote id>` を使って再度 attach できます。保存済みのリモートワークスペース行は一覧に残ります。`tasty remote connect --workspace <local id>` で再接続できます。応答には、そのリモート ID が含まれます。切る接続も取り消す試行もない保存済みの行（すでに接続が切れている行、失敗した行、まだ接続していない行）は `disconnected: false`、`already_disconnected: true` で成功し、stderr に案内を出力します。ワークスペースが存在しないか、保存済みの行でも attach セッションを持つミラーでもなければ、`data.reason` `workspace_not_found` または `not_a_mirror` で失敗します。エージェントのミラーは接続を切ると消えます。リモートのワークスペースも閉じる場合にのみ `tasty close surface` を使用してください。"
+
+[cli.help._root.remote.disconnect.arg.workspace]
+help = "ミラーワークスペースのローカル ID（`tasty list workspaces` の `[mirror]` 項目）。リモート ID ではありません"
+
+[cli.help._root.remote.connect]
+about = "ユーザーが切断した行も含め、保存済みのリモートワークスペース行に接続"
+long = "ユーザーが切断した行も含め、保存済みのリモートワークスペース行に接続します。\n\nその行に対するユーザーの切断状態を解除し、フォーカスを移動せずに接続します。受け付けたことを示す応答を出力した後、最終結果を待ち、2行目に出力します。接続済みの行は即座に成功し、接続中の行は進行中の試行に合流します。結果が成功でない場合、または90秒以内に届かない場合は終了コード1で終了します。ワークスペースが保存済みのリモートワークスペース行でない場合、そのリモートワークスペースがなくなっている場合、またはそのウィンドウが閉じられている場合は即座に失敗します。"
+
+[cli.help._root.remote.connect.arg.workspace]
+help = "保存済みのリモートワークスペース行のローカル ID（`tasty list workspaces` の該当項目）。リモート ID ではありません"
+
+[cli.help._root.remote.detach]
+about = "このインスタンスを使用中のリモートクライアントを強制切断"
+long = "このインスタンスを使用中のリモートクライアントを強制切断します。\n\n使用中であることを示す枠の「強制切断」ボタンを押すか、サイドバーで強制切断を確定したときと同じ動作をします。対象の使用状態を解除し、サーバーは使用していたクライアントの接続の送信キューに強制切断の通知を入れようとします。通知を処理したクライアントは再接続せずにミラーを終了し、そのクライアントに保存済みのリモートワークスペース行は、クライアントを再起動しても、明示的に接続するまで切断されたままです。`--workspace` は `attach.force_detach_workspace` を呼び出し、`--surface` は `attach.force_detach` を呼び出します。どちらも呼び出しの応答を出力し、対象を使用中のクライアントがいなければ `force_detached: false` が返ります。使用中のワークスペースに属するサーフェスを指定すると、そのワークスペース全体の使用状態が解除され、応答の `workspace_id` にそのワークスペースの ID が入ります。`notified: true` は、使用していたクライアントの接続の送信キューに通知を入れたことを示します。先行する書き込みが失敗またはタイムアウトすると、通知を書き込む前に接続が終了するため、通知が届く保証はありません。`notified: false` になるのは、対象を使用中のクライアントがいないため閉じる接続がない場合、使用状態は解除されたものの接続がすでに失われていた場合、または送信キューがいっぱいだった場合の3つです。送信キューがいっぱいの場合、サーバーは進行中の書き込みが完了するか書き込みタイムアウトに達した時点で、通知を送らずにその接続を閉じます。通知を受け取らなかったクライアントは、接続が失われたときと同様に再接続することがあります。`--all` は `attach.list` を読み取り、使用中のワークスペースをすべて切断した後、引き続き使用中のサーフェスをすべて切断します。呼び出しごとの応答をまとめて `{\"workspaces\": [...], \"surfaces\": [...]}` を出力します。切断に失敗した対象の項目には、その ID と `error` が残ります。他の対象の切断は続行され、コマンドは終了コード 1 で終了します。ワークスペースを切断した後に一覧を再取得できなかった場合は、`list_error` にエラーが入り、それまでの結果が出力され、コマンドは終了コード 1 で終了します。IPC メソッド `attach.list` は、単独で使用中のサーフェスも含め、このインスタンスで使用中の対象を一覧表示します。こちら側のミラーの接続を切るには `tasty remote disconnect` を使用してください。"
+
+[cli.help._root.remote.detach.arg.workspace]
+help = "このインスタンスで使用中のワークスペースの ID"
+
+[cli.help._root.remote.detach.arg.surface]
+help = "このインスタンスで使用中のサーフェスの ID"
+
+[cli.help._root.remote.detach.arg.all]
+help = "`attach.list` に表示される使用中の対象をすべて切断"
 
 [cli.help._root.send]
 about = "テキスト、キー、キューメッセージを送信する"
@@ -3256,38 +3604,56 @@ long = "サーフェスの所属ペインとツリー内に残っているかを
 [cli.help._root.surface.locate.arg.surface]
 help = "サーフェスID（必須）"
 
-[cli.help._root.surface.html-script]
+[cli.help._root.surface.open-file]
+about = "登録した種類で既存のサーフェスにファイルを開きます"
+
+[cli.help._root.surface.open-file.arg.surface]
+help = "対象のサーフェス ID"
+
+[cli.help._root.surface.open-file.arg.kind]
+help = "ファイルを開くサーフェスの種類"
+
+[cli.help._root.surface.open-file.arg.path]
+help = "ファイルパス"
+
+[cli.help._root.surface.list-files]
+about = "すべてのウィンドウで指定した種類のサーフェスが開いているファイルを一覧表示します"
+
+[cli.help._root.surface.list-files.arg.kind]
+help = "ファイルを開くサーフェスの種類"
+
+[cli.help._root.surface.script-gate]
 about = "htmlサーフェスのスクリプト・リモートコンテンツの状態を出力：現在の文書の検出結果、スクリプト実行とリモートコンテンツ読み込みの許可の有無、案内の状態"
 long = "htmlサーフェスのスクリプト・リモートコンテンツの状態を出力します。現在の文書の検出結果、スクリプト実行とリモートコンテンツ読み込みの許可の有無、案内の状態を表示します。照会のみのため、バナーを表示したりユーザーが文書を見たと記録したりしません。対象は必ず --surface で指定します。ヘッドレスビルドでは使用できません。"
 
-[cli.help._root.surface.html-script.arg.surface]
+[cli.help._root.surface.script-gate.arg.surface]
 help = "サーフェスID（必須）"
 
-[cli.help._root.surface.html-script-allow]
+[cli.help._root.surface.script-gate-allow]
 about = "バナーのボタンと同様に、htmlサーフェスが表示する文書のスクリプトを許可して再読み込み"
-long = "バナーのボタンと同様に、htmlサーフェスが表示する文書のスクリプトを許可して再読み込みします。html-script が出力した url と fingerprint を渡すと、照会後に置き換わった文書は許可せず拒否します。結果フィールドは \"allowed\" または \"already_allowed\" です。拒否した場合は document_changed、loading、no_document、no_fingerprint のいずれかで理由を示します。フォーカス、選択、アクティブなタブは変わりません。対象は必ず --surface で指定します。ヘッドレスビルドでは使用できません。"
+long = "バナーのボタンと同様に、htmlサーフェスが表示する文書のスクリプトを許可して再読み込みします。[file://] script-gate が出力した url と fingerprint を渡すと、照会後に置き換わった文書は許可せず拒否します。結果フィールドは \"allowed\" または \"already_allowed\" です。拒否した場合は document_changed、loading、no_document、no_fingerprint のいずれかで理由を示します。フォーカス、選択、アクティブなタブは変わりません。対象は必ず --surface で指定します。ヘッドレスビルドでは使用できません。\n\nHTTP(S) (fingerprint = null) --url <URL>\n\nHTTP(S) + --fingerprint <HEX> -> document_changed"
 
-[cli.help._root.surface.html-script-allow.arg.surface]
+[cli.help._root.surface.script-gate-allow.arg.surface]
 help = "サーフェスID（必須）"
 
-[cli.help._root.surface.html-script-allow.arg.url]
-help = "html-script が出力した文書の url。文書が異なれば拒否"
+[cli.help._root.surface.script-gate-allow.arg.url]
+help = "script-gate が出力した文書の url。文書が異なれば拒否"
 
-[cli.help._root.surface.html-script-allow.arg.fingerprint]
-help = "html-script が出力した文書の fingerprint。異なれば拒否"
+[cli.help._root.surface.script-gate-allow.arg.fingerprint]
+help = "script-gate が出力した文書の fingerprint。異なれば拒否"
 
 [cli.help._root.surface.html-remote-allow]
 about = "リモートコンテンツの案内ボタンと同様に、htmlサーフェスが表示する文書にリモートコンテンツ（ネットワークのスタイルシート、画像、フォント、フレーム、スクリプト）を許可して再読み込み"
-long = "リモートコンテンツの案内ボタンと同様に、htmlサーフェスが表示する文書にリモートコンテンツ（ネットワークのスタイルシート、画像、フォント、フレーム、スクリプト）を許可して再読み込みします。許可はこの文書にのみ適用され、スクリプトの許可とは別です。html-script が出力した url と fingerprint を渡すと、照会後に置き換わった文書は許可せず拒否します。結果フィールドは \"allowed\" または \"already_allowed\" です。拒否した場合は unsupported_view、globally_allowed、document_changed、loading、no_document、no_fingerprint のいずれかで理由を示します。フォーカス、選択、アクティブなタブ、案内は変わりません。対象は必ず --surface で指定します。ヘッドレスビルドでは使用できません。"
+long = "リモートコンテンツの案内ボタンと同様に、htmlサーフェスが表示する文書にリモートコンテンツ（ネットワークのスタイルシート、画像、フォント、フレーム、スクリプト）を許可して再読み込みします。許可はこの文書にのみ適用され、スクリプトの許可とは別です。[file://] script-gate が出力した url と fingerprint を渡すと、照会後に置き換わった文書は許可せず拒否します。結果フィールドは \"allowed\" または \"already_allowed\" です。拒否した場合は unsupported_view、globally_allowed、document_changed、loading、no_document、no_fingerprint のいずれかで理由を示します。フォーカス、選択、アクティブなタブ、案内は変わりません。対象は必ず --surface で指定します。ヘッドレスビルドでは使用できません。\n\nHTTP(S) (fingerprint = null) --url <URL>\n\nHTTP(S) + --fingerprint <HEX> -> document_changed"
 
 [cli.help._root.surface.html-remote-allow.arg.surface]
 help = "サーフェスID（必須）"
 
 [cli.help._root.surface.html-remote-allow.arg.url]
-help = "html-script が出力した文書の url。文書が異なれば拒否"
+help = "script-gate が出力した文書の url。文書が異なれば拒否"
 
 [cli.help._root.surface.html-remote-allow.arg.fingerprint]
-help = "html-script が出力した文書の fingerprint。異なれば拒否"
+help = "script-gate が出力した文書の fingerprint。異なれば拒否"
 
 [cli.help._root.surface.html-nav]
 about = "html サーフェスが表示している文書のアドレスと、履歴で戻る・進むができるかを出力"
@@ -3431,7 +3797,29 @@ help = "親サーフェスID（既定値：既知の親が一つならその親�
 help = "親サーフェスの代わりに使う外部親キー（`spawn --parent-external` を参照）"
 
 [cli.help._root.terminal.children.arg.workspace]
-help = "子があるワークスペース（IDまたは名前）。複数のウィンドウが開いている場合は --parent-external と一緒に指定する必要があります"
+help = "子があるワークスペース（IDまたは名前）。複数のウィンドウが開いていて --parent-external を使う場合に必要です"
+
+[cli.help._root.terminal.children.arg.format]
+help = "形式: table | json。デフォルト: table（親 ID 表）"
+
+[cli.help._root.terminal.tree]
+about = "基準サーフェスの祖先とすべての子孫を含む子ツリーを表示"
+long = "基準サーフェスの祖先とすべての子孫を表示します。\n\n`--full-tree` を指定すると、同じルートの兄弟も表示します。Codex スレッドなどサーフェス以外の親は１行で表示し、その先はたどりません。双方の Tasty がグラフ照会に対応していれば、接続先のマシンの親子関係もたどります。JSON の `gaps` には到達できないリモート接続を、`diagnostics` には省略したローカルの親子関係を記録します。親サーフェスが閉じている子はルートとして表示します。"
+
+[cli.help._root.terminal.tree.arg.surface]
+help = "基準サーフェスID（既定値：呼び出し元のTASTY_SURFACE_ID）"
+
+[cli.help._root.terminal.tree.arg.parent_external]
+help = "サーフェスの代わりに基準として使う外部親キー（`spawn --parent-external` を参照）"
+
+[cli.help._root.terminal.tree.arg.workspace]
+help = "子があるワークスペース（IDまたは名前）。複数のウィンドウが開いていて --parent-external を使う場合に必要です"
+
+[cli.help._root.terminal.tree.arg.full_tree]
+help = "兄弟を含むルート配下のツリー全体を表示"
+
+[cli.help._root.terminal.tree.arg.format]
+help = "形式: table | json。デフォルト: table（親 ID 表）"
 
 [cli.help._root.terminal.parent]
 about = "指定した子サーフェスの親サーフェスIDを返す"
@@ -3487,6 +3875,15 @@ help = "子の役割ラベルを置換"
 
 [cli.help._root.terminal.respawn.arg.nickname]
 help = "子の表示ニックネームを置換"
+
+[cli.help._root.terminal.set-nickname.arg.surface]
+help = "親サーフェスID（既定値：既知の親が一つならその親）"
+
+[cli.help._root.terminal.set-nickname.arg.parent_external]
+help = "親サーフェスの代わりに使う外部親キー（`spawn --parent-external` を参照）"
+
+[cli.help._root.terminal.set-nickname.arg.workspace]
+help = "子があるワークスペース（IDまたは名前）。複数のウィンドウが開いている場合は --parent-external と一緒に指定する必要があります"
 
 [cli.help._root.terminal.broadcast]
 about = "親サーフェスの全ての子にテキストを一斉送信"
@@ -3646,9 +4043,6 @@ help = "ワークスペースモードで `--send` の入力を受け取るリ�
 
 [cli.help._root.debug.attach.arg.raw]
 help = "生のブリッジモード：stdin/stdoutをそのまま転送（Ctrl+\\\\でdetach）"
-
-[cli.help._root.debug.attach.arg.force_detach]
-help = "占有されたサーフェス/ワークスペースを強制detach（サーバー側、attachはしません）"
 
 [cli.help._root.debug.info]
 about = "実行中のtastyインスタンスのdebug情報を表示"
@@ -3833,7 +4227,7 @@ about = "ID で指定したホストポップアップをフォーカス中の�
 help = "ホストポップアップ ID (例: \"tools_menu\"、\"port_scanner\"、\"command_palette\")"
 
 [cli.help._root.debug.host-popup.open.arg.workspace_scope]
-help = "ウィンドウではなくアクティブワークスペースの範囲で開き、範囲による表示条件を検証（例：\"dag_list\"）"
+help = "ウィンドウではなくアクティブワークスペースの範囲で開き、範囲による表示条件を検証（例：\"workflow_list\"）"
 
 [cli.help._root.debug.host-popup.open.arg.surface_scope]
 help = "フォーカス中のサーフェス内にポップアップを開き、背景を覆う表示とサーフェス境界の余白を検証します。"
@@ -3884,13 +4278,37 @@ help = "範囲：window、workspace、pane、surface"
 help = "window以外の範囲のワークスペース・pane・surface ID"
 
 [cli.help._root.debug.toast.arg.window_id]
-help = "対象ウィンドウ。メインまたは補助ウィンドウ（Settings、Preset、Plugins）。メインウィンドウが一つの場合のみ省略可能"
+help = "対象ウィンドウ。メインまたは補助ウィンドウ（設定、プリセット、プラグイン）。メインウィンドウが一つの場合のみ省略可能"
 
 [cli.help._root.debug.toast.arg.kind]
 help = "種類：info、success、warning、error"
 
 [cli.help._root.debug.toast.arg.hint]
 help = "文言の後に表示するショートカットのキーキャップ。キーごとに繰り返し指定"
+
+[cli.help._root.debug.remote-download]
+about = "CLIからアタッチミラーのリモートファイルの\"ダウンロードして実行\"について、ユーザーによる開始、1 MiB超過時の確認、キャンセルの操作を再現（debug ビルド専用）"
+
+[cli.help._root.debug.remote-download.start]
+about = "ミラーワークスペースのリモートファイルを1つダウンロードし、完了したらローカルで開く"
+
+[cli.help._root.debug.remote-download.start.arg.workspace]
+help = "ミラーワークスペースのローカルID"
+
+[cli.help._root.debug.remote-download.start.arg.path]
+help = "リモートホスト上のファイルパス"
+
+[cli.help._root.debug.remote-download.confirm]
+about = "1 MiBを超えるファイルについて一度だけ表示される確認に「はい」と回答"
+
+[cli.help._root.debug.remote-download.confirm.arg.id]
+help = "startが返したID"
+
+[cli.help._root.debug.remote-download.cancel]
+about = "ダウンロードを停止し、受信済みのデータを削除"
+
+[cli.help._root.debug.remote-download.cancel.arg.id]
+help = "startが返したID"
 
 [cli.help._root.debug.banner]
 about = "バナーの照会と直接表示/終了（debugビルド専用）。ユーザー操作なしでバナーを表示しオーバーレイを検証（releaseではユーザー操作でのみ表示）"
@@ -3904,8 +4322,11 @@ about = "IDで指定範囲にバナーを表示"
 [cli.help._root.debug.banner.show.arg.banner_id]
 help = "バナーID（例：\"mouse-capture\"）"
 
+[cli.help._root.debug.banner.show.arg.origin]
+help = "バナーを表示する操作の起点"
+
 [cli.help._root.debug.banner.show.arg.scope]
-help = "対象範囲トークン：view | workspace:<i> | pane:<id> | tab:<pane>:<i> | surface:<id>"
+help = "対象範囲トークン：view | workspace:<id> | pane:<id> | tab:<id> | surface:<id>"
 
 [cli.help._root.debug.banner.close]
 about = "ID でバナーを閉じます。表示中のバナーを閉じると、待機列の次のバナーを表示します。"
@@ -3932,10 +4353,10 @@ about = "修飾キーを押した状態を指定します。フラグを省略�
 help = "Ctrl を押した状態に設定"
 
 [cli.help._root.debug.modifier-hint.hold.arg.alt]
-help = "`alt` を押した状態に設定します。実際のキーは macOS では Command、それ以外では Alt です。"
+help = "現在のキー設定で `alt` 修飾キーを押した状態にします。"
 
-[cli.help._root.debug.modifier-hint.hold.arg.option]
-help = "`option` を押した状態に設定します。実際のキーは macOS では Option、Windows では Win、それ以外では Super です。"
+[cli.help._root.debug.modifier-hint.hold.arg.extra]
+help = "現在のキー設定で `extra` 修飾キーを押した状態にします。"
 
 [cli.help._root.debug.modifier-hint.hold.arg.shift]
 help = "Shift を押した状態に設定"
@@ -3956,7 +4377,7 @@ about = "設定モーダルを強制的に開く。タブ/サブタブを指定�
 help = "初期第1階層タブ：general | terminal | appearance | keybindings | file_handler | misc | plugins（既定値：general）"
 
 [cli.help._root.debug.settings.open.arg.subtab]
-help = "選択したタブの初期サブセクションです（--tabによって異なります）。例：appearance: theme|colors|general|display|tasty|terminal; keybindings: general|workspace|pane|tab|surface|clipboard|zoom| image|preset|plugins; general: general|notifications|accessibility; terminal: general|input|mouse_capture|tui|performance; file_handler: extension_mapping| detectors|handlers; misc: scripts|task_pipeline|tastyrc。不明なキーの場合はタブの既定値を維持します"
+help = "選択したタブの初期サブセクションです（--tabによって異なります）。例：appearance: theme|colors|general|display|tasty|terminal; keybindings: general|workspace|pane|tab|surface|clipboard|zoom| image|preset|plugins; general: general|notifications|accessibility; terminal: general|input|mouse_capture|tui|performance|frame_rate; file_handler: extension_mapping| detectors|handlers; misc: scripts|task_pipeline。不明なキーの場合はタブの既定値を維持します"
 
 [cli.help._root.debug.settings.close]
 about = "保存せずに設定モーダルを閉じる（キャンセルと同じ）。他のモーダルは閉じません"
@@ -4064,13 +4485,28 @@ help = "代替画面に入らず主画面を維持"
 about = "フォーカス中のサーフェスIDをダンプ（debugビルド専用）。フォーカス中のビューを読み取るだけで変更しません"
 
 [cli.help._root.debug.windows]
-about = "設定・Preset・Plugins・終了確認などの補助ウィンドウを含むすべてのウィンドウを一覧表示（debugビルド専用）。egui注入コマンドと`debug toast`の`--window-id`に渡すウィンドウIDを返します。release の`window list`はメインウィンドウのみを扱います"
+about = "設定・プリセット・プラグイン・終了確認などの補助ウィンドウを含むすべてのウィンドウを一覧表示（debugビルド専用）。egui注入コマンドと`debug toast`の`--window-id`に渡すウィンドウIDを返します。release の`window list`はメインウィンドウのみを扱います"
 
 [cli.help._root.debug.surface-rect]
 about = "アクティブなタブにあるサーフェスの画面上の矩形を物理ピクセルで出力（debug ビルド専用）。ターミナル以外のサーフェスにも使え、画面にない場合は null"
 
 [cli.help._root.debug.surface-rect.arg.surface]
 help = "サーフェス ID"
+
+[cli.help._root.debug.set-empty-reason]
+about = "空のサーフェスに、プラグインが原因で空になった理由を設定する（debug ビルド専用）。理由を設定するユーザー経路ができる前に応答とモデルの状態を再現する。サーフェスはすでに空である必要があり、理由は保存されない"
+
+[cli.help._root.debug.set-empty-reason.arg.surface]
+help = "空のサーフェスの ID"
+
+[cli.help._root.debug.set-empty-reason.arg.cause]
+help = "理由コード: plugin_disabled、plugin_removed、plugin_disconnected のいずれか"
+
+[cli.help._root.debug.set-empty-reason.arg.plugin_id]
+help = "理由が指すプラグインの ID"
+
+[cli.help._root.debug.set-empty-reason.arg.plugin_name]
+help = "そのプラグインの表示名"
 
 [cli.help._root.debug.selection]
 about = "フォーカス中のウィンドウの現在の選択範囲をダンプ（debugビルド専用）"
@@ -4220,10 +4656,10 @@ help = "縦スクロール量（`--event-type scroll` と併用）"
 help = "このイベント以降に egui が押下中とみなす修飾キー（カンマ区切りの `shift`・`ctrl`・`alt`・`command`、すべて離すには `none`、省略すると現状維持）"
 
 [cli.help._root.debug.inject.egui-mouse.arg.window_id]
-help = "対象ウィンドウ。メインまたは補助ウィンドウ（Settings、Preset、Plugins）。指定すると fx/fy はそのウィンドウ全体が基準になり、--surface とは併用できません"
+help = "対象ウィンドウ。メインまたは補助ウィンドウ（設定、プリセット、プラグイン）。指定すると fx/fy はそのウィンドウ全体が基準になり、--surface とは併用できません"
 
 [cli.help._root.debug.inject.egui-key]
-about = "egui層にキーイベントを注入"
+about = "egui-winit が実際のキーを届ける方式で egui 層にキーイベントを注入。command を押したまま C・X・V を押すとそれぞれコピー・切り取り・貼り付けになり、貼り付けは egui-winit のクリップボードを読みます"
 
 [cli.help._root.debug.inject.egui-key.arg.key]
 help = "eguiキー名（例：`Enter`、`Escape`、`ArrowDown`）"
@@ -4231,8 +4667,11 @@ help = "eguiキー名（例：`Enter`、`Escape`、`ArrowDown`）"
 [cli.help._root.debug.inject.egui-key.arg.pressed]
 help = "押下（既定値）、または `--pressed false` で解放。値なしの `--pressed` は true"
 
+[cli.help._root.debug.inject.egui-key.arg.modifiers]
+help = "このキー以降に egui が押下中とみなす修飾キー（カンマ区切りの `shift`・`ctrl`・`alt`・`command`、すべて離すには `none`、省略すると押下状態を維持）"
+
 [cli.help._root.debug.inject.egui-key.arg.window_id]
-help = "対象ウィンドウ。メインまたは補助ウィンドウ（Settings、Preset、Plugins）。省略するとフォーカス中のメインウィンドウに送ります"
+help = "対象ウィンドウ。メインまたは補助ウィンドウ（設定、プリセット、プラグイン）。省略するとフォーカス中のメインウィンドウに送ります"
 
 [cli.help._root.debug.inject.egui-text]
 about = "GUIビルドでフォーカス中のeguiテキストフィールドに、物理キー入力なしで文字を入力します。Enter、Tab、Backspaceにはegui-keyを使います"
@@ -4241,25 +4680,34 @@ about = "GUIビルドでフォーカス中のeguiテキストフィールドに�
 help = "入力する文字です。通常のテキスト入力では送られず、テキストフィールドでも無視される制御文字は使用できません。"
 
 [cli.help._root.debug.inject.egui-text.arg.window_id]
-help = "対象ウィンドウ。メインまたは補助ウィンドウ（Settings、Preset、Plugins）。省略するとフォーカス中のメインウィンドウに入力します"
+help = "対象ウィンドウ。メインまたは補助ウィンドウ（設定、プリセット、プラグイン）。省略するとフォーカス中のメインウィンドウに入力します"
 
-[cli.help._root.debug.plugin-banner]
-about = "プラグインを経由せず、そのプラグインのバナーを直接開閉します (debug ビルド専用)。ホストの組み込みバナーには `debug banner` を使います。"
+[cli.help._root.debug.inject.egui-clipboard]
+about = "実際のキーが通るショートカット判定を経ずに、ウィンドウの egui 入力にクリップボード編集を 1 つ（テキストの貼り付け、コピー、切り取り）注入"
 
-[cli.help._root.debug.plugin-banner.open]
+[cli.help._root.debug.inject.egui-clipboard.arg.op]
+help = "注入する編集：paste、copy、cut"
+
+[cli.help._root.debug.inject.egui-clipboard.arg.text]
+help = "貼り付けるテキスト。paste では空でない値が必要で、copy・cut では使いません"
+
+[cli.help._root.debug.inject.egui-clipboard.arg.window_id]
+help = "対象ウィンドウ。メインまたは補助ウィンドウ（設定、プリセット、プラグイン）。省略するとフォーカス中のメインウィンドウに送ります"
+
+[cli.help._root.debug.banner.open]
 about = "実際のプラグイン呼び出しで行う所有権検査を省略し、サーフェスにプラグインのバナーを開きます。"
 
-[cli.help._root.debug.plugin-banner.open.arg.banner_id]
+[cli.help._root.debug.banner.open.arg.banner_id]
 help = "プラグインが宣言したバナー ID"
 
-[cli.help._root.debug.plugin-banner.open.arg.surface]
+[cli.help._root.debug.banner.open.arg.surface]
 help = "対象サーフェスID（既定値：現在のサーフェス）"
 
-[cli.help._root.debug.plugin-banner.close]
-about = "ID で指定したプラグインのバナーを閉じる"
+[cli.help._root.debug.banner.close-instance]
+about = "ID で指定したホストまたはプラグインのバナーを閉じる"
 
-[cli.help._root.debug.plugin-banner.close.arg.instance_id]
-help = "`plugin-banner open` が返したバナーインスタンスID"
+[cli.help._root.debug.banner.close-instance.arg.instance_id]
+help = "`banner list` に表示されたバナーインスタンスID"
 
 [cli.help._root.debug.webview-history]
 about = "html サーフェスでユーザーのページ移動を再現します。アドレスバーに入力したようにアドレスを開くか、戻る・進む・再読み込み・停止を行います (debug ビルド専用)。"
@@ -4278,6 +4726,15 @@ about = "直前のフレームの native WebView オーバーレイモードと�
 
 [cli.help._root.debug.webview-overlay.arg.force]
 help = "off、hide、opaque、transparent のいずれか。省略すると状態の読み取りのみ"
+
+[cli.help._root.debug.webview-snapshot]
+about = "サーフェスのネイティブ WebView の画像を <path>.png に、ドキュメントの値（--tasty-bed-focused プロパティ、背景、スクロール）を <path>.json に保存します。両方とも非同期で書き込まれるため、ファイルが作成されるまでお待ちください。画面収録の権限は不要です。macOS のデバッグビルドでのみ使用できます。"
+
+[cli.help._root.debug.webview-snapshot.arg.surface]
+help = "対象のサーフェス ID です（既定値: TASTY_SURFACE_ID）。"
+
+[cli.help._root.debug.webview-snapshot.arg.path]
+help = "拡張子を除いた絶対パスです。"
 
 [cli.help._root.debug.stream-echo]
 about = "ストリーミングチャネルを開きサーバー→クライアントのpush経路を検証：N個のデータフレームを送り、それぞれのエコー応答を確認（debugビルド専用）"
@@ -4298,7 +4755,7 @@ about = "保存済み SSH プロファイルの認証鍵とポートを使って
 help = "接続に使う ssh プロファイル名"
 
 [cli.help._root.tool.ssh.arg.command]
-help = "リモートホストで一度だけ実行するコマンド (省略すると対話シェル)。例: `tasty tool ssh gb10 --command hostname`"
+help = "リモートホストで一度だけ実行するコマンド (省略すると対話シェル)。例: `tasty tool ssh host --command hostname`"
 
 [cli.help._root.tool.remote-profile]
 about = "ssh と tasty-attach の 2 種類のリモート接続プロファイルを管理します。ローカルファイルを使い、IPC は呼び出しません。"
@@ -4523,6 +4980,48 @@ about = "Passkey を削除します。inline 種別の場合は管理中の秘�
 [cli.help._root.tool.passkey.remove.arg.name]
 help = "削除する Passkey 名"
 
+[cli.help._root.tool.machine]
+about = "この Tasty がリクエストを送れるマシンの一覧(`~/.tasty/machines.json`)。各マシンには tasty-attach プロファイルで接続する。ローカルファイルで、IPC は使わない"
+
+[cli.help._root.tool.machine.add]
+about = "マシンを名前で登録する。他のマシンは保存済みの tasty-attach プロファイルで、このマシン自身は `--this` で登録する"
+
+[cli.help._root.tool.machine.add.arg.name]
+help = "マシン名: 英小文字、数字、'_'、'-' の 1〜64 文字"
+
+[cli.help._root.tool.machine.add.arg.profile]
+help = "マシンへの接続に使う tasty-attach プロファイル名"
+
+[cli.help._root.tool.machine.add.arg.this]
+help = "このマシン自身を登録し、一覧に送るリクエストがこのマシンにも来られるようにする。プロファイルは使わない"
+
+[cli.help._root.tool.machine.add.arg.labels]
+help = "このマシンを選ぶためのラベル(複数指定可): 英小文字、数字、'_'、'-'、'.'"
+
+[cli.help._root.tool.machine.list]
+about = "登録済みのマシンを JSON で出力する"
+
+[cli.help._root.tool.machine.remove]
+about = "一覧からマシンを外す。プロファイルは残す"
+
+[cli.help._root.tool.machine.remove.arg.name]
+help = "外すマシンの名前"
+
+[cli.help._root.tool.machine.status]
+about = "各マシンに接続し、予算の上限と現在の使用量を JSON で出力する"
+
+[cli.help._root.tool.machine.status.arg.name]
+help = "問い合わせるマシン 1 台の名前(既定: 登録済みのすべてのマシン)"
+
+[cli.machine]
+profile_or_this = "--profile <名前> か --this のどちらかを指定してください。"
+added = "追加: マシン '{}'。"
+removed = "削除: マシン '{}'。"
+not_found = "'{}' という名前のマシンはありません。`tasty tool machine list` で確認してください。"
+exists = "'{}' という名前のマシンは既にあります。"
+bad_name = "'{}' はマシン名に使えません。英小文字、数字、'_'、'-' の 1〜64 文字にしてください。"
+bad_label = "'{}' はラベルに使えません。英小文字、数字、'_'、'-'、'.' の 1〜64 文字にしてください。"
+
 [cli.help._root.plugin]
 about = "プラグインの管理 (一覧、インストール、削除、有効化、無効化、ログ)"
 
@@ -4530,14 +5029,14 @@ about = "プラグインの管理 (一覧、インストール、削除、有効
 about = "インストール済みの plugin を並べる（id、バージョン、有効か、動作中か）"
 
 [cli.help._root.plugin.show]
-about = "plugin のマニフェスト全文、権限、コマンド、実行状態を出す"
+about = "plugin のマニフェスト全文、コマンド、実行状態を出す"
 
 [cli.help._root.plugin.show.arg.id]
 help = "プラグイン ID"
 
 [cli.help._root.plugin.install]
 about = "tasty-plugin.toml のあるディレクトリから plugin をインストールする"
-long = "tasty-plugin.toml のあるディレクトリからプラグインをインストールします。\n\n追加の確認なしで 2 つの処理を行います。マニフェストの全権限を付与し、その ID の無効化設定が残っていなければ有効化して起動します。インストール前に `tasty-plugin.toml` を確認してください。インストール後は `plugin permissions <id>` で権限を確認し、`plugin revoke <id> <permission>` で取り消せます。\n\nTasty が信頼済みの鍵で署名を確認できないプラグインは未検証です。`--allow-unverified` を指定しない限りインストールせず、その理由を表示します。この選択はマニフェストが変わるかプラグインを削除するまで記憶されます。"
+long = "tasty-plugin.toml のあるディレクトリからプラグインをインストールします。\n\n追加の確認なしで、その ID の無効化設定が残っていなければ有効化して起動します。インストール前に `tasty-plugin.toml` を確認してください。\n\nTasty が信頼済みの鍵で署名を確認できないプラグインは未検証です。`--allow-unverified` を指定しない限りインストールせず、その理由を表示します。この選択はマニフェストが変わるかプラグインを削除するまで記憶されます。"
 
 [cli.help._root.plugin.install.arg.path]
 help = "plugin ディレクトリのパス（tasty-plugin.toml が必要）"
@@ -4557,7 +5056,7 @@ help = "プラグインが処理中と答えても削除します"
 
 [cli.help._root.plugin.upgrade-builtins]
 about = "組み込み plugin を全てバンドルから同期し直す"
-long = "バンドルの組み込みプラグインをインストール先へ反映します。\n\nバンドルのバージョンが高ければディレクトリを置き換えます。同じバージョンなら内容の異なるファイルだけを変更します。インストール済みのバージョンが高ければ内容を読まずにスキップします。この場合も上書きするには `--force` を指定してください。変更した組み込みプラグインが新たに要求する権限は、同じ呼び出しで付与します。"
+long = "バンドルの組み込みプラグインをインストール先へ反映します。\n\nバンドルのバージョンが高ければディレクトリを置き換えます。同じバージョンなら内容の異なるファイルだけを変更します。インストール済みのバージョンが高ければ内容を読まずにスキップします。この場合も上書きするには `--force` を指定してください。"
 
 [cli.help._root.plugin.upgrade-builtins.arg.force]
 help = "インストール済みのバージョンがバンドル以上でも上書きする"
@@ -4608,30 +5107,6 @@ about = "プラグインのマニフェストを検査します。提供する�
 
 [cli.help._root.plugin.doctor.arg.id]
 help = "plugin id（例: com.example.foo）"
-
-[cli.help._root.plugin.permissions]
-about = "plugin のマニフェスト権限と、今与えられている権限を出す"
-
-[cli.help._root.plugin.permissions.arg.id]
-help = "プラグイン ID"
-
-[cli.help._root.plugin.grant]
-about = "plugin に権限を与える（そのマニフェストで宣言されている必要がある）"
-
-[cli.help._root.plugin.grant.arg.id]
-help = "プラグイン ID"
-
-[cli.help._root.plugin.grant.arg.permission]
-help = "権限トークン（例: fs.read, surface.write）"
-
-[cli.help._root.plugin.revoke]
-about = "plugin に与えていた権限を取り消す"
-
-[cli.help._root.plugin.revoke.arg.id]
-help = "プラグイン ID"
-
-[cli.help._root.plugin.revoke.arg.permission]
-help = "権限トークン"
 
 [cli.help._root.plugin.grant-agent-permission]
 about = "有効なエージェントセッションに一時的な権限を付与します。TTL が切れるか明示的に取り消すまで有効です。session.issue で付与した基本権限は変わりません。"
@@ -4772,7 +5247,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.put.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.put.arg.global]
 help = "別名: `--global` → `global`"
@@ -4814,7 +5289,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.get.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.get.arg.global]
 help = "別名: `--global` → `global`"
@@ -4838,7 +5313,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.delete.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.delete.arg.global]
 help = "別名: `--global` → `global`"
@@ -4865,7 +5340,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.exists.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.exists.arg.global]
 help = "別名: `--global` → `global`"
@@ -4889,7 +5364,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.list.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.list.arg.global]
 help = "別名: `--global` → `global`"
@@ -4925,7 +5400,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.query.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.query.arg.global]
 help = "別名: `--global` → `global`"
@@ -4967,7 +5442,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.export.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.export.arg.global]
 help = "別名: `--global` → `global`"
@@ -4997,7 +5472,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.count.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.count.arg.global]
 help = "別名: `--global` → `global`"
@@ -5024,7 +5499,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.stats.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.stats.arg.global]
 help = "別名: `--global` → `global`"
@@ -5052,7 +5527,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.secret.put.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.secret.put.arg.global]
 help = "別名: `--global` → `global`"
@@ -5094,7 +5569,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.secret.get.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.secret.get.arg.global]
 help = "別名: `--global` → `global`"
@@ -5118,7 +5593,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.secret.delete.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.secret.delete.arg.global]
 help = "別名: `--global` → `global`"
@@ -5145,7 +5620,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.secret.exists.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.secret.exists.arg.global]
 help = "別名: `--global` → `global`"
@@ -5169,7 +5644,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.secret.list.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.secret.list.arg.global]
 help = "別名: `--global` → `global`"
@@ -5205,7 +5680,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.secret.count.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.secret.count.arg.global]
 help = "別名: `--global` → `global`"
@@ -5232,7 +5707,7 @@ help = "別名: `--workspace 7` → `workspace:7`"
 help = "別名: `--window 42` → `window:42`"
 
 [cli.help._root.memory.secret.stats.arg.account]
-help = "別名: `--account zilhak` → `account:zilhak`"
+help = "別名: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.secret.stats.arg.global]
 help = "別名: `--global` → `global`"
@@ -6081,51 +6556,139 @@ help = "やり直す task id"
 help = "下流の Skipped/Failed の task も Waiting に戻す。型契約 (contract_version 2) の task では拒否される"
 
 [cli.help._root.agent.task-graph]
-about = "task DAG を JSON または Graphviz dot で出す"
+about = "タスク DAG を親 ID 表、JSON または Graphviz dot で出力します"
 
 [cli.help._root.agent.task-graph.arg.workspace_id]
 help = "ワークスペース id（フォーカス非依存 — 必須）"
 
 [cli.help._root.agent.task-graph.arg.format]
-help = "形式: json | dot。デフォルト: json"
+help = "形式: `table` | `json` | `dot`. デフォルト: `table` (親 ID 表). 表では、すべてのエッジの始点を親として一覧表示します。エッジの種類を確認するには、`json` または `dot` を使用してください"
 
-[cli.help._root.agent.dag-list]
-about = "登録済みタスクから DAG 一覧を計算します。同じ `metadata.dag` 文字列を持つタスクを 1 つのグループにし、残りは `depends_on` / `Fallback.task` / `Reduce.inputs` / `metadata.fallback_of` / v2 `bindings` / v2 `transitions` の接続を方向に関係なくたどってまとめます。DAG を別に保存することはありません。`--workspace` を省略すると現在の全ワークスペースを調べます。"
+[cli.help._root.agent.workflow-list]
+about = "登録済みタスクのワークフロー一覧を 3 種類で出力します。保存されたワークフロー実行（`workflow-submit`）に属するタスクは `run` 項目 1 つになります。残りのうち、同じ `metadata.workflow` 文字列を持つタスクは `keyed` グループにまとめ、その残りは `depends_on` / `Fallback.task` / `Reduce.inputs` / `metadata.fallback_of` / v2 `bindings` / v2 `transitions` の接続を方向に関係なくたどって `connected` グループにまとめます。保存されるのは実行だけで、残りの 2 種類は計算した結果です。`--workspace` を省略すると現在の全ワークスペースを調べます。"
 
-[cli.help._root.agent.dag-list.arg.workspace_id]
+[cli.help._root.agent.workflow-list.arg.workspace_id]
 help = "1 つのワークスペースに絞る。省略すると生きているワークスペース全部"
 
-[cli.help._root.agent.dag-list.arg.include_tasks]
-help = "各 DAG の task id 一覧（`task_ids`）も一緒に出す"
+[cli.help._root.agent.workflow-list.arg.include_tasks]
+help = "各ワークフローの task id 一覧（`task_ids`）も一緒に出す"
 
-[cli.help._root.agent.dag-get]
-about = "`dag-list` が出した DAG を 1 つ JSON または Graphviz dot で出す — ノードと辺の形は `task-graph` と同じで、その DAG に絞ったものだ"
+[cli.help._root.agent.workflow-list.arg.request_key]
+help = "このリクエストキーで提出したワークフロー実行だけを出す（`workflow-submit --request-key`）"
 
-[cli.help._root.agent.dag-get.arg.id]
-help = "`dag-list` が出した DAG id（`d:<metadata.dag>` または `c:<ルート task id>`）"
+[cli.help._root.agent.workflow-get]
+about = "（`workflow-list` に表示される）ワークフローを 1 つ、親 ID 表、JSON または Graphviz dot で出力します。`task-graph` と同じノード/エッジ構造を使用し、対象をそのワークフローに限定します。保存された実行（`w:<実行 id>`）では、表の出力は job の表から始まります"
 
-[cli.help._root.agent.dag-get.arg.workspace_id]
-help = "照会するワークスペースを 1 つ指定します。ユーザーが指定した DAG ID が 2 つのワークスペースで重複した場合に、対象を区別するために使います。"
+[cli.help._root.agent.workflow-get.arg.id]
+help = "`workflow-list` が出したワークフロー id（`m:<metadata.workflow>` または `c:<ルート task id>`）、または保存された実行 `w:<実行 id>`。実行なら応答に job 層（`run`）が加わる"
 
-[cli.help._root.agent.dag-get.arg.format]
-help = "形式: json | dot。デフォルト: json"
+[cli.help._root.agent.workflow-get.arg.workspace_id]
+help = "照会するワークスペースを 1 つ指定します。ユーザーが指定したワークフロー ID が 2 つのワークスペースで重複した場合に、対象を区別するために使います。"
 
-[cli.help._root.agent.dag-report]
-about = "DAG の report を出す — task ごとに保存された状態から作る自動項目と、試行ごとの custom 記録だ。`--include-raw` を付けなければ標準出力・エラーは含まない"
+[cli.help._root.agent.workflow-get.arg.format]
+help = "形式: `table` | `json` | `dot`. デフォルト: `table` (親 ID 表). 表では、すべてのエッジの始点を親として一覧表示します。エッジの種類を確認するには、`json` または `dot` を使用してください"
 
-[cli.help._root.agent.dag-report.arg.dag]
-help = "`dag-list` の DAG id (`d:<metadata.dag>` または `c:<ルート task id>`)"
+[cli.help._root.agent.workflow-submit]
+about = "保存されるワークフロー実行を提出します。実行は複数の job からなり、job 1 つは task グラフ 1 つで、必要な job がすべて終わり開始条件が真になると開きます"
+long = "保存されるワークフロー実行を提出します。実行は複数の job からなり、job 1 つは task グラフ 1 つで、必要な job がすべて終わり開始条件が真になると開きます。\n\n実行全体を先に検証し、1 回のアトミックな書き込みで保存します。検証に失敗すると何も保存しません。前の job がない job は保存直後に開きます。`workspace_id` のない run・agent コマンドには `task-graph-submit` と同じく `--workspace` を入れます。"
 
-[cli.help._root.agent.dag-report.arg.workspace_id]
+[cli.help._root.agent.workflow-submit.arg.workspace_id]
+help = "ワークスペース id（フォーカス非依存 — 必須）"
+
+[cli.help._root.agent.workflow-submit.arg.file]
+help = "ワークフロー JSON ファイル。`-` なら標準入力から読む"
+
+[cli.help._root.agent.workflow-submit.arg.request_key]
+help = "提出に付けて送るリクエストキー。同じキーで再送すると 2 つ目の実行を作らず最初の応答を返し、実行がキーを残すので後で `workflow-list --request-key` で見つけられる。省略するとこの呼び出し用の新しいキー"
+
+[cli.help._root.agent.workflow-submit.arg.inputs]
+help = "ワークフロー入力を `NAME=VALUE` で渡す。値は文字列として送る。入力が複数あるときはオプションを繰り返す。ワークフローは `inputs` に入力を宣言し、タスクは `from_input` binding で読む"
+
+[cli.help._root.agent.workflow-submit.arg.json_inputs]
+help = "ワークフロー入力を `NAME=JSON` で渡す。文字列以外の値（数値、真偽値、リスト、オブジェクト）に使う。入力が複数あるときはオプションを繰り返す"
+
+[cli.help._root.agent.workflow-submit.arg.file_inputs]
+help = "ワークフロー入力を `NAME=PATH` で渡す。ファイルの内容を文字列として送る。ファイルはコマンド実行時に読み込み、UTF-8 でなければならない。入力が複数あるときはオプションを繰り返す"
+
+[cli.help._root.agent.workflow-submit.arg.task]
+help = "ワークフローが `tasks` に宣言したこのタスクだけを実行する。入力フィールドは `--input`、`--input-file`、`--input-json` で埋め、ワークフローの job は実行しない"
+
+[cli.help._root.agent.workflow-run]
+about = "保存したワークフロー定義を実行します。`workflow-def-save` が保存したファイルで `workflow-submit` を行うのと同じです"
+
+[cli.help._root.agent.workflow-run.arg.workspace_id]
+help = "ワークスペース ID（フォーカスに依存しない、必須）"
+
+[cli.help._root.agent.workflow-run.arg.definition]
+help = "保存した定義を `NAME` または `NAME@VERSION` で指定する。バージョンを省略すると最後に保存したものを実行する"
+
+[cli.help._root.agent.workflow-run.arg.request_key]
+help = "提出に付けて送るリクエストキー。`workflow-submit` と同じ"
+
+[cli.help._root.agent.workflow-run.arg.inputs]
+help = "ワークフロー入力を `NAME=VALUE` で渡す。値は文字列として送る。入力が複数あるときはオプションを繰り返す"
+
+[cli.help._root.agent.workflow-run.arg.json_inputs]
+help = "ワークフロー入力を `NAME=JSON` で渡す。文字列以外の値に使う。入力が複数あるときはオプションを繰り返す"
+
+[cli.help._root.agent.workflow-run.arg.file_inputs]
+help = "ワークフロー入力を `NAME=PATH` で渡す。ファイルの内容を文字列として送る。ファイルはコマンド実行時に読み込み、UTF-8 でなければならない。入力が複数あるときはオプションを繰り返す"
+
+[cli.help._root.agent.workflow-run.arg.task]
+help = "定義が `tasks` に宣言したこのタスクだけを実行する"
+
+[cli.help._root.agent.workflow-def-save]
+about = "ワークフロー定義ファイルを名前とバージョンで保存し、後で `workflow-run` で実行できるようにします。定義は Tasty データフォルダーの `workflows` フォルダーにファイルとして保管し、同じ名前とバージョンで保存し直すと置き換えます"
+
+[cli.help._root.agent.workflow-def-save.arg.file]
+help = "ワークフロー JSON ファイル。`-` は標準入力"
+
+[cli.help._root.agent.workflow-def-save.arg.name]
+help = "保存する名前（英小文字、数字、`_`、`-`）。省略すると定義の `name`"
+
+[cli.help._root.agent.workflow-def-save.arg.save_version]
+help = "保存するバージョン。省略すると定義の `version`、それもなければ `1`"
+
+[cli.help._root.agent.workflow-def-list]
+about = "保存したワークフロー定義をバージョンとファイルとともに一覧します"
+
+[cli.help._root.agent.workflow-def-delete]
+about = "保存したワークフロー定義を削除します"
+
+[cli.help._root.agent.workflow-def-delete.arg.definition]
+help = "保存した定義を `NAME@VERSION` で指定する。`--all` と併用するときは `NAME` だけ"
+
+[cli.help._root.agent.workflow-def-delete.arg.all]
+help = "その名前の保存済みバージョンをすべて削除する"
+
+[cli.help._root.agent.workflow-delete]
+about = "終わったワークフロー実行をまとめて削除します（task、job 記録、実行記録）。実行の task は 1 つずつ削除できません"
+
+[cli.help._root.agent.workflow-delete.arg.workspace_id]
+help = "ワークスペース id（フォーカス非依存 — 必須）"
+
+[cli.help._root.agent.workflow-delete.arg.run_id]
+help = "実行 id（`w-<ms>-<連番>`、またはワークフロー id `w:<実行 id>`）"
+
+[cli.help._root.agent.workflow-delete.arg.dry_run]
+help = "削除対象を報告するだけ。何も削除しない"
+
+[cli.help._root.agent.workflow-report]
+about = "ワークフローの report を出す — task ごとに保存された状態から作る自動項目と、試行ごとの custom 記録だ。`--include-raw` を付けなければ標準出力・エラーは含まない"
+
+[cli.help._root.agent.workflow-report.arg.workflow]
+help = "`workflow-list` のワークフロー id (`m:<metadata.workflow>` または `c:<ルート task id>`)"
+
+[cli.help._root.agent.workflow-report.arg.workspace_id]
 help = "1 つのワークスペースだけで探す。省略すると稼働中の全ワークスペース"
 
-[cli.help._root.agent.dag-report.arg.task]
+[cli.help._root.agent.workflow-report.arg.task]
 help = "この task だけ"
 
-[cli.help._root.agent.dag-report.arg.attempt]
+[cli.help._root.agent.workflow-report.arg.attempt]
 help = "`--task` のこの試行だけ。retry で閉じた試行は、その retry のときに一度だけ固定した自動項目を載せる(この保存より前に閉じた試行は null)"
 
-[cli.help._root.agent.dag-report.arg.include_raw]
+[cli.help._root.agent.workflow-report.arg.include_raw]
 help = "保存された標準出力・エラーも含める"
 
 [cli.help._root.agent.report]
@@ -6194,6 +6757,60 @@ help = "指示に書かれた試行トークン。別のトークンでの提出
 
 [cli.help._root.agent.task-submit.arg.output]
 help = "結果 JSON。インライン JSON または `@path/to/file.json`"
+
+[cli.help._root.agent.task-answer]
+about = "タスクの開いている入力待ちに回答します。`human_input` タスクは回答を出力として終わります。開いている待ちとその id、選択肢は `task-get` に出ます。待ちが受け取る回答は一つで、二つ目は記録済みの回答とともに拒否されます"
+
+[cli.help._root.agent.task-answer.arg.workspace_id]
+help = "ワークスペース id（フォーカス非依存 — 必須）"
+
+[cli.help._root.agent.task-answer.arg.id]
+help = "タスク ID"
+
+[cli.help._root.agent.task-answer.arg.wait_id]
+help = "`task-get` に出る待ち id（`<試行>.<連番>`）。別の待ちへの回答は拒否されます"
+
+[cli.help._root.agent.task-answer.arg.choice]
+help = "選んだ選択肢の key。選択肢のある待ちに使います"
+
+[cli.help._root.agent.task-answer.arg.comment]
+help = "選択とともに記録するコメント"
+
+[cli.help._root.agent.task-answer.arg.answer]
+help = "回答 JSON。選択肢のない待ちに使います。インライン JSON または `@path/to/file.json`"
+
+[cli.help._root.agent.task-answer.arg.text]
+help = "プレーンテキストの回答（JSON 文字列）。選択肢のない待ちに使います"
+
+[cli.help._root.agent.task-await-input]
+about = "実行中のタスクの中から入力待ちを開き、`--wait` なら誰かが回答するまで待ちます。タスクランナーは `run` タスクにアドレスを `TASTY_TASK_INPUT` で渡します。`--wait` では回答を標準出力に JSON で書き、終了コードは 0 です。待ちが回答なしで閉じた場合は理由を標準エラーに書き、終了コードは 3 です。agent タスクはアドレスの代わりに指示に書かれた `--workspace`・`--id`・`--attempt-id`・`--token` で試行を指し、ターンを終えたあと回答を次のプロンプトとして受け取ります"
+
+[cli.help._root.agent.task-await-input.arg.address]
+help = "入力待ちのアドレス（`TASTY_TASK_INPUT` の値）。省略すると環境から読みます"
+
+[cli.help._root.agent.task-await-input.arg.workspace_id]
+help = "agent タスクのワークスペース id（agent タスク専用）"
+
+[cli.help._root.agent.task-await-input.arg.id]
+help = "agent タスク ID（agent タスク専用）"
+
+[cli.help._root.agent.task-await-input.arg.attempt_id]
+help = "指示に書かれた試行 ID（agent タスク専用）"
+
+[cli.help._root.agent.task-await-input.arg.token]
+help = "指示に書かれた試行トークン（agent タスク専用）"
+
+[cli.help._root.agent.task-await-input.arg.prompt]
+help = "回答する側に尋ねる内容"
+
+[cli.help._root.agent.task-await-input.arg.choices]
+help = "回答になりうる選択肢。`KEY` または `KEY=LABEL`。選択肢ごとに繰り返します。一つもなければ自由形式の回答を受け取ります"
+
+[cli.help._root.agent.task-await-input.arg.timeout_ms]
+help = "この時間（ms）内に回答がなければタスクを `input_timeout` で失敗させます"
+
+[cli.help._root.agent.task-await-input.arg.wait]
+help = "待ちが閉じるまで待ちます（`run` タスク用。agent タスクは回答をプロンプトで受け取ります）"
 
 [cli.help._root.agent.task-delete]
 about = "タスクを削除します。depends_on / on_failure.fallback.task / reduce.inputs から参照されていれば既定では拒否し、参照元のタスク ID を返します。`Running` のタスクは `--cascade` や `--force` があっても削除できません。先にキャンセルしてください。"
@@ -6350,6 +6967,65 @@ help = "ワークスペース id（フォーカス非依存 — 必須）"
 [cli.help._root.agent.semaphore-delete.arg.name]
 help = "削除する semaphore 名"
 
+[cli.help._root.agent.budget-reserve]
+about = "Tasty 外の作業のために、このマシンの予算から CPU とメモリを予約する"
+long = "Tasty 外の作業のために、このマシンの予算から CPU とメモリを予約する。\n\n予約を JSON で出力する。`--wait` がなければ `state` が waiting か granted のまますぐに戻る。`--wait` を付けると承認されるまで問い合わせを続け、承認された予約を出力する。予算全体より大きい要求はすぐに終了コード 1 で終わる。予約はコマンド終了後も残る。`--owner-pid`(既定ではこのコマンドを実行したプロセス)が所有者になるか `--ttl-ms` の間保たれ、`budget-release` で返却する。予算がなければすべての予約がすぐに承認される。"
+
+[cli.help._root.agent.budget-reserve.arg.cpu]
+help = "CPU 量: コア数(\"2\", \"0.5\")またはミリコア(\"500m\")"
+
+[cli.help._root.agent.budget-reserve.arg.memory]
+help = "メモリ量: Ki, Mi, Gi, Ti を付けた整数またはバイト数"
+
+[cli.help._root.agent.budget-reserve.arg.holder]
+help = "予約の保持者。`budget-list` に表示される"
+
+[cli.help._root.agent.budget-reserve.arg.owner_pid]
+help = "予約を所有するプロセス。このプロセスが終わると予約を返却する。既定ではこのコマンドを実行したプロセス"
+
+[cli.help._root.agent.budget-reserve.arg.ttl_ms]
+help = "このミリ秒が過ぎたら予約を返却する"
+
+[cli.help._root.agent.budget-reserve.arg.wait]
+help = "予約が承認されるまで待つ"
+
+[cli.help._root.agent.budget-get]
+about = "予算の予約 1 件と待っている理由を表示する"
+
+[cli.help._root.agent.budget-get.arg.id]
+help = "`budget-reserve` が出力した予約 id"
+
+[cli.help._root.agent.budget-release]
+about = "予算の予約を返却する。返却済みの id では何もしない"
+
+[cli.help._root.agent.budget-release.arg.id]
+help = "`budget-reserve` が出力した予約 id"
+
+[cli.help._root.agent.budget-list]
+about = "このマシンの予算、使用中の量、待機中または承認済みのすべての項目を表示する"
+
+[cli.help._root.agent.budget-set]
+about = "このマシンの予算(`agent.budget_*` 設定)を設定する"
+long = "このマシンの予算(`agent.budget_*` 設定)を設定する。\n\n軸ごとに設定する。値のない軸は無制限で、これが既定。値はミリコアと MiB 単位に切り捨てる。"
+
+[cli.help._root.agent.budget-set.arg.cpu]
+help = "CPU 予算: コア数(\"8\", \"0.5\")またはミリコア(\"500m\")"
+
+[cli.help._root.agent.budget-set.arg.memory]
+help = "メモリ予算: Ki, Mi, Gi, Ti を付けた整数またはバイト数"
+
+[cli.help._root.agent.budget-set.arg.clear_cpu]
+help = "CPU 予算を消す(CPU 無制限)"
+
+[cli.help._root.agent.budget-set.arg.clear_memory]
+help = "メモリ予算を消す(メモリ無制限)"
+
+[cli.help._root.agent.budget-set.arg.clear]
+help = "両方の軸を消す(無制限)"
+
+[cli.help._root.agent.budget-set.arg.session]
+help = "マシン予算ではなく、この種類(\"claude\"・\"codex\" などの provider)のセッション 1 つが台帳で占める量を設定する。値は切り上げ、消した軸は 0 になる"
+
 [cli.help._root.agent.lease-acquire]
 about = "任意の resource に lease を取る（勧告的・協調的）"
 long = "リソースの使用権を示す lease を取得します。参加者がこの表示を確認して従う方式であり、リソースへのアクセス自体を強制的に防ぐものではありません。\n\n競合時に `--mode fail` はエラーを返します。`--mode block` は待たずに成功応答へ `acquired: false` と現在の holder を含めます。取得できたかどうかは終了コードではなく acquired で確認してください。\n\n`--ttl-ms` を省略すると自動で期限切れになりません。同じ holder ID での `lease-release` が必要なため、holder が終了しても lease は残ります。再起動で整理するのは、実行中だったタスクが自身のタスク ID で保持した lease だけです。"
@@ -6459,7 +7135,7 @@ help = "開くパス"
 help = "検出の深さ: `cheap` (拡張子、ファイル名パターン、ディレクトリ判定) または `deep` (内容の検査も含む)。基準サーフェスがミラーされたリモートワークスペースにある場合は無視されます。パスはリモートのファイルなので、拡張子とファイル名パターンのみを確認します。応答には要求した深さがそのまま返されます"
 
 [cli.help._root.file-handler.dispatch.arg.origin_surface]
-help = "結果のサーフェスをフォーカス中のペインではなく、このサーフェスの所属ペインのタブとして追加"
+help = "結果のサーフェスをフォーカス中のペインではなく、このサーフェスの所属ペインのタブとして追加。指定しない場合、タブで開くハンドラがフォーカス中のペインで開けないとき（例: ワークスペースがない、またはミラーされたリモートワークスペースがアクティブなときのローカルファイル）は、代わりに新しいローカルワークスペースで開きます"
 
 [cli.help._root.file-handler.dispatch.arg.ignore_size_limit]
 help = "大容量ファイルの確認ポップアップを省略して即座に開く"
@@ -6533,7 +7209,7 @@ about = "`~/.tasty/hook-handlers.toml` を再読み込み（ユーザー項目�
 
 [cli.help._root.hook-handler.dispatch]
 about = "登録済みフックハンドラーをIDで手動実行（テスト・自動化の入口）"
-long = "登録済みフックハンドラーをIDで手動実行します（テスト・自動化の入口）。IpcSequenceハンドラーでは `--body`/`--header`/`--query` で `${body.x}`/`${header.x}`/`${query.x}` の値を埋めます。1行目に受付応答（`run` 番号付き）を出力し、最終結果を待って2行目に出力します。`state` は `succeeded`・`partial`・`failed`・`unknown` のいずれかで、`result` は何が起きたか、`steps` はステップごとの結果です。シェルコマンドハンドラーはプロセスが起動すれば成功で、`exit_code` は終了後に入り、判定には使いません。最終状態が `succeeded` でなければ終了コード 1 で終わります。"
+long = "登録済みフックハンドラーをIDで手動実行します（テスト・自動化の入口）。IpcSequenceハンドラーでは `--body`/`--header`/`--query` で `${body.x}`/`${header.x}`/`${query.x}` の値を埋めます。1行目に受付応答（`run` 番号付き）を出力し、最終結果を待って2行目に出力します。`state` は `succeeded`・`partial`・`failed`・`unknown` のいずれかで、`result` は何が起きたか、`steps` はステップごとの結果です。シェルコマンドハンドラーはプロセスが起動すれば成功で、`exit_code` は終了後に入り、判定には使いません。最終状態が `succeeded` でなければ終了コード 1 で終わります。ハンドラーを実行するキューがすでにいっぱいか（シェルコマンドはサーフェスフックおよびグローバルフックと同じ実行キューを共有します）、そのキューのワーカースレッドを起動できない場合は、実行要求がエラーで拒否され、何も実行されません。"
 
 [cli.help._root.hook-handler.dispatch.arg.id]
 help = "実行するフックハンドラーID（例：`host/notify`、`user/wh-...`）"
@@ -6764,6 +7440,9 @@ help = "リスナーのポートを保存する(1-65535)。次回の起動から
 [cli.help._root.port]
 about = "このインスタンスの IPC ポートを stdout に出力する（リモートポート自動発見チェーンの最初の一歩、`ssh host tasty port`）。ポートファイルのみを読み、IPC は使わない"
 
+[cli.help._root.port.arg.record]
+help = "ポート番号だけを出力する代わりに、接続レコードを出力（ポート、トークン、インスタンスIDを含む1行のJSON）"
+
 [cli.help._root.screenshot]
 about = "スクリーンショットを PNG ファイルに取得する（フォーカスに依存しない）"
 long = "スクリーンショットをPNGファイルに保存します（フォーカス非依存）。`--surface` は対象ターミナルサーフェスを自身のグリッドサイズでオフスクリーン描画して撮影します。バックグラウンドのタブ/ワークスペースでも動作し、フォーカスや表示中のフレームは変更しません。それ以外はウィンドウ全体を撮影します。`--window` でIDを指定（`list windows` 参照）し、省略時に開いているウィンドウが一つならそれを使用します。明示的な `--window` は設定・pluginモーダルなど `list windows` にないウィンドウも指定できます。自動選択（--windowなし）だけがメインウィンドウに制限され、フォーカス中のウィンドウへはフォールバックしません。"
@@ -6805,10 +7484,11 @@ plugins = "プラグインのコマンド:"
 other = "その他のコマンド:"
 internal = "内部連携 (フック・ヘルパーが呼び出す。直接使用しない):"
 plugin_commands = "コマンド:"
-agent_tasks = "タスク・DAG:"
+agent_tasks = "タスク・ワークフロー:"
 agent_sync = "バリア・セマフォ:"
 agent_lease = "リース:"
 agent_rate_limit = "レート制限:"
+agent_budget = "マシンの予算:"
 
 [cli.help_start]
 title = "はじめに:"
@@ -6877,7 +7557,9 @@ tab_title_fallback = "シェル"
 recovery_unresolved = "実行リソースの復旧状態を確認できませんでした。"
 
 [keys]
-os_key_name = "Win・Super・Option は `option`、Cmd は `alt` と書いてください。"
+os_key_name = "Alt は `alt`、Win/Super は `extra` と入力します。"
+os_key_name_macos_cmd_alt = "Cmd は `alt`、Option は `extra` と入力します。"
+os_key_name_macos_option_alt = "Option は `alt`、Cmd は `extra` と入力します。"
 
 [keys.os_reserved]
 windows = "{} は Windows が使うことがあり、Tasty に届かない場合があります。"
@@ -6958,6 +7640,7 @@ input = "入力"
 folder = "フォルダー照会"
 markdown = "文書照会"
 git = "Git 照会"
+copy = "クリップボードにコピー中"
 new_tab = "新しいタブ"
 one = "応答待ち"
 many = "{}件の応答待ち"
@@ -6973,6 +7656,11 @@ auto_disabled_title = "プラグイン '{}' をオフにしました"
 auto_disabled_body = "{} 回続けて起動できなかったため、再びオンにするまで Tasty はこのプラグインを起動しません。最後のエラー: {}。詳細は tasty plugin logs {} で確認してください。"
 reserved_id_title = "プラグイン '{}' を登録しませんでした"
 reserved_id_body = "id に公式 Tasty プラグイン専用の com.tasty. 接頭辞を使っています。プラグイン › 要確認 から削除してください。"
+settings_changed_title = "プラグイン '{}' の設定が変更されました"
+settings_changed_body = "Tasty がプラグインで使用できない値を以下のように置き換えました：\n{}"
+settings_changed_item = "{}: {} → {}"
+settings_mismatch_title = "プラグイン '{}' の設定がルールを満たしていません"
+settings_mismatch_body = "{}\nプラグインはこれらの値で動作します。設定で値を変更してください。"
 
 
 [notice]
@@ -7051,7 +7739,7 @@ stop = "停止"
 receiving = "リモートファイルを受信中…"
 paused = "一時停止中 — 上の案内で選択してください"
 macos_http = "このmacOSバージョンではリモートWebページを表示できません。"
-macos_http_sub = "macOS 14以降が必要です。"
+macos_http_sub = "より新しいバージョンのmacOSが必要です。"
 disconnected_sub = "このページを読み込むには再接続してください。"
 skipped = "{}件スキップ"
 waiting = "+{}件待機中"
@@ -7110,3 +7798,226 @@ caption = "呼び出しを数える期間です。既定値 60。"
 label = "呼び出し回数:"
 unit = "回"
 caption = "判定ウィンドウ内でこの回数に達すると急増とみなします。既定値 1000。"
+
+[remote.row.reason]
+chain = "ワークスペース {} は別のマシンのミラーです。ミラーをさらにミラーリングすることはできません。"
+profile_missing = "プロファイル {} はもう存在しません。名前が変更されたか、削除された可能性があります。"
+workspace_missing = "リモートの Tasty にワークスペース {} はもう存在しません。"
+occupied = "別のクライアントがワークスペース {} に接続中です。ここから接続を引き継ぐことはできません。"
+endpoint = "プロファイル {} のローカルトンネルエンドポイントを準備できませんでした。"
+self = "プロファイル {} は実行中の Tasty 自身を指しているため、接続しませんでした。"
+target_changed = "プロファイル {} は一覧を開いたときとは別の Tasty を指しているため、接続しませんでした。一覧を開き直し、もう一度選択してください。"
+incompatible = "プロファイル {} が指す Tasty はこの Tasty と互換性がないため、接続しませんでした。"
+
+[child_graph]
+tools_menu_item = "子グラフを開く"
+surface_menu_item = "子グラフを開く"
+kind_name = "子グラフ"
+title = "子グラフ"
+show_full_tree = "ツリー全体を表示"
+base_label = "基準サーフェス"
+base_badge = "基準"
+base_empty = "ターミナルサーフェスがありません"
+picker.search = "サーフェスを絞り込む…"
+picker.no_match = "一致するサーフェスがありません"
+picker.window = "ウィンドウ {}"
+picker.this_window = "このウィンドウ"
+picker.pane = "ペイン {}"
+state.active = "作業中"
+state.idle = "アイドル"
+state.needs_input = "入力待ち"
+state.stale = "ハング疑い"
+state.exited = "終了"
+state.unknown = "不明"
+confidence.confirmed = "フックで確認"
+confidence.reported = "エージェントが報告"
+confidence.heuristic = "推定"
+confidence.unobserved = "信号未受信"
+card.external = "外部キー"
+card.not_attached = "ミラーなし"
+drawer.role = "役割"
+drawer.evidence = "状態の判断根拠"
+drawer.surface_id = "サーフェス ID"
+drawer.cwd = "作業ディレクトリ"
+drawer.last_report = "最終状態報告"
+drawer.workspace = "ワークスペース"
+drawer.attach_profile = "アタッチプロファイル"
+drawer.via = "経由ホスト"
+drawer.last_reached = "最後に到達したサーフェス"
+drawer.next_try = "次回の再試行"
+drawer.points_back_to = "ループの戻り先"
+drawer.external_key = "外部キー"
+drawer.external_note = "このキーは開けるサーフェスを指していません。"
+drawer.read_only_note = "このリモートワークスペースはここにミラーされていないため、詳細のみ表示でき、このコンピューターからサーフェスは開けません。"
+drawer.summary_note = "{} から受信した詳細は、最新ではない可能性があります。この親サーフェスより上のサーフェスはグラフに表示されません。"
+drawer.summary_note_no_host = "リモートホストから受信した詳細は、最新ではない可能性があります。この親サーフェスより上のサーフェスはグラフに表示されません。"
+drawer.last_known_state = "最後に把握した状態"
+drawer.summary_received = "最終受信時刻"
+drawer.view_workflow = "ワークフローを表示"
+drawer.view_workflows = "ワークフローを表示（{} 件）"
+drawer.set_base = "基準に設定"
+back = "子グラフに戻る"
+workflow_list_title = "{} が作成したワークフロー"
+empty.none = "親も子もありません"
+empty.none_hint = "エージェントが `tasty claude spawn` などで子を起動すると、ここに表示されます。"
+empty.base_closed = "基準サーフェスが閉じられました"
+reconnect_unavailable = "このミラーに対応する保存済みのリモートワークスペース行がないため、再接続できません。"
+reconnect_failed.unreachable_no_host = "再接続に失敗しました。リモートの Tasty に接続できませんでした。"
+reconnect_failed.surface_gone_no_host = "再接続に失敗しました。基準サーフェス {} はリモートの元のワークスペースにありません。"
+reconnect_failed.held_no_host = "再接続に失敗しました。基準サーフェス {} はリモートホスト上で別のクライアントが占有しています。"
+remote_restarted = "{} の Tasty が再起動し、復元された基準サーフェス {} を中心にグラフを再表示しています。"
+remote_restarted_no_host = "リモートの Tasty が再起動し、復元された基準サーフェス {} を中心にグラフを再表示しています。"
+gap.disconnected = "接続切れ"
+gap.disconnected_note = "このリンクの接続が切れたため、接続が復旧するまで先の部分は表示されません。"
+gap.timeout = "応答なし"
+gap.timeout_note = "リモートホストから応答がなかったため、Tasty は次回の更新時に再試行します。"
+gap.timeout_note_hop = "この親サーフェスについて、リモートホストから応答がありませんでした。更新を押すと再確認できます。"
+gap.timeout_note_hop_window = "この親サーフェスについて、リモートホストから応答がありませんでした。子グラフを開き直すと再確認できます。"
+gap.unsupported = "グラフ未対応"
+gap.unsupported_note = "そのホストの Tasty はバージョンが古くグラフの問い合わせに応答できないため、更新すると先の部分が表示されます。"
+gap.unsupported_note_hop = "そのホストの Tasty はバージョンが古く、この親サーフェスの詳細を送信できません。そのホストの Tasty を更新すると、ここにこの親サーフェスが表示されます。"
+gap.refused = "表示権限なし"
+gap.refused_note = "そのホストは、グラフのこの部分を表示するよう求めたクライアントの要求を拒否しました。"
+gap.limit = "続きの表示省略"
+gap.limit_note = "リンクは続いていますが、Tasty がたどる深さかホスト数の上限に達したため、残りは表示されません。"
+gap.unverified = "親の確認不可"
+gap.unverified_note = "Tasty はこの親リンクを確認できないため（別のホストから来たリンクか、キーの形式が不正な可能性があります）、このリンクをたどりません。"
+gap.gone = "サーフェスなし"
+gap.gone_note = "リンクのこの端にあるサーフェスは、閉じられたか、リモートホスト上に存在しなくなっています。"
+gap.pending = "確認中…"
+gap.pending_note = "リモートでの spawn 直後など、Tasty はこのリンクについてリモートホストに問い合わせています。"
+gap.cycle = "親リンクのループ"
+gap.cycle_note = "親リンクをたどるとグラフ内の既存のサーフェスに戻る想定外のループがあるため、ここで探索を打ち切ります。"
+zoom.direction_fixed = "このグラフの方向は常に左から右です。"
+reconnect = "再接続する"
+reconnecting = "再接続中…"
+
+[remote.row.state]
+connecting = "接続中"
+not_connected = "未接続"
+
+[remote.row.popup]
+connect = "接続する"
+profile = "プロファイル"
+remote_workspace = "リモートワークスペース"
+connecting = "接続中…"
+lost_title = "接続が途切れました"
+lost_body = "Tasty は最大 {} s の間、再接続を試みます。"
+gave_up_title = "再接続がタイムアウト"
+gave_up_body = "{} s 試行した後、再接続を中止しました。"
+user_title = "切断済み"
+user_body_stay = "手動で切断したワークスペースです。再接続するまで切断状態が続きます。"
+server_body = "リモートの Tasty が切断したワークスペースです。手動で再接続するまで切断状態が続きます。"
+held_body = "リモートの Tasty がこの Tasty とリモートワークスペースの接続を切断しました。このワークスペースは手動で接続するまで自動接続しません。"
+idle_title = "未接続"
+failed_title = "接続失敗"
+closed_title = "リモートワークスペースが閉じられました"
+
+[remote.row.menu]
+disconnect = "接続を切る"
+close_local = "ローカルで閉じる"
+close_remote = "リモートワークスペースを閉じる…"
+
+[remote.row.close_remote]
+title = "リモートワークスペース {} を閉じますか？"
+body = "プロファイル {} のリモート Tasty で、ワークスペースとその中の全プロセスを終了します。取り消せません。"
+last = "最後のタブを閉じると、リモートの Tasty でもワークスペースが閉じます。"
+confirm = "リモートワークスペースを閉じる"
+
+[notify]
+queue_waiting = "surface {0}: 待機中のメッセージ {1} 件、最新の送信元 surface {2}。読み取り: tasty read queue --surface {0}"
+
+[settings.child_graph]
+show_full_tree = "ツリー全体を表示"
+show_full_tree_desc = "新しく開く子グラフのポップアップとサーフェスでツリー全体を表示するチェックボックスの初期値（既定はオフ）を設定し、開いているグラフでのチェックボックスの変更はそのグラフにのみ適用されます。"
+
+[graph]
+remote_unsupported_hint_no_host = "グラフを表示するには、リモートの Tasty を更新してください。"
+
+[screenshot_region]
+hint_idle = "画像をドラッグして範囲を選択してください。"
+hint_dragging = "離すとこの範囲がコピーされます。"
+
+[setup]
+step_language = "言語"
+step_appearance = "外観"
+step_keybindings = "キーバインド"
+step_shell = "シェル"
+step_cli = "コマンドライン"
+step_plugins = "プラグイン"
+step_finish = "完了"
+language_title = "言語を選択"
+language_sub = "メニューとメッセージの言語はすぐに切り替わります。選んだ言語はセットアップの完了時に保存されます。"
+appearance_title = "テーマとフォントを選択"
+appearance_sub = "後で設定 › 外観から変更できます。"
+theme_label = "テーマ"
+font_label = "フォント"
+size_label = "サイズ"
+preview_label = "プレビュー"
+keybindings_title = "キーバインドのプリセットを選択"
+keybindings_sub = "プリセットですべてのショートカットを一括設定できます。後で設定 › キーバインドから個別に変更できます。"
+shell_integration_on = "{} のシェル統合は有効です。"
+shell_integration_pending = "最初のターミナルが起動すると、{} のシェル統合が有効になります。"
+shell_integration_none = "Tasty は {} のシェル統合に対応していません。コマンドの終了を待つフックは実行されません。"
+cli_title = "ターミナルで tasty を使う"
+cli_sub = "スクリプトやエージェントは tasty コマンドを実行します。ここで PATH に追加できます。"
+cli_ready = "tasty コマンドを使用できます。"
+cli_link_plan = "セットアップで以下のリンクを作成します。"
+cli_create_link = "リンクを作成"
+cli_dir_not_on_path = "リンクは作成済みです。PATH に {} がありません。"
+cli_rc_plan = "セットアップで以下の行を {} の末尾に追加します。"
+cli_add_line = "行を追加"
+cli_rc_unobserved = "{} に行を追加しました。これ以降に開くシェルで tasty が見つかります。"
+cli_other_first = "PATH では別の tasty が先に見つかります。"
+cli_other_first_note = "tasty と入力すると、そちらが実行されます。セットアップでは PATH の順序を維持します。"
+cli_conflict = "{} にはすでにファイルまたはリンクがあります。セットアップでは既存の項目をそのまま残します。"
+cli_broken_link = "{} のリンク先ファイルはすでに存在しません。リンクを削除してから再確認してください。"
+cli_check_again = "再確認"
+cli_failed = "tasty コマンドを設定できませんでした。{}"
+cli_path_plan = "セットアップで以下のフォルダーをユーザーの Path の末尾に追加します。"
+cli_add_to_path = "Path に追加"
+cli_path_unobserved = "フォルダーをユーザーの Path に追加しました。これ以降に開くターミナルで tasty が見つかります。"
+cli_msi = "このコピーは Windows インストーラーが管理しているため、セットアップでは PATH をそのままにします。PATH オプションを有効にしてインストーラーを再実行するか、以下のフォルダーを手動で PATH に追加してください。"
+cli_unknown_source = "このコピーのインストール方法を特定できないため、セットアップでは PATH をそのままにします。ターミナルで tasty を使用するには、以下のフォルダーを手動で PATH に追加してください。"
+effect_kept = "完了しました。セットアップをキャンセルしても、この変更は残ります。"
+plugins_title = "同梱プラグインをインストール"
+plugins_sub = "これらのプラグインは Tasty に同梱されています。不要なプラグインのチェックを外してください。"
+plugins_select_all = "すべて選択"
+plugins_selected = "{} 件選択済み"
+plugins_install = "インストール"
+plugins_skip = "スキップ"
+plugins_nothing = "インストールするプラグインはありません。"
+plugin_certified = "認証済み"
+plugin_uncertified = "未認証"
+plugin_uncertified_note = "Tasty はこのプラグインがどのようにビルドされたか確認できません。"
+plugin_installed = "インストール済み"
+plugins_installed_note = "セットアップを完了すると、インストール済みのプラグインが起動します。キャンセルしてもインストール済みのままです。"
+review_title = "{} の設定"
+review_sub = "プラグインの初回実行前に、この設定を確認してください。後で設定から変更できます。"
+finish_title = "確認して完了"
+finish_sub = "完了すると設定が保存されます。"
+summary_cli_ready = "使用可能"
+summary_cli_not_set = "未設定"
+summary_installed = "{} 件インストール済み"
+summary_skipped = "{} 件スキップ済み"
+install_later = "後でインストールするには、サイドバーのプラグインを開いてください。"
+saving = "保存中…"
+save_failed = "設定を保存できませんでした。{}"
+back = "戻る"
+next = "次へ"
+quit = "終了"
+cancel = "キャンセル"
+finish = "完了"
+start = "Tasty を開始"
+try_again = "再試行"
+tools_menu_item = "セットアップ…"
+settings_label = "初回セットアップ："
+settings_button = "セットアップを再実行"
+
+[plugin_auth]
+needs_confirm = "システムが確認を求めます。"
+waiting = "システムの確認を待機中…"
+installing = "インストール中…"
+canceled = "確認がキャンセルされました。"
+failed = "システムによる確認に失敗しました。{}"
+unavailable = "システムで利用できる認証方法がありません。{}"

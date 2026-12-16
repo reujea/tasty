@@ -1,5 +1,5 @@
 //! IPC 메서드의 호출자·권한·재시도 계약을 정의한다. 새 호스트 메서드는 이 표에 등록한다.
-//! Plugin/Agent는 이 메타데이터로 권한을 검사한다. Local의 권한 검사는 별도로 면제된다.
+//! Agent는 이 메타데이터로 권한을, Plugin은 호출 가능 여부를 검사한다. Local의 권한 검사는 별도로 면제된다.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -76,7 +76,7 @@ pub struct MethodMeta {
     pub plugin_callable: bool,
     /// 플러그인 host-call에서만 처리하며 외부 CLI·네트워크 dispatch 경로는 없는 메서드.
     pub plugin_only: bool,
-    /// plugin이 호출하려면 매니페스트에 이 권한들이 모두 선언돼 있어야 함.
+    /// Agent가 호출하려면 세션에 이 권한들이 모두 있어야 한다. Plugin 호출자는 보지 않는다.
     pub required: &'static [Permission],
     /// 정적 표 대신 등록된 플러그인 prefix로 찾은 이름이다.
     /// required가 비어 있어도 호출 게이트가 ipc.invoke:<prefix>를 요구한다.
@@ -174,13 +174,15 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ("system.pressure", local_only(Read)),
         // ── plugin 보조 채널 ──────────────────────────────────────────
         // 보조 fd/HANDLE 채널을 다루는 plugin 진입부가 직접 처리한다.
-        // 별도 권한 토큰·할당량 정책은 미결정이며 현재 토큰 없이 cap·rate·audit 검사를 받는다.
+        // plugin_only 라 Agent·CLI 는 -32016 으로 거절된다. 개수·총량 상한은 미결정이며 현재 cap·rate·audit 검사를 받는다.
         ("host.shared_buffer.create", plugin_only(Mutate, &[])),
         // ── 타이머 관측 ───────────────────────────────────────────────
         // 호스트 내부 주기 작업의 진단 목록이므로 Local 전용이다.
         ("timer.list", local_only(Read)),
         // ── workspace (read/write) ────────────────────────────────────
         ("workspace.list", plugin(Read, &[SurfaceRead])),
+        // 원격 client 가 워크스페이스·서피스·점유를 한 번의 상태 읽기로 받는다.
+        ("workspace.overview", plugin(Read, &[SurfaceRead])),
         (
             "workspace.create",
             plugin(Mutate, &[SurfaceWrite]).kept_in_structure_journal(),
@@ -252,6 +254,11 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ),
         // ── surface (구조 조작) ───────────────────────────────────────
         ("surface.list", plugin(Read, &[SurfaceRead])),
+        ("surface.file.list", plugin(Read, &[SurfaceRead])),
+        (
+            "surface.file.open",
+            plugin(Mutate, &[SurfaceWrite, FsRead]).kept_in_structure_journal(),
+        ),
         // 생성 없이 등록 여부를 확인한다. 종류·번역 키·렌더 경로·출처만 공개한다.
         ("surface.kinds", plugin(Read, &[SurfaceRead])),
         (
@@ -263,6 +270,7 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
             plugin(Idempotent, &[SurfaceWrite]).kept_in_structure_journal(),
         ),
         ("tree", plugin(Read, &[SurfaceRead])),
+        // explicit_reload 요청을 다시 보내면 native WebView 가 다시 만들어질 수 있으나 보이는 결과(같은 본문)는 같다.
         ("webview.set_url", plugin(Idempotent, &[SurfaceWrite])),
         // 실린 문서를 다시 싣지 않고 JSON 메시지를 보낸다. set_url과 같은 권한이다.
         // 같은 메시지를 두 번 보내면 페이지가 두 번 처리하므로 Idempotent가 아니다.
@@ -318,8 +326,8 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ("surface.cursor_position", plugin(Read, &[TerminalRead])),
         ("surface.foreground_process", plugin(Read, &[TerminalRead])),
         ("surface.locate", plugin(Read, &[SurfaceRead])),
-        ("surface.html_script", plugin(Read, &[SurfaceRead])),
-        ("surface.html_script_allow", plugin(Mutate, &[SurfaceWrite])),
+        ("surface.script_gate", plugin(Read, &[SurfaceRead])),
+        ("surface.script_gate_allow", plugin(Mutate, &[SurfaceWrite])),
         ("surface.html_remote_allow", plugin(Mutate, &[SurfaceWrite])),
         ("surface.html_nav", plugin(Read, &[SurfaceRead])),
         ("surface.html_back", plugin(Mutate, &[SurfaceWrite])),
@@ -339,6 +347,7 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ),
         ("terminal.tell", plugin(Mutate, &[TerminalWrite])),
         ("terminal.children", plugin(Read, &[SurfaceRead])),
+        ("terminal.tree", plugin(Read, &[SurfaceRead])),
         ("terminal.parent", plugin(Read, &[SurfaceRead])),
         ("terminal.state", plugin(Read, &[SurfaceRead])),
         (
@@ -351,6 +360,7 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ),
         ("terminal.broadcast", plugin(Mutate, &[TerminalWrite])),
         ("terminal.set_state", plugin(Idempotent, &[SurfaceWrite])),
+        ("terminal.set_nickname", plugin(Idempotent, &[SurfaceWrite])),
         // surface 생성 없이 자식 관계와 soft 점유만 등록한다.
         ("terminal.adopt", plugin(Idempotent, &[SurfaceWrite])),
         // 자식 관계·soft 점유만 해제하며 surface를 닫지 않는다.
@@ -378,7 +388,7 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ("global_hook.list", plugin(Read, &[SurfaceRead])),
         ("global_hook.unset", plugin(Idempotent, &[SurfaceWrite])),
         // ── webhook (인바운드 웹훅 리스너 — lifetime 6종/영속화 포함) ──────
-        // 플러그인은 Network 권한으로 자기 hook handler만 등록할 수 있다.
+        // 플러그인은 자기 hook handler만 등록할 수 있다.
         // 인라인 sequence는 거절하며 조회·해제·설정은 Local 전용이다.
         ("webhook.register", plugin(Mutate, &[Network])),
         ("webhook.list", local_only(Read)),
@@ -394,10 +404,6 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         // ── image surface ─────────────────────────────────────────────
         // image prefix가 플러그인에 등록돼도 정적 메서드는 이 표의 권한을 적용한다.
         // 외부 요청이 namespace로 전달될 수 있어 Mutate에는 해당 경로의 키 기능 버전이 필요하다.
-        (
-            "image.open",
-            plugin(Mutate, &[SurfaceWrite, FsRead]).kept_on_every_host_path(),
-        ),
         ("image.save", plugin(Idempotent, &[FsWrite])),
         (
             "image.export_png",
@@ -416,7 +422,6 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
             plugin(Mutate, &[SurfaceWrite, ClipboardRead]).kept_on_every_host_path(),
         ),
         ("image.reload", plugin(Idempotent, &[SurfaceWrite, FsRead])),
-        ("image.list", plugin(Read, &[SurfaceRead])),
         // ── clipboard ──────────────────────────────────────────────────
         ("clipboard.set_text", plugin(Idempotent, &[ClipboardWrite])),
         // ── memory: regular (공유 네임스페이스, owner enforcement) ────
@@ -538,9 +543,11 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ("agent.task_graph", plugin(Read, &[AgentManage])),
         ("agent.task_graph_validate", plugin(Read, &[AgentManage])),
         ("agent.task_graph_submit", plugin(Mutate, &[AgentManage])),
-        ("agent.dag_list", plugin(Read, &[AgentManage])),
-        ("agent.dag_get", plugin(Read, &[AgentManage])),
-        ("agent.dag_report", plugin(Read, &[AgentManage])),
+        ("agent.workflow_submit", plugin(Mutate, &[AgentManage])),
+        ("agent.workflow_delete", plugin(Mutate, &[AgentManage])),
+        ("agent.workflow_list", plugin(Read, &[AgentManage])),
+        ("agent.workflow_get", plugin(Read, &[AgentManage])),
+        ("agent.workflow_report", plugin(Read, &[AgentManage])),
         // 실행 중인 회차가 받은 주소(토큰 포함)로 그 블록에만 쓴다. agent task 의 세션은 세션 토큰으로
         // 부르므로 Local 전용이면 쓸 수 없다. 주소의 토큰이 대상 회차를 묶는다.
         ("agent.report_append", plugin(Mutate, &[AgentManage])),
@@ -552,8 +559,15 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
             "agent.task_submit_result",
             plugin(Idempotent, &[AgentManage]),
         ),
-        // provider 플러그인의 턴 시작·종료 보고. 다른 agent.* 를 열지 않는 전용 권한을 요구하고,
-        // 핸들러가 호출자가 provider namespace 를 소유한 플러그인인지도 확인한다(그 밖은 -32001).
+        // 입력 대기에 답한다. 답이 task 레코드에 쓰이고 human_input task 는 그 쓰기로 끝난다. 세션
+        // 토큰의 agent 는 자기 회차의 대기에 답할 수 없다(핸들러 검사).
+        ("agent.task_answer", plugin(Mutate, &[AgentManage])),
+        // 실행 중인 task 가 자기 회차에 입력 대기를 연다. 주소의 회차 토큰으로 회차를 확인한다.
+        ("agent.task_await_input", plugin(Mutate, &[AgentManage])),
+        // 대기 하나의 지금 상태. 선언한 쪽이 답을 기다리며 읽는다.
+        ("agent.task_input_state", plugin(Read, &[AgentManage])),
+        // provider 플러그인의 턴 시작·종료 보고. AgentTurnReport 는 Agent 게이트의 표기이며 다른 agent.* 를
+        // 열지 않는다. plugin 은 토큰 없이 plugin_callable 검사만 받고, 핸들러가 호출자가 provider namespace 를 소유한 플러그인인지도 확인한다(그 밖은 -32001).
         (
             "agent.task_turn_report",
             plugin(Idempotent, &[AgentTurnReport]),
@@ -583,6 +597,13 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ("agent.barrier_delete", plugin(Idempotent, &[AgentManage])),
         ("agent.semaphore_list", plugin(Read, &[AgentManage])),
         ("agent.semaphore_delete", plugin(Idempotent, &[AgentManage])),
+        // 장비 예산 장부. 예약 등록·반환과 예산 설정은 다시 보내면 다른 결과가 나올 수 있어 Mutate 다.
+        // heartbeat 를 싣는 조회는 대기 항목의 시각만 새로 적어 다시 보내도 결과가 같다.
+        ("agent.budget_reserve", plugin(Mutate, &[AgentManage])),
+        ("agent.budget_get", plugin(Idempotent, &[AgentManage])),
+        ("agent.budget_release", plugin(Mutate, &[AgentManage])),
+        ("agent.budget_list", plugin(Read, &[AgentManage])),
+        ("agent.budget_set", plugin(Mutate, &[AgentManage])),
         ("agent.lease_acquire", plugin(Idempotent, &[AgentManage])),
         ("agent.lease_release", plugin(Idempotent, &[AgentManage])),
         ("agent.lease_list", plugin(Read, &[AgentManage])),
@@ -602,14 +623,16 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         // attach 점유 제어
         // 스트림 점유는 handshake에서 처리한다. JSON-RPC attach 제어는 여기 등록한다.
         // SSH와 loopback 연결을 신뢰 경계로 사용하며 추가 권한 토큰은 요구하지 않는다.
-        // 남의 점유를 강제로 푸는 메서드는 두지 않는다. 원격 사용자를 끊는 것은 로컬
-        // GUI 조작이며(docs/principles/control-and-data.md), 그 재현은 DEBUG_METHODS에 있다.
+        // force_detach*는 GUI의 강제 끊기와 같은 엔진 경로다. GUI로 되는 일은 IPC로도 된다
+        // (docs/principles/control-and-data.md).
         ("attach.acquire", plugin(Idempotent, &[])),
         ("attach.release", plugin(Idempotent, &[])),
+        ("attach.force_detach", plugin(Idempotent, &[])),
+        ("attach.force_detach_workspace", plugin(Idempotent, &[])),
         ("attach.into_gui", plugin(Mutate, &[]).kept_by_app_layer()),
         ("attach.list", plugin(Read, &[])),
         // 원격 자식 에이전트. client 쪽 plugin 이 자기 namespace 로 holder 연결을 거쳐 서버 plugin 을 부르고,
-        // 서버 쪽 plugin 이 그 자식의 고유 결과를 보낸다. 호출 plugin 의 기존 터미널 권한을 그대로 요구한다.
+        // 서버 쪽 plugin 이 그 자식의 고유 결과를 보낸다. 아래 터미널 권한은 Agent 게이트 표기이고 plugin 은 토큰 없이 부른다.
         // agent_target 은 읽기 전용이라 CLI 도 경로 인자를 어느 머신 기준으로 다룰지 정하려고 묻는다.
         // call·commit·notice 는 외부 arm 이 있고 핸들러가 plugin 이 아닌 호출을 거절한다(file_picker.trigger 와 같다).
         ("attach.agent_target", plugin(Read, &[])),
@@ -640,6 +663,13 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ("remote.attach", plugin(Mutate, &[]).kept_by_app_layer()),
         // remote.attach 응답의 attempt 로 비동기 거절을 찾으므로 호출자 범위를 같이 둔다.
         ("remote.refusals", plugin(Read, &[])),
+        // mirror 를 뗀다. 원격 workspace 는 남는다. 두 번째 호출은 같은 끝 상태에서 답한다. 에이전트 mirror 는
+        // mirror 가 없다는 오류로, 저장된 원격 행은 already_disconnected 성공으로 답한다.
+        // 연결 경계는 remote.attach 와 같아 권한 토큰을 요구하지 않는다.
+        ("remote.disconnect", plugin(Idempotent, &[])),
+        // 저장된 원격 행만 연결한다. 사용자가 끊은 행을 다시 붙이는 명시적 요청이라 그 표지를 지운다.
+        // 연결 경계는 remote.attach 와 같아 권한 토큰을 요구하지 않고 포커스도 옮기지 않는다.
+        ("remote.connect", plugin(Idempotent, &[])),
         // ── remote.passkey.* (자격증명 CRUD) ─────────────────────────────
         // 값 마스킹은 핸들러가 보장(list/get 은 name+kind 만, 파일 내용 미반환). 등록은
         // 쓰기라 허용. 권한은 프로필과 동일 — 연결 경계 위임(docs/design/systems/memory.md#passkey-저장과-열람).
@@ -656,9 +686,8 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ),
         ("notification.create", plugin(Mutate, &[Notification])),
         // ── settings (plugin 이 자기 plugin_settings 값을 read-back) ──────
-        // [[contributes.settings_pages]] 를 선언하려면 이미 UiSettingsPage 권한이
-        // 필요하므로(위 permission variant 재사용), 그 값을 다시 읽는 IPC 도
-        // 동일 권한으로 게이트한다. caller_plugin_id 는 요청 파라미터가 아니라
+        // plugin 은 토큰 없이 자기 값을 다시 읽는다. Agent 는 설정 페이지와 같은
+        // UiSettingsPage 권한으로 부른다. caller_plugin_id 는 요청 파라미터가 아니라
         // CallerContext 에서 강제 도출 — 다른 plugin 값 조회 불가.
         (
             "settings.get_plugin_setting",
@@ -700,21 +729,22 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         // 비활성 항목을 포함한 전략 목록만 제공한다. 재로드·직접 실행 명령은 없다.
         ("completion_strategy.list", local_only(Read)),
         // markdown surface 제자리 이동 — 주어진 surface 를 새 파일의 markdown
-        // 으로 교체한다. 임의 path 를 읽으므로 FsRead. markdown 주소창 플러그인이 caller.
+        // 으로 교체한다. 임의 path 를 읽으므로 Agent 에게 FsRead 를 요구한다.
+        // markdown 주소창 플러그인은 토큰 없이 부른다.
         (
             "markdown.navigate",
             plugin(Mutate, &[FsRead]).kept_on_every_host_path(),
         ),
         // 이미 연 항목의 목록만 반환하며 파일을 읽지 않아 SurfaceRead를 요구한다.
         ("recent.query", plugin(Read, &[SurfaceRead])),
-        // ── git_viewer.* (docs/dev-guide/attach-behavior.md#커스텀-이벤트-확장-streamcontrol-밖-raw-json-event-태그
+        // ── mirror.git.* (docs/dev-guide/attach-behavior.md#커스텀-이벤트-확장-streamcontrol-밖-raw-json-event-태그
         // — 원격 attach mirror git 조회 트리거) ─
         // 원격 Git 조회를 비동기로 요청한다. request_id 뒤 실제 결과는 event.dispatch로 받는다.
-        ("git_viewer.query", plugin(Read, &[FsRead])),
-        // ── markdown_mirror.* (docs/dev-guide/attach-behavior.md#markdown-content-채널
+        ("mirror.git.query", plugin(Read, &[FsRead])),
+        // ── mirror.content.* (docs/dev-guide/attach-behavior.md#markdown-content-채널
         // — 원격 attach mirror markdown 원문 조회 트리거) ─
         // 원격 문서 원문을 요청하며 실제 결과는 event.dispatch로 받는다. 파일 읽기라 FsRead를 요구한다.
-        ("markdown_mirror.content_request", plugin(Mutate, &[FsRead])),
+        ("mirror.content.request", plugin(Mutate, &[FsRead])),
         // ── file_picker.* (plugin 트리거 host 소유 file_picker popup) ─
         // 팝업을 열고 request_id를 반환한다. 선택/취소 결과는 file_picker.result 이벤트로 보낸다.
         // 비플러그인 호출은 핸들러가 -32016으로 거절한다. 외부 arm이 있어 plugin_only와는 구분한다.
@@ -722,8 +752,13 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         // ── popup (plugin → host) ─────────────────────────────────────
         // 자신의 팝업 인스턴스만 닫을 수 있다. 소유권은 호스트가 검사한다.
         ("popup.close", plugin_only(Idempotent, &[UiPopup])),
+        // 자기 팝업을 실행 중에 선언한다. 같은 id면 바꾼다.
+        ("popup.declare", plugin_only(Mutate, &[UiPopup])),
+        // 선언한 팝업을 연다. surface 대상은 그 plugin 소유여야 하며 호스트가 검사한다.
+        ("popup.show", plugin_only(Mutate, &[UiPopup])),
         // 플러그인 배너
         // 자기 배너를 소유 surface에 표시한다. App에서 소유권을 확인한다.
+        ("banner.declare", plugin_only(Mutate, &[UiBanner])),
         ("banner.open", plugin_only(Idempotent, &[UiBanner])),
         // 자기 배너 인스턴스를 명시적으로 닫는다.
         ("banner.close", plugin_only(Idempotent, &[UiBanner])),
@@ -735,19 +770,19 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ),
         // 자신의 webview 우클릭을 호스트 네이티브 메뉴로 연다. 소유권과 표시 여부는 App에서 검사한다.
         ("webview.context_menu", plugin_only(Mutate, &[SurfaceWrite])),
+        // 자신의 webview surface 실행 중 배율을 정한다. 설정에 쓰지 않는다. 소유권·렌더링은 호출 진입부가 검사한다.
+        ("webview.set_zoom", plugin_only(Idempotent, &[SurfaceWrite])),
         // ── 호스트 자체 메서드 (plugin/window 관리) — local-only ──────
         ("plugin.list", local_only(Read)),
         ("plugin.show", local_only(Read)),
         ("plugin.extension.list", local_only(Read)),
+        ("plugin.rescan", local_only(Mutate).kept_by_app_layer()),
         ("plugin.install", local_only(Mutate).kept_by_app_layer()),
         ("plugin.remove", local_only(Idempotent)),
         ("plugin.enable", local_only(Idempotent)),
         ("plugin.disable", local_only(Idempotent)),
         // 번들 바이너리 교체는 운영자·업그레이드 경로가 맡으며 플러그인 자신에게 열지 않는다.
         ("plugin.upgrade_builtins", local_only(Idempotent)),
-        ("plugin.permissions", local_only(Read)),
-        ("plugin.grant", local_only(Idempotent)),
-        ("plugin.revoke", local_only(Idempotent)),
         // agent 임시 grant. grant/revoke 는 user/operator 만, list 는
         // readonly 라 plugin/agent 도 self-introspection 가능.
         ("plugin.grant_agent_permission", local_only(Idempotent)),
@@ -775,7 +810,7 @@ pub const METHOD_TABLE: &[(&str, MethodMeta)] = {
         ("view.close", local_only(Idempotent)),
         ("view.list", local_only(Read)),
         // window.focus / view.focus 는 debug 빌드 전용 (DEBUG_METHODS 참조).
-        // CLAUDE.md: 포커스 전환은 사용자 단축키/마우스 입력 영역.
+        // docs/design/policies/focus.md: 포커스 전환은 사용자 단축키/마우스 입력 영역.
         // script.reload (init.lua 재로드)는 제공하지 않는다(docs/features/lua-hooks/index.md#실행-격리--안전-장치) — 스크립트는
         // 등록 목록 + 명시 트리거(단축키)로만 실행되고 부팅 자동로드가 폐기됐다.
     ]
@@ -814,6 +849,10 @@ pub const DEBUG_METHODS: &[(&str, MethodMeta)] = &[
         "debug.inject_egui_text",
         local_only(MethodEffect::Mutate).kept_on_every_host_path(),
     ),
+    (
+        "debug.inject_egui_clipboard",
+        local_only(MethodEffect::Mutate).kept_on_every_host_path(),
+    ),
     // 임의 Lua 주입(docs/features/lua-hooks/index.md#실행-격리--안전-장치) — release 에는 이 경로가 없다(사용자 조작 재현). local 전용.
     (
         "debug.lua.eval",
@@ -830,14 +869,9 @@ pub const DEBUG_METHODS: &[(&str, MethodMeta)] = &[
         local_only(MethodEffect::Idempotent),
     ),
     ("debug.switch_tab", local_only(MethodEffect::Idempotent)),
-    // 로컬 사용자의 강제 끊기(점유 테두리 버튼·사이드바 확인 팝업) 재현. release에는
-    // 원격 점유를 강제로 푸는 공개 메서드가 없다.
+    // surface 공통 표시 모드 변경 — 사용자 명령(메뉴·단축키·CLI) 재현. 공개 진입은 아직 없다. release 미노출.
     (
-        "debug.attach.force_detach",
-        local_only(MethodEffect::Idempotent),
-    ),
-    (
-        "debug.attach.force_detach_workspace",
+        "debug.surface.set_display_mode",
         local_only(MethodEffect::Idempotent),
     ),
     // 마우스 라우팅 회귀 안전망용 read-only dump — 관찰 전용(사용자 상태 불변). release 미노출.
@@ -886,6 +920,24 @@ pub const DEBUG_METHODS: &[(&str, MethodMeta)] = &[
         "debug.toast",
         local_only(MethodEffect::Mutate).kept_on_every_host_path(),
     ),
+    // 원격 파일 "다운로드 후 실행" 시작·1 MiB 초과 확인·취소 — 사용자 조작 재현. 버튼 UI 는 디자인 대기. release 미노출.
+    (
+        "debug.remote_download.start",
+        local_only(MethodEffect::Mutate).kept_on_every_host_path(),
+    ),
+    (
+        "debug.remote_download.confirm",
+        local_only(MethodEffect::Idempotent),
+    ),
+    (
+        "debug.remote_download.cancel",
+        local_only(MethodEffect::Idempotent),
+    ),
+    // plugin 때문에 빈 자리가 된 사유를 채운다 — 사유를 채우는 사용자 경로 전의 화면 재현. release 미노출.
+    (
+        "debug.surface.set_empty_reason",
+        local_only(MethodEffect::Idempotent),
+    ),
     // 배너 직접 발화/조회/닫기/카운트다운 — 사용자 조작 재현. release 미노출.
     ("debug.banner.list", local_only(MethodEffect::Read)),
     ("debug.banner.show", local_only(MethodEffect::Mutate)),
@@ -894,18 +946,20 @@ pub const DEBUG_METHODS: &[(&str, MethodMeta)] = &[
         "debug.banner.set_countdown",
         local_only(MethodEffect::Idempotent),
     ),
+    ("debug.banner.open", local_only(MethodEffect::Idempotent)),
     (
-        "debug.plugin_banner.open",
-        local_only(MethodEffect::Idempotent),
-    ),
-    (
-        "debug.plugin_banner.close",
+        "debug.banner.close_instance",
         local_only(MethodEffect::Idempotent),
     ),
     // html 문서의 사용자 탐색(주소 입력·뒤로·앞으로·재로드·중지) 재현. release 미노출.
     ("debug.webview.history", local_only(MethodEffect::Mutate)),
     // native WebView 오버레이 모드 조회와 backend 지원 모드 강제. release 미노출.
     ("debug.webview.overlay", local_only(MethodEffect::Mutate)),
+    // native WebView 그림과 문서 계산값을 파일로 남긴다. 화면 기록 권한 없는 측정용. release 미노출.
+    (
+        "debug.webview.snapshot",
+        local_only(MethodEffect::Mutate).kept_on_every_host_path(),
+    ),
     (
         "debug.event_bus.list_subscribers",
         local_only(MethodEffect::Read),

@@ -17,10 +17,61 @@ pub enum PointOwnership {
 }
 
 /// `(rect, z_seq)` 로 표현한 다른 popup 하나. host/plugin 구분 없이 같은 배열에 담는다.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Occluder {
     pub rect: Rect,
     pub z_seq: u64,
+    pub(crate) owner: Option<(super::focus::PopupNode, tasty_model::NodeKey)>,
+}
+
+/// Boxes include child dropdowns. Covers also block input outside the popup body.
+#[derive(Default)]
+pub(crate) struct PaintedRegions {
+    pub(crate) boxes: Vec<Occluder>,
+    pub(crate) covers: Vec<Occluder>,
+}
+
+impl PaintedRegions {
+    pub(crate) fn regions(&self) -> impl Iterator<Item = &Occluder> {
+        self.boxes.iter().chain(&self.covers)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct PopupPaint {
+    pub(crate) host: PaintedRegions,
+    pub(crate) plugin: PaintedRegions,
+}
+
+impl PopupPaint {
+    pub(crate) fn regions(&self) -> impl Iterator<Item = &Occluder> {
+        self.host.regions().chain(self.plugin.regions())
+    }
+
+    pub(crate) fn covers(&self) -> impl Iterator<Item = &Occluder> {
+        self.host.covers.iter().chain(&self.plugin.covers)
+    }
+}
+
+impl Occluder {
+    pub(crate) fn host(popup: &super::PopupState, rect: Rect) -> Self {
+        Self {
+            rect,
+            z_seq: popup.z_seq,
+            owner: popup
+                .node_key()
+                .map(|key| (super::focus::PopupNode::Host(popup.instance), key)),
+        }
+    }
+
+    /// A box from the last paint may outlive its popup or its owning view.
+    pub(crate) fn live_owner(
+        self,
+        popups: &super::PopupManager,
+    ) -> Option<(super::focus::PopupNode, tasty_model::NodeKey)> {
+        self.owner
+            .filter(|&(node, key)| popups.node_key(node) == Some(key))
+    }
 }
 
 /// 상위 팝업에 가려졌는지 먼저 확인한 뒤 내 영역 안인지 검사한다.
@@ -28,13 +79,37 @@ pub struct Occluder {
 /// others 순서는 무관하고 자기 자신을 포함해도 된다. 같은 z는 가림으로 보지 않는다.
 /// 더 아래 팝업의 영역은 이 팝업의 판정에 영향을 주지 않는다.
 pub fn point_ownership(my_rect: Rect, my_z: u64, others: &[Occluder], p: Pos2) -> PointOwnership {
-    if others.iter().any(|o| o.z_seq > my_z && o.rect.contains(p)) {
+    if occluded_at(others, my_z, p) {
         return PointOwnership::OccludedByHigher;
     }
     if my_rect.contains(p) {
         return PointOwnership::Mine;
     }
     PointOwnership::OutsideAll
+}
+
+pub(crate) fn top_at<'a>(
+    regions: impl Iterator<Item = &'a Occluder>,
+    pos: Pos2,
+) -> Option<Occluder> {
+    regions
+        .filter(|region| region.rect.contains(pos))
+        .max_by_key(|region| region.z_seq)
+        .copied()
+}
+
+pub(super) fn occluded_at(regions: &[Occluder], rank: u64, pos: Pos2) -> bool {
+    regions
+        .iter()
+        .any(|o| o.z_seq > rank && o.rect.contains(pos))
+}
+
+/// 키 입력을 받는 팝업. host 쪽은 어느 팝업인지 가리지 않는다. host 팝업끼리는 host 규칙이 정한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PopupKeyOwner {
+    Host,
+    /// plugin 팝업 instance id.
+    Plugin(u64),
 }
 
 #[cfg(test)]
@@ -62,6 +137,7 @@ mod tests {
                 parent,
                 1,
                 &[Occluder {
+                    owner: None,
                     rect: child,
                     z_seq: 2
                 }],
@@ -81,6 +157,7 @@ mod tests {
                 parent,
                 1,
                 &[Occluder {
+                    owner: None,
                     rect: child,
                     z_seq: 2
                 }],
@@ -99,6 +176,7 @@ mod tests {
                 parent,
                 1,
                 &[Occluder {
+                    owner: None,
                     rect: far,
                     z_seq: 9
                 }],
@@ -117,6 +195,7 @@ mod tests {
                 parent,
                 1,
                 &[Occluder {
+                    owner: None,
                     rect: child,
                     z_seq: 2
                 }],
@@ -135,6 +214,7 @@ mod tests {
                 parent,
                 5,
                 &[Occluder {
+                    owner: None,
                     rect: child,
                     z_seq: 2
                 }],
@@ -154,6 +234,7 @@ mod tests {
                 parent,
                 5,
                 &[Occluder {
+                    owner: None,
                     rect: child,
                     z_seq: 2
                 }],
@@ -172,6 +253,7 @@ mod tests {
                 parent,
                 2,
                 &[Occluder {
+                    owner: None,
                     rect: child,
                     z_seq: 2
                 }],

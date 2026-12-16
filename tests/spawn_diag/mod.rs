@@ -6,6 +6,17 @@
 // 시험 본문은 제품 코드의 let _ 사유 주석 정책에서 제외된다.
 #![allow(clippy::let_underscore_must_use)]
 
+mod build_inputs;
+mod owned_root;
+
+// 공유 모듈을 포함하는 테스트 바이너리마다 쓰는 함수가 달라 재내보낸 이름을 쓰지 않는 바이너리도 있다.
+#[cfg(unix)]
+#[allow(unused_imports)]
+pub use owned_root::reap_or_kill;
+// 위와 같은 이유로 바이너리마다 쓰지 않는 이름이 있다.
+#[allow(unused_imports)]
+pub use owned_root::{owned_root, private_port_dir};
+
 use std::time::Duration;
 
 /// 제품의 로그 환경변수와 일치하는지 harness_log_env에서 확인한다.
@@ -33,7 +44,7 @@ pub fn init_test_tracing() {
 /// 기본은 테스트와 같은 feature로 빌드한 CARGO_BIN_EXE_tasty다.
 /// TASTY_E2E_BIN으로 미리 빌드한 헤드리스 데몬을 지정할 수 있다. 빌드 조합에 의존하는 시험은 이 값을 적용하지 않는다.
 /// 서로 다른 조합이 같은 tasty 경로를 덮지 않도록 override는 별도 CARGO_TARGET_DIR의 산출물을 사용한다.
-/// 플러그인이 필요한 시험은 작업 공간의 번들 탐색 경로와 --workspace 빌드도 준비해야 한다.
+/// 플러그인이 필요한 시험은 실행 파일 옆에 번들도 준비해야 한다.
 /// 자세한 절차는 docs/dev-guide/e2e-tests.md를 따른다.
 pub fn instance_bin() -> std::ffi::OsString {
     let from_env = std::env::var_os(INSTANCE_BIN_ENV);
@@ -50,15 +61,24 @@ pub fn instance_bin() -> std::ffi::OsString {
         );
     }
     let effective = effective_override(daemon_kind(), from_env);
-    if let Some(v) = effective.as_deref()
-        && !v.is_empty()
-        && let Some(newer) = source_newer_than(std::path::Path::new(v), repo_roots())
-    {
-        panic!(
-            "{INSTANCE_BIN_ENV} 바이너리보다 mtime이 같거나 새로운 Rust 소스를 찾았다.\n  바이너리: {}\n  소스: {}\nmtime만으로 내용 차이를 확정하지는 못한다. 현재 소스로 다시 빌드하거나(scripts/build-e2e-headless.sh) {INSTANCE_BIN_ENV}=로 override를 해제한다. docs/dev-guide/e2e-tests.md",
-            std::path::Path::new(v).display(),
-            newer.display()
-        );
+    if let Some(v) = effective.as_deref() {
+        let bin = std::path::Path::new(v);
+        let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let freshness = build_inputs::check(bin, checkout).and_then(|checked| {
+            if !checked && let Some(newer) = source_newer_than(bin, repo_roots()) {
+                return Err(std::io::Error::other(format!(
+                    "{}: Rust 소스 mtime이 바이너리와 같거나 새롭다",
+                    newer.display()
+                )));
+            }
+            Ok(())
+        });
+        if let Err(error) = freshness {
+            panic!(
+                "{INSTANCE_BIN_ENV} 바이너리의 최신성을 확인하지 못했다.\n  바이너리: {}\n  이유: {error}\n현재 소스로 다시 빌드하거나(scripts/build-e2e-headless.sh) {INSTANCE_BIN_ENV}=로 override를 해제한다. docs/dev-guide/e2e-tests.md",
+                bin.display(),
+            );
+        }
     }
     resolve_instance_bin(effective.as_deref(), env!("CARGO_BIN_EXE_tasty"))
 }
@@ -69,7 +89,7 @@ fn effective_override(
 ) -> Option<std::ffi::OsString> {
     match kind {
         DaemonKind::SameCombo => None,
-        DaemonKind::HeadlessOk => from_env,
+        DaemonKind::HeadlessOk => from_env.filter(|v| !v.is_empty()),
     }
 }
 
@@ -286,14 +306,15 @@ impl StderrCapture {
     /// 상한이 지나면 현재 꼬리와 수집이 끝나지 않았다는 진단을 반환한다.
     pub fn tail_after_exit(&mut self, budget: std::time::Duration) -> String {
         let deadline = std::time::Instant::now() + budget;
-        let settled = loop {
-            match self.drain.as_ref() {
-                None => break true,
-                Some(handle) if handle.is_finished() => break true,
-                Some(_) if std::time::Instant::now() >= deadline => break false,
-                Some(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
-            }
-        };
+        let settled = tasty_utils::test_wait::holds_by_every(
+            deadline,
+            std::time::Duration::from_millis(5),
+            |_| {
+                self.drain
+                    .as_ref()
+                    .is_none_or(|handle| handle.is_finished())
+            },
+        );
         if settled {
             self.join();
             return self.tail();
@@ -524,13 +545,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_empty_target_dir_tells_an_opted_in_suite_what_to_build() {
+    fn an_empty_bundle_dir_tells_an_opted_in_suite_what_to_stage() {
         let probe = Scratch::new("bundle-empty");
         let dir = probe.path();
-        let note = staged_bundle_note(dir, true).expect("0 개면 진단이 나와야 한다");
+        let note = staged_bundle_note(dir, true).expect("비어 있으면 진단이 나와야 한다");
         assert!(
-            note.contains("cargo build --workspace"),
-            "무엇을 지을지 말해야 한다: {note}"
+            note.contains("just build-plugins"),
+            "무엇을 실행할지 말해야 한다: {note}"
+        );
+        assert!(
+            note.contains("--with-local-tasty"),
+            "계약을 바꾼 작업의 경로도 말해야 한다: {note}"
         );
         assert!(
             note.contains(&dir.display().to_string()),
@@ -538,25 +563,74 @@ mod tests {
         );
     }
 
-    /// 플러그인이 아닌 파일은 있어도 플러그인 준비로 인정하지 않아야 한다.
+    /// 모든 번들 플러그인의 매니페스트가 있어야 조용하고, 하나라도 빠지면 그 id를 말한다.
+    /// 번들하지 않는 공식 플러그인은 폴더가 없어도 말하지 않는다.
     #[test]
-    fn a_staged_plugin_binary_silences_the_note_but_a_lookalike_does_not() {
+    fn every_bundled_plugin_must_be_staged_to_silence_the_note() {
         let probe = Scratch::new("bundle-staged");
         let dir = probe.path();
-
-        std::fs::write(dir.join("tasty-not-a-plugin"), b"x")
-            .expect("가짜 파일을 쓸 수 있어야 한다");
+        let (bundled, unbundled): (Vec<&str>, Vec<&str>) =
+            tasty_host_plugin::official::OFFICIAL_PLUGIN_IDS
+                .iter()
+                .copied()
+                .partition(|id| tasty_host_plugin::is_builtin_plugin(id));
         assert!(
-            staged_bundle_note(dir, true).is_some(),
-            "plugin 이 아닌 이름은 스테이징으로 세면 안 된다"
+            bundled.len() >= 2,
+            "번들 플러그인 목록이 너무 작다: {bundled:?}"
         );
 
-        std::fs::write(dir.join("tasty-plugin-markdown"), b"x")
-            .expect("가짜 바이너리를 쓸 수 있어야 한다");
+        std::fs::create_dir_all(dir.join("com.tasty.not-a-plugin")).expect("가짜 폴더");
+        std::fs::write(dir.join("com.tasty.not-a-plugin/tasty-plugin.toml"), b"x")
+            .expect("가짜 매니페스트");
+        for id in &bundled[1..] {
+            std::fs::create_dir_all(dir.join(id)).expect("폴더");
+            std::fs::write(dir.join(id).join("tasty-plugin.toml"), b"x").expect("매니페스트");
+        }
+        let note = staged_bundle_note(dir, true).expect("하나가 빠졌으면 진단이 나와야 한다");
+        assert!(note.contains(bundled[0]), "빠진 id를 말해야 한다: {note}");
+        assert!(
+            !note.contains(bundled[1]),
+            "준비된 id는 말하지 않는다: {note}"
+        );
+        for id in &unbundled {
+            assert!(
+                !note.contains(id),
+                "번들하지 않는 공식 플러그인 {id}는 말하지 않는다: {note}"
+            );
+        }
+
+        std::fs::create_dir_all(dir.join(bundled[0])).expect("폴더");
+        std::fs::write(dir.join(bundled[0]).join("tasty-plugin.toml"), b"x").expect("매니페스트");
         assert_eq!(
             staged_bundle_note(dir, true),
             None,
-            "하나라도 지어져 있으면 조용해야 한다"
+            "번들 플러그인이 모두 준비돼 있으면 조용해야 한다(번들하지 않는 공식 플러그인 {unbundled:?}의 폴더는 없다)"
+        );
+    }
+
+    /// 진단은 자식과 같은 번들을 본다. 실행 파일 옆 plugins/가 있으면 builtin-plugins/보다 먼저다.
+    #[test]
+    fn the_note_inspects_the_bundle_the_child_picks() {
+        let probe = Scratch::new("bundle-pick");
+        let exe_dir = probe.path();
+        std::fs::create_dir_all(exe_dir.join("builtin-plugins")).expect("개발 번들");
+        assert_eq!(
+            expected_bundle_dir(exe_dir, None),
+            exe_dir.join("builtin-plugins")
+        );
+        std::fs::create_dir_all(exe_dir.join("plugins")).expect("portable 번들");
+        assert_eq!(expected_bundle_dir(exe_dir, None), exe_dir.join("plugins"));
+
+        let inherited = exe_dir.join("inherited");
+        std::fs::create_dir_all(&inherited).expect("상속 번들");
+        assert_eq!(
+            expected_bundle_dir(exe_dir, Some(inherited.clone().into_os_string())),
+            inherited
+        );
+        assert_eq!(
+            expected_bundle_dir(exe_dir, Some(exe_dir.join("missing").into_os_string())),
+            exe_dir.join("plugins"),
+            "없는 상속 경로는 무시한다"
         );
     }
 
@@ -685,6 +759,11 @@ mod tests {
     fn an_empty_override_means_the_default_not_an_empty_path() {
         let picked = resolve_instance_bin(Some(std::ffi::OsStr::new("")), "/built/by/cargo");
         assert_eq!(picked, std::ffi::OsString::from("/built/by/cargo"));
+        assert_eq!(
+            effective_override(DaemonKind::HeadlessOk, Some(std::ffi::OsString::new())),
+            None,
+            "빈 값은 기본 바이너리의 디스플레이와 번들 설정을 사용해야 한다"
+        );
     }
 
     /// 2026-09-04 포트 파일 작성까지 성공한 부팅에서 수집한 GPU 로그다.
@@ -1262,46 +1341,52 @@ pub fn current_suite_name() -> Option<String> {
     }
 }
 
-const PLUGIN_BIN_PREFIX: &str = "tasty-plugin-";
-
 fn suite_calls_bundled_plugins() -> bool {
     current_suite_name().is_some_and(|s| SUITES_THAT_CALL_BUNDLED_PLUGINS.contains(&s.as_str()))
 }
 
-/// exe 옆에서 플러그인 접두사의 일반 파일을 하나도 찾지 못하면 빌드 방법을 안내한다.
-/// 실행 권한이나 부분 빌드·필요 플러그인의 완전성까지 검사하지는 않는다.
-fn staged_bundle_note(exe_dir: &std::path::Path, opted_in: bool) -> Option<String> {
+/// 번들 폴더에 매니페스트가 없는 번들 플러그인이 있으면 준비 방법을 안내한다.
+/// 번들하지 않는 공식 플러그인은 개발 번들에 준비되지 않으므로 세지 않는다.
+/// 매니페스트 유무만 보며 실행 파일·버전·계약 호환까지 검사하지는 않는다.
+fn staged_bundle_note(bundle_dir: &std::path::Path, opted_in: bool) -> Option<String> {
     if !opted_in {
         return None;
     }
-    let staged = std::fs::read_dir(exe_dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|e| {
-                    // Cargo 의존 목록인 .d 파일은 바이너리 후보에서 제외한다.
-                    e.file_name()
-                        .to_str()
-                        .is_some_and(|n| n.starts_with(PLUGIN_BIN_PREFIX) && !n.ends_with(".d"))
-                        && e.file_type().is_ok_and(|k| k.is_file())
-                })
-                .count()
-        })
-        .unwrap_or(0);
-    if staged > 0 {
+    let missing: Vec<&str> = tasty_host_plugin::official::OFFICIAL_PLUGIN_IDS
+        .iter()
+        .copied()
+        .filter(|id| tasty_host_plugin::is_builtin_plugin(id))
+        .filter(|id| !bundle_dir.join(id).join("tasty-plugin.toml").is_file())
+        .collect();
+    if missing.is_empty() {
         return None;
     }
     Some(format!(
-        "\n이 스위트는 번들 플러그인이 필요한데 {}에서 플러그인 바이너리 이름의 일반 파일을 찾지 못했다. 경로와 빌드 결과를 확인한다. cargo test --test <스위트>만으로 플러그인이 준비되지는 않는다.\n  cargo build --workspace\n",
-        exe_dir.display()
+        "\n이 스위트는 번들 플러그인이 필요한데 {}에 번들 플러그인 {}의 매니페스트가 없다. cargo build·cargo test는 공식 플러그인을 준비하지 않는다. 잠금 파일의 릴리스 산출물을 먼저 받는다(just가 없으면 bash scripts/stage-dev-plugins.sh --profile debug).\n  PROFILE=debug just build-plugins\n호스트 계약(SDK·protocol)을 바꾼 작업이면 받은 산출물은 옛 계약으로 만들어졌다. 공식 플러그인 레포 체크아웃에서 이 체크아웃의 tasty로 빌드한다.\n  PROFILE=debug just build-plugins --from-checkout <공식 플러그인 레포> --with-local-tasty\n",
+        bundle_dir.display(),
+        missing.join(", ")
     ))
+}
+
+/// 자식이 쓰는 번들 폴더. 자식과 같은 선택(`pick_bundle_root`)을 따르고, 고를 폴더가 없으면
+/// 준비 스크립트가 채울 실행 파일 옆 builtin-plugins를 가리킨다.
+fn expected_bundle_dir(
+    exe_dir: &std::path::Path,
+    inherited: Option<std::ffi::OsString>,
+) -> std::path::PathBuf {
+    pick_bundle_root(exe_dir, inherited).unwrap_or_else(|| exe_dir.join("builtin-plugins"))
 }
 
 /// 번들 누락 진단은 해당 시험이 실패했을 때 붙여 플러그인을 쓰지 않는 시험까지 막지 않는다.
 pub fn bundle_staging_note() -> String {
     std::path::PathBuf::from(instance_bin())
         .parent()
-        .and_then(|dir| staged_bundle_note(dir, suite_calls_bundled_plugins()))
+        .and_then(|dir| {
+            staged_bundle_note(
+                &expected_bundle_dir(dir, std::env::var_os("TASTY_BUILTIN_PLUGINS_DIR")),
+                suite_calls_bundled_plugins(),
+            )
+        })
         .unwrap_or_default()
 }
 
@@ -1402,9 +1487,7 @@ fn bundle_link_snapshot() -> Option<&'static std::path::Path> {
 /// 번들의 경로·크기·mtime 서명으로 이름 붙인 스냅숏을 재사용한다.
 fn build_bundle_link_snapshot() -> Result<std::path::PathBuf, String> {
     // override는 프로필이 다를 수 있어 테스트 프로필로 대신 번들을 준비하지 않는다.
-    if effective_override(daemon_kind(), std::env::var_os(INSTANCE_BIN_ENV))
-        .is_some_and(|v| !v.is_empty())
-    {
+    if effective_override(daemon_kind(), std::env::var_os(INSTANCE_BIN_ENV)).is_some() {
         return Err(format!(
             "{INSTANCE_BIN_ENV} override 중이라 자식의 번들을 대신 못 정한다"
         ));
@@ -1431,15 +1514,22 @@ fn build_bundle_link_snapshot() -> Result<std::path::PathBuf, String> {
     Ok(snapshot)
 }
 
-/// 상속한 번들 환경변수를 우선 사용하고 없으면 제품의 exe 기준 탐색 함수를 호출한다.
 fn child_bundle_root(bin_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
-    if let Some(p) = std::env::var_os("TASTY_BUILTIN_PLUGINS_DIR").map(std::path::PathBuf::from)
+    pick_bundle_root(bin_dir, std::env::var_os("TASTY_BUILTIN_PLUGINS_DIR"))
+        .ok_or_else(|| format!("{} 옆에 번들이 없다", bin_dir.display()))
+}
+
+/// 상속한 번들 환경변수를 우선 사용하고 없으면 제품의 exe 기준 탐색 함수를 호출한다.
+fn pick_bundle_root(
+    bin_dir: &std::path::Path,
+    inherited: Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    if let Some(p) = inherited.map(std::path::PathBuf::from)
         && p.is_dir()
     {
-        return Ok(p);
+        return Some(p);
     }
     tasty_host_plugin::builtin::bundle_root_from_exe_dir(bin_dir)
-        .ok_or_else(|| format!("{} 옆에 번들이 없다", bin_dir.display()))
 }
 
 /// 큰 스냅숏을 복사하기 전에 캐시와 임시 홈 사이 hardlink 가능 여부를 확인한다.
@@ -1451,11 +1541,15 @@ fn probe_hard_link_to_temp(cache_root: &std::path::Path) -> Result<(), String> {
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
     let probe = cache_root.join(format!(".probe-{unique}"));
-    let linked = std::env::temp_dir().join(format!("tasty-test-bundle-link-probe-{unique}"));
+    // 링크는 drop될 때 지워지는 임시 폴더 안에 건다(임시 홈과 같은 파일시스템이다).
+    let link_dir = tempfile::Builder::new()
+        .prefix("tasty-test-bundle-link-probe-")
+        .tempdir()
+        .map_err(|e| format!("탐침 폴더를 만들지 못했다: {e}"))?;
+    let linked = link_dir.path().join("probe");
     std::fs::write(&probe, b"probe").map_err(|e| format!("probe 쓰기 실패: {e}"))?;
     let result = std::fs::hard_link(&probe, &linked);
     // 정리 실패는 무시한다. 탐침은 PID와 카운터로 구별한다.
-    let _ = std::fs::remove_file(&linked);
     let _ = std::fs::remove_file(&probe);
     result.map_err(|e| {
         format!(

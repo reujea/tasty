@@ -8,7 +8,7 @@ use crate::app::App;
 use crate::runtime::engine_access::{EngineMut, EngineRef};
 use crate::state::RequestContext;
 
-/// 조회에 필요한 매니저와 설치 목록을 준비한다. 플러그인 설치·권한 부여·프로세스 실행은 하지 않는다.
+/// 조회에 필요한 매니저와 설치 목록을 준비한다. 플러그인 설치·프로세스 실행은 하지 않는다.
 /// 매니저 생성 과정에서 로그 디렉터리는 만들어질 수 있다. waker_factory가 없으면 경고 후 생략한다.
 pub(crate) fn ensure_plugin_manager_metadata(app: &mut App, engine: &EngineRef<'_>) {
     if app.plugin_manager.is_some() {
@@ -83,23 +83,54 @@ pub(crate) fn ensure_plugin_manager(app: &mut App, engine: &EngineRef<'_>) {
 }
 
 /// hello 등록·플러그인 IPC·mesh 전달을 처리한다. GUI popup·banner 처리는 포함하지 않는다.
+/// 플러그인의 다시 그리기 요청(SurfaceInvalidated)은 attach 미러에 표시해 같은 회차에 context를 보낸다.
 pub(crate) fn pump_plugins(app: &mut App, state: &mut RequestContext, engine: &mut EngineMut<'_>) {
     if app.plugin_manager.is_none() {
         return;
     }
-    let hello_pairs = {
+    // pump 직전(그 밖에서 띄운 기동)과 직후(그 pump 가 띄운 기동)에 저장값을 맞춰 hello 마무리·IPC 처리가 맞춘 값을 본다.
+    crate::app::plugin_settings_conform::conform_headless(app, engine);
+    let (hello_pairs, invalidated) = {
         let mgr = app.plugin_manager.as_mut().expect("checked Some above");
         let hello_pairs = mgr.pump(std::time::Instant::now());
         // headless에는 다시 그릴 창이 없다. 기록을 비워 쌓이지 않게 한다.
         drop(mgr.take_fresh_frame_surfaces());
+        drop(mgr.take_fresh_frame_popups());
+        // popup·banner도 창이 없어 다시 그릴 곳이 없다. 버려서 쌓이지 않게 한다.
+        drop(mgr.take_invalidated_popups());
+        drop(mgr.take_invalidated_banners());
+        // 복사 결과를 쓸 GUI 클립보드가 없다. 버려서 쌓이지 않게 한다.
+        drop(mgr.take_copied_texts());
+        let mut replies = mgr.take_edit_outcomes();
+        crate::remote::mesh_mirror::route_edit_outcomes(engine, &mut replies);
+        distribute_headless_edit_outcomes(replies);
         crate::app::plugin_failure_notice::report_plugin_failures(mgr, engine);
-        hello_pairs
+        (hello_pairs, mgr.take_invalidated_surfaces())
     };
+    crate::app::plugin_settings_conform::conform_headless(app, engine);
+    app.services.plugin_settings_notices.deliver(engine);
     if !hello_pairs.is_empty() {
         finalize_plugin_hello_headless(app, &engine.as_ref(), hello_pairs);
     }
     dispatch_plugin_ipc_calls_headless(app, state, engine);
+    // 입력 없이 다시 그려 달라는 요청은 attach 미러의 dirty로 옮겨 같은 회차에 context를 보낸다.
+    for sid in invalidated {
+        engine.remote.mesh_mirror.mark_invalidated(sid);
+    }
     forward_mesh_frames(app, engine);
+}
+
+/// pump 직후 꺼낸 플러그인 편집 회신을 나눈다. headless 에는 키를 붙잡은 GUI 창이 없어 지금은 모두 버린다.
+/// attach mirror 입력에서 온 요청의 회신을 원 client 로 보내는 중계는 이 자리에서 나눈다.
+fn distribute_headless_edit_outcomes(outcomes: Vec<crate::plugin::manager::PluginEditOutcome>) {
+    for outcome in outcomes {
+        tracing::debug!(
+            plugin = %outcome.request.plugin_id,
+            edit_id = outcome.request.edit_id,
+            result = ?outcome.result,
+            "headless plugin edit outcome dropped: no window holds its key"
+        );
+    }
 }
 
 /// 플러그인 허브 기한에 깼으면 pump해 지난 기한이 다음 대기를 계속 0으로 만들지 않게 한다.
@@ -346,9 +377,6 @@ fn register_surface_kinds(
             .cloned()
         {
             for decl in &pkg.manifest.surface_kinds {
-                if let Some(default) = &decl.default_colors {
-                    tasty_themes::add_plugin_surface_default(&decl.kind, default.clone());
-                }
                 register_one_surface_kind(registry, plugin_id, &pkg.manifest, decl, &host_cmd_tx);
             }
         }
@@ -502,7 +530,6 @@ fn dispatch_plugin_ipc_calls_headless(
 fn plugin_caller(call: &PendingPluginCall) -> crate::ipc::caller::CallerContext {
     crate::ipc::caller::CallerContext::Plugin {
         plugin_id: call.plugin_id.clone(),
-        permissions: call.permissions.clone(),
     }
 }
 
@@ -576,6 +603,17 @@ pub(crate) fn dispatch_plugin_call(
             return;
         }
     };
+    if let Some(refusal) = crate::ipc::handler::refuse_outside_plugin_start(
+        &call.method,
+        call.start_phase,
+        &caller,
+        call.call_id.into(),
+    ) {
+        if let (Some(mgr), Some(e)) = (app.plugin_manager.as_mut(), refusal.error) {
+            mgr.send_plugin_call_result(&call, None, Some(e.message), Some(e.code));
+        }
+        return;
+    }
     if call.method == tasty_plugin_protocol::METHOD_HOST_SHARED_BUFFER_CREATE {
         let size = call
             .params
@@ -589,6 +627,24 @@ pub(crate) fn dispatch_plugin_call(
                     Err(e) => (None, Some(e)),
                 };
             mgr.send_plugin_call_result(&call, result, error, None);
+        }
+        return;
+    }
+    // GUI와 같은 공용 함수로 기록한다. 그릴 창이 없어 값만 RemoteSurface에 남는다.
+    if call.method == "webview.set_zoom" {
+        let outcome =
+            crate::ipc::handler::webview::parse_set_zoom(&call.params).and_then(|(sid, value)| {
+                crate::ipc::handler::webview::set_plugin_zoom(
+                    &engine.as_ref(),
+                    &call.plugin_id,
+                    sid,
+                    value,
+                )
+                .unwrap_or_else(|| Err(crate::ipc::handler::webview::zoom_target_missing(sid)))
+            });
+        let (result, error, code) = crate::ipc::handler::webview::zoom_call_result(&outcome);
+        if let Some(mgr) = app.plugin_manager.as_mut() {
+            mgr.send_plugin_call_result(&call, result, error, code);
         }
         return;
     }
@@ -638,6 +694,10 @@ pub(crate) fn dispatch_plugin_call(
                 .defer_reply(deferred, crate::ipc::handler::ReplyTo::plugin(&call));
             return;
         }
+        crate::ipc::handler::Handled::Accepted(accepted) => {
+            run_accepted(app, state, engine, &call, accepted);
+            return;
+        }
     };
     // 오류 코드도 함께 전달해 플러그인이 원래 실패 종류를 알 수 있게 한다.
     let (result, error, code) = match response.error {
@@ -649,8 +709,56 @@ pub(crate) fn dispatch_plugin_call(
     }
 }
 
+/// 즉시 접수의 성공 회신을 송신 큐에 넣고, 넣었을 때만 실어 둔 Intent를 상태의 큐에 넣어 적용한다.
+/// 넣지 못하면 그 Intent만 버린다(경고는 매니저가 남긴다).
+fn run_accepted(
+    app: &mut App,
+    state: &mut RequestContext,
+    engine: &mut EngineMut<'_>,
+    call: &PendingPluginCall,
+    accepted: crate::ipc::handler::Accepted,
+) {
+    let sent = match app.plugin_manager.as_mut() {
+        Some(mgr) => mgr
+            .try_send_plugin_call_response(call, accepted.response.clone())
+            .is_ok(),
+        None => {
+            tracing::warn!(
+                "plugin {}: accepted call {} has no plugin manager to reply through",
+                call.plugin_id,
+                call.call_id
+            );
+            false
+        }
+    };
+    if !sent {
+        accepted.withdraw();
+        return;
+    }
+    for intent in accepted.into_intents() {
+        state.dispatch_intent(intent);
+    }
+    crate::intent::headless::drain_pending_intents_in_app(
+        &mut app.services,
+        state,
+        engine,
+        &mut app.journal,
+    );
+    crate::intent::headless::drain_pending_host_events(&app.services, engine);
+}
+
+#[cfg(test)]
+mod accept_tests;
 #[cfg(test)]
 mod cross_plugin_tests;
+#[cfg(test)]
+mod meta_closed_surface_tests;
+#[cfg(test)]
+mod mirror_invalidation_tests;
+#[cfg(test)]
+mod settings_conform_entry_tests;
+#[cfg(test)]
+mod settings_conform_tests;
 
 #[cfg(test)]
 mod tests {

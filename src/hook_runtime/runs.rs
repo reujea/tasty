@@ -24,6 +24,24 @@ pub(crate) fn begin(handler: &str, action: &'static str) -> u64 {
     request_runs::begin(METHOD, None, fields)
 }
 
+/// 셸 핸들러를 실행기에 넣고 run 값을 돌려준다. run은 실행기가 받기로 확정한 뒤에만 만든다.
+/// 거절된 요청은 run을 만들지 않으므로 보관 수 안의 기존 run을 밀어내지 않는다.
+pub(crate) fn submit_shell(
+    pool: &std::sync::Arc<super::shell_pool::ShellPool>,
+    handler: &str,
+    build: impl FnOnce() -> std::process::Command + Send + 'static,
+) -> Result<u64, super::shell_pool::ShellNotQueued> {
+    let mut run = None;
+    pool.submit(|| {
+        let id = begin(handler, ACTION_SHELL);
+        run = Some(id);
+        super::shell_pool::ShellJob::new(handler, build, move |event| shell_event(id, event))
+    })?;
+    run.ok_or_else(|| {
+        super::shell_pool::ShellNotQueued::WorkerUnavailable("no run was recorded".into())
+    })
+}
+
 /// 실행기 대기열에 넣지 못해 동기 오류로 답한 실행은 조회 대상에서 지운다.
 pub(crate) fn forget(id: u64) {
     request_runs::forget(id);
@@ -64,6 +82,13 @@ pub(crate) fn shell_event(id: u64, event: ShellEvent) {
                 None => "process started and exited without a code".into(),
             };
             request_runs::amend(id, Some(result), json!({ "exit_code": code }));
+        }
+        ShellEvent::WaitFailed(error) => {
+            request_runs::overrule(
+                id,
+                RunState::Failed,
+                format!("process started but its exit could not be confirmed: {error}"),
+            );
         }
     }
 }
@@ -117,5 +142,23 @@ mod tests {
         assert_eq!(lookup(bad).unwrap()["state"], "failed");
         forget(bad);
         assert!(lookup(bad).is_none());
+    }
+
+    /// 종료를 확인하지 못한 셸 run은 시작 성공을 뒤집어 실패로 끝나고, 코드 없는 종료로 보이지 않는다.
+    #[test]
+    fn a_shell_run_whose_exit_is_unconfirmed_fails() {
+        let id = begin("user/s", ACTION_SHELL);
+        shell_event(id, ShellEvent::Started);
+        shell_event(id, ShellEvent::WaitFailed("Interrupted".into()));
+        let got = lookup(id).unwrap();
+        assert_eq!(got["state"], "failed");
+        assert!(
+            got["result"]
+                .as_str()
+                .unwrap()
+                .contains("exit could not be confirmed"),
+            "{got}"
+        );
+        assert_eq!(got["exit_code"], Value::Null);
     }
 }

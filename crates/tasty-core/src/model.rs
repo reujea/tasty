@@ -4,8 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use tasty_model::{
-    PaneId, SplitDirection, SurfaceId, TabId, WorkspaceAttachMapping, WorkspaceCategoryId,
-    WorkspaceId,
+    PaneId, RemoteBinding, SplitDirection, SurfaceId, TabId, WorkspaceCategoryId, WorkspaceId,
 };
 
 use crate::ids::{BatchId, Revision};
@@ -158,10 +157,29 @@ pub struct Workspace {
     /// 사용자·에이전트가 쓰는 부제. 없으면 빈 문자열이다.
     pub subtitle: String,
     pub description: String,
-    /// 원격 프로필·원격 workspace와의 연결 설정. Remote의 runtime ID mapping과 다르다.
-    pub attach_mapping: Option<WorkspaceAttachMapping>,
     /// 사용자 정의 키만 담는다. 위의 typed 속성을 예약 키로 넣지 않는다.
     pub metadata: BTreeMap<String, String>,
+}
+
+/// 사용자가 GUI로 붙인 원격 워크스페이스의 사이드바 행. 내용(탭·pane·surface)은 저장하지 않는다.
+/// id는 그 행의 로컬 workspace id다. 로컬 workspace 순서와 따로 보관하고, 자리는 바로 앞 로컬
+/// workspace(`after`)와 저장 행 사이의 순서(`rank`)로 둔다. 다른 저장 행·에이전트 mirror가 생기거나
+/// 없어져도 자리가 밀리지 않는다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteRow {
+    pub name: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub description: String,
+    pub category: WorkspaceCategoryId,
+    /// 사이드바에서 바로 앞에 있는 로컬 workspace. 없으면 맨 앞이다.
+    #[serde(default)]
+    pub after: Option<WorkspaceId>,
+    /// 사이드바의 저장 행 가운데 몇 번째인지. 같은 `after`를 가진 행 사이의 순서다.
+    #[serde(default)]
+    pub rank: usize,
+    pub binding: RemoteBinding,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -222,6 +240,9 @@ pub struct JournalModel {
     pub category_order: Vec<WorkspaceCategoryId>,
     pub workspaces: BTreeMap<WorkspaceId, Workspace>,
     pub workspace_order: Vec<WorkspaceId>,
+    /// 저장된 원격 워크스페이스 행. 구조 비교(digest)에 들어가지 않는다.
+    #[serde(default)]
+    pub remote_rows: BTreeMap<WorkspaceId, RemoteRow>,
     pub panes: BTreeMap<PaneId, Pane>,
     pub tabs: BTreeMap<TabId, Tab>,
     pub surfaces: BTreeMap<SurfaceId, Surface>,

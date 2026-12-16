@@ -34,6 +34,8 @@ fn ctx() -> (tempfile::TempDir, RunnerContext) {
         agent_turns: Default::default(),
         completion: Arc::new(crate::completion::fixture::Resolver::default()),
         report_limits: Default::default(),
+        budget: Default::default(),
+        host_dispatch_timeout: crate::runner_host::HOST_DISPATCH_TIMEOUT,
     };
     (td, ctx)
 }
@@ -49,6 +51,7 @@ fn sleeper_with(ctx: &RunnerContext, metadata: serde_json::Value) -> tasty_agent
     ctx.with_store(|mem| {
         TaskStore::new(mem, HOST_OWNER, ctx.agent_seq.as_ref())
             .create(TaskCreateOpts {
+                created_by_surface: None,
                 workspace_id: 1,
                 name: "sleeper".into(),
                 command: TaskCommand::Run {
@@ -157,6 +160,8 @@ fn a_running_task_keeps_its_ttl_lease_while_the_runner_watches_it() {
     // 끝나면(취소) 프로세스를 끝내고 반환한다. 그 뒤에는 갱신하지 않는다.
     exec.release_permit(&task.id);
     let deadline = Instant::now() + Duration::from_secs(10);
+    // holds_by 로 바꾸지 않는다. 점유 반환은 maintain 이 끝난 종료를 거둘 때만 저장되므로 기한 뒤 maintain
+    // 없이 읽는 관측으로는 완료를 볼 수 없다. 기한 검사는 이미 읽기 뒤·maintain 앞에 있다.
     while db_holder(&ctx).is_some() && Instant::now() < deadline {
         exec.maintain();
         std::thread::sleep(Duration::from_millis(10));
@@ -215,6 +220,53 @@ fn a_restored_run_keeps_its_ttl_lease_after_a_restart() {
         !other_gets_db(&ctx, at.load(Ordering::SeqCst)),
         "복원한 Run 의 lease 를 다른 holder 가 가져갔다"
     );
+    assert_eq!(db_holder(&ctx), Some(id));
+}
+
+/// 예산 요구량이 있는 복원 대기(`AwaitExternal`)도 lease 를 넘겨받아 기다리는 동안 갱신한다.
+#[test]
+fn a_restored_wait_with_budget_demand_keeps_its_ttl_lease_after_a_restart() {
+    let (_td, ctx) = ctx();
+    let task = sleeper_with(
+        &ctx,
+        serde_json::json!({"lease": {"resource": DB, "ttl_ms": TTL_MS},
+            "resources": {"memory": "1Gi"}}),
+    );
+    let id = task.id.clone();
+    ctx.with_store(|mem| {
+        TaskStore::new(mem, HOST_OWNER, ctx.agent_seq.as_ref())
+            .set_state(1, &id, TaskState::Running, 1100)
+            .unwrap();
+        assert!(
+            LeaseStore::new(mem, HOST_OWNER)
+                .acquire(1, DB, &id, Some(TTL_MS), LeaseMode::Fail, now())
+                .unwrap()
+                .acquired
+        );
+        let handle = tasty_agent::runner::DispatchHandle::AwaitExternal {
+            wait_key: "hook-1".into(),
+            deadline_ms: u64::MAX,
+        };
+        mem.put(
+            HOST_OWNER,
+            &Scope::Workspace(1),
+            &handle_key(&id),
+            &MemoryValue::Json(serde_json::to_value(handle).unwrap()),
+            &PutOpts::default(),
+        )
+        .unwrap();
+    });
+    let (mut exec, at) = executor(&ctx);
+    let restored = super::purge_and_reload_on_restart(&ctx, 1);
+    assert_eq!(restored.len(), 1);
+    super::restart_holders::adopt_reloaded(&ctx, 1, &mut exec, &id);
+    exec.maintain();
+    keep_ticking(&mut exec, &at, TTL_MS * 3, |now| {
+        assert!(
+            !db_expired(&ctx, now),
+            "{now}: tick 사이에 lease 가 만료됐다"
+        )
+    });
     assert_eq!(db_holder(&ctx), Some(id));
 }
 
@@ -294,6 +346,8 @@ fn a_running_task_keeps_its_ttl_permit_while_the_runner_watches_it() {
 
     exec.release_permit(&task.id);
     let deadline = Instant::now() + Duration::from_secs(10);
+    // holds_by 로 바꾸지 않는다. 점유 반환은 maintain 이 끝난 종료를 거둘 때만 저장되므로 기한 뒤 maintain
+    // 없이 읽는 관측으로는 완료를 볼 수 없다. 기한 검사는 이미 읽기 뒤·maintain 앞에 있다.
     while !gpu_holder(&ctx).is_empty() && Instant::now() < deadline {
         exec.maintain();
         std::thread::sleep(Duration::from_millis(10));
@@ -356,6 +410,7 @@ fn service(ctx: &RunnerContext) -> (crate::TaskService, crate::TaskScope) {
 
 fn create_opts(metadata: serde_json::Value, on_failure: OnFailure) -> TaskCreateOpts {
     TaskCreateOpts {
+        created_by_surface: None,
         workspace_id: 1,
         name: "t".into(),
         command: TaskCommand::Run {

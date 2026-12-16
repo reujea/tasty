@@ -78,6 +78,7 @@ is_light = false      # 선택. 없으면 이전 is_light 보존
 - UI 크기/간격(`spacing_*`/`border_width`/`item_height_*`/`font_size_*`)도 TOML 에 없다 — 모든 테마 공통 `SIZING` const.
 - **HexColor**: `#RGB` / `#RRGGBB`(alpha=255) / `#RRGGBBAA`. 직렬화는 alpha=255 면 6자리, 아니면 8자리.
 - `[terminal]` 강조색(`selection_bg` · `vi_cursor_bg` · `search_match_bg` · `search_match_active_bg`)의 alpha 는 **그 셀의 배경 위에 합성**된다 — 창 아래가 비치는 것이 아니다(이 문서). `search_match_active_fg` 는 불투명 글자색으로, 현재 검색 매치 칸에서만 셀 글자색을 덮어쓴다. 테마 파일에 키가 없으면 Mocha 기본값을 쓰고, 이 키가 없는 직렬화 색 집합(이 필드 이전 host 가 plugin 에 보낸 테마 스냅샷)은 Theme 을 만들 때 base·text 중 active 채움(base 위 합성) 위에서 대비가 큰 색으로 도출한다.
+- 파생 잉크의 대비 맞춤은 Theme 을 만들 때(`with_colors_and_zoom`)와 밝기·plugin surface 색을 바꿀 때 `crates/tasty-type-appearance/src/ink_fit.rs` 가 한다. 대상과 칸은 생성 표 `generated_ink_grounds.rs`, 동작은 `crates/tasty-themes/tests/derived_ink_grades.rs` 시험이 정한다.
 - **빌트인(`mocha`/`latte`) 파일은 직접 편집하지 말 것** — 앱 소유라 부팅 시 임베드 정본으로 되돌아간다. 커스텀 테마는 별도 id(예: `my-theme.toml`)로 만들고, 기존 테마 위 색 조정은 settings 의 `theme_overrides` 로 한다.
 
 ## 부팅 흐름 (`window_lifecycle.rs::boot_apply_theme`)
@@ -97,7 +98,7 @@ let pad = th.spacing_sm;
 
 host UI와 공용 위젯은 semantic 접근자를 사용한다. 원시 팔레트 필드는 테마 내부·색상 픽커·터미널 ANSI 처리·갤러리의 원시 팔레트 전시에 한정한다.
 
-직접 필드 접근은 [`design_token_adherence.rs`](../../../crates/tasty-doc-guards/tests/design_token_adherence.rs)가 소스를 읽어 검사한다. GUI 기능에 의존하지 않아 GUI·headless 빌드 조합과 관계없이 실행할 수 있다. CI의 `doc-guards.yml`은 경로 필터 없이 main push와 PR에서 이 검사를 실행하도록 설정돼 있다. `crossplatform-check.yml`의 Windows 문서 검사와 headless 전체 테스트에도 포함된다. 워크플로 실행 조건과 실제 결과 확인 방법은 [CI 가이드](../../dev-guide/ci-gates.md)를 따른다.
+직접 필드 접근은 [`design_token_adherence.rs`](../../../crates/tasty-doc-guards/tests/design_token_adherence.rs)가 소스를 읽어 검사한다. GUI 기능에 의존하지 않아 GUI·headless 빌드 조합과 관계없이 실행할 수 있다. CI의 `doc-guards.yml`은 경로 필터 없이 develop·release·main push와 PR에서 이 검사를 실행하도록 설정돼 있다. `crossplatform-check.yml`의 Windows 문서 검사와 headless 전체 테스트에도 포함된다. 워크플로 실행 조건과 실제 결과 확인 방법은 [CI 가이드](../../dev-guide/ci-gates.md)를 따른다.
 
 대응 역할이 없으면 원시 색으로 되돌리지 않고 가까운 역할의 임시 alias와 `divergence:` 사유를 남겨 디자인에 요청한다. 역할이 확정되면 임시 alias를 제거한다.
 
@@ -107,17 +108,17 @@ host UI와 공용 위젯은 semantic 접근자를 사용한다. 원시 팔레트
 | 탭 스트립 스크롤 화살표 | `tab_scroll_arrow_fg()`(스크롤할 수 있음) · `tab_scroll_arrow_fg_disabled()`(끝에 닿음). 이동 대기 대상 탭 칸이 가려진 쪽은 `tab_scroll_arrow_move_fg()`. hover 채움 `tab_scroll_arrow_hover_bg()`는 disabled가 아닌 쪽에만 깐다 |
 | surface-raised(메뉴·드롭다운 목록) 위의 보조 글자 | `text_secondary_raised()`. Mocha는 `text_secondary()`와 같고 Latte는 `text_primary()`와 같다 |
 | 배너 본문 | `banner_body_fg()`(→ `text_muted_raised()`). Mocha는 `text_muted()`와 같고 Latte는 `text_primary()`와 같다 |
-| 입력 전 안내 | `text_placeholder()`. 입력 상자 안의 일반 글자 등급이다 |
+| 입력 전 안내 | `text_placeholder()`. 입력 상자 안의 일반 글자 등급이다. 원시 `egui::TextEdit::hint_text`에는 `tasty_egui_theme::hint_text(theme, ..)`로 색을 정한 글자를 넘긴다. 전역 visuals의 `override_text_color`(본문색)가 색 없는 `RichText`에 먼저 적용되어 `&str`·`String` hint는 본문색으로 그려지기 때문이다. 루트 lib 소스 검사 `text_edit_hint_color`가 `.hint_text(` 인자가 헬퍼 호출, `.color(`를 붙인 `RichText`, 명부의 지역 변수 중 하나인지 확인한다. 헬퍼를 줄여 부른 형태와 변수에 담긴 실제 색은 보지 않는다 |
 | 입력 상자 채움·테두리 | `surface_field()` · `border_control()`, raised 바탕은 `border_control_raised()`. Latte의 채움은 base와 같은 색이라 상자는 테두리로 보인다. hover는 채움을 바꾸지 않고 테두리만 바꾼다 |
 | 스크롤바 thumb | `scrollbar_thumb()`, raised 바탕은 `scrollbar_thumb_raised()`, hover·drag는 `scrollbar_thumb_hover()`. egui `ScrollArea`는 상태별 `fg_stroke`를 읽으므로 전역 visuals에 넣고, raised 바탕은 `apply_raised_scrollbar()`가 호출 범위에서 바꾼다 |
 | 약하게 표시하는 chrome 글리프 | `glyph_dim()` |
 | popup 프레임·pane divider·GPU 비활성 보더 | `border_frame()` |
 | popup 내부 구분선 | `border_strong()` |
-| 메뉴 구분선(Tools 메뉴 · 컨텍스트 메뉴 견본 · 레일 카테고리 메뉴 · Select/SearchableSelect 목록 · 배너 ⋯ 메뉴) | `menu_separator()`(→ border-strong). 카드·탭 스트립·표·목록 안의 hairline 은 `separator` 로 남는다 |
+| 메뉴 구분선(Tools 메뉴 · 컨텍스트 메뉴 견본 · Select/SearchableSelect 목록 · 배너 ⋯ 메뉴) | `menu_separator()`(→ border-strong). crust·mantle·base 위 카드·탭 스트립·표·목록 안의 hairline 은 `separator` 로 남고, surface-raised 띠 위 선은 `border-strong` 이다 |
 | 장식 accent | `accent_decorative()` |
 | 주의 환기 accent | `accent_attention()` |
 | 이동 대기 대상 표시 | `accent_move()` (component `move_source_ring()`·`move_source_glyph()`) |
-| DAG 입력 binding·전이 엣지 | `accent_data()`·`accent_route()` (component `dag_edge_binding()`·`dag_edge_transition()`) |
+| workflow 입력 binding·전이 엣지 | `accent_data()`·`accent_route()` (component `workflow_edge_binding()`·`workflow_edge_transition()`) |
 
 값이 같더라도 프레임 선과 선택 배경, 장식과 주의 환기를 같은 역할로 묶지 않는다. 선의 단계는 명도 순서가 아니라 배경과의 대비로 확인한다. Latte에서는 더 강한 선이 더 어두울 수 있다. 현재 타이틀바 아래 선은 `titlebar_border()`를 호출하며 이 접근자는 separator를 반환한다. 프레임 선 역할 설명과 실제 CSD 매핑을 혼동하지 않는다.
 
@@ -167,7 +168,7 @@ let bg = GpuRgba::dangerously_force_from_array([r, g, b, a]);  // ⚠ 명시 + �
 
 ### clippy 강제 — disallowed-methods
 
-`clippy.toml` 의 `disallowed-methods` 가 색 생성 함수의 외부 호출을 차단한다:
+`clippy.toml` 의 `disallowed-methods` 의 색 구획이 색 생성 함수의 외부 호출을 차단한다:
 
 | 차단 함수 | 대체 |
 |-----------|------|
@@ -191,7 +192,7 @@ pub const BRAND: HexColor = hex!("#89b4fa");          // OK (alpha·3-digit shor
 ### 새 색 도입 시
 
 1. **테마 색**: 빌트인은 `crates/tasty-themes/themes/*.toml`/`mocha_fallback_colors()`, 사용자는 `~/.tasty/themes/*.toml`. UI 는 `theme().X.into()`(egui) / `theme().X.to_gpu_rgba()`(GPU).
-2. **alpha 변형**: `theme().X.with_alpha(N).to_egui()`. `to_egui()`는 sRGB 바이트에 알파를 곱해 premultiplied 색을 만든다. egui 렌더러가 sRGB 바이트 공간에서 합성하므로 결과는 디자인의 `color-mix(in srgb, C N%, transparent)`를 배경에 올린 값과 같다(Mocha accent 12% on base = (43,48,70)). `Color32::from_rgba_unmultiplied`와 `Color32::linear_multiply`는 선형 공간에서 곱해 이 합성과 맞지 않고 어두운 배경에서 색이 진해지므로 테마 색에 쓰지 않는다. 이미 만든 `Color32`를 더 옅게 할 때는 `gamma_multiply`를 쓴다. 승인 팝업의 위험 선택지 채움은 대응 토큰이 없어 기존 `linear_multiply(0.18)`이 남아 있다.
+2. **alpha 변형**: `theme().X.with_alpha(a).to_egui()`는 X의 알파 바이트를 `a`(0~255) 그대로 바꾼다. 디자인의 `color-mix(in srgb, C p%, transparent)`는 C 자신의 알파에 p%를 곱한다. C가 불투명하면 결과 알파 바이트는 round(255 × p / 100)(.5는 올림)이라 `with_alpha(round(255 × p / 100))`와 같다(12% → 31, `with_alpha(12)`가 아니다). C가 반투명하면 둘은 다르다. 그런 토큰은 그 값을 `mix_srgb_premultiplied(C, p, CSS_TRANSPARENT)`로 계산하는 Theme 접근자를 쓴다. `to_egui()`는 sRGB 바이트에 알파를 곱해 premultiplied 색을 만든다. egui 렌더러가 sRGB 바이트 공간에서 합성하므로 결과는 그 color-mix 색을 배경에 올린 값과 같다(Mocha accent 12% on base = (43,48,70)). `Color32::from_rgba_unmultiplied`와 `Color32::linear_multiply`는 선형 공간에서 곱해 이 합성과 맞지 않고 어두운 배경에서 색이 진해지므로 테마 색에 쓰지 않는다. 이미 만든 `Color32`를 더 옅게 할 때는 `gamma_multiply`를 쓴다. 승인 팝업의 위험 선택지 채움은 `approval-danger-bg` 토큰의 `Theme::approval_danger_bg()`(accent-danger 12%를 bg-panel에 섞은 색)를 쓴다.
 3. **외부 입력**: `dangerously_force_from_array` + 주석 + `#[allow]`.
 
 host UI와 공용 위젯은 semantic 색 접근자를 사용한다. 원시 팔레트 예외와 소스 검사는 위 [UI 코드의 색상 접근](#ui-코드의-색상-접근)을 따른다.
@@ -221,9 +222,11 @@ DTCG component tier(치수+색) 토큰은 `crates/tasty-type-appearance/src/gene
 | `titlebar_fg()` / `titlebar_fg_inactive()` | `text_secondary` / `text_muted` | 전경(active/디밍) |
 | `accent_window_close()` / `text_on_window_close()` | `#c42b1c` 리터럴 / white | close 버튼 hover — **테마 불변 OS 리터럴**(다크/라이트 동일, 테스트 고정) |
 
-길이 토큰: `titlebar_height`(36px = `top_inset`) · `traffic_size`(12px, 예약) · `caption_width`(46px, Windows) · `window_button_size`(24px, Linux). 모두 **host UI zoom 제외**(OS 데코 관습상 고정 px).
+길이 토큰: `titlebar_height`(36px = `top_inset`) · `traffic_size`(12px, 예약) · `caption_width`(46px, Windows) · `caption_glyph_size`(10px, Windows 캡션 글리프, `titlebar_caption_glyph_size()`) · `window_button_size`(24px, Linux). 모두 **host UI zoom 제외**(OS 데코 관습상 고정 px).
 
 ## UI 디자인 규칙 (필수)
+
+모든 색상·폰트 크기·선 굵기·간격은 `Theme`에서 가져온다. `from_rgb(...)` 등으로 하드코딩하지 않는다. 핵심 정책은 4px 그리드, 14px 폰트 상한, 1px 보더, 호버/액티브 오버레이 자동 도출, 4.5:1 대비, 터미널 콘텐츠 애니메이션 0ms이며 값과 예외는 아래 표와 "애니메이션과 스크롤" 절에 있다.
 
 새 UI는 아래 토큰과 역할을 따른다. 시안을 구현할 때는 값뿐 아니라 [컴포넌트 구조](design-parity-notes.md)와 [갤러리 매핑](design-gallery-mapping.md)도 확인한다. 같은 색을 썼다고 같은 레이아웃이 되는 것은 아니다.
 
@@ -232,8 +235,9 @@ DTCG component tier(치수+색) 토큰은 `crates/tasty-type-appearance/src/gene
 | 테마 | Mocha를 기본·폴백으로 제공하고 Latte는 처음 실행할 때 설치한다. |
 | 간격 | 4px 그리드의 `spacing_xs/sm/md/lg/xl`을 사용한다. |
 | UI 폰트 | micro 10, caption 11, body·heading 13, max 14. 역할이 있으면 component 접근자를 우선한다. |
-| 폰트 상한 | UI는 14px. 콘텐츠 폰트는 별도이며 브랜드 워드마크 17·부트 락업 30은 승인된 예외다. |
-| 보더 | `border_width` 1px. 접힌 레일의 카테고리 `---` 선과 카테고리 없는 레일의 맨 위 구분선은 상자 테두리가 아니라 아바타 글자 무게의 표지라서 `rail-category-line-width`(= focus-ring-width 2px)로 그린다. |
+| 라벨 글꼴 | 번역 문구를 그리는 작은 라벨은 `font-label`(`label_font`)을 읽는다. `ja`·`zh`는 UI sans(행 높이와 baseline은 같은 크기 mono의 값), 그 밖은 mono다. 값(경로·ID·버전·크기·시각·숫자·키캡)은 모든 언어에서 mono이고 값을 담은 Tag는 `tag_mono`다. [i18n](../../dev-guide/i18n.md) |
+| 폰트 상한 | UI는 14px. 콘텐츠 폰트는 별도이며 브랜드 워드마크 17·부트 락업 38은 승인된 예외다. |
+| 보더 | `border_width` 1px. |
 | 점선 테두리 | 1px 점선은 대시 `border_dash` 4 · 간격 `border_dash_gap` 4(배율 제외)다. 대시는 곧은 변에만 두고 각 변이 대시로 시작해 대시로 끝나도록 남는 길이를 간격에 고르게 나눈다. 모서리는 실선 호다. 공용 `tasty_ui_widgets::paint_dashed_outline` 으로 그린다. 쓰는 곳: Add plugin 빈 안내 상자, Scripts Add trigger… |
 | 지목 링 | 대상을 감싸는 획은 `focus_ring_width` 2px. 색은 용도에 맞는 semantic 색을 고른다. |
 | 한쪽 선택 바 | 선택 항목의 한쪽 변 띠는 하나의 역할 `selection_edge_width` 2px(hairline, 배율 제외)다. 탭 밑줄은 `tab_indicator_width()`, 활성 워크스페이스 행은 `workspace_row_active_bar_width()`, 목록 행 선택 바(ListCtrl · file handler picker · git viewer 커밋·파일 행)는 `listctrl_selected_bar_width()`로 읽고 모두 이 역할을 가리킨다. remote attach·preset 목록 행과 갤러리 switch overlay·file picker 선택 행은 `selection_edge_width`를 직접 읽는다. 토스트 바는 `toast_accent_width` 3px로 별도 역할이다. 선택 표시가 아닌 한쪽 변 2px 선은 각자의 토큰을 읽는다: preset 분할 영역의 분할선 `preset_split_divider_width()`, markdown 인용 막대 `md_quote_bar_width()`(둘 다 `selection_edge_width`를 가리킨다), tinted 강조 상자(갤러리 Do / Don't 콜아웃)의 앞쪽 변 `tint_edge_width`(hairline, 배율 제외). |
@@ -286,7 +290,7 @@ DTCG component tier(치수+색) 토큰은 `crates/tasty-type-appearance/src/gene
 | 활성 탭 위치 마커 | 4. 상태 종류를 표시하는 점과 다른 역할. |
 | attached ring | 폭 2 + offset 2. offset은 점 바깥 경계부터 ring 안쪽 경계까지다. |
 
-워크스페이스 행의 attached 점은 일반 점 8을 쓰므로 ring까지 포함한 전체 폭이 16이다. 행은 attached 여부와 무관하게 `workspace_dot_slot()` 슬롯을 모든 행에 예약하고 점을 슬롯 가운데에 둔다. 슬롯 폭은 반올림한 점 지름에 반올림한 ring 폭과 offset의 두 배를 더해 만든다. 슬롯을 따로 반올림하면 0.85에서 ring(15)이 슬롯(14)을 넘기 때문이다. 그래서 슬롯은 0.85·1·1.2에서 15·16·18이고, 생성 접근자가 아닌 `theme.rs`의 수기 접근자다. 슬롯 높이는 제목 라벨이 실제로 차지하는 한 줄 높이라 슬롯이 행을 키우지 않는다. 왼쪽 inset은 `workspace_row_padding_x()` 8, 슬롯과 본문 사이는 `workspace_dot_gap()` 4라 제목·REMOTE 줄·부제·설명이 배율 1에서 카드 끝으로부터 28에 시작한다. 활성 행의 accent bar는 `workspace_row_active_bar_width()` 2(hairline)라 배율과 무관하게 2다. compact 점과 ring의 전체 폭 14는 24px chrome에 맞춘 값이며 현재 소비처가 없다. Plugins Attention의 7, 색 override·튜토리얼의 5 같은 남은 별도 값은 임의로 맞추지 않는다. 4px 간격 그리드는 점 지름 규칙이 아니다.
+워크스페이스 행의 attached 점은 일반 점 8을 쓰므로 ring까지 포함한 전체 폭이 16이다. 행은 attached 여부와 무관하게 `workspace_dot_slot()` 슬롯을 모든 행에 예약하고 점을 슬롯 가운데에 둔다. 슬롯 폭은 반올림한 점 지름에 반올림한 ring 폭과 offset의 두 배를 더해 만든다. 슬롯을 따로 반올림하면 0.85에서 ring(15)이 슬롯(14)을 넘기 때문이다. 그래서 슬롯은 0.85·1·1.2에서 15·16·18이고, 생성 접근자가 아닌 `theme.rs`의 수기 접근자다. 슬롯 높이는 제목 라벨이 실제로 차지하는 한 줄 높이라 슬롯이 행을 키우지 않는다. 왼쪽 inset은 `workspace_row_padding_x()` 8이고, 슬롯 뒤에 `workspace_running_count_gap()` 2, 실행 중 개수 칸, `workspace_dot_gap()` 4가 온다. 칸 폭은 `workspace_running_count_min_width()`와 숫자 글꼴의 `00` 실제 폭 중 큰 값이며 값이 0이어도 비워 둔다. 제목·REMOTE 줄·부제·설명은 `workspace_row_body_offset()` 뒤에서 함께 시작하고, 값이 100 이상인 행만 칸이 `99+` 폭으로 늘어나 함께 밀린다. 활성 행의 accent bar는 `workspace_row_active_bar_width()` 2(hairline)라 배율과 무관하게 2다. compact 점과 ring의 전체 폭 14는 24px chrome에 맞춘 값이며 현재 소비처가 없다. Plugins Attention의 7, 색 override·튜토리얼의 5 같은 남은 별도 값은 임의로 맞추지 않는다. 4px 간격 그리드는 점 지름 규칙이 아니다.
 
 accent 채움과 테두리를 함께 쓰는 표현은 `tint_fill_alpha()` 0.12와 `tint_border_alpha()` 0.36을 사용한다. 승인된 채움만 사용과 테두리만 사용도 같은 값을 쓴다. 다만 별도 역할의 경고 테두리처럼 이 조합이 아닌 값은 사유가 있는 상수다. 같은 숫자라도 역할이 다르면 opacity 토큰으로 바꾸지 않는다.
 
@@ -294,7 +298,7 @@ accent 채움과 테두리를 함께 쓰는 표현은 `tint_fill_alpha()` 0.12�
 
 `notify-warning-fill`과 `notify-warning-fg`는 미확인 개수 배지 전용 역할이다. Mocha는 기존 yellow와 text-on-accent를 사용한다. Latte는 yellow 50%와 white를 sRGB로 혼합한 채움에 neutral-1100 글자를 올린다. 숫자와 글리프가 같은 전경을 쓰며 기본 팔레트의 대비는 약 5.01:1이다. `notification_ink.rs`의 Theme 접근자가 갤러리와 본체의 공용 배지 위젯에 같은 색을 전달한다. 상세 목록의 warning 글리프와 다른 강조색의 전경 역할은 별개다.
 
-`accent-warning-glyph`는 밝은 배경 위 경고 글리프 역할이다. Mocha는 yellow를 그대로 쓰고, Latte는 yellow 50%와 neutral-1100을 sRGB로 혼합한다. Plugins 창 신뢰 상자의 권한 변경 글리프(`plugin-trust-glyph-warning`)와 알림 목록의 warning 글리프(`notification-item-warning-glyph`)가 이 역할을 참조한다. 기본 Latte에서 목록 글리프의 지정색 대비는 base 위 약 3.99:1, hover 바이트 합성 배경 위 약 3.35:1이며 읽음 여부로 색이 바뀌지 않는다. Mocha는 기존 yellow를 유지한다. 접근자는 `notification_ink.rs`에 수기로 두며 생성기는 component 토큰 접근자만 만든다.
+`accent-warning-glyph`는 밝은 배경 위 경고 글리프 역할이다. Mocha는 yellow를 그대로 쓰고, Latte는 yellow 50%와 neutral-1100을 sRGB로 혼합한다. Plugins 창 신뢰 상자의 warning 글리프 토큰(`plugin-trust-glyph-warning`, 지금은 이 톤을 쓰는 신뢰 판정이 없다)과 알림 목록의 warning 글리프(`notification-item-warning-glyph`)가 이 역할을 참조한다. 기본 Latte에서 목록 글리프의 지정색 대비는 base 위 약 3.99:1, hover 바이트 합성 배경 위 약 3.35:1이며 읽음 여부로 색이 바뀌지 않는다. Mocha는 기존 yellow를 유지한다. 접근자는 `notification_ink.rs`에 수기로 두며 생성기는 component 토큰 접근자만 만든다.
 
 `accent-danger-raised`는 raised 바탕(surface-raised 카드) 위 위험 글자와 그 글리프 역할이다. Mocha는 accent-danger를 그대로 쓰고(surface0 위 5.43:1), Latte는 red 60%와 neutral-1100을 sRGB로 혼합한다(surface0 위 4.79:1). Latte의 accent-danger는 surface0 위 3.52:1이라 글자 기준에 못 미친다. 채움과 invalid 테두리는 비텍스트라 accent-danger를 유지한다. File Detectors·File Handlers 추가 카드의 오류 줄(`file-handler-form-error-fg`)이 이 역할을 참조한다. 접근자는 `accent-warning-glyph`와 같이 `notification_ink.rs`에 수기로 둔다.
 
@@ -337,13 +341,13 @@ Latte의 일부 어두운 배경과 글자 조합은 4.5:1 대비를 충족하�
 | `text_on_active()` · `-on-active` | surface-active. 글자는 hue 없이 `text_on_active()`, 글리프는 3:1의 `-on-active` | `accent_primary_on_active()` |
 | `text_on_active_hover()` | surface-active의 hover·press | 선택 행 라벨과 모양 글리프 |
 
-자체 채움이 있는 자식은 그 채움이 바탕이고, 채움이 없는 자식은 호스트의 현재 바탕을 읽는다. 대비 시험은 내장 Mocha와 Latte만 잰다. 사용자 테마에는 제한·경고·보정이 없다.
+자체 채움이 있는 자식은 그 채움이 바탕이고, 채움이 없는 자식은 호스트의 현재 바탕을 읽는다. 기록된 표와 갤러리·사이트 검사는 내장 Mocha와 Latte만 잰다. 앱 시험(`crates/tasty-themes/tests/derived_ink_grades.rs`)은 내장 두 테마가 정본 값을 그대로 지키는지와, 사용자 팔레트에서 파생 잉크가 허용 칸의 등급을 넘는지(넘는 값이 없으면 정본 값을 두는지)를 본다. 사용자 테마는 제한·경고·차단 없이 적용한다. 보장 범위는 page `RULES.md` §11 "Built-in record and checks"를 따른다. 테마 파일의 색 필드와 그 순수 별칭은 준 값 그대로 쓰고 대비를 보장하지 않는다. 파생 잉크는 R1대로 허용 칸의 등급에 맞추고, 어느 극으로도 맞출 수 없으면 정본 값을 둔다. 파생 잉크는 그 필드에서 band 분기나 color-mix로 만든 잉크, 고정색 `control_thumb_raised`·`text_on_window_close`, band 역할 `text_on_accent`다.
 
 메뉴 행 글자는 이 규칙을 역할로 반영한다. `menu_item_fg()`는 semantic `text-secondary-raised`를 가리키며, 이 역할은 Mocha에서 neutral-1000(subtext1), Latte에서 neutral-1100(text, surface0 위 5.17:1)이다. hover 글자 `menu_item_fg_hover()`는 `text_on_active()`이고 hover는 `menu_item_bg_hover()` 채움으로도 구분한다.
 
 ### 상태별 대비 기준
 
-글자는 hover와 눌림을 포함해 4.5:1, 글리프·컨트롤 테두리·포커스 링·스크롤바 thumb 같은 비텍스트는 3:1을 지킨다. disabled, 장식, 구획선은 목표가 없다. 값은 채널별 half-up 반올림으로 합성한 뒤 8비트 색으로 잰다. 반투명 overlay의 알파도 n/255로 반올림한다.
+글자는 hover와 눌림을 포함해 4.5:1, 글리프·컨트롤 테두리·포커스 링·스크롤바 thumb 같은 비텍스트는 3:1을 지킨다. disabled, 장식, 구획선은 목표가 없다. 값은 채널별 half-up 반올림으로 합성한 뒤 8비트 색으로 잰다. 반투명 층은 토큰이 주는 알파 그대로와 n/255로 반올림한 알파 두 가지로 합성하고, 두 바탕 모두에서 기준을 지킨다(page `RULES.md` measure.alpha).
 
 앱의 화면 합성도 같은 축이다. 표면 포맷은 sRGB가 아닌 포맷을 고르고(`src/gfx/gpu.rs`), egui는 premultiplied `Color32`를 감마 공간에서 source-over로 합성해 8비트로 저장한다. 그래서 `to_egui()`의 straight 알파와 `to_egui_premultiplied()`의 overlay 모두 sRGB 바이트 합성으로 재면 된다. 불투명하게 미리 합성해야 하는 선택 행 hover·press 채움은 `RowState::fill()`이 같은 계산을 한다.
 
@@ -370,7 +374,7 @@ Latte의 일부 어두운 배경과 글자 조합은 4.5:1 대비를 충족하�
 disabled 컨트롤은 opacity로 흐리게 그리지 않는다. 변형과 관계없이 같은 중립 박스와 disabled 잉크로 그린다.
 
 - **박스**: 채움 `state_disabled_fill()`(= surface-raised), 테두리 `state_disabled_border()`(= border-default). Button의 모든 변형(Ghost는 박스 없음), solid IconButton, Input, Select·MultiSelect 트리거, Checkbox 박스, Switch 트랙이 이 박스를 쓴다. accent 채움은 disabled에서 빠진다. Button은 component 역할 `button_disabled_bg/border/fg()`로 읽는다.
-- **Tag·Badge**: disabled Tag는 `tag_disabled_bg/border/fg()`(= state-disabled fill·border·fg), disabled Badge는 `badge_disabled_bg/fg()`를 쓴다. variant와 관계없이 accent 채움과 40% tint 테두리가 빠지고 Tag의 상태 점도 같은 잉크다. 조건을 알리는 문구("not installed", "off", "removed", "reverts on save", 대기 라벨)는 비활성 컨트롤이 아니므로 기본 Tag로 그린다. `tasty_ui_widgets::disabled_chip_scope` 안의 `tag`·`badge`는 호출부를 바꾸지 않아도 이 변형으로 그린다.
+- **Tag·Badge**: disabled Tag는 `tag_disabled_bg/border/fg()`(= state-disabled fill·border·fg), disabled Badge는 `badge_disabled_bg/fg()`를 쓴다. variant와 관계없이 accent 채움과 tint 테두리가 빠지고 Tag의 상태 점도 같은 잉크다. 조건을 알리는 문구("not installed", "off", "removed", "reverts on save", 대기 라벨)는 비활성 컨트롤이 아니므로 기본 Tag로 그린다. `tasty_ui_widgets::disabled_chip_scope` 안의 `tag`·`badge`는 호출부를 바꾸지 않아도 이 변형으로 그린다.
 - **잉크**: 라벨·아이콘·체크·thumb·placeholder·addon·단축키 표시는 모두 `state_disabled_fg()`(= text-disabled)를 쓴다. MenuItem·ListCtrl·IconButton(ghost)은 박스 없이 잉크만 바꾼다. disabled ListCtrl 행은 chevron을 숨기고, trailing 표지(Tag·Badge)는 숨기지 않고 disabled 변형으로 그린다. 행은 egui 비활성 Ui(fade)를 쓰지 않고 trailing을 `disabled_chip_scope` 안에서 호출한다. TreeRow는 disabled 상태가 없다. 열 수 없는 항목(읽기 권한 없는 폴더, 연결이 끊긴 원격 즐겨찾기)도 일반 행으로 선택·펼치기를 받고, 열었을 때 탐색기 본문이 이유를 알린다. 그래서 `tree_row`에는 `enabled` 인자가 없다. 잘라내기 대기 항목은 disabled가 아니라 dim 항목이다.
 - **상호작용**: hover·active 오버레이를 그리지 않는다. egui의 `add_enabled(false)`/`ui.disable()`은 도형을 fade 색 쪽으로 섞어 박스 색을 바꾸므로, 공용 위젯은 hover만 감지하는 sense(Button)나 `TextEdit::interactive(false)`(Input)로 입력을 막는다.
 - **공용 위젯 밖의 자리**: 번들 플러그인처럼 공용 위젯을 쓰지 않는 컨트롤도 같은 박스와 잉크를 쓴다. markdown 플러그인의 WebView 검색 버튼은 테마 CSS의 `--md-disabled-fill`·`--md-disabled-border`·`--md-disabled-fg`로 `:disabled` 상태를 그리며 opacity를 쓰지 않는다.
@@ -392,10 +396,10 @@ disabled 컨트롤은 opacity로 흐리게 그리지 않는다. 변형과 관계
 `AppearanceSettings.ui_scale`(`small/medium/large` = `0.85/1.0/1.2`). `install_global_with_runtime`(`ThemeRuntime.ui_zoom`) 이 `Theme::with_colors_and_zoom` 으로 sizing 토큰 자체에 배율을 곱해 전역 `Theme` 재빌드 — UI 호출부에서는 다시 배율을 곱하지 않는다(`theme().spacing_*`에 이미 적용됨).
 
 - **zoom 받음**: `spacing_*` · `font_size_*` · `corner_radius`(`_sm`/`_lg` 포함) · `focus_ring_width` · `item_height_*` · 사이드바 sizing 토큰들.
-- **zoom 제외**: hairline(`border_width` 1px 정책 · `icon_stroke_width` — 이 굵기를 쓰는 타이틀바 버튼 기하가 고정 px 라 선만 굵어지면 글리프 형태가 달라진다 · `selection_edge_width` — 탭 밑줄 `tab_indicator_width()` 는 별도 필드 없이 이 필드를 읽는다 · `tint_edge_width` · 1px 점선 테두리의 무늬 `border_dash`·`border_dash_gap`(4 / 4) · 접힌 레일 상태 점의 배경 고리 `status_dot_ring_width` 1.5px) · 탭바 토큰(`tab_width`/`tab_bar_*`) · 상태바 토큰(`status_bar_height`) · CSD 타이틀바 토큰 · 렌더 콘텐츠 폰트(터미널 `font_size_term_*` 는 별도 `effective_terminal_font` 경로로 GPU 셰이더에 전달, markdown `font_size_prose_h1`).
+- **zoom 제외**: hairline(`border_width` 1px 정책 · `icon_stroke_width` — 이 굵기를 쓰는 타이틀바 버튼 기하가 고정 px 라 선만 굵어지면 글리프 형태가 달라진다 · `selection_edge_width` — 탭 밑줄 `tab_indicator_width()` 는 별도 필드 없이 이 필드를 읽는다 · `tint_edge_width` · 1px 점선 테두리의 무늬 `border_dash`·`border_dash_gap`(4 / 4) · 선택 행 유휴 점의 고리 `status_dot_ring_width` 1.5px · 포커스 링과 대상 사이 간격 `focus_ring_offset` 1px) · 탭바 토큰(`tab_width`/`tab_bar_*`) · 상태바 토큰(`status_bar_height`) · CSD 타이틀바 토큰 · 설정창 크롬(창 크기 `settings_window_width`·`settings_window_height` 1100 × 700과 L1 띠 높이 `settings_l1_height` 44px, 창을 만들 때 정하므로 고정) · 사이드바 폭 단계(`sidebar_width_narrow`·`_medium`·`_wide` 176 · 212 · 256, 사용자가 고른 px 그대로이고 안쪽 내용만 배율을 탄다) · 렌더 콘텐츠 폰트(터미널 `font_size_term_*` 는 별도 `effective_terminal_font` 경로로 GPU 셰이더에 전달, markdown `font_size_prose_h1`).
   이 목록은 **요약이고 정본이 아니다** — 정본은 `crates/tasty-type-appearance` 의 zoom 면제 가드가 든 이름 집합이며, 소스와 이름 단위로 대조된다. 필드를 새로 면제하려면 그 목록에 사유 갈래와 함께 등록해야 하고, 등록 없이 `zoomed()` 를 빼면 그 검사가 해당 필드 이름을 표시하며 실패한다. 각 필드의 사유는 필드 doc 에도 붙어 있다.
 - **4px 그리드 + zoom**: 비정수(`12×1.2=14.4`)는 `round_ui()`/`f32::round()` 로 정수 픽셀로 반올림.
-- **라이브 갱신**: settings save / IPC update 는 `App::apply_settings_after_structure` 에서 새 설정의 전역 Theme 를 먼저 설치한다. 테마 ID·`theme_base`·`theme_overrides`·`theme_is_light`·`ui_scale` 중 하나가 바뀌었으면 모든 창의 `GpuState::refresh_theme` 와 모든 engine 의 `resync_terminal_palettes` 를 1회 호출한다(polling 아님). 그다음 같은 조건에서 plugin 에 `theme.changed` 를 한 번 발행한다. 이 판정은 `theme_order::appearance_changed` 하나이며 창 갱신과 발행이 함께 쓴다. `accessibility.reduced_motion` 은 색이 아니고 `theme.query` 응답에도 없어 판정에 넣지 않는다. 설치를 발행보다 먼저 하는 순서는 `src/app/dispatch_domain/theme_order.rs` 의 `install_theme_then` 이 정한다. 그 파일의 시험은 헬퍼 안의 순서를, 소스 가드 `src/source_guards/theme_changed_after_install.rs` 는 `src/` 의 `theme.changed` 발행과 `announce_settings_change` 호출이 그 헬퍼의 클로저 인자 안에만 있고, 발행이 `if appearance_changed {` 블록 안에 있다는 텍스트 형태를 확인한다. 가드는 클로저를 변수로 넘기는 형태, 상수·매크로로 감춘 키, `crates/` 의 발행, 클로저의 실제 실행 여부를 판정하지 않는다. 이 순서는 구독자가 수신 후 `theme.query` 로 새 테마를 읽는 계약([markdown Theme parity](../../surfaces/markdown/index.md))의 전제다.
+- **라이브 갱신**: settings save / IPC update 는 `App::apply_settings_after_structure` 에서 새 설정의 전역 Theme 를 먼저 설치한다. 테마 ID·`theme_base`·`theme_overrides`·`theme_is_light`·`ui_scale` 중 하나가 바뀌었으면 모든 창의 `GpuState::refresh_theme` 와 모든 engine 의 `resync_terminal_palettes` 를 1회 호출한다(polling 아님). 그다음 같은 조건에서 plugin 에 `theme.changed` 를 한 번 발행한다. 이 판정은 `theme_order::appearance_changed` 하나이며 창 갱신과 발행이 함께 쓴다. `accessibility.reduced_motion` 은 색이 아니고 `theme.query` 응답에도 없어 판정에 넣지 않는다. 설치를 발행보다 먼저 하는 순서는 `src/app/dispatch_domain/theme_order.rs` 의 `install_theme_then` 이 정한다. 그 파일의 시험은 헬퍼 안의 순서를, 소스 가드 `crates/tasty-doc-guards/src/source_guards/theme_changed_after_install.rs` 는 `src/` 의 `theme.changed` 발행과 `announce_settings_change` 호출이 그 헬퍼의 클로저 인자 안에만 있고, 발행이 `if appearance_changed {` 블록 안에 있다는 텍스트 형태를 확인한다. 가드는 클로저를 변수로 넘기는 형태, 상수·매크로로 감춘 키, `crates/` 의 발행, 클로저의 실제 실행 여부를 판정하지 않는다. 이 순서는 구독자가 수신 후 `theme.query` 로 새 테마를 읽는 계약([markdown Theme parity](../../surfaces/markdown/index.md))의 전제다.
 - **불변식 — `set_theme`/`install_global*` 은 렌더 밖에서만**: 전역 `THEME` 는 std `RwLock`(재진입 불가)이라, egui 렌더 클로저는 `theme()`(=`THEME.read()`) read guard 를 보유한다. 렌더 도중 `set_theme`(=`THEME.write()`)을 호출하면 자기 read guard 때문에 자기 읽기 잠금을 기다리는 교착 상태가 된다. 따라서 테마 install 은 항상 인텐트 dispatch(`about_to_wait` / cascade) 단계에서만 수행하고, 렌더 핸들러(설정 모달 Save 등)는 `UpdateSettings` 인텐트만 큐잉한다(install 직접 호출 금지).
 
 ## 코드 위치
@@ -411,18 +415,18 @@ disabled 컨트롤은 opacity로 흐리게 그리지 않는다. 변형과 관계
 
 | 형태 | 토큰 | 현재 예 |
 |---|---|---|
-| 콘텐츠 위에 붙는 anchored·scrim 없는 표면 | `shadow_popover()` | 배너, tooltip, 자동완성·Select 메뉴, modifier hint, tutorial callout, tools menu·rail category·배너 더보기·search bar |
-| 화면 중앙을 차지하는 표면 | `shadow_modal()` | host·plugin popup 셸, 부팅 셸 설정, 부팅 오류 카드 |
+| 콘텐츠 위에 붙는 anchored·scrim 없는 표면 | `shadow_popover()` | 배너, tooltip, 자동완성·Select 메뉴, modifier hint, tools menu·배너 더보기·search bar |
+| 화면 중앙을 차지하는 표면 | `shadow_modal()` | host·plugin popup 셸, tutorial callout, 부팅 셸 설정, 부팅 오류 카드 |
 | 위 둘에 속하지 않음 | 없음 | 사용자가 옮기는 창 형태의 알림 패널 |
 | 불투명 모드 WebView 페이지와 겹친 팝업·드롭다운 상자 | `shadow_none()` | [WebView 위 팝업](webview.md#egui-오버레이와-native-webview)의 불투명 모드. 모서리도 `webview_opaque_radius()`(0)로 바꾸고 1px 테두리만 남긴다 |
 
 search bar는 범위 상단 중앙에 있어도 scrim 없이 콘텐츠 위에 놓이므로 popover에 속한다. 좌표를 계산한 방식만으로 종류를 정하지 않는다. 갤러리 공용 셸도 `frame_card`·`frame_card_popover`·`frame_card_flat`으로 같은 구분을 사용한다. Settings 창 셸, image surface의 pane 콘텐츠, 다른 표면 안의 섹션은 flat이다.
 
-셸을 직접 그리는 갤러리 예제도 확인한다. 공용 셸 호출만 검색하면 DAG·remote attach·transfer·file picker·popup frame 등이 빠질 수 있다. popup 대응 목록은 `gallery_specimen_parity.rs`, 앱의 선택 함수는 `popup_shadow`다.
+셸을 직접 그리는 갤러리 예제도 확인한다. 공용 셸 호출만 검색하면 workflow·remote attach·transfer·file picker·popup frame 등이 빠질 수 있다. popup 대응 목록은 `gallery_specimen_parity.rs`, 앱은 정의의 `decl.shadow`(`PopupShadow::Modal`·`Popover`)로 그림자를 고른다(`popup::draw::shadow_token`).
 
 `Shadow {}` 생성은 `ShadowToken::to_egui()`로 모은다. 페이드가 필요하면 변환 결과의 color에만 opacity를 적용하고 offset·blur·spread는 바꾸지 않는다. egui 기본값도 `visuals.popup_shadow`는 popover, `visuals.window_shadow`는 modal에 연결한다. 직접 프레임을 넘긴 호출부는 자신의 shadow 설정을 사용한다.
 
-버튼에 붙는 팝오버(드롭다운·필터·열 선택·숨은 경로 메뉴 등)의 틀은 메뉴 컨테이너 토큰 `menu_bg()`·`menu_border()`·`menu_radius()`와 `shadow_popover()`다. `menu_border()`는 border-strong 이라 채움(surface-raised) 위에서 테두리가 보인다. 본체가 직접 그리는 메뉴형 팝업(Tools 메뉴·레일 카테고리 팝업)도 같은 `menu_border()`를, 검색 바는 `search_bar_border()`(→ menu-border)를 쓴다. 앵커 메뉴 팝업의 안쪽 둘레는 `popup_content_margin()`(→ space-xs)이다. 본체 `popup::content_margin()`은 대화상자형 팝업과 함께 쓰는 여백이라 `spacing_xs`를 직접 읽으며 같은 값이다. egui 는 팝오버 틀과 기본 tooltip(`on_hover_text`) 틀을 같은 `visuals.window_fill`·`window_stroke`·`menu_corner_radius`로 그리되, 팝오버는 부모 `Ui` 스타일에서, tooltip 은 전역 스타일에서 읽는다. 그래서 `apply_theme_to_egui`는 전역 값에 tooltip 토큰 `tooltip_bg()`·`tooltip_border()`·`tooltip_radius()`와 안쪽 여백 `tooltip_padding_x()`·`tooltip_padding_y()`(전역 `spacing.menu_margin`, 가로 8·세로 4)를 넣고, 팝오버를 여는 호출부는 `tasty_egui_theme::with_popover_frame`으로 감싸 그 호출 동안만 부모 스타일을 메뉴 토큰으로 바꾼다. 래퍼는 egui 팝오버의 안쪽 여백(`spacing.menu_margin`, egui 기본 6)도 앵커 메뉴 공통 둘레 `popup_content_margin()`(→ space-xs 4)으로 바꾼다. 안쪽 둘레를 따로 정하는 팝오버(MultiSelect 의 `multiselect_menu_padding()`, SearchableSelect 의 `select_search_inset()`, 원격 도구 프로토콜 필터의 0)는 둘레를 인자로 받는 `with_popover_frame_ring`으로 연다. 이 래퍼는 자식 `Ui`를 만들지 않아 위젯·팝업 ID 가 그대로다. 새 팝오버 호출부도 이 래퍼로 감싼다. 감싸지 않으면 tooltip 틀로 그려진다. 루트 lib 소스 검사 `popover_frame_call_sites`가 `egui::popup_below_widget`·`egui::popup::popup_above_or_below_widget`·`egui::ComboBox::from_id_salt` 호출이 두 래퍼 중 하나의 클로저 첫 식인지 확인한다. 다른 이름으로 줄여 부른 호출과 `Frame::popup`을 직접 그리는 경로는 보지 않는다. 열린 ComboBox 목록의 행은 공용 옵션 행 `tasty_ui_widgets::menu_option`·`menu_option_value`로 그리고 행 사이 간격을 0 으로 둔다. 현재 값은 글자 `menu_item_selected_fg()`와 오른쪽 체크(`menu_item_check_size()`·`menu_item_check_fg()`)로만 구분하며 채움이 없다. 옵션 행은 라벨과 체크 자리를 줄이지 않는 폭만큼 목록의 최소 폭을 넓히므로 목록이 트리거보다 넓어질 수 있다. egui 기본 선택 행(`selectable_value`·`selectable_label`)은 현재 값을 accent 채움으로 칠하므로 쓰지 않는다. 같은 소스 검사가 `ComboBox::from_id_salt`의 `show_ui` 클로저 본문에 egui 기본 선택 행이 있는지 확인한다.
+버튼에 붙는 팝오버(드롭다운·필터·열 선택·숨은 경로 메뉴 등)의 틀은 메뉴 컨테이너 토큰 `menu_bg()`·`menu_border()`·`menu_radius()`와 `shadow_popover()`다. `menu_border()`는 border-strong 이라 채움(surface-raised) 위에서 테두리가 보인다. 본체가 직접 그리는 메뉴형 팝업(Tools 메뉴)도 같은 `menu_border()`를, 검색 바는 `search_bar_border()`(→ menu-border)를 쓴다. 앵커 메뉴 팝업의 안쪽 둘레는 `popup_content_margin()`(→ space-xs)이다. 본체 `popup::content_margin()`은 대화상자형 팝업과 함께 쓰는 여백이라 `spacing_xs`를 직접 읽으며 같은 값이다. egui 는 팝오버 틀과 기본 tooltip(`on_hover_text`) 틀을 같은 `visuals.window_fill`·`window_stroke`·`menu_corner_radius`로 그리되, 팝오버는 부모 `Ui` 스타일에서, tooltip 은 전역 스타일에서 읽는다. 그래서 `apply_theme_to_egui`는 전역 값에 tooltip 토큰 `tooltip_bg()`·`tooltip_border()`·`tooltip_radius()`와 안쪽 여백 `tooltip_padding_x()`·`tooltip_padding_y()`(전역 `spacing.menu_margin`, 가로 8·세로 4)를 넣고, 팝오버를 여는 호출부는 `tasty_egui_theme::with_popover_frame`으로 감싸 그 호출 동안만 부모 스타일을 메뉴 토큰으로 바꾼다. 래퍼는 egui 팝오버의 안쪽 여백(`spacing.menu_margin`, egui 기본 6)도 앵커 메뉴 공통 둘레 `popup_content_margin()`(→ space-xs 4)으로 바꾼다. 안쪽 둘레를 따로 정하는 팝오버(MultiSelect 의 `multiselect_menu_padding()`, SearchableSelect 의 `select_search_inset()`, 원격 도구 프로토콜 필터의 0)는 둘레를 인자로 받는 `with_popover_frame_ring`으로 연다. 이 래퍼는 자식 `Ui`를 만들지 않아 위젯·팝업 ID 가 그대로다. 새 팝오버 호출부도 이 래퍼로 감싼다. 감싸지 않으면 tooltip 틀로 그려진다. tasty-doc-guards의 소스 검사 `popover_frame_call_sites`가 `egui::popup_below_widget`·`egui::popup::popup_above_or_below_widget`·`egui::ComboBox::from_id_salt`·`tasty_egui_theme::popup_below_widget_unfocused` 호출이 두 래퍼 중 하나의 클로저 첫 식인지 확인한다. `popup_below_widget_unfocused`는 `popup_below_widget`과 같은 자리·틀·닫기 규칙에 팝오버 Area만 Tab 이동 대상에서 빼고 Esc 로 닫을 때 포커스를 버튼으로 돌리는 판이다(포트 창 Columns 선택기). 검사는 주석과 문자열·문자 리터럴을 가린 소스를 보므로 리터럴 안의 언급은 세지 않는다. egui 진입을 `use`로 줄여 부른 호출, egui 진입의 `as` 별칭, `Frame::popup`을 직접 그리는 경로는 보지 않는다. `popup_below_widget_unfocused`는 이름이 따로 선 자리를 모두 본다. 그 자리는 정의(`fn` 뒤), 가져오기(실제 `use` 선언에서 경로 문자만 거쳐 도달한 경로 끝, 문장 머리의 `use` 앞에 속성·`pub`·`pub(..)` 허용. 정밀 캡처 `use<>`는 선언이 아니다), 호출(이름 바로 뒤가 `(`, 또는 turbofish `::<..>`의 짝 맞는 `>` 다음(공백·주석은 건너뛴다)이 `(`) 중 하나여야 한다. 타입 인수 안의 배열 길이 구분자(`[T; N]`)는 문장의 끝으로 보지 않는다. 호출은 경로 유무와 관계없이 세고, 맨 앞 `::`까지 붙은 경로(`::` 앞뒤 공백은 건너뛴다)를 포함해 래퍼 클로저의 첫 식인지 본다. 그 밖의 꼴(`as` 별칭 가져오기, 값으로 쓰기, turbofish를 붙인 값, 인자로 넘기기, 이름과 `(`·`::` 사이에 공백·주석이 낀 꼴 등)은 그 호출을 셀 수 없으므로 검사가 실패로 막는다. 열린 ComboBox 목록의 행은 공용 옵션 행 `tasty_ui_widgets::menu_option`·`menu_option_value`로 그리고 행 사이 간격을 0 으로 둔다. 현재 값은 글자 `menu_item_selected_fg()`와 오른쪽 체크(`menu_item_check_size()`·`menu_item_check_fg()`)로만 구분하며 채움이 없다. 옵션 행은 라벨과 체크 자리를 줄이지 않는 폭만큼 목록의 최소 폭을 넓히므로 목록이 트리거보다 넓어질 수 있다. egui 기본 선택 행(`selectable_value`·`selectable_label`)은 현재 값을 accent 채움으로 칠하므로 쓰지 않는다. 같은 소스 검사가 `ComboBox::from_id_salt`의 `show_ui` 클로저 본문에 egui 기본 선택 행이 있는지 확인한다.
 
 `ShadowToken.spread`는 음수를 표현하지만 egui의 u8 spread로 재현할 수 없다. 음수를 0으로 근사하지 않으며 해당 표면은 미구현으로 둔다. `to_egui()`는 debug에서 음수 spread를 단언으로 거부한다.
 

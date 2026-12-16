@@ -22,6 +22,39 @@ pub(super) fn scripts_without_webview(lazy: bool) -> ScriptsWithoutWebview {
     }
 }
 
+/// plugin 이 `webview.post_message` 로 쌓은 메시지 스크립트를 실린 문서에서 돌린다.
+/// URL 재동기화 뒤에 돌아 같은 프레임에 문서를 바꿨으면 새 문서가 받는다.
+/// WebView 가 아직 없으면 큐를 남겨 다음 프레임에 돌린다. 단 처음 보일 때 만드는 kind 는 버린다
+/// ([`scripts_without_webview`]).
+pub(super) fn drain_pending_scripts(
+    view: &MainView,
+    engine: &crate::runtime::engine_access::EngineRef<'_>,
+    all_html_ids: &[u32],
+) {
+    for &sid in all_html_ids {
+        let Some(rs) = super::find_remote_surface(view, engine, sid) else {
+            continue;
+        };
+        let Some(wv) = view.webviews.get(&sid) else {
+            let lazy = crate::runtime::surface_registry::webview_kind::is_lazy_webview_kind(
+                rs.kind_static,
+            );
+            if scripts_without_webview(lazy) == ScriptsWithoutWebview::Drop {
+                let dropped = rs.take_scripts().len();
+                if dropped > 0 {
+                    tracing::debug!(
+                        "WebView surface {sid}: dropped {dropped} message(s) before its lazy webview exists"
+                    );
+                }
+            }
+            continue;
+        };
+        for script in rs.take_scripts() {
+            wv.eval_js(&script);
+        }
+    }
+}
+
 /// lazy kind WebView 를 만든 뒤 소유 plugin 에 `surface.webview_created` 를 보낸다. 만들어지기 전의
 /// `webview.post_message` 는 버려졌으므로 plugin 은 이 통지에 문서 전체를 다시 싣는다. 실린 문서
 /// 자체는 마지막 `webview.set_url` 값이다.
@@ -59,7 +92,7 @@ pub(super) fn release_hidden_webviews(
         .copied()
         .filter(|sid| !active_html.contains_key(sid))
         .filter(|&sid| {
-            super::webview_surface_kind(view, engine, sid)
+            super::webview_surface_kind(engine, sid)
                 .and_then(crate::runtime::surface_registry::webview_kind::webview_settings_source)
                 .is_some_and(|source| {
                     crate::host_api::webview::releases_hidden_webview(
@@ -95,7 +128,7 @@ mod tests {
     /// 판정을 실제 drain 이 거치는지 — 규칙만 있고 호출이 빠지면 위 두 검사는 계속 통과한다.
     #[test]
     fn the_drain_and_the_constructor_consult_the_lazy_rules() {
-        let src = include_str!("../webview_sync.rs");
+        let src = include_str!("lazy.rs");
         let drain = &src[src.find("fn drain_pending_scripts(").unwrap()..];
         let drain = &drain[..drain.find("\n}\n").unwrap()];
         assert!(drain.contains("scripts_without_webview(lazy)"));
@@ -128,6 +161,6 @@ mod tests {
         assert!(body.contains("!active_html.contains_key(sid)"));
         assert!(body.contains("releases_hidden_webview("));
         assert!(body.contains("super::forget_webview(view, sid, proofs);"));
-        assert_eq!(src.matches("view.webviews.remove(&surface);").count(), 1);
+        assert!(src.contains("key_release::retain_webview_state(view, |sid| sid != surface);"));
     }
 }

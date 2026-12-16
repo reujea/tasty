@@ -4,6 +4,7 @@
 //! Stopping a runner or dropping an engine scope neither cancels tasks nor kills running children.
 pub mod agent_task;
 pub mod agent_turns;
+pub mod budget;
 pub mod completion;
 pub mod event_feed;
 pub mod graph_view;
@@ -24,6 +25,8 @@ mod terminal_cleanup_tests;
 mod terminal_recovery;
 #[cfg(test)]
 mod terminal_recovery_tests;
+mod workflow_run;
+pub use report::ReportSelection;
 pub use runner_thread::{RunnerRegistry, RunnerStatus, RunnerStopObservation, RunnerStopReceipt};
 pub use service::{TaskAwaiter, TaskScope, TaskService};
 pub use store_call::FromBlocked;

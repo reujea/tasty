@@ -30,7 +30,6 @@ impl App {
                         .iter()
                         .map(|k| k.kind.clone())
                         .collect(),
-                    manifest_permissions: pkg.manifest.permissions.clone(),
                     commands: pkg
                         .manifest
                         .contributes
@@ -73,12 +72,14 @@ impl App {
         match self.engines().windowed_and_parked().next() {
             Some(engine) => {
                 let general = &engine.runtime.settings.general;
-                tasty_ui_widgets::PluginKeycapStyle::from_setting_names(
+                let mut style = tasty_ui_widgets::PluginKeycapStyle::from_setting_names(
                     macos,
                     &general.alt_display_style,
                     &general.option_display_style,
                     &general.shift_display_style,
-                )
+                );
+                style.alt_uses_option = general.mac_alt_key == "option";
+                style
             }
             None => tasty_ui_widgets::PluginKeycapStyle {
                 macos,
@@ -97,11 +98,11 @@ pub(crate) fn attention_entries(mgr: &plugin::PluginManager) -> Vec<plugins_ui::
         .iter()
         .map(|r| {
             let kind = match r.reason {
+                RejectionReason::ApprovalRequired(reason) => {
+                    plugins_ui::AttentionKind::ApprovalRequired(reason)
+                }
                 RejectionReason::UnknownKey => plugins_ui::AttentionKind::UnknownKey,
                 RejectionReason::SignatureInvalid => plugins_ui::AttentionKind::SignatureInvalid,
-                RejectionReason::PermissionsChanged => {
-                    plugins_ui::AttentionKind::PermissionsChanged
-                }
             };
             let (description, homepage) = if kind.shows_manifest_text() {
                 (r.description.clone(), r.homepage.clone())
@@ -118,8 +119,6 @@ pub(crate) fn attention_entries(mgr: &plugin::PluginManager) -> Vec<plugins_ui::
                 builtin: r.builtin,
                 kind,
                 fingerprint: r.fingerprint.clone(),
-                permissions_added: r.permissions_added.clone(),
-                permissions_removed: r.permissions_removed.clone(),
                 health_detail: None,
                 cause: r.cause.clone(),
                 unverified: r.unverified,
@@ -128,6 +127,8 @@ pub(crate) fn attention_entries(mgr: &plugin::PluginManager) -> Vec<plugins_ui::
             }
         })
         .collect();
+    // 목록 순서: 등록되지 않은 사유(서명 · 예약 id, danger)를 먼저, 등록됐지만 실패한 실행 오류를 뒤에.
+    attention.extend(mgr.reserved_blocked().iter().map(reserved_entry));
     attention.extend(mgr.packages().iter().filter_map(|pkg| {
         let id = &pkg.manifest.id;
         // 사용자가 직접 끈 플러그인은 오류로 표시하지 않는다.
@@ -144,8 +145,6 @@ pub(crate) fn attention_entries(mgr: &plugin::PluginManager) -> Vec<plugins_ui::
             builtin: plugin::is_builtin_plugin(id),
             kind: plugins_ui::AttentionKind::HealthError,
             fingerprint: None,
-            permissions_added: Vec::new(),
-            permissions_removed: Vec::new(),
             health_detail: Some(mgr.log_path(id).to_string_lossy().into_owned()),
             cause: None,
             unverified: None,
@@ -153,7 +152,6 @@ pub(crate) fn attention_entries(mgr: &plugin::PluginManager) -> Vec<plugins_ui::
             folder: None,
         })
     }));
-    attention.extend(mgr.reserved_blocked().iter().map(reserved_entry));
     attention
 }
 
@@ -172,8 +170,6 @@ fn reserved_entry(
         builtin: false,
         kind: plugins_ui::AttentionKind::ReservedId,
         fingerprint: None,
-        permissions_added: Vec::new(),
-        permissions_removed: Vec::new(),
         health_detail: None,
         cause: None,
         unverified: None,

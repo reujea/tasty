@@ -12,9 +12,7 @@ pub(super) fn apply_bound_explorer_command(
         return ExplorerCommandOutcome::StaleTarget;
     }
     let Some(panel) = engine
-        .runtime
-        .surfaces
-        .get_mut(&target.surface_id())
+        .surface_object_mut(target.surface_id())
         .and_then(|surface| {
             surface
                 .as_any_mut()
@@ -77,9 +75,7 @@ mod tests {
 
     fn panel(session: &mut EngineSession, sid: u32) -> &ExplorerPanel {
         session
-            .runtime
-            .surfaces
-            .get_mut(&sid)
+            .surface_object_mut(sid)
             .and_then(|surface| surface.as_any_mut().downcast_mut::<ExplorerPanel>())
             .expect("explorer panel")
     }

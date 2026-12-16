@@ -10,7 +10,7 @@ use tasty_ui_widgets::tokens::{
     FH_HEADER_PAD_TOP, FH_ID_LINE_GAP, FH_LIST_FADE_HEIGHT, FH_LIST_MAX_HEIGHT, FH_LIST_PAD,
     FH_RECENT_DIM_OPACITY, FH_ROW_GAP, FH_ROW_PAD_X, STRUCT_GAP_2,
 };
-use tasty_ui_widgets::{Button, ButtonVariant, ControlSize, TagVariant, tag, tag_width};
+use tasty_ui_widgets::{Button, ButtonVariant, ControlSize, TagVariant, tag, tag_mono, tag_width};
 use tasty_ui_widgets::{RowParent, RowState};
 
 use crate::adapters::ui::icons;
@@ -65,6 +65,8 @@ pub struct FileHandlerPickerProps<'a> {
     /// 헤더 mono 경로 — 이미 **앞에서** 잘린 값이다
     /// (`tasty_ui_widgets::file_handler::elide_target_front`).
     pub target_display: &'a str,
+    /// 대상이 원격 경로이면 경로 줄 앞에 그릴 표지. 로컬 대상은 None.
+    pub remote: Option<tasty_ui_widgets::RemoteMark<'a>>,
     /// 감지된 형식. `None` 이면 "format unknown" Tag.
     pub detector_label: Option<&'a str>,
     pub candidates: &'a [FileHandlerPickerEntryView],
@@ -124,11 +126,25 @@ pub fn id_local_segment(id: &str) -> &str {
 
 /// 경로에 들어갈 문자 수를 폰트 폭으로 계산한다. 단일 글리프 폭이 아니라
 /// "00"과 "0"의 폭 차이를 사용해 egui의 정수 픽셀 advance 반올림을 반영한다.
-fn target_budget(ui: &egui::Ui, th: &Theme) -> usize {
+fn target_budget(
+    ui: &egui::Ui,
+    th: &Theme,
+    remote: Option<&tasty_ui_widgets::RemoteMark<'_>>,
+) -> usize {
     let font = egui::FontId::monospace(th.font_size_caption.value());
     let one = text_w(ui, "0", &font, egui::Color32::PLACEHOLDER);
     let two = text_w(ui, "00", &font, egui::Color32::PLACEHOLDER);
-    fh_model::target_budget_chars(LogicalPx(two - one))
+    let advance = LogicalPx(two - one);
+    match remote {
+        Some(mark) => tasty_ui_widgets::fh_remote_path_budget(
+            ui,
+            th,
+            mark,
+            advance,
+            crate::i18n::current_language(),
+        ),
+        None => fh_model::target_budget_chars(advance),
+    }
 }
 
 /// 최근 사용 시각의 표시 구간.
@@ -192,11 +208,7 @@ pub fn relative_when(now_secs: i64, used_at: i64) -> String {
 /// 일주일 이상 지난 기록은 숫자로 된 YYYY-MM-DD를 사용하므로 번역 키가 없다.
 /// 변환할 수 없는 시각은 빈 칸으로 두며 열 폭은 유지한다.
 fn local_date(unix_secs: i64) -> String {
-    chrono::DateTime::from_timestamp(unix_secs, 0).map_or_else(String::new, |t| {
-        t.with_timezone(&chrono::Local)
-            .format("%Y-%m-%d")
-            .to_string()
-    })
+    crate::clock::local_unix_seconds(unix_secs, "%Y-%m-%d").unwrap_or_default()
 }
 
 /// 그룹 헤딩 한 개의 공칭 높이(caption 유무로 갈린다).
@@ -272,14 +284,12 @@ pub fn picker_default_size() -> egui::Vec2 {
 }
 
 pub fn picker_sizer(
-    state: &MainViewState,
+    _state: &MainViewState,
     _engine: &crate::runtime::engine_read::EngineRead<'_>,
+    payload: &crate::adapters::ui::popup::PopupPayload,
 ) -> egui::Vec2 {
     let th = theme::theme();
-    let (c, r, fallback) = state
-        .dialogs
-        .file_handler_picker
-        .as_ref()
+    let (c, r, fallback) = picker_of(payload)
         .map(|p| {
             (
                 p.candidates.len(),
@@ -352,7 +362,7 @@ fn header_band(ui: &mut egui::Ui, props: &FileHandlerPickerProps<'_>) {
     );
     match props.detector_label {
         Some(fmt) => {
-            tag(&mut child, th, fmt, TagVariant::Accent, false);
+            tag_mono(&mut child, th, fmt, TagVariant::Accent, false);
         }
         None => {
             tag(
@@ -374,14 +384,28 @@ fn header_band(ui: &mut egui::Ui, props: &FileHandlerPickerProps<'_>) {
         child.available_width(),
     );
 
+    // 원격 대상이면 경로 줄 맨 앞에 호스트 표지를 두고 경로는 남은 상자에 그린다.
+    let path_font = egui::FontId::monospace(th.font_size_caption.value());
+    let line_top = title_rect.bottom() + FH_GAP_SM.value();
+    let mut path_left = title_rect.left();
+    if let Some(mark) = &props.remote {
+        let line_h = ui.fonts(|f| f.row_height(&path_font));
+        let mark_w = tasty_ui_widgets::paint_fh_remote_mark(
+            ui,
+            th,
+            egui::pos2(path_left, line_top + line_h / 2.0),
+            mark,
+        );
+        path_left += (mark_w + th.spacing_sm).value();
+    }
     // 경로는 이미 앞에서 줄였으므로 RTL로 다시 배열하지 않는다.
     paint_truncated(
         ui,
-        egui::pos2(title_rect.left(), title_rect.bottom() + FH_GAP_SM.value()),
+        egui::pos2(path_left, line_top),
         props.target_display,
-        egui::FontId::monospace(th.font_size_caption.value()),
+        path_font,
         th.text_muted().into(),
-        title_rect.width(),
+        title_rect.right() - path_left,
     );
 }
 
@@ -409,7 +433,7 @@ fn fallback_strip(ui: &mut egui::Ui, props: &FileHandlerPickerProps<'_>) {
                     egui::Label::new(
                         egui::RichText::new(props.fallback_notice)
                             .size(th.font_size_caption.value())
-                            .color(th.text_secondary_raised()),
+                            .color(th.text_secondary()),
                     )
                     .wrap(),
                 );
@@ -419,7 +443,12 @@ fn fallback_strip(ui: &mut egui::Ui, props: &FileHandlerPickerProps<'_>) {
         egui::vec2(FH_FRAME_WIDTH.value(), th.border_width.value()),
         egui::Sense::hover(),
     );
-    hline(ui, th, rect, rect.center().y);
+    // raised 띠 아래선이라 공용 hline(separator) 대신 border-strong으로 긋는다.
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        egui::Stroke::new(th.border_width.value(), th.border_strong().to_egui()),
+    );
 }
 
 /// 그룹 제목·개수·설명. 디자인 원본에 그룹 제목의 자간 값이 없어 별도 자간은 적용하지 않는다.
@@ -437,7 +466,7 @@ fn group_head(ui: &mut egui::Ui, th: &Theme, head: &GroupHead<'_>) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = FH_GAP_SM.value();
                 let label_color = if head.attention {
-                    th.accent_attention()
+                    th.accent_attention_raised()
                 } else {
                     th.text_secondary()
                 };
@@ -818,16 +847,12 @@ fn footer_band(ui: &mut egui::Ui, props: &FileHandlerPickerProps<'_>) -> (bool, 
     (open, cancel)
 }
 
-/// 화면 입력을 받아 사용자 동작을 반환한다.
+/// 화면 입력을 받아 사용자 동작을 반환한다. Esc 는 읽지 않는다(팝업 층이 선언대로 닫는다).
 pub fn draw_file_handler_picker_view(
     ui: &mut egui::Ui,
     props: &FileHandlerPickerProps<'_>,
 ) -> FileHandlerPickerAction {
     let mut action = FileHandlerPickerAction::None;
-
-    if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
-        return FileHandlerPickerAction::Cancel;
-    }
 
     let empty = props.candidates.is_empty() && props.recent.is_empty();
     let mut open_settings = false;
@@ -866,12 +891,120 @@ pub fn on_close_file_handler_picker(
     _ctx: &egui::Context,
     state: &mut MainViewState,
     _engine: &crate::runtime::engine_read::EngineRead<'_>,
+    closed: &crate::adapters::ui::popup::ClosedPopup,
 ) {
-    if let Some(p) = state.dialogs.file_handler_picker.as_mut()
-        && p.result.is_none()
-    {
-        p.result = Some(crate::state::FileHandlerPickerResult::Cancelled);
+    let Some(picker) = picker_of(&closed.payload) else {
+        return;
+    };
+    // 기다리는 요청은 사본과 함께 넘어간다. 원본 데이터가 버려져도 사본이 남아 있는 동안 끝나지 않는다.
+    let mut finished = picker.clone();
+    finished
+        .result
+        .get_or_insert(crate::state::FileHandlerPickerResult::Cancelled);
+    state.dialogs.finished_handler_pickers.push(finished);
+}
+
+/// 인스턴스 데이터 중 파일 처리기 선택.
+pub(crate) fn picker_of(
+    payload: &crate::adapters::ui::popup::PopupPayload,
+) -> Option<&crate::state::FileHandlerPickerData> {
+    match payload {
+        crate::adapters::ui::popup::PopupPayload::HandlerPicker(p) => Some(p),
+        _ => None,
     }
+}
+
+/// 이 프레임의 원격 표지(호스트 글자와 재연결 여부)를 picker 를 연 mirror workspace 의 위치 값(App 이 회차마다
+/// 게시하는 스냅샷, 상태바와 같은 값)에 맞추고, 재연결 형태로 그리는지 돌려준다.
+pub(crate) fn follow_remote_location(
+    picker: &mut crate::state::FileHandlerPickerData,
+    engine: &crate::runtime::engine_read::EngineRead<'_>,
+) -> bool {
+    let location = picker
+        .opened_in
+        .and_then(|ws| engine.mirror_location_in(ws));
+    picker.follow_location(location)
+}
+
+pub(crate) fn picker_of_mut(
+    payload: &mut crate::adapters::ui::popup::PopupPayload,
+) -> Option<&mut crate::state::FileHandlerPickerData> {
+    match payload {
+        crate::adapters::ui::popup::PopupPayload::HandlerPicker(p) => Some(p),
+        _ => None,
+    }
+}
+
+/// 열린 선택창들의 인스턴스 id와 데이터.
+pub(crate) fn open_pickers(
+    state: &MainViewState,
+) -> impl Iterator<
+    Item = (
+        crate::adapters::ui::popup::PopupInstanceId,
+        &crate::state::FileHandlerPickerData,
+    ),
+> {
+    state
+        .popups
+        .instances_of(PICKER_POPUP_ID)
+        .filter_map(|p| picker_of(&p.payload).map(|data| (p.instance, data)))
+}
+
+/// 모든 선택창 데이터(닫힌 원본 포함).
+pub(crate) fn pickers_mut(
+    state: &mut MainViewState,
+) -> impl Iterator<Item = &mut crate::state::FileHandlerPickerData> {
+    state
+        .popups
+        .entries_of_mut(PICKER_POPUP_ID)
+        .filter_map(|p| picker_of_mut(&mut p.payload))
+}
+
+/// 시험용: 쌓인 선택창 열기 요청을 반영하고 맨 위 선택창의 데이터 사본을 돌려준다. 다른 요청은 큐에 남긴다.
+#[cfg(test)]
+pub(crate) fn opened_picker(
+    state: &mut MainViewState,
+) -> Option<crate::state::FileHandlerPickerData> {
+    for intent in state.take_pending_intents() {
+        match &intent.body {
+            crate::intent::Intent::Ui(crate::intent::UiIntent::ReopenPopup(request))
+                if request.id == PICKER_POPUP_ID =>
+            {
+                crate::intent::popup::reopen_for_test(state, request);
+            }
+            _ => state.dispatch_intent(intent),
+        }
+    }
+    let top = state.popups.instance_for(
+        PICKER_POPUP_ID,
+        &crate::model::popup_kind::PopupScope::Window,
+    );
+    let top = top.or_else(|| {
+        state
+            .popups
+            .instances_of(PICKER_POPUP_ID)
+            .last()
+            .map(|p| p.instance)
+    })?;
+    picker_of(&state.popups.instance(top)?.payload).cloned()
+}
+
+/// 시험용: `data` 로 선택창을 `scope` 에 바로 연다.
+#[cfg(test)]
+pub(crate) fn open_for_test(
+    state: &mut MainViewState,
+    scope: crate::model::popup_kind::PopupScope,
+    data: crate::state::FileHandlerPickerData,
+) {
+    crate::intent::popup::reopen_for_test(
+        state,
+        &crate::intent::OpenRequest::new(PICKER_POPUP_ID, scope)
+            .centered()
+            .focused()
+            .with_payload(crate::adapters::ui::popup::PopupPayload::HandlerPicker(
+                Box::new(data),
+            )),
+    );
 }
 
 fn to_entry(s: &crate::state::PickerHandlerSummary, now: i64) -> FileHandlerPickerEntryView {
@@ -900,10 +1033,14 @@ fn to_entry(s: &crate::state::PickerHandlerSummary, now: i64) -> FileHandlerPick
 /// 실행 상태에서 화면 입력을 만들고 사용자가 고른 동작을 반영한다.
 pub fn draw_file_handler_picker(
     ui: &mut egui::Ui,
-    state: &mut MainViewState,
-    _engine: &crate::runtime::engine_read::EngineRead<'_>,
+    engine: &crate::runtime::engine_read::EngineRead<'_>,
+    cx: &mut crate::adapters::ui::popup::PopupCx<'_>,
 ) -> PopupAction {
-    let Some(picker) = state.dialogs.file_handler_picker.as_ref() else {
+    let Some(reconnecting) = picker_of_mut(cx.payload).map(|p| follow_remote_location(p, engine))
+    else {
+        return PopupAction::Close;
+    };
+    let Some(picker) = picker_of(cx.payload) else {
         return PopupAction::Close;
     };
 
@@ -912,8 +1049,20 @@ pub fn draw_file_handler_picker(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let target_display =
-        fh_model::elide_target_front(&picker.target_display, target_budget(ui, &th));
+    let empty_label = t("attach.mirror_pill_label");
+    let word = t("status_bar.remote_reconnecting");
+    let remote = picker
+        .remote_host
+        .as_deref()
+        .map(|host| tasty_ui_widgets::RemoteMark {
+            host,
+            empty_label,
+            reconnecting: reconnecting.then_some(word),
+        });
+    let target_display = fh_model::elide_target_front(
+        &picker.target_display,
+        target_budget(ui, &th, remote.as_ref()),
+    );
     let detector_str = picker.detector.as_ref().map(|d| d.as_str().to_string());
     let candidates: Vec<FileHandlerPickerEntryView> =
         picker.candidates.iter().map(|s| to_entry(s, now)).collect();
@@ -937,6 +1086,7 @@ pub fn draw_file_handler_picker(
     let props = FileHandlerPickerProps {
         theme: &th,
         target_display: &target_display,
+        remote,
         detector_label: detector_str.as_deref(),
         candidates: &candidates,
         recent: &recent,
@@ -963,19 +1113,19 @@ pub fn draw_file_handler_picker(
     match action {
         FileHandlerPickerAction::None => PopupAction::None,
         FileHandlerPickerAction::Cancel => {
-            if let Some(p) = state.dialogs.file_handler_picker.as_mut() {
+            if let Some(p) = picker_of_mut(cx.payload) {
                 p.result = Some(FileHandlerPickerResult::Cancelled);
             }
             PopupAction::Close
         }
         FileHandlerPickerAction::Select(id) => {
-            if let Some(p) = state.dialogs.file_handler_picker.as_mut() {
+            if let Some(p) = picker_of_mut(cx.payload) {
                 p.selected = Some(crate::file::handler::HandlerId(id));
             }
             PopupAction::None
         }
         FileHandlerPickerAction::Dispatch(id) => {
-            if let Some(p) = state.dialogs.file_handler_picker.as_mut() {
+            if let Some(p) = picker_of_mut(cx.payload) {
                 p.result = Some(FileHandlerPickerResult::Selected(
                     crate::file::handler::HandlerId(id),
                 ));
@@ -983,7 +1133,7 @@ pub fn draw_file_handler_picker(
             PopupAction::Close
         }
         FileHandlerPickerAction::OpenSettings => {
-            if let Some(p) = state.dialogs.file_handler_picker.as_mut() {
+            if let Some(p) = picker_of_mut(cx.payload) {
                 p.result = Some(FileHandlerPickerResult::OpenSettings);
             }
             PopupAction::Close
@@ -1000,6 +1150,149 @@ mod tests {
         tasty_themes::mocha_fallback()
     }
 
+    /// 앱 글꼴을 깐 egui Context 에서 앱 `target_budget` 을 원격 표지와 함께 부른다(두 pass, 뒤 pass 값).
+    fn app_budget(th: &Theme, mark: &tasty_ui_widgets::RemoteMark<'_>) -> usize {
+        let ctx = egui::Context::default();
+        crate::gfx::gpu::GpuState::setup_egui_fonts(&ctx);
+        let mut out = 0;
+        for _ in 0..2 {
+            // 출력은 그리지 않고 잰 값만 쓴다.
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    out = target_budget(ui, th, Some(mark));
+                });
+            });
+        }
+        out
+    }
+
+    /// 경로 글자 폭을 잴 수 없는 caption 크기의 테마. 0.01 이면 정수 픽셀 advance 라 "00" 과 "0" 의 폭 차가 0 이어서
+    /// 경로 글자 폭이 유효하지 않은 갈래(`target_budget_chars_beside` 의 w <= 0)로 추정에 들어간다. 표지 폭은
+    /// 글리프 12·간격 4(재연결이면 간격 4 더)가 남아 0 이 아니지만 쓰이지 않는다. 상태 단어의 잰 폭은 0 이라
+    /// 유효한 측정이 아니므로 언어별 추정을 쓴다.
+    fn unmeasurable_theme() -> Theme {
+        let mut th = test_theme();
+        th.font_size_caption = LogicalPx(0.01);
+        th
+    }
+
+    const LANGUAGE_PROBE: &str = "TASTY_FH_TARGET_BUDGET_LANGUAGE_PROBE";
+    const LANGUAGE_PROBE_TEST: &str = "adapters::ui::popup::file_handler_picker::tests::the_app_target_budget_takes_the_current_language_in_a_probe_process";
+
+    fn reconnecting_no_host(word: &str) -> tasty_ui_widgets::RemoteMark<'_> {
+        tasty_ui_widgets::RemoteMark {
+            host: "",
+            empty_label: "Remote",
+            reconnecting: Some(word),
+        }
+    }
+
+    /// 경로 글자 폭을 잴 수 없으면 앱 `target_budget` 은 원격 표지를 뺀 추정을 쓴다(표지 없는 공통 상한이
+    /// 아니다): 'work-laptop-attach' 43, 빈 호스트 옆 재연결 en 21. 언어는 현재 언어(`current_language`)다 —
+    /// 언어 표는 프로세스에 한 번 정해지므로 ja·zh-Hans 는 새 프로세스에서 아래 탐침 시험만 다시 실행한다:
+    /// 빈 호스트 옆 재연결 ja 25 · zh-Hans 23. 이 시험은 환경과 관계없이 모든 사례를 돌고 언어를 초기화하지 않는다.
+    #[test]
+    fn the_app_target_budget_takes_the_remote_mark_and_the_current_language_when_unmeasured() {
+        let th = unmeasurable_theme();
+        assert_eq!(crate::i18n::current_language(), "en");
+        let named = tasty_ui_widgets::RemoteMark {
+            host: "work-laptop-attach",
+            empty_label: "Remote",
+            reconnecting: None,
+        };
+        assert_eq!(app_budget(&th, &named), 43, "work-laptop-attach");
+        assert_eq!(
+            app_budget(&th, &reconnecting_no_host("reconnecting")),
+            21,
+            "en"
+        );
+        let exe = std::env::current_exe().expect("test binary path");
+        for language in ["ja", "zh-Hans"] {
+            let out = std::process::Command::new(&exe)
+                .args(["--ignored", "--exact", LANGUAGE_PROBE_TEST])
+                .env(LANGUAGE_PROBE, language)
+                .env("TASTY_LOCALE", language)
+                .output()
+                .expect("run the test binary again");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{language}: {stdout}");
+            // 다시 실행한 프로세스가 탐침 시험 하나를 실제로 돌렸는지 본다(이름이 어긋나면 0개가 돌고 성공한다).
+            assert!(stdout.contains("1 passed"), "{language}: {stdout}");
+        }
+    }
+
+    /// 위 시험이 새 프로세스에서만 부르는 탐침. 환경의 언어로 i18n 을 초기화한 뒤 앱 `target_budget` 이 그 언어로
+    /// 추정하는지 본다. 같은 프로세스의 다른 시험 언어를 바꾸지 않도록 무시 시험으로 둔다.
+    #[test]
+    #[ignore = "the_app_target_budget_takes_the_remote_mark_and_the_current_language_when_unmeasured runs it in its own process"]
+    fn the_app_target_budget_takes_the_current_language_in_a_probe_process() {
+        let language =
+            std::env::var(LANGUAGE_PROBE).expect("the parent test sets the probe language");
+        crate::i18n::init(&language);
+        assert_eq!(crate::i18n::current_language(), language);
+        let (word, want) = match language.as_str() {
+            "ja" => ("再接続中", 25),
+            "zh-Hans" => ("重新连接中", 23),
+            other => panic!("no case for {other}"),
+        };
+        assert_eq!(
+            app_budget(&unmeasurable_theme(), &reconnecting_no_host(word)),
+            want,
+            "{language}"
+        );
+    }
+
+    /// 경로 글자 폭은 재지만 한 글자도 들어가지 않으면(표지가 상자를 넘음) 앱 `target_budget` 은 추정으로
+    /// 가고, 상태 단어 폭은 표지가 그리는 글꼴로 잰 값(`fh_remote_word_width`)을 쓴다. 16자 CJK 호스트는 잰 폭이
+    /// 상한(160) 가까이지만 추정은 6 × 16 = 96 이라, 22자 CJK 단어의 잰 폭을 빼도 추정이 하한 1 보다 크다.
+    /// 그래서 단어 폭 대신 표지 전체 폭을 넘기거나 단어 폭을 넘기지 않으면 값이 달라진다.
+    #[test]
+    fn the_app_target_budget_passes_the_measured_status_word_width() {
+        use tasty_ui_widgets::tokens::FH_TARGET_LINE_BOX;
+        let th = test_theme();
+        let host = "遠隔作業用開発機".repeat(2);
+        let word = format!("{}再接", "再接続中".repeat(5));
+        let mark = tasty_ui_widgets::RemoteMark {
+            host: &host,
+            empty_label: "Remote",
+            reconnecting: Some(&word),
+        };
+        let ctx = egui::Context::default();
+        crate::gfx::gpu::GpuState::setup_egui_fonts(&ctx);
+        let mut measured = (0, LogicalPx(0.0), LogicalPx(0.0));
+        for _ in 0..2 {
+            // 출력은 그리지 않고 잰 값만 쓴다.
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    measured = (
+                        target_budget(ui, &th, Some(&mark)),
+                        tasty_ui_widgets::fh_remote_mark_width(ui, &th, &mark),
+                        tasty_ui_widgets::fh_remote_word_width(ui, &th, &word),
+                    );
+                });
+            });
+        }
+        let (budget, mark_w, word_w) = measured;
+        // 잰 표지 옆에는 한 글자도 들어가지 않아 추정 갈래로 간다.
+        assert!(
+            (FH_TARGET_LINE_BOX - mark_w - th.spacing_sm).value() < FH_TARGET_MONO_ADVANCE.value(),
+            "mark {mark_w:?}"
+        );
+        // 정본 Meta 'path cap, unmeasured': 390 − 글리프 − 간격 − space-sm − 호스트 추정 − (간격 + 잰 단어 폭).
+        let host_estimate =
+            (FH_TARGET_MONO_ADVANCE * host.chars().count() as f32).min(th.fh_remote_max_width());
+        let room = FH_TARGET_LINE_BOX
+            - th.icon_glyph_size_xs
+            - th.fh_remote_gap()
+            - th.spacing_sm
+            - host_estimate
+            - th.fh_remote_gap()
+            - word_w;
+        let expected = (room.value() / FH_TARGET_MONO_ADVANCE.value()).floor() as usize;
+        assert!(expected > 1, "word {word_w:?}, room {room:?}");
+        assert_eq!(budget, expected, "word {word_w:?}");
+    }
+
     /// 실제 앱 폰트로 경로 길이를 계산한다. 단일 글리프 폭과 글자 추가 시 증분의 차이도 확인한다.
     #[test]
     fn the_budget_is_sixty_five_on_the_font_stack_the_app_installs() {
@@ -1013,7 +1306,7 @@ mod tests {
                 let one = text_w(ui, "0", &font, egui::Color32::PLACEHOLDER);
                 let two = text_w(ui, "00", &font, egui::Color32::PLACEHOLDER);
                 assert_eq!(
-                    target_budget(ui, &th),
+                    target_budget(ui, &th, None),
                     tasty_ui_widgets::tokens::FH_TARGET_ELIDE_FALLBACK
                 );
                 assert_eq!(
@@ -1049,6 +1342,28 @@ mod tests {
         fallback: bool,
     }
 
+    /// fallback 안내 띠는 raised라 아래선이 border-strong이다.
+    #[test]
+    fn the_fallback_strip_rule_is_border_strong() {
+        for theme in crate::painted_test_support::themes() {
+            let strong = theme.border_strong().to_egui();
+            assert_ne!(strong, theme.separator.to_egui_premultiplied());
+            let case = Case {
+                theme,
+                fallback: true,
+                ..Case::new()
+            };
+            let p = crate::painted_test_support::paint(|ui| fallback_strip(ui, &case.props()));
+            let rules: Vec<_> = p
+                .segments()
+                .into_iter()
+                .filter(|(a, b, _)| a.y == b.y && a.x != b.x)
+                .collect();
+            assert_eq!(rules.len(), 1, "아래선 하나: {rules:?}");
+            assert_eq!(rules[0].2, strong);
+        }
+    }
+
     impl Case {
         fn new() -> Self {
             Self {
@@ -1073,6 +1388,7 @@ mod tests {
             FileHandlerPickerProps {
                 theme: &self.theme,
                 target_display: "docs/architecture.md",
+                remote: None,
                 detector_label: (!self.fallback).then_some("markdown"),
                 candidates: &self.candidates,
                 recent: &self.recent,
@@ -1245,13 +1561,11 @@ mod tests {
             }),
             "{out}"
         );
-        let utc = chrono::DateTime::from_timestamp(used_at, 0).expect("representable");
         let near: Vec<String> = [-1i64, 0, 1]
             .iter()
             .map(|d| {
-                (utc + chrono::Duration::days(*d))
-                    .format("%Y-%m-%d")
-                    .to_string()
+                let at = jiff::Timestamp::from_second(used_at + d * DAY).expect("representable");
+                at.strftime("%Y-%m-%d").to_string()
             })
             .collect();
         assert!(near.contains(&out), "{out} not near {near:?}");
@@ -1289,12 +1603,12 @@ mod tests {
     }
 
     #[test]
-    fn escape_cancels() {
+    fn the_view_does_not_read_escape() {
         let c = Case::new();
         let ctx = egui::Context::default();
         assert_eq!(
             c.run(&ctx, key(egui::Key::Escape)),
-            FileHandlerPickerAction::Cancel
+            FileHandlerPickerAction::None
         );
     }
 
@@ -1480,22 +1794,39 @@ mod tests {
             None,
             all,
             true,
+            crate::file::dispatch::PickerOrigin::Window,
             crate::file::dispatch::FileDispatchPolicy {
                 dispatch_origin: crate::file::dispatch::FileDispatchOrigin::User,
                 ignore_size_limit: false,
                 run: None,
+                result_place: Default::default(),
             },
         );
 
+        let mut payload = crate::adapters::ui::popup::PopupPayload::HandlerPicker(Box::new(
+            opened_picker(&mut state).expect("the link menu opens a picker"),
+        ));
         let th = test_theme();
         let ctx = egui::Context::default();
         crate::gfx::gpu::GpuState::setup_egui_fonts(&ctx);
         let mut expected_path = String::new();
         let out = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                expected_path = fh_model::elide_target_front(url, target_budget(ui, &th));
+                expected_path = fh_model::elide_target_front(url, target_budget(ui, &th, None));
+                let mut cx = crate::adapters::ui::popup::PopupCx {
+                    id: PICKER_POPUP_ID,
+                    instance: crate::adapters::ui::popup::PopupInstanceId::NONE,
+                    focused: false,
+                    keys: crate::adapters::ui::popup::keys::PopupKeys::new(
+                        ctx,
+                        false,
+                        crate::adapters::ui::popup::PopupKeyboard::Keys,
+                        &crate::adapters::ui::input::edit_key::EditBindings::default(),
+                    ),
+                    payload: &mut payload,
+                };
                 assert!(matches!(
-                    draw_file_handler_picker(ui, &mut state, &read),
+                    draw_file_handler_picker(ui, &read, &mut cx),
                     PopupAction::None
                 ));
             });
@@ -1520,5 +1851,79 @@ mod tests {
                 .any(|s| s == t("file_handler.picker.format_unknown")),
             "형식 Tag 는 format unknown 이어야 한다: {texts:?}"
         );
+    }
+
+    /// 두 범위의 선택창을 한 프레임에 그리며 Escape를 넣는다. 선택창마다 닫기 결과를 돌려준다.
+    fn escape_results(focused: [bool; 2]) -> [&'static str; 2] {
+        crate::i18n::init("en");
+        let (mut state, mut session) = crate::state::tests::test_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let all = read.file_handler.all_handlers();
+        crate::file::dispatch::open_picker_from_read(
+            &mut state,
+            &read,
+            crate::file::dispatch::DispatchTarget::http_url("https://example.com/a.md")
+                .expect("http(s) url"),
+            None,
+            all,
+            true,
+            crate::file::dispatch::PickerOrigin::Window,
+            crate::file::dispatch::FileDispatchPolicy {
+                dispatch_origin: crate::file::dispatch::FileDispatchOrigin::User,
+                ignore_size_limit: false,
+                run: None,
+                result_place: Default::default(),
+            },
+        );
+        let picker = opened_picker(&mut state).expect("a picker");
+        let mut closed = ["none"; 2];
+        let raw = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        drop(egui::Context::default().run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for (i, done) in closed.iter_mut().enumerate() {
+                    let mut payload = crate::adapters::ui::popup::PopupPayload::HandlerPicker(
+                        Box::new(picker.clone()),
+                    );
+                    let mut cx = crate::adapters::ui::popup::PopupCx {
+                        id: PICKER_POPUP_ID,
+                        instance: crate::adapters::ui::popup::PopupInstanceId::NONE,
+                        focused: focused[i],
+                        keys: crate::adapters::ui::popup::keys::PopupKeys::new(
+                            ctx,
+                            focused[i],
+                            crate::adapters::ui::popup::PopupKeyboard::Keys,
+                            &crate::adapters::ui::input::edit_key::EditBindings::default(),
+                        ),
+                        payload: &mut payload,
+                    };
+                    *done = match draw_file_handler_picker(ui, &read, &mut cx) {
+                        PopupAction::None => "none",
+                        PopupAction::CloseBy(
+                            crate::adapters::ui::popup::PopupCloseReason::Escape,
+                        ) => "escape",
+                        _ => "closed",
+                    };
+                }
+            });
+        }));
+        closed
+    }
+
+    /// Given 두 범위에 선택창이 보이고 한쪽만 포커스를 가졌을 때, When Escape를 누르면, Then 두 본문 모두 닫지 않는다.
+    /// 본문은 Esc 를 읽지 않는다. 닫기는 팝업 층 중앙 단계가 선언대로 정한다(T-4a3-25).
+    #[test]
+    fn the_picker_bodies_leave_escape_to_the_popup_layer() {
+        assert_eq!(escape_results([false, true]), ["none", "none"]);
+        assert_eq!(escape_results([true, false]), ["none", "none"]);
     }
 }

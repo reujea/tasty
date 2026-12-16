@@ -5,7 +5,15 @@
 
 use anyhow::Result;
 
-use crate::local::attach::{run_attach_on_port, run_attach_workspace_on_port};
+use crate::local::attach::{
+    AttachPoint, exit_if_incompatible, run_attach_on_port, run_attach_workspace_on_port,
+};
+
+/// 포트 파일 옆 연결 레코드의 포트와 토큰. 숫자 포트 파일과 레코드의 포트가 다르면 거절한다.
+pub(crate) fn local_point(port_file: Option<&str>) -> Result<AttachPoint> {
+    let record = crate::port_file::read_matching_record(port_file)?;
+    Ok(AttachPoint::direct(record.port, record.token))
+}
 
 /// `tasty debug attach <surface>` (로컬 loopback) 진입점. force-detach 는 별도(JSON-RPC).
 pub fn run_attach(
@@ -15,8 +23,14 @@ pub fn run_attach(
     raw: bool,
     port_file: Option<&str>,
 ) -> Result<()> {
-    let port = crate::port_file::read_port(port_file)?;
-    run_attach_on_port(port, surface, dump_after, send, raw)?;
+    run_attach_on_port(
+        &local_point(port_file)?,
+        surface,
+        dump_after,
+        &mut { send },
+        raw,
+    )
+    .map_err(exit_if_incompatible)?;
     Ok(())
 }
 
@@ -28,7 +42,13 @@ pub fn run_attach_workspace(
     send_to: Option<u32>,
     port_file: Option<&str>,
 ) -> Result<()> {
-    let port = crate::port_file::read_port(port_file)?;
-    run_attach_workspace_on_port(port, workspace, dump_after, send, send_to)?;
+    run_attach_workspace_on_port(
+        &local_point(port_file)?,
+        workspace,
+        dump_after,
+        &mut { send },
+        send_to,
+    )
+    .map_err(exit_if_incompatible)?;
     Ok(())
 }

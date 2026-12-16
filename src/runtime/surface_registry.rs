@@ -2,6 +2,7 @@
 //! host 내장 종류는 부팅 때, plugin 종류는 hello를 처리할 때 등록한다.
 
 pub mod builtins;
+pub mod capabilities;
 pub mod meta;
 mod prepared;
 pub use prepared::{PreparedKind, PublicationAction};
@@ -13,6 +14,7 @@ use std::sync::{Arc, RwLock};
 use crate::model::{Surface, SurfaceId};
 
 pub use builtins::register_builtin_kinds;
+pub use capabilities::KindCapabilities;
 
 /// 직렬화할 데이터. None은 해당 surface를 영속화에서 제외한다.
 pub type SurfaceSnapshotFn = Arc<dyn Fn(&dyn Surface) -> Option<serde_json::Value> + Send + Sync>;
@@ -198,6 +200,8 @@ pub struct SurfaceKindDef {
         )
     )]
     pub consumes_egui_input: bool,
+    #[cfg(feature = "gui")]
+    pub(crate) key_handler: crate::input::tree::SurfaceKeyHandler,
     #[cfg_attr(
         all(not(feature = "gui"), not(test)),
         expect(
@@ -213,6 +217,7 @@ pub struct SurfaceKindDef {
             reason = "매니페스트 값은 두 빌드에서 저장하고 GUI에서만 읽는다"
         )
     )]
+    /// 폐기 예정. 회신(`edit_outcome`)을 약속한 plugin 의 surface 에는 효과가 없다(편집 키 판정이 먼저 받는다). 약속하지 않은 plugin 의 surface 에만 복사 단축키를 egui `Copy` 로 보낸다.
     pub egui_copy: bool,
     #[cfg_attr(
         all(not(feature = "gui"), not(test)),
@@ -260,9 +265,22 @@ pub struct SurfaceKindDef {
         )
     )]
     pub convert_input_popup: Option<String>,
+
+    /// host 기능 능력. host 내장 kind는 모두 false다.
+    pub capabilities: KindCapabilities,
 }
 
 impl SurfaceKindDef {
+    /// 호스트가 file 매개변수로 파일을 열 수 있는 종류다.
+    pub(crate) fn opens_file(&self) -> bool {
+        self.capabilities.mirror_content
+            || self.preset_fields.iter().any(|field| {
+                field.required
+                    && field.input == PresetFieldInput::FilePath
+                    && matches!(&field.target, PresetFieldTarget::Params(key) if key == "file")
+            })
+    }
+
     /// 필수인 Params 대상 필드의 키. cwd·startup 전용 필드는 제외한다.
     pub fn required_params(&self) -> impl Iterator<Item = &str> {
         self.preset_fields.iter().filter_map(|f| match &f.target {
@@ -423,6 +441,15 @@ impl SurfaceKindRegistry {
             .map(|e| e.def.clone())
     }
 
+    /// `plugin_id`가 등록한 `kind`의 능력. 다른 소유자의 정의이거나 없는 kind면 능력이 없다.
+    /// 철회된 정의도 본다. 열린 surface는 소유 plugin이 철회된 뒤에도 남는다.
+    pub fn owner_capabilities(&self, kind: &str, plugin_id: &str) -> KindCapabilities {
+        self.get(kind)
+            .filter(|def| def.source.plugin_id() == Some(plugin_id))
+            .map(|def| def.capabilities)
+            .unwrap_or_default()
+    }
+
     pub fn withdrawn_by(&self, kind: &str) -> Option<String> {
         self.lock_read()
             .get(kind)
@@ -495,6 +522,9 @@ pub(crate) fn default_tab_name_for_kind(
 }
 
 #[cfg(test)]
+pub(crate) use tests::dummy_def as test_definition;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -517,7 +547,7 @@ mod tests {
         assert!(!reg.is_empty());
     }
 
-    fn dummy_def(kind: &'static str) -> SurfaceKindDef {
+    pub(crate) fn dummy_def(kind: &'static str) -> SurfaceKindDef {
         SurfaceKindDef {
             kind,
             rendering: RegisteredRendering::HostEgui,
@@ -531,6 +561,8 @@ mod tests {
             param_aliases: HashMap::new(),
             default_params: HashMap::new(),
             consumes_egui_input: false,
+            #[cfg(feature = "gui")]
+            key_handler: crate::input::tree::yielding_surface,
             zoomable: false,
             egui_copy: false,
             copy_path: false,
@@ -540,6 +572,7 @@ mod tests {
             records_recent: false,
             convert_requires_input: false,
             convert_input_popup: None,
+            capabilities: KindCapabilities::default(),
         }
     }
 
@@ -712,10 +745,16 @@ mod tests {
     fn builtin_registers_host_kinds() {
         let reg = SurfaceKindRegistry::new();
         register_builtin_kinds(&reg);
-        for kind in ["terminal", "empty", "explorer", "dag_graph"] {
+        for kind in [
+            "terminal",
+            "empty",
+            "explorer",
+            "workflow_graph",
+            "child_graph",
+        ] {
             assert!(reg.contains(kind), "missing builtin kind: {kind}");
         }
-        assert_eq!(reg.len(), 4);
+        assert_eq!(reg.len(), 5);
         assert!(!reg.contains("image"));
         assert!(!reg.contains("markdown"));
         assert!(!reg.contains("clipboard_viewer"));

@@ -5,9 +5,9 @@
 //! 2. plugin manifest 의 `[surface_kinds.default_colors]`
 //! 3. `FALLBACK_SURFACE`
 //!
-//! 사용자 정의가 있는 kind 는 plugin default 가 *덮어쓰지 않는다*.
+//! 사용자가 명시한 필드는 플러그인 기본색보다 우선한다.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
 
@@ -18,17 +18,24 @@ use tasty_type_appearance::theme::{PartialSurfaceTheme, Theme};
 static PLUGIN_DEFAULTS: RwLock<BTreeMap<String, PartialSurfaceTheme>> =
     RwLock::new(BTreeMap::new());
 
-/// 현재 활성 theme 파일의 `[surfaces.<kind>]` 키 집합.
-/// `apply_theme` 가 theme 을 로드할 때 갱신. 미정의(None) 면 모든 kind 가 plugin
-/// default 머지 대상.
-static USER_DEFINED_KINDS: RwLock<Option<HashSet<String>>> = RwLock::new(None);
+/// 활성 파일이 명시한 값만 보존한다. 빠진 필드는 소유자 교체 때 다시 계산한다.
+type UserFields = BTreeMap<String, PartialSurfaceTheme>;
+#[derive(Clone)]
+struct UserColors {
+    file: UserFields,
+    overrides: UserFields,
+}
+static USER_DEFINED_KINDS: RwLock<UserColors> = RwLock::new(UserColors {
+    file: BTreeMap::new(),
+    overrides: BTreeMap::new(),
+});
 
 /// poison 뒤에도 사용자 정의 종류를 보존해 플러그인 색상이 덮어쓰지 않도록 한다.
 /// 복구 시 최초 한 번 로그를 남긴다.
 pub(crate) const DEFAULTS_WHAT: &str = "the plugin surface default store";
 pub(crate) static DEFAULTS_POISON_REPORTED: AtomicBool = AtomicBool::new(false);
 
-fn read_user_defined() -> Option<HashSet<String>> {
+fn read_user_defined() -> UserColors {
     tasty_utils::poison::recover_read(
         USER_DEFINED_KINDS.read(),
         DEFAULTS_WHAT,
@@ -37,57 +44,72 @@ fn read_user_defined() -> Option<HashSet<String>> {
     .clone()
 }
 
-fn is_user_defined(kind: &str) -> bool {
-    read_user_defined()
-        .as_ref()
-        .is_some_and(|set| set.contains(kind))
+fn merge(theme: &mut Theme, kind: &str, manifest: &PartialSurfaceTheme, user: &UserColors) {
+    let mut colors = tasty_type_appearance::theme::SurfaceTheme::default();
+    colors.apply_partial(manifest);
+    if let Some(fields) = user.file.get(kind) {
+        colors.apply_partial(fields);
+    }
+    if let Some(fields) = user.overrides.get(kind) {
+        colors.apply_partial(fields);
+    }
+    theme.surface_themes.insert(kind.to_owned(), colors);
 }
 
-/// 플러그인의 기본 색을 저장한다. 사용자가 해당 종류를 정의하지 않았다면 전역 테마에도 적용한다.
-/// 사용자 정의가 있으면 저장만 하며 이후 테마 적용에서도 사용자 정의가 우선한다.
+/// 한 번 수락한 선언은 모든 이전 필드를 교체한다. 빈 선언도 이전 값을 비운다.
 pub fn add_plugin_surface_default(kind: &str, partial: PartialSurfaceTheme) {
     {
-        let mut g = tasty_utils::poison::recover_write(
+        let mut store = tasty_utils::poison::recover_write(
             PLUGIN_DEFAULTS.write(),
             DEFAULTS_WHAT,
             &DEFAULTS_POISON_REPORTED,
         );
-        g.insert(kind.to_string(), partial.clone());
+        if partial.is_empty() && !store.contains_key(kind) {
+            return;
+        }
+        store.insert(kind.to_owned(), partial.clone());
     }
-    if is_user_defined(kind) {
-        return;
-    }
+    let user = read_user_defined();
     crate::global::mutate_theme(|theme| {
-        let entry = theme.surface_themes.entry(kind.to_string()).or_default();
-        entry.apply_partial(&partial);
+        merge(theme, kind, &partial, &user);
+        theme.refit_inks();
     });
 }
 
-/// 활성 theme 파일이 정의한 surface kind 집합을 기록한다.
-/// `apply_theme` 가 새 theme 을 로드할 때마다 호출.
-pub fn record_user_defined_surface_kinds(kinds: HashSet<String>) {
-    let mut g = tasty_utils::poison::recover_write(
+pub(crate) fn record_user_fields(fields: UserFields) {
+    *tasty_utils::poison::recover_write(
         USER_DEFINED_KINDS.write(),
         DEFAULTS_WHAT,
         &DEFAULTS_POISON_REPORTED,
-    );
-    *g = Some(kinds);
+    ) = UserColors {
+        file: fields,
+        overrides: BTreeMap::new(),
+    };
 }
 
-/// 전역 테마 설치 전에 플러그인 기본 색을 합친다. 사용자 정의 종류는 그대로 둔다.
+pub(crate) fn record_overrides(fields: &UserFields) {
+    tasty_utils::poison::recover_write(
+        USER_DEFINED_KINDS.write(),
+        DEFAULTS_WHAT,
+        &DEFAULTS_POISON_REPORTED,
+    )
+    .overrides
+    .clone_from(fields);
+}
+
+/// 전역 테마 설치 직전 파일과 manifest를 합친 뒤 파생 잉크를 다시 맞춘다.
 pub fn apply_plugin_defaults_to(theme: &mut Theme) {
     let defaults = tasty_utils::poison::recover_read(
         PLUGIN_DEFAULTS.read(),
         DEFAULTS_WHAT,
         &DEFAULTS_POISON_REPORTED,
     );
-    let user_def = read_user_defined();
+    let user = read_user_defined();
     for (kind, partial) in defaults.iter() {
-        if user_def.as_ref().is_some_and(|set| set.contains(kind)) {
-            continue;
-        }
-        let entry = theme.surface_themes.entry(kind.clone()).or_default();
-        entry.apply_partial(partial);
+        merge(theme, kind, partial, &user);
+    }
+    if !defaults.is_empty() {
+        theme.refit_inks();
     }
 }
 
@@ -107,15 +129,13 @@ mod tests {
     use tasty_type_appearance::theme::SurfaceTheme;
 
     /// 초기화 후 반환한 가드를 이름 있는 변수로 받아 검사 끝까지 유지해야 한다.
-    fn reset() -> MutexGuard<'static, ()> {
+    pub(super) fn reset() -> MutexGuard<'static, ()> {
         let guard = test_guard();
         PLUGIN_DEFAULTS
             .write()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
-        *USER_DEFINED_KINDS
-            .write()
-            .unwrap_or_else(|p| p.into_inner()) = None;
+        record_user_fields(BTreeMap::new());
         guard
     }
 
@@ -158,9 +178,7 @@ mod tests {
         g.insert("foo".to_string(), red_partial());
         drop(g);
 
-        let mut user_set = HashSet::new();
-        user_set.insert("foo".to_string());
-        record_user_defined_surface_kinds(user_set);
+        record_user_fields(BTreeMap::from([("foo".to_string(), green_partial())]));
 
         let mut t = crate::mocha_fallback();
         t.surface_themes
@@ -174,6 +192,57 @@ mod tests {
         assert_eq!(st.focused_bg, HexColor::from_rgb(0, 0xff, 0));
     }
 
+    #[test]
+    fn partial_user_fields_survive_replacement_without_inheriting_old_manifest_fields() {
+        let _guard = reset();
+        let user = PartialSurfaceTheme {
+            focused_bg: green_partial().focused_bg,
+            ..Default::default()
+        };
+        record_user_fields(BTreeMap::from([("sample".to_owned(), user.clone())]));
+        add_plugin_surface_default("sample", red_partial());
+        let mut t = crate::mocha_fallback();
+        apply_plugin_defaults_to(&mut t);
+        let mut expected = SurfaceTheme::default();
+        expected.apply_partial(&red_partial());
+        expected.apply_partial(&user);
+        assert_eq!(t.surface("sample"), &expected);
+        add_plugin_surface_default("sample", PartialSurfaceTheme::default());
+        apply_plugin_defaults_to(&mut t);
+        let mut cleared = SurfaceTheme::default();
+        cleared.apply_partial(&user);
+        assert_eq!(t.surface("sample"), &cleared);
+        assert_eq!(crate::global::theme().surface("sample"), &cleared);
+    }
+
+    #[test]
+    fn runtime_changes_override_only_the_fields_being_edited() {
+        let _guard = reset();
+        let mut file = PartialSurfaceTheme {
+            focused_fg: green_partial().focused_fg,
+            ..Default::default()
+        };
+        record_user_fields(BTreeMap::from([("edit".into(), file.clone())]));
+        record_overrides(&BTreeMap::from([(
+            "edit".into(),
+            PartialSurfaceTheme {
+                focused_bg: green_partial().focused_bg,
+                ..Default::default()
+            },
+        )]));
+        add_plugin_surface_default("edit", red_partial());
+        let mut expected = SurfaceTheme::default();
+        expected.apply_partial(&red_partial());
+        expected.apply_partial(&file);
+        record_overrides(&BTreeMap::new());
+        let mut theme = crate::mocha_fallback();
+        apply_plugin_defaults_to(&mut theme);
+        assert_eq!(theme.surface("edit"), &expected);
+        file.focused_bg = green_partial().focused_bg;
+        expected.apply_partial(&file);
+        assert_eq!(crate::global::theme().surface("edit"), &expected);
+    }
+
     fn apply_partial_to_user_seed(t: &mut Theme) {
         if let Some(st) = t.surface_themes.get_mut("foo") {
             st.apply_partial(&green_partial());
@@ -184,7 +253,7 @@ mod tests {
     #[test]
     fn a_poisoned_default_store_keeps_the_user_priority_and_says_so() {
         let _guard = reset();
-        record_user_defined_surface_kinds(HashSet::from(["foo".to_string()]));
+        record_user_fields(BTreeMap::from([("foo".to_string(), green_partial())]));
         add_plugin_surface_default("foo", red_partial());
 
         let panicked = std::thread::spawn(|| {
@@ -215,3 +284,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod ink_refit_tests;

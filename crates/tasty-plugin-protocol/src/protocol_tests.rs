@@ -3,6 +3,8 @@
 use super::*;
 use serde_json::Value;
 
+use crate::edit::{CAPABILITY_EDIT_OUTCOME, EditRequestWire, EditResultWire};
+
 #[test]
 fn auth_round_trip() {
     let msg = AuthMessage {
@@ -20,14 +22,20 @@ fn event_hello_round_trip() {
     let ev = PluginEvent::Hello {
         plugin_id: "com.example.x".into(),
         version: "0.1.0".into(),
+        capabilities: Vec::new(),
     };
     let s = serde_json::to_string(&ev).unwrap();
     assert!(s.contains("\"kind\":\"hello\""));
     let parsed: PluginEvent = serde_json::from_str(&s).unwrap();
     match parsed {
-        PluginEvent::Hello { plugin_id, version } => {
+        PluginEvent::Hello {
+            plugin_id,
+            version,
+            capabilities,
+        } => {
             assert_eq!(plugin_id, "com.example.x");
             assert_eq!(version, "0.1.0");
+            assert!(capabilities.is_empty());
         }
         _ => panic!("expected Hello"),
     }
@@ -264,6 +272,11 @@ fn popup_close_reason_serializes_snake_case() {
         (PopupCloseReason::Escape, "escape"),
         (PopupCloseReason::PluginRequest, "plugin_request"),
         (PopupCloseReason::HostShutdown, "host_shutdown"),
+        (PopupCloseReason::CloseButton, "close_button"),
+        (PopupCloseReason::Content, "content"),
+        (PopupCloseReason::Command, "command"),
+        (PopupCloseReason::TargetGone, "target_gone"),
+        (PopupCloseReason::ParentClosed, "parent_closed"),
     ];
     for (r, expected) in cases {
         let s = serde_json::to_string(&r).unwrap();
@@ -657,4 +670,272 @@ fn set_context_with_an_unknown_input_event_keeps_the_other_events() {
             RawInputEventWire::Text { text: "hi".into() },
         ]
     );
+}
+
+/// 붙여넣기 텍스트와 잘라내기를 모르는 이전 정의의 축소 복제. 실제 이전 정의처럼
+/// `t` 태그와 `#[serde(other)]` fallback 을 쓴다.
+#[derive(Debug, serde::Deserialize, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+enum PreviousRawInputEventWire {
+    Copy,
+    Paste,
+    #[serde(other)]
+    Unknown,
+}
+
+/// 새 붙여넣기 텍스트·잘라내기 이벤트는 이전 정의에서 오류 없이 Unknown 으로 읽힌다.
+#[test]
+fn paste_text_and_cut_read_as_unknown_in_the_previous_definition() {
+    for raw in [
+        serde_json::json!({ "t": "paste_text", "text": "x" }),
+        serde_json::json!({ "t": "cut" }),
+    ] {
+        let old: PreviousRawInputEventWire =
+            serde_json::from_value(raw.clone()).expect("이전 정의도 읽어야 한다");
+        assert_eq!(old, PreviousRawInputEventWire::Unknown, "{raw}");
+    }
+}
+
+/// 붙여넣기 텍스트와 잘라내기는 정한 와이어 모양으로 나가고 그대로 되읽힌다.
+#[test]
+fn paste_text_and_cut_round_trip_on_the_wire() {
+    let paste = RawInputEventWire::PasteText {
+        text: "/tmp/a.md".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(&paste).unwrap(),
+        serde_json::json!({ "t": "paste_text", "text": "/tmp/a.md" })
+    );
+    assert_eq!(
+        serde_json::to_value(RawInputEventWire::Cut).unwrap(),
+        serde_json::json!({ "t": "cut" })
+    );
+    for ev in [paste, RawInputEventWire::Cut] {
+        let back: RawInputEventWire =
+            serde_json::from_value(serde_json::to_value(&ev).unwrap()).unwrap();
+        assert_eq!(back, ev);
+    }
+}
+
+/// 복사 결과 알림을 모르는 이전 `PluginEvent` 의 축소 복제. 실제 이전 정의처럼
+/// `kind` 태그와 `#[serde(other)]` fallback 을 쓴다.
+#[derive(Debug, serde::Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum PreviousPluginEvent {
+    SurfaceInvalidated {
+        surface_id: u32,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// 복사 결과 알림은 surface·popup 대상마다 정한 모양으로 나가고 되읽히며,
+/// 이전 호스트 정의에서는 Unknown 으로 읽힌다.
+#[test]
+fn copy_text_event_round_trips_and_reads_as_unknown_in_the_previous_host() {
+    let cases = [
+        (
+            CopyTargetWire::Surface { surface_id: 4 },
+            serde_json::json!({ "t": "surface", "surface_id": 4 }),
+        ),
+        (
+            CopyTargetWire::Popup { instance_id: 9 },
+            serde_json::json!({ "t": "popup", "instance_id": 9 }),
+        ),
+    ];
+    for (target, target_json) in cases {
+        let ev = PluginEvent::CopyText {
+            target,
+            text: "hello".into(),
+        };
+        let v = serde_json::to_value(&ev).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "kind": "copy_text", "target": target_json, "text": "hello" })
+        );
+        let back: PluginEvent = serde_json::from_value(v.clone()).unwrap();
+        assert!(
+            matches!(back, PluginEvent::CopyText { target: t, ref text } if t == target && text == "hello"),
+            "{back:?}"
+        );
+        let old: PreviousPluginEvent =
+            serde_json::from_value(v).expect("이전 호스트도 읽어야 한다");
+        assert_eq!(old, PreviousPluginEvent::Unknown);
+    }
+}
+
+/// 모르는 복사 대상은 알림 전체를 깨뜨리지 않고 Unknown 대상으로 읽힌다.
+#[test]
+fn copy_text_with_a_future_target_reads_the_target_as_unknown() {
+    let v = serde_json::json!({
+        "kind": "copy_text",
+        "target": { "t": "banner", "instance_id": 1 },
+        "text": "x"
+    });
+    let ev: PluginEvent = serde_json::from_value(v).expect("모르는 대상도 읽어야 한다");
+    assert!(
+        matches!(
+            ev,
+            PluginEvent::CopyText {
+                target: CopyTargetWire::Unknown,
+                ..
+            }
+        ),
+        "{ev:?}"
+    );
+}
+
+/// 기능 목록이 없는 이전 hello 는 빈 목록으로 읽히고, 빈 목록은 이전 모양 그대로 나간다. 기능을 보낸
+/// hello 는 이전 정의에서도 모르는 필드를 무시하고 읽힌다.
+#[test]
+fn hello_capabilities_are_optional_both_ways() {
+    let old = serde_json::json!({ "kind": "hello", "plugin_id": "p", "version": "1" });
+    let ev: PluginEvent = serde_json::from_value(old.clone()).unwrap();
+    assert!(
+        matches!(ev, PluginEvent::Hello { ref capabilities, .. } if capabilities.is_empty()),
+        "{ev:?}"
+    );
+    assert_eq!(serde_json::to_value(&ev).unwrap(), old);
+
+    let ev = PluginEvent::Hello {
+        plugin_id: "p".into(),
+        version: "1".into(),
+        capabilities: vec![CAPABILITY_EDIT_OUTCOME.into(), "some_future".into()],
+    };
+    let v = serde_json::to_value(&ev).unwrap();
+    assert_eq!(
+        v["capabilities"],
+        serde_json::json!(["edit_outcome", "some_future"])
+    );
+
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum PreviousHello {
+        Hello { plugin_id: String, version: String },
+    }
+    let PreviousHello::Hello { plugin_id, version } =
+        serde_json::from_value(v).expect("이전 정의도 읽어야 한다");
+    assert_eq!((plugin_id.as_str(), version.as_str()), ("p", "1"));
+}
+
+/// 편집 요청은 정한 모양으로 나가고 되읽히며, 이전 정의에서는 Unknown 으로 읽힌다.
+#[test]
+fn edit_request_round_trips_and_reads_as_unknown_in_the_previous_definition() {
+    let cases = [
+        (EditRequestWire::Copy, serde_json::json!({ "a": "copy" })),
+        (EditRequestWire::Cut, serde_json::json!({ "a": "cut" })),
+        (EditRequestWire::Paste, serde_json::json!({ "a": "paste" })),
+        (
+            EditRequestWire::PasteText { text: "x".into() },
+            serde_json::json!({ "a": "paste_text", "text": "x" }),
+        ),
+    ];
+    for (edit, edit_json) in cases {
+        let ev = RawInputEventWire::EditRequest { edit_id: 7, edit };
+        let v = serde_json::to_value(&ev).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "t": "edit_request", "edit_id": 7, "edit": edit_json })
+        );
+        let back: RawInputEventWire = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(back, ev);
+        let old: PreviousRawInputEventWire =
+            serde_json::from_value(v).expect("이전 정의도 읽어야 한다");
+        assert_eq!(old, PreviousRawInputEventWire::Unknown);
+    }
+}
+
+/// 모르는 편집 동작과 모르는 필드는 요청 전체를 깨뜨리지 않는다. id 는 남아 회신할 수 있다.
+#[test]
+fn edit_request_with_a_future_action_keeps_its_id() {
+    let v = serde_json::json!({
+        "t": "edit_request",
+        "edit_id": 3,
+        "edit": { "a": "select_all", "scope": 1 },
+        "extra": true
+    });
+    let ev: RawInputEventWire = serde_json::from_value(v).expect("모르는 동작도 읽어야 한다");
+    assert_eq!(
+        ev,
+        RawInputEventWire::EditRequest {
+            edit_id: 3,
+            edit: EditRequestWire::Unknown,
+        }
+    );
+}
+
+/// 편집 결과는 정한 모양으로 나가고 되읽히며, 복사 글자가 없으면 필드를 생략한다. 이전 호스트는
+/// Unknown 으로 읽는다.
+#[test]
+fn edit_outcome_round_trips_and_reads_as_unknown_in_the_previous_host() {
+    let ev = PluginEvent::EditOutcome {
+        target: CopyTargetWire::Popup { instance_id: 9 },
+        edit_id: 5,
+        result: EditResultWire::Acted,
+        copied: Some("hi".into()),
+    };
+    let v = serde_json::to_value(&ev).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({
+            "kind": "edit_outcome",
+            "target": { "t": "popup", "instance_id": 9 },
+            "edit_id": 5,
+            "result": "acted",
+            "copied": "hi"
+        })
+    );
+    let back: PluginEvent = serde_json::from_value(v.clone()).unwrap();
+    assert!(
+        matches!(back, PluginEvent::EditOutcome { edit_id: 5, result: EditResultWire::Acted, copied: Some(ref c), .. } if c == "hi"),
+        "{back:?}"
+    );
+    let old: PreviousPluginEvent = serde_json::from_value(v).expect("이전 호스트도 읽어야 한다");
+    assert_eq!(old, PreviousPluginEvent::Unknown);
+
+    let ev = PluginEvent::EditOutcome {
+        target: CopyTargetWire::Surface { surface_id: 1 },
+        edit_id: 6,
+        result: EditResultWire::NotActed,
+        copied: None,
+    };
+    let v = serde_json::to_value(&ev).unwrap();
+    assert_eq!(v.get("copied"), None);
+    assert_eq!(v["result"], "not_acted");
+}
+
+/// 모르는 결과 값은 Unknown(모름)으로 읽고, 모르는 필드는 무시한다.
+#[test]
+fn edit_outcome_with_a_future_result_reads_as_unknown() {
+    let v = serde_json::json!({
+        "kind": "edit_outcome",
+        "target": { "t": "surface", "surface_id": 2 },
+        "edit_id": 1,
+        "result": "partly",
+        "later": 1
+    });
+    let ev: PluginEvent = serde_json::from_value(v).expect("모르는 결과도 읽어야 한다");
+    assert!(
+        matches!(
+            ev,
+            PluginEvent::EditOutcome {
+                result: EditResultWire::Unknown,
+                copied: None,
+                ..
+            }
+        ),
+        "{ev:?}"
+    );
+}
+
+/// 초기화 끝 이벤트는 정한 모양으로 나가고 되읽히며, 이전 호스트 정의에서는 Unknown 으로 읽힌다.
+#[test]
+fn start_finished_round_trips_and_reads_as_unknown_in_the_previous_host() {
+    let v = serde_json::to_value(&PluginEvent::StartFinished).unwrap();
+    assert_eq!(v, serde_json::json!({ "kind": "start_finished" }));
+    let back: PluginEvent = serde_json::from_value(v.clone()).unwrap();
+    assert!(matches!(back, PluginEvent::StartFinished), "{back:?}");
+    let old: PreviousPluginEvent = serde_json::from_value(v).expect("이전 호스트도 읽어야 한다");
+    assert_eq!(old, PreviousPluginEvent::Unknown);
+    assert_eq!(crate::CAPABILITY_START_FINISHED, "start_finished");
 }

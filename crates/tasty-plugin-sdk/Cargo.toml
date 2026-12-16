@@ -4,10 +4,13 @@ version = "0.1.22"
 edition = "2024"
 license = "MIT"
 description = "SDK for writing external Tasty plugins (handshake, runtime, UI builder helpers)"
-repository = "https://github.com/zilhak/tasty"
+repository = "https://github.com/tasty-terminal/tasty"
 
 [dependencies]
 tasty-plugin-protocol = { path = "../tasty-plugin-protocol" }
+# 길이 타입. 팝업 선언 크기(PopupSize)를 만들 LogicalPx를 plugin에 다시 내보내고, egui 입력의 물리 px를 논리 포인트로 바꾼다.
+# protocol이 이미 받는 leaf 크레이트다.
+tasty-type-geometry = { path = "../tasty-type-geometry" }
 tasty-shm = { path = "../tasty-shm" }
 serde_json = "1"
 toml = "0.8"
@@ -24,7 +27,7 @@ egui = { version = "0.31", default-features = false, features = [
     "bytemuck",
     "default_fonts",
 ], optional = true }
-# egui-mesh 배너가 프레임마다 배너 셸 문맥을 연다. 문맥 키는 공용 위젯이 소유한다.
+# egui-mesh 배너가 프레임마다 배너 셸 문맥을, surface가 뗌 없는 표면 문맥을 연다. 문맥 키는 공용 위젯이 소유한다.
 tasty-ui-widgets = { path = "../tasty-ui-widgets", optional = true }
 
 [features]
@@ -39,9 +42,14 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage
 
 [dev-dependencies]
 tempfile = "3"
+# Windows 상속 시험이 연결 자리의 이음새(socket_inherit::seam)를 켠다.
+tasty-utils = { path = "../tasty-utils", features = ["test-support"] }
 # egui-mesh 배너 시험이 공용 위젯을 실제 Theme 으로 그린다.
 tasty-themes = { path = "../tasty-themes" }
 tasty-type-appearance = { path = "../tasty-type-appearance" }
+# 시험 대상에서 egui-mesh를 켠다. workspace에 이 기능을 켜는 플러그인 크레이트가 없어
+# `cargo test`·`cargo clippy --all-targets`가 egui_surface 시험을 빠뜨리지 않게 한다.
+tasty-plugin-sdk = { path = ".", features = ["egui-mesh"] }
 
 [lints]
 workspace = true

@@ -110,7 +110,7 @@ impl TerminalState {
                     if !self.use_alternate {
                         self.swap_pen_for_surface_switch();
                     }
-                    self.use_alternate = true;
+                    self.set_use_alternate(true);
                     self.alternate_epoch = crate::ContentEpoch::fresh();
                     if let Some(alt) = &mut self.alternate_surface {
                         alt.add_change(Change::ClearScreen(ColorAttribute::Default));
@@ -127,7 +127,7 @@ impl TerminalState {
                     if self.use_alternate {
                         self.swap_pen_for_surface_switch();
                     }
-                    self.use_alternate = false;
+                    self.set_use_alternate(false);
                     if let Some((x, y)) = self.alt_saved_cursor.take() {
                         self.apply_or_stage_change(Change::CursorPosition {
                             x: Position::Absolute(x),
@@ -148,12 +148,12 @@ impl TerminalState {
                     if !self.use_alternate {
                         self.swap_pen_for_surface_switch();
                     }
-                    self.use_alternate = true;
+                    self.set_use_alternate(true);
                 } else {
                     if self.use_alternate {
                         self.swap_pen_for_surface_switch();
                     }
-                    self.use_alternate = false;
+                    self.set_use_alternate(false);
                 }
             }
             DecPrivateModeCode::SaveCursor => {
@@ -187,6 +187,9 @@ impl TerminalState {
                 self.focus_tracking = enable;
             }
             DecPrivateModeCode::SynchronizedOutput => {
+                if enable && !self.synchronized_output {
+                    self.synchronized_output_block += 1;
+                }
                 self.synchronized_output = enable;
             }
             DecPrivateModeCode::ReverseVideo => {
@@ -282,6 +285,13 @@ impl TerminalState {
     /// Whether synchronized output mode (DEC 2026) is active.
     pub fn synchronized_output(&self) -> bool {
         self.synchronized_output
+    }
+
+    /// The current synchronized output block, or `None` outside a block. Each block entered
+    /// gets a new value, so two reads in different blocks never match.
+    pub fn synchronized_output_block(&self) -> Option<u64> {
+        self.synchronized_output
+            .then_some(self.synchronized_output_block)
     }
 
     /// Whether reverse-screen mode (DECSCNM, DEC private mode 5) is active. The

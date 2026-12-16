@@ -1,5 +1,8 @@
 # 종료 시퀀스 — 종료 cascade + Drop tail
 
+마지막 윈도우를 닫을 때 종료 여부를 묻도록 설정하면 확인창이 처음 보인 시각부터 30초를 센다. 그동안 응답이 없으면 확인창을 닫고 정상 종료를 시작한다. 포커스 이동이나 journal 일시 정지·중단은 기한을 바꾸지 않는다. 취소·최소화·창 닫기로 확인창이 사라지면 기한도 사라진다. 새 확인창은 다시 30초를 센다.
+
+
 GUI 종료는 일반 종료의 `App::begin_shutdown`과 오류 종료의 `begin_error_shutdown`이 공유하는 `start_shutdown`에서 `ShutdownPhase` 상태 머신을 설치해 진행한다. 표시할 윈도우가 있으면 대기 단계 사이에 종료 화면을 그리며, 없으면 같은 단계를 블로킹 루프로 실행한다. 프로세스 kill·wait처럼 동기 대기가 있는 단계에서는 렌더링도 기다릴 수 있다. 선택 이유는 종료 설계를 따른다.
 
 계측은 `event_loop.exit()`까지의 종료 단계와 `run_app` 반환 뒤 `App`을 drop하는 정리 구간(Drop tail)을 나눈다. 후자는 종료 화면을 더 그리지 않는 구간이며, App 해제까지의 소요는 `shutdown_total_with_drop`으로 확인한다.
@@ -206,7 +209,7 @@ stderr 기본 필터가 warn 이라 콘솔 노이즈는 없다. release 검증�
   surface, 후자는 PTY 를 실제로 가진 backend 다 — child terminal / 헤드리스 PTY 는
   layout 밖에도 있고, PTY 없는 surface(webview 등)도 있어 두 값은 일치하지 않는다.
 - **S5b/S5c 는 크레이트 전역 누적기의 전후 델타**다(`tasty_terminal::pty_drop_totals`
-  / `tasty_ssh::tunnel_drop_totals`). destructor 가 개수만큼 반복돼 개별 로그로는
+  / `tasty_ssh::tunnel_drop_totals`, tasty-network `tasty-net-ssh` 의 누적기를 다시 내보낸 것). destructor 가 개수만큼 반복돼 개별 로그로는
   읽기 어렵고, 평시(surface 닫기·attach 해제)의 drop 도 같은 누적기에 쌓이므로
   **절대값이 아니라 델타로만** 의미가 있다.
 - `shutdown_total`과 각 단계의 합을 비교해 별도 계측하지 않은 시간을 찾는다. `shutdown_total_with_drop`은 Drop tail까지 포함한 값이다.
@@ -268,7 +271,7 @@ S4a 는 세 회 모두 plugin 마다 1.6~3.8 ms 였다.
 - [`docs/dev-guide/self-verification.md`](../dev-guide/self-verification.md) — debug 인스턴스로 시나리오 재현
 - 이 문서 — 종료를 프레임 구동으로 전개하고 로딩 화면을 씌운 결정
 
-일반 종료와 오류 모달 종료가 같은 이벤트 회차에 겹치면 오류 종료 코드와 최종 화면 저장 생략을 우선한다. DAG 조회 워커는 종료 시작부터 새 요청을 받지 않으며 View I/O 회수 단계에서 완료를 기다린다.
+일반 종료와 오류 모달 종료가 같은 이벤트 회차에 겹치면 오류 종료 코드와 최종 화면 저장 생략을 우선한다. workflow 조회 워커는 종료 시작부터 새 요청을 받지 않으며 View I/O 회수 단계에서 완료를 기다린다.
 
 ## Observer sink 종료
 

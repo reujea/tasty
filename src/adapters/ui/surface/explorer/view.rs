@@ -161,6 +161,8 @@ pub struct ExplorerView {
     pub(crate) marquee: marquee::MarqueeState,
     /// 이번 프레임 목록 영역(미리보기 패널 제외). 상태 화면이면 배치가 없다.
     pub(crate) list_rect: Option<egui::Rect>,
+    /// 파일 영역이 칠할 포커스 값. 호스트가 프레임마다 채운다. 입력 판단은 `ExplorerInput.focused`다.
+    pub(crate) bed_focused: bool,
     /// 이번 프레임에 그린 목록의 칸 배치.
     pub(crate) list_layout: Option<list_layout::ListLayout>,
     /// 숨김 파일 표시 여부와 끈 동안 뺀 항목.
@@ -325,6 +327,7 @@ impl ExplorerView {
             cursor: Default::default(),
             marquee: Default::default(),
             list_rect: None,
+            bed_focused: false,
             list_layout: None,
             hidden: Default::default(),
             tab: None,
@@ -433,6 +436,12 @@ impl ExplorerView {
     /// 지금 보이는 목록의 폴더.
     pub(crate) fn shown_dir(&self) -> Option<&Path> {
         self.loaded.as_ref().map(|(dir, _, _)| dir.as_path())
+    }
+
+    /// 현재 폴더를 대상으로 빈 영역 메뉴를 열 수 있는가. 권한 거부 폴더에서는 열지 않는다
+    /// (`docs/surfaces/explorer/file-operations.md`). 본문 빈 영역·표면 전체·surface 메뉴 fallback 이 함께 쓴다.
+    pub(crate) fn opens_empty_area_menu(&self) -> bool {
+        !matches!(self.state, LoadState::NoPermission)
     }
 
     /// 로컬 explorer 가 지금 폴더에 쓸 수 있는가. 아직 확인하지 못했으면 true 다.

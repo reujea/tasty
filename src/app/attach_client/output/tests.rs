@@ -1,9 +1,9 @@
 use super::*;
 use crate::app::attach_client::projection::build_mirror_workspace;
-use crate::app::attach_client::survivors::merge_survivor_mapping;
 use crate::app::attach_client::tests::{
-    MARKDOWN_PLUGIN_ID, ParkedEngine, created_surfaces, markdown_descriptor, parked_ids,
-    parked_with_mirror, register_markdown_kind, single_leaf_tree, supply_ids, test_ids,
+    MARKDOWN_PLUGIN_ID, ParkedEngine, created_surfaces, markdown_descriptor,
+    merge_through_unplaced, parked_ids, parked_with_mirror, place_through_unplaced,
+    reconnect_through_unplaced, register_markdown_kind, single_leaf_tree, supply_ids, test_ids,
     test_session,
 };
 use crate::app::attach_client::wire::mirror_event_from_control;
@@ -11,11 +11,25 @@ use crate::ipc::stream::{StreamControl, StreamTag};
 use crate::model::Workspace;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use tasty_remote::client_session::{
     MirrorEvent, MirrorOutbox, MirrorStructureIds, OutFrame, SessionState, SharedFrameSender,
 };
 use tasty_terminal::Terminal;
+
+/// 시험 보조: 원격 제어 이벤트(JSON) 하나를 창 View 의 `state`·`engine`에 실제 적용 경로로 반영한다.
+/// 다른 모듈의 시험이 응답 결과를 상태에 직접 대입하지 않고 이 경로를 거치게 한다.
+pub(in crate::app::attach_client) fn apply_control_event_in_window(
+    sess: &mut AttachClientSession,
+    state: &mut crate::state::MainViewState,
+    engine: &mut EngineMut<'_>,
+    event: &Value,
+) {
+    let payload = serde_json::to_vec(event).expect("control event json");
+    let ev = mirror_event_from_control(&payload).expect("a known control event");
+    let mut plugin_manager = None;
+    let mut host = MirrorHost::windowed(state, engine);
+    apply_mirror_events(sess, &mut host, &mut plugin_manager, vec![ev]);
+}
 
 #[test]
 fn cwd_push_applies_as_remote_origin_and_null_clears_it() {
@@ -80,6 +94,134 @@ fn cwd_push_applies_as_remote_origin_and_null_clears_it() {
     );
 }
 
+/// 서버의 Foreground 프레임은 wire 파싱과 원격→로컬 ID 치환을 거쳐 mirror 이름이 되고 null 은 지운다.
+#[test]
+fn foreground_push_lands_on_the_local_id_and_null_clears_it() {
+    let (mut state, mut engine_session) = crate::state::tests::test_state();
+    let mut engine = engine_session.borrow_mut();
+    supply_ids(&engine);
+    let ws_id = 9_000u32;
+    let (pane_id, tab_id, local_surface) = (9_001u32, 9_002u32, 9_003u32);
+    let remote_surface = 42u32;
+    let mut mirror_ws = Workspace::new_with_terminal_marker(
+        ws_id,
+        "mirror".to_string(),
+        pane_id,
+        tab_id,
+        local_surface,
+    );
+    mirror_ws.mirror = true;
+    engine.push_mirror_workspace(mirror_ws);
+    engine
+        .runtime
+        .terminals
+        .insert(local_surface, Terminal::new_detached(80, 24), None);
+    let mut sess = test_session(ws_id, HashMap::from([(remote_surface, local_surface)]));
+    let mut plugin_manager: Option<crate::plugin::PluginManager> = None;
+    let frame = |name: Option<&str>| {
+        let payload = serde_json::to_vec(&StreamControl::Foreground {
+            surface_id: remote_surface,
+            name: name.map(str::to_string),
+        })
+        .expect("serialize");
+        mirror_event_from_control(&payload).expect("foreground event")
+    };
+
+    {
+        let mut host = MirrorHost::parked(&mut state, &mut engine);
+        apply_mirror_events(
+            &mut sess,
+            &mut host,
+            &mut plugin_manager,
+            vec![frame(Some("claude"))],
+        );
+    }
+    assert_eq!(
+        engine.mirror_surface_foreground(local_surface),
+        Some("claude")
+    );
+    assert_eq!(
+        engine.mirror_surface_foreground(remote_surface),
+        None,
+        "원격 ID에 저장하지 않는다"
+    );
+
+    {
+        let mut host = MirrorHost::parked(&mut state, &mut engine);
+        apply_mirror_events(&mut sess, &mut host, &mut plugin_manager, vec![frame(None)]);
+    }
+    assert_eq!(engine.mirror_surface_foreground(local_surface), None);
+}
+
+/// 구버전 서버로 재연결: Activity·Cwd 는 오지만 Foreground 는 오지 않으므로 옛 이름이 되살아나지 않는다.
+/// 새 서버가 첫 값을 보내면 그때부터 이름을 쓴다.
+#[test]
+fn after_a_reconnect_without_foreground_frames_the_name_stays_unknown() {
+    let (mut state, mut engine_session) = crate::state::tests::test_state();
+    let mut engine = engine_session.borrow_mut();
+    supply_ids(&engine);
+    let ids = test_ids();
+    let (tx, _rx) = tasty_remote::connection::channel();
+    let frame_tx: SharedFrameSender = tx;
+    let terminal = vec![serde_json::json!({
+        "remote_id": 42, "role": "terminal", "cols": 80, "rows": 24,
+    })];
+    let m1 = merge_through_unplaced(&HashMap::new(), &terminal, &ids, &frame_tx, &mut engine)
+        .expect("fixture construction");
+    let local = m1.remote_to_local[&42];
+    let mut sess = test_session(9_000, m1.remote_to_local.clone());
+    let mut plugin_manager: Option<crate::plugin::PluginManager> = None;
+    {
+        let mut host = MirrorHost::parked(&mut state, &mut engine);
+        apply_mirror_events(
+            &mut sess,
+            &mut host,
+            &mut plugin_manager,
+            vec![MirrorEvent::Foreground(42, Some("claude".to_string()))],
+        );
+    }
+    assert_eq!(engine.mirror_surface_foreground(local), Some("claude"));
+
+    reconnect_through_unplaced(
+        &mut sess.state.remote_to_local,
+        &mut sess.state.resize_sync,
+        false,
+        &terminal,
+        &ids,
+        &frame_tx,
+        &mut engine,
+    )
+    .expect("reconnect install");
+    {
+        let mut host = MirrorHost::parked(&mut state, &mut engine);
+        apply_mirror_events(
+            &mut sess,
+            &mut host,
+            &mut plugin_manager,
+            vec![
+                MirrorEvent::Activity(42, false),
+                MirrorEvent::Cwd(42, Some("/srv".to_string())),
+            ],
+        );
+    }
+    assert_eq!(
+        engine.mirror_surface_foreground(local),
+        None,
+        "구버전 서버의 재연결 뒤에는 이름 미상"
+    );
+
+    {
+        let mut host = MirrorHost::parked(&mut state, &mut engine);
+        apply_mirror_events(
+            &mut sess,
+            &mut host,
+            &mut plugin_manager,
+            vec![MirrorEvent::Foreground(42, Some("vim".to_string()))],
+        );
+    }
+    assert_eq!(engine.mirror_surface_foreground(local), Some("vim"));
+}
+
 /// wire에서 파싱한 실패 사유가 사용자 안내까지 유지되는지 확인한다.
 #[test]
 fn a_structural_failure_reason_reaches_the_toast_verbatim() {
@@ -92,6 +234,7 @@ fn a_structural_failure_reason_reaches_the_toast_verbatim() {
             ok: false,
             reason: reason.map(str::to_string),
             history_omitted: None,
+            workspace_closed: None,
         })
         .unwrap();
         let ev = mirror_event_from_control(&payload).expect("실패 회신은 이벤트가 된다");
@@ -165,7 +308,11 @@ fn a_desync_detaches_once_renews_the_stream_and_sums_later_notices() {
             &mut sess,
             &mut host,
             &mut plugin_manager,
-            vec![MirrorEvent::Data(remote_surface, b"before".to_vec())],
+            vec![MirrorEvent::Data(
+                remote_surface,
+                b"before".to_vec(),
+                std::time::Instant::now(),
+            )],
         );
     }
     let before = read(&engine.as_ref(), None).expect("read").stream;
@@ -219,8 +366,8 @@ fn a_loss_on_a_parked_mirror_without_an_anchor_waits_for_a_window_instead_of_clo
         .insert(local_surface, Terminal::new_detached(80, 24), None);
     let mut sess = test_session(9_000, HashMap::from([(remote_surface, local_surface)]));
     assert!(
-        sess.state.anchor_ws_id.is_none(),
-        "전제: 수동 attach(anchor 없음)"
+        sess.state.saved_row.is_none(),
+        "전제: 에이전트 mirror(저장 행 아님)"
     );
     let (tx, frames_out) = tasty_remote::connection::channel();
     sess.transport.frame_tx = tx;
@@ -243,10 +390,10 @@ fn a_loss_on_a_parked_mirror_without_an_anchor_waits_for_a_window_instead_of_clo
     );
     assert_eq!(
         disconnect_disposition(
-            sess.transport.disconnected.load(Ordering::SeqCst),
+            sess.transport.end.settled().is_some(),
             sess.state.phase,
             sess.resync_released(),
-            sess.state.anchor_ws_id.is_some(),
+            sess.state.saved_row.is_some(),
         ),
         DisconnectDisposition::None
     );
@@ -255,7 +402,7 @@ fn a_loss_on_a_parked_mirror_without_an_anchor_waits_for_a_window_instead_of_clo
             true,
             sess.state.phase,
             sess.resync_released(),
-            sess.state.anchor_ws_id.is_some(),
+            sess.state.saved_row.is_some(),
         ),
         DisconnectDisposition::Cleanup
     );
@@ -283,7 +430,7 @@ fn a_loss_on_a_parked_mirror_without_an_anchor_waits_for_a_window_instead_of_clo
             true,
             sess.state.phase,
             sess.resync_released(),
-            sess.state.anchor_ws_id.is_some(),
+            sess.state.saved_row.is_some(),
         ),
         DisconnectDisposition::Resync,
         "Detach를 보낸 뒤 EOF를 받으면 재attach한다"
@@ -293,6 +440,7 @@ fn a_loss_on_a_parked_mirror_without_an_anchor_waits_for_a_window_instead_of_clo
 #[test]
 fn structural_delta_reuses_markdown_survivor_and_reports_removed_ones() {
     let mut navigation = crate::state::navigation::NavigationState::default();
+    let mut scratch = crate::state::navigation::SelectionScratch::default();
     let mut structure_ids = MirrorStructureIds::default();
     let (_, mut engine_session) = crate::state::tests::test_state();
     let mut engine = engine_session.borrow_mut();
@@ -302,7 +450,7 @@ fn structural_delta_reuses_markdown_survivor_and_reports_removed_ones() {
     let (tx, _frames) = tasty_remote::connection::channel();
     let frame_tx: SharedFrameSender = tx;
 
-    let mut m1 = merge_survivor_mapping(
+    let mut m1 = merge_through_unplaced(
         &HashMap::new(),
         &[markdown_descriptor(30)],
         &ids,
@@ -314,7 +462,7 @@ fn structural_delta_reuses_markdown_survivor_and_reports_removed_ones() {
     let ws_id = 999;
     let mut ws = build_mirror_workspace(
         &mut structure_ids,
-        &mut navigation,
+        &mut scratch,
         ws_id,
         "mirror",
         &single_leaf_tree(30),
@@ -327,7 +475,9 @@ fn structural_delta_reuses_markdown_survivor_and_reports_removed_ones() {
     )
     .expect("fixture construction");
     ws.mirror = true;
+    place_through_unplaced(&mut ws, &m1.remote_to_local, &mut engine);
     engine.push_mirror_workspace(ws);
+    navigation.store(&engine.workspaces(), scratch);
     assert_eq!(created_surfaces(&rx).len(), 1);
     let webview_url = engine
         .find_surface_by_id(local)
@@ -448,13 +598,17 @@ fn parked_engine_receives_mirror_data_and_structural_delta() {
         serde_json::json!({ "remote_id": new_remote, "role": "terminal", "cols": 80, "rows": 24 }),
     ];
     let events = vec![
-        MirrorEvent::Data(survivor_remote, b"hello-parked".to_vec()),
+        MirrorEvent::Data(
+            survivor_remote,
+            b"hello-parked".to_vec(),
+            std::time::Instant::now(),
+        ),
         MirrorEvent::StructuralDelta {
             workspace_id: 7,
             tree,
             surfaces,
         },
-        MirrorEvent::Data(new_remote, b"world-new".to_vec()),
+        MirrorEvent::Data(new_remote, b"world-new".to_vec(), std::time::Instant::now()),
     ];
 
     let id =
@@ -530,8 +684,8 @@ fn no_host_leaves_the_mirror_buffer_untouched() {
     let ws_id = 9_000u32;
     let mut sess = test_session(ws_id, HashMap::new());
     for event in [
-        MirrorEvent::Data(1, b"a".to_vec()),
-        MirrorEvent::Resize(1, 10, 5),
+        MirrorEvent::Data(1, b"a".to_vec(), std::time::Instant::now()),
+        MirrorEvent::Resize(1, 10, 5, std::time::Instant::now()),
     ] {
         assert!(sess.transport.output.push(event));
     }
@@ -546,8 +700,8 @@ fn no_host_leaves_the_mirror_buffer_untouched() {
         2,
         "host 가 없으면 버퍼는 그대로 남아 다음 호출이 다시 시도한다"
     );
-    assert!(matches!(buf[0], MirrorEvent::Data(1, ref b) if b == b"a"));
-    assert!(matches!(buf[1], MirrorEvent::Resize(1, 10, 5)));
+    assert!(matches!(buf[0], MirrorEvent::Data(1, ref b, _) if b == b"a"));
+    assert!(matches!(buf[1], MirrorEvent::Resize(1, 10, 5, _)));
 }
 
 #[test]
@@ -557,9 +711,11 @@ fn a_host_drains_and_applies_the_mirror_buffer() {
     let remote_surface = 42u32;
     let mut parked = parked_with_mirror(ws_id, local_surface);
     let mut sess = test_session(ws_id, HashMap::from([(remote_surface, local_surface)]));
-    sess.transport
-        .output
-        .push(MirrorEvent::Data(remote_surface, b"applied-here".to_vec()));
+    sess.transport.output.push(MirrorEvent::Data(
+        remote_surface,
+        b"applied-here".to_vec(),
+        std::time::Instant::now(),
+    ));
     let mut plugin_manager: Option<crate::plugin::PluginManager> = None;
 
     let id =
@@ -594,6 +750,88 @@ fn a_host_drains_and_applies_the_mirror_buffer() {
         .get(local_surface)
         .expect("mirror 터미널");
     assert!(term.screen_text(false).contains("applied-here"));
+}
+
+/// Given 서버 `Resize`와 출력이 쌓였다가 한 번에 적용될 때, Then 받은 시각으로 판정한다. 구간 안에 받은
+/// 재그리기는 침묵을 깨지 않고, 구간이 지난 뒤 받은 출력은 깬다(적용 시각으로 재면 둘 다 뒤바뀐다).
+#[test]
+fn mirror_events_applied_together_keep_their_receive_times() {
+    let ws_id = 9_000u32;
+    let local_surface = 9_003u32;
+    let remote_surface = 42u32;
+    let mut parked = parked_with_mirror(ws_id, local_surface);
+    let mut sess = test_session(ws_id, HashMap::from([(remote_surface, local_surface)]));
+    let mut plugin_manager: Option<crate::plugin::PluginManager> = None;
+    let id =
+        find_parked_with_workspace(parked_ids(&parked), ws_id).expect("mirror 를 든 parked engine");
+    let pidx = parked
+        .iter()
+        .position(|p| p.session.id == id)
+        .expect("찾은 id의 항목");
+    let mut apply = |sess: &mut AttachClientSession, events: Vec<MirrorEvent>| {
+        for event in events {
+            sess.transport.output.push(event);
+        }
+        let ParkedEngine {
+            view_restore: state,
+            session,
+        } = &mut parked[pidx];
+        let mut engine = session.borrow_mut();
+        supply_ids(&engine);
+        assert!(apply_pending_mirror_output(
+            sess,
+            Some(MirrorHost::parked(state, &mut engine)),
+            &mut plugin_manager,
+        ));
+        let term = engine
+            .runtime
+            .terminals
+            .get(local_surface)
+            .expect("mirror 터미널");
+        (term.dimensions(), term.silence_since())
+    };
+    let resized = tasty_utils::test_wait::ago(std::time::Duration::from_secs(3));
+    let redraw = resized + std::time::Duration::from_millis(50);
+    let (size, silence) = apply(
+        &mut sess,
+        vec![
+            MirrorEvent::Resize(remote_surface, 37, 11, resized),
+            MirrorEvent::Data(remote_surface, b"redraw".to_vec(), redraw),
+        ],
+    );
+    assert_eq!(size, (37, 11));
+    assert_ne!(silence, redraw, "구간 안에 받은 재그리기");
+
+    let late = resized + std::time::Duration::from_secs(1);
+    let (_, silence) = apply(
+        &mut sess,
+        vec![MirrorEvent::Data(remote_surface, b"work".to_vec(), late)],
+    );
+    assert_eq!(silence, late, "구간이 지난 뒤 받은 출력");
+    sess.transport.resize_redraw = true;
+    let work = late + std::time::Duration::from_millis(20);
+    let (size, silence) = apply(
+        &mut sess,
+        vec![
+            MirrorEvent::Resize(remote_surface, 40, 12, late),
+            MirrorEvent::Resize(remote_surface, 37, 11, late),
+            MirrorEvent::Data(remote_surface, b"work".to_vec(), work),
+        ],
+    );
+    assert_eq!(size, (37, 11));
+    assert_eq!(silence, work);
+    let (_, silence) = apply(
+        &mut sess,
+        vec![
+            MirrorEvent::ResizeRedraw(remote_surface, work),
+            MirrorEvent::Data(
+                remote_surface,
+                b"redraw".to_vec(),
+                work + std::time::Duration::from_millis(30),
+            ),
+        ],
+    );
+    assert_eq!(silence, work);
 }
 
 #[test]
@@ -633,16 +871,16 @@ fn parked_host_does_not_stack_toasts_but_windowed_does() {
 fn outbox_drain_keeps_output_resize_arrival_order() {
     let buf = MirrorOutbox::new(tasty_remote::connection::channel().0.epoch());
     for event in [
-        MirrorEvent::Data(1, b"a".to_vec()),
-        MirrorEvent::Resize(1, 10, 5),
-        MirrorEvent::Data(1, b"b".to_vec()),
+        MirrorEvent::Data(1, b"a".to_vec(), std::time::Instant::now()),
+        MirrorEvent::Resize(1, 10, 5, std::time::Instant::now()),
+        MirrorEvent::Data(1, b"b".to_vec(), std::time::Instant::now()),
     ] {
         assert!(buf.push(event));
     }
     let drained = buf.drain();
-    assert!(matches!(drained[0], MirrorEvent::Data(1, ref b) if b == b"a"));
-    assert!(matches!(drained[1], MirrorEvent::Resize(1, 10, 5)));
-    assert!(matches!(drained[2], MirrorEvent::Data(1, ref b) if b == b"b"));
+    assert!(matches!(drained[0], MirrorEvent::Data(1, ref b, _) if b == b"a"));
+    assert!(matches!(drained[1], MirrorEvent::Resize(1, 10, 5, _)));
+    assert!(matches!(drained[2], MirrorEvent::Data(1, ref b, _) if b == b"b"));
     assert_eq!(drained.len(), 3);
     assert!(buf.drain().is_empty(), "꺼낸 뒤 버퍼는 비어 있다");
 }
@@ -692,6 +930,9 @@ fn an_agent_markdown_reload_truncation_does_not_toast() {
     sess.state.markdown_locals.insert(300);
     sess.state.agent_requests.note_markdown(true, 11);
     sess.state.agent_requests.note_markdown(false, 12);
+    let sent = std::time::Instant::now();
+    sess.state.markdown_requests.note(11, 300, sent);
+    sess.state.markdown_requests.note(12, 300, sent);
     let mut plugin_manager: Option<crate::plugin::PluginManager> = None;
     let (mut state, mut engine_session) = crate::state::tests::test_state();
     let mut engine = engine_session.borrow_mut();
@@ -736,6 +977,67 @@ fn an_agent_markdown_reload_truncation_does_not_toast() {
         state.toasts.len(),
         1,
         "plugin 자신의 요청은 종전대로 toast 를 낸다"
+    );
+}
+
+/// Given 만료 처리로 실패로 끝낸 원문 요청, When 그 회신이 늦게 오면, Then 그 회신은 버려져 잘림 toast 도 없다.
+/// 아직 기다리는 요청의 같은 회신은 종전대로 toast 를 낸다.
+#[test]
+fn a_markdown_result_after_its_request_expired_is_dropped() {
+    use tasty_remote::markdown_requests::MARKDOWN_CONTENT_REPLY_TIMEOUT;
+    let mut sess = test_session(9_000, HashMap::from([(30, 300)]));
+    sess.state.markdown_locals.insert(300);
+    let sent = std::time::Instant::now();
+    sess.state.markdown_requests.note(21, 300, sent);
+    // 22 는 21 의 마감 시각에 보낸 요청이라 아직 기다린다.
+    sess.state
+        .markdown_requests
+        .note(22, 300, sent + MARKDOWN_CONTENT_REPLY_TIMEOUT);
+    let due: Vec<u64> = sess
+        .state
+        .markdown_requests
+        .due(sent + MARKDOWN_CONTENT_REPLY_TIMEOUT)
+        .iter()
+        .map(|request| request.request_id)
+        .collect();
+    assert_eq!(due, vec![21]);
+    // 만료 처리가 실패를 plugin 에 넘겼다.
+    sess.state.markdown_requests.settle(21);
+    let mut plugin_manager: Option<crate::plugin::PluginManager> = None;
+    let (mut state, mut engine_session) = crate::state::tests::test_state();
+    let mut engine = engine_session.borrow_mut();
+    let truncated = |request_id| MirrorEvent::MarkdownContentResult {
+        request_id,
+        surface_id: 30,
+        ok: true,
+        file: Some("/r/a.md".to_string()),
+        source: Some("# a".to_string()),
+        truncated: true,
+        reason: None,
+    };
+    {
+        let mut host = MirrorHost::windowed(&mut state, &mut engine);
+        apply_mirror_events(
+            &mut sess,
+            &mut host,
+            &mut plugin_manager,
+            vec![truncated(21)],
+        );
+    }
+    assert_eq!(state.toasts.len(), 0, "the late result is dropped");
+    {
+        let mut host = MirrorHost::windowed(&mut state, &mut engine);
+        apply_mirror_events(
+            &mut sess,
+            &mut host,
+            &mut plugin_manager,
+            vec![truncated(22)],
+        );
+    }
+    assert_eq!(
+        state.toasts.len(),
+        1,
+        "the result of a request still waiting is applied"
     );
 }
 
@@ -787,7 +1089,8 @@ fn parked_mirror_deltas_reclaim_retired_navigation_without_a_redraw() {
         assert_eq!(session.state.structure_ids.panes.len(), 1);
         assert_eq!(session.state.structure_ids.remote_tabs.len(), 1);
         assert_eq!(
-            state.navigation.split_hints.len(),
+            crate::state::navigation::SelectionScratch::load(&engine.workspaces())
+                .split_hint_count(),
             1,
             "old split keys must not accumulate while no View redraw occurs"
         );
@@ -800,6 +1103,7 @@ fn parked_mirror_deltas_reclaim_retired_navigation_without_a_redraw() {
 #[test]
 fn a_structural_delta_keeps_the_surviving_terminal_mirror_size() {
     let mut navigation = crate::state::navigation::NavigationState::default();
+    let mut scratch = crate::state::navigation::SelectionScratch::default();
     let mut structure_ids = MirrorStructureIds::default();
     let (_, mut engine_session) = crate::state::tests::test_state();
     let mut engine = engine_session.borrow_mut();
@@ -808,7 +1112,7 @@ fn a_structural_delta_keeps_the_surviving_terminal_mirror_size() {
     let (tx, _frames) = tasty_remote::connection::channel();
     let frame_tx: SharedFrameSender = tx;
 
-    let mut m1 = merge_survivor_mapping(
+    let mut m1 = merge_through_unplaced(
         &HashMap::new(),
         &[serde_json::json!({ "remote_id": 10, "role": "terminal", "cols": 100, "rows": 30 })],
         &ids,
@@ -820,7 +1124,7 @@ fn a_structural_delta_keeps_the_surviving_terminal_mirror_size() {
     let ws_id = 999;
     let mut ws = build_mirror_workspace(
         &mut structure_ids,
-        &mut navigation,
+        &mut scratch,
         ws_id,
         "mirror",
         &single_leaf_tree(10),
@@ -833,7 +1137,9 @@ fn a_structural_delta_keeps_the_surviving_terminal_mirror_size() {
     )
     .expect("fixture construction");
     ws.mirror = true;
+    place_through_unplaced(&mut ws, &m1.remote_to_local, &mut engine);
     engine.push_mirror_workspace(ws);
+    navigation.store(&engine.workspaces(), scratch);
 
     let mut sess = test_session(ws_id, m1.remote_to_local.clone());
     let removed = apply_mirror_structural_delta(
@@ -870,4 +1176,123 @@ fn html_retired_ids_stay_separate_from_markdown_content_routes() {
     assert_eq!(session.state.html_locals, HashSet::from([310, 312]));
     assert_eq!(markdown_mirror_local(&session, 30), Some(300));
     assert_eq!(markdown_mirror_local(&session, 31), None);
+}
+
+/// 서버의 강제 끊기는 재연결·재동기화하지 않고 멈춘다. 연결 끊김은 재연결이고, 에이전트 mirror는
+/// 멈춤이 곧 정리다. 관측한 끝은 한 번만 분류한다.
+#[test]
+fn force_detach_turns_reconnect_and_resync_into_a_final_stop() {
+    use tasty_remote::transport_end::EndReason;
+    let routed = |saved: bool, resync: bool, reason: EndReason| {
+        let mut sess = test_session(9_000, HashMap::new());
+        sess.state.saved_row = saved.then_some(9_000);
+        if resync {
+            sess.state.resync_pending = Some(1);
+        }
+        crate::app::attach_client::tests::settle_transport_end(&sess, reason);
+        sess.state.observed_end = Some(tasty_remote::client_session::ObservedEnd {
+            epoch: sess.transport.frame_tx.epoch(),
+            reason,
+            routed: false,
+            resync_discarded: false,
+        });
+        let first = route_session_end(&mut sess, SessionState::Connected, false, false).0;
+        let again = route_session_end(&mut sess, SessionState::Connected, false, false).0;
+        assert_eq!(again, DisconnectDisposition::None, "routed once");
+        first
+    };
+    use DisconnectDisposition::*;
+    assert_eq!(routed(true, false, EndReason::Forced), Stop);
+    assert_eq!(routed(true, true, EndReason::Forced), Stop);
+    assert_eq!(routed(false, false, EndReason::Forced), Stop);
+    assert_eq!(routed(true, false, EndReason::Lost), Reconnect);
+    assert_eq!(routed(true, true, EndReason::Lost), Resync);
+    assert_eq!(routed(false, false, EndReason::Lost), Cleanup);
+}
+
+/// Given 서버가 넘긴 알림음, When 같은 묶음에서 손실 표지 앞뒤로 온다, Then 표지 앞의 것만 센다.
+/// 표지 뒤의 소리는 버린 스트림의 것이다.
+#[test]
+fn notification_sounds_after_a_loss_marker_are_dropped() {
+    let _home = crate::test_support::TastyHomeGuard::new();
+    let (mut state, mut engine_session) = crate::state::tests::test_state();
+    let mut engine = engine_session.borrow_mut();
+    engine.runtime.settings.notification.sound = true;
+    supply_ids(&engine);
+    let (remote_surface, local_surface) = (42u32, 9_003u32);
+    engine
+        .runtime
+        .terminals
+        .insert(local_surface, Terminal::new_detached(80, 24), None);
+    let mut sess = test_session(9_000, HashMap::from([(remote_surface, local_surface)]));
+    let (tx, _frames_out) = tasty_remote::connection::channel();
+    sess.transport.frame_tx = tx;
+    let mut plugin_manager: Option<crate::plugin::PluginManager> = None;
+    {
+        let mut host = MirrorHost::parked(&mut state, &mut engine);
+        apply_mirror_events(
+            &mut sess,
+            &mut host,
+            &mut plugin_manager,
+            vec![
+                MirrorEvent::NotificationSound(remote_surface),
+                MirrorEvent::Desynced { frames: 1 },
+                MirrorEvent::NotificationSound(remote_surface),
+            ],
+        );
+    }
+    assert_eq!(sess.state.notification_sounds, 1);
+}
+
+/// Given 효과를 내는 출력(OSC 52 쓰기·읽기 질의·OSC 9 알림), When 같은 묶음에서 손실 표지 뒤에 온다,
+/// Then 창이 있든 parked든 mirror 터미널과 복사 진행에 넣지 않는다. 표지가 없으면 같은 바이트가 사건을
+/// 만든다.
+#[test]
+fn output_after_a_loss_marker_reaches_neither_the_mirror_nor_copy_progress() {
+    let effects = b"\x1b]52;c;aGk=\x07\x1b]52;c;?\x07\x1b]9;hi\x07".to_vec();
+    for (windowed, lost) in [(false, true), (true, true), (false, false)] {
+        let _home = crate::test_support::TastyHomeGuard::new();
+        let (mut state, mut engine_session) = crate::state::tests::test_state();
+        let mut engine = engine_session.borrow_mut();
+        supply_ids(&engine);
+        let (remote_surface, local_surface) = (42u32, 9_003u32);
+        engine
+            .runtime
+            .terminals
+            .insert(local_surface, Terminal::new_detached(80, 24), None);
+        let mut sess = test_session(9_000, HashMap::from([(remote_surface, local_surface)]));
+        let (tx, _frames_out) = tasty_remote::connection::channel();
+        sess.transport.frame_tx = tx;
+        let mut plugin_manager: Option<crate::plugin::PluginManager> = None;
+        let mut copies = crate::remote::copy_progress::CopyProgress::default();
+        let mut events = vec![MirrorEvent::Data(
+            remote_surface,
+            effects.clone(),
+            std::time::Instant::now(),
+        )];
+        if lost {
+            events.insert(0, MirrorEvent::Desynced { frames: 1 });
+        }
+        {
+            let host = if windowed {
+                MirrorHost::windowed(&mut state, &mut engine)
+            } else {
+                MirrorHost::parked(&mut state, &mut engine)
+            };
+            let mut host = host.with_copies(&mut copies);
+            apply_mirror_events(&mut sess, &mut host, &mut plugin_manager, events);
+        }
+        let pending = engine
+            .runtime
+            .terminals
+            .get_mut(local_surface)
+            .expect("mirror terminal")
+            .has_pending_events();
+        assert_eq!(pending, !lost, "windowed={windowed} lost={lost}");
+        assert_eq!(
+            copies.surfaces().is_empty(),
+            lost,
+            "windowed={windowed} lost={lost}"
+        );
+    }
 }

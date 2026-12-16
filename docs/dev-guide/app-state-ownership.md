@@ -10,8 +10,8 @@ GUI의 `navigation`은 사용자 선택 원본이고, headless의 같은 값 타
 Workspace·Pane·Tab에는 사용자 선택이 없다. 명령은 해소된 ID로 실행하고 Core 결과의 ID를 App이 받아 선택 삭제 보정 또는 사용자 continuation을 적용한다.
 IPC·저장·attach의 active/focused 값은 명시 read-only presentation으로 합성한다([모델·View 분리](model-view-split.md)).
 
-창의 engine 소유자(`EngineSession`)는 MainViewState와 MainView 어디에도 없다. CoreState와 Terminal·hook·task·observer 자원은 Session이 각각 소유한다. GUI에서는 `App.engines`가 engine을 소유하고,
-App이 창 ID로 찾아 View에 넘긴다([engine registry](../architecture/multi-window.md#engine-registry와-parked--pty-생존)).
+창의 engine 소유자(`EngineSession`)는 MainViewState와 MainView 어디에도 없다. CoreState와 Terminal·hook·task·observer 자원은 Session이 각각 소유한다. GUI에서는 `App.engines`의 루트(창·parked·pending·retiring)가 engine을 소유하고,
+App이 창 ID로 창 루트의 engine을 찾아 View에 넘긴다([engine registry](../architecture/multi-window.md#engine-registry와-parked--pty-생존)).
 CoreState만 필요한 함수에는 구조 참조를, 실행 adapter에는 `EngineMut`/`EngineRef`, View에는 `EngineRead`를 전달한다. View의 terminal·kind·surface 조회는 실행 owner를 반환하지 않는 읽기 API를 사용한다.
 terminal tell·broadcast·respawn 실행 함수는 `EngineMut` 대신 `TerminalInputAccess`(`src/runtime/terminal_input_access.rs`)를 받는다. `EngineMut::terminal_input`이 조립하며 구조 읽기, 점유 읽기, 터미널 입력 쓰기(바이트·텍스트 즉시 쓰기와 ack 본문 쓰기뿐이며 resize·스크롤·연결 해제 같은 `Terminal`의 다른 조작은 열지 않는다)와 세대 확인, 제출 예약, child 등록의 idle·role·nickname 변경과 저장만 연다. hooks·task 범위·observer·remote·persistence에는 닿지 않는다. child 등록 저장은 기존 `ChildTerminalRegistry::save`의 병합 저장을 그대로 쓰며 tell·broadcast는 idle을 해제한 child가 있을 때 한 번 저장한다. respawn은 두 저장이 따로 있다. 실행 전 트리에 없는 child 등록을 정리해 바뀐 것이 있으면 한 번 저장하고, 입력을 쓴 뒤 role·nickname과 active 상태를 반영해 한 번 더 저장한다.
 구조와 effect·kind 실행 객체의 나머지 분리는 이 문서를 따른다.
@@ -42,15 +42,19 @@ terminal tell·broadcast·respawn 실행 함수는 `EngineMut` 대신 `TerminalI
 
 | 필드 | 에이전트 쪽 입구 | 실제 도메인 데이터의 저장 위치 |
 |---|---|---|
-| `pending_approval_ids` | `approval.request` · capability elevation 이 `enqueue_approval` 로 push | approval 레코드는 `AppServices.approval_store`가 갖는다. 이 큐는 그중 **popup 이 보여줄 순서**다 |
 | `file_picker` | `file_picker.trigger`(그 핸들러 모듈이 gui 전용) | 결과는 plugin 에 이벤트로 나간다(docs/design/systems/popup.md) |
 | `pending_open_preset_window` · `pending_preset_window_selection` | 사용자 origin 의 preset 저장만 세운다 | 저장된 preset 은 `PresetStore` 에 있다 |
+
+승인 대기 목록 `approval_inbox` 는 `dialogs` 밖의 `MainViewState` 필드지만 같은 분류다. gui 전용이고,
+`approval.request` · capability elevation 이 `enqueue_approval` 로 넣으며 App 이 승인 저장소가 바뀔 때마다
+모든 창의 목록을 저장소와 맞춘다. 레코드는 `AppServices.approval_store` 가 갖고, 이 목록은 그중
+**popup 이 보여줄 순서**다.
 
 그래서 headless 가 이 상태를 제외해도 승인 등 도메인 데이터는 유지된다. approval 을 묻는 IPC
 (`approval.list` 류)는 저장소를 읽는다.
 
 두 판정은 dialog 가 없어도 debug 빌드의 두 조합에 남는다(release 헤드리스에는 없다) —
-`has_input_dialog_open` 은 debug 헤드리스에서 `false` 를 답하고, 그 값을 쓰는 `keyboard_overlay_open`
+`input_dialog_owns_keys`(이름 바꾸기 대화상자가 포커스 노드인지)는 debug 헤드리스에서 `false` 를 답하고, 그 값을 쓰는 `keyboard_overlay_open`
 도 그대로다. `ui.state` debug 덤프가 두 값을 두 조합에서 같은 키로 찍기 때문이다.
 
 ## 나머지 필드
@@ -61,7 +65,7 @@ terminal tell·broadcast·respawn 실행 함수는 `EngineMut` 대신 `TerminalI
 | `tab_bar_scroll` | pane ID별 사용자 탭바 스크롤 | 세션 | 사용자 입력·표시 보정 → pane 삭제 시 회수 | 없음 |
 | `category_last_active` | 사용자 view 상태 | 세션 | 사용자 전환 → — | debug 헤드리스만 읽힘(release 에는 필드 없음) |
 | `settings_open_requested` · `plugins_open` | 사용자 view 상태 | 요청 | 사이드바 버튼 → 다음 프레임 `dispatch_pending_modal_opens` | 없음 |
-| `sidebar_width` · `sidebar_visible` · `sidebar_collapsed` | 사용자 view 상태 | 세션 | 폭은 매 렌더에 `ui_scale`·접힘·숨김에서 도출, 접힘·숨김은 사용자 토글 → — | 없음 |
+| `bay_layout` · `sidebar_visible` · `top_bar_visible` · `bottom_bar_visible` · `sidebar_reopen_along` · `sidebar_collapse_source` | 사용자 view 상태 | 세션 | 배치는 매 프레임 `prepare_redraw`(halt 화면은 렌더 직전)가 `[bars]` 설정(왼쪽·오른쪽 사이드바 `[bars.left]`·`[bars.right]`의 `on`·`width`, 상·하 바 `on`, 모서리)·UI 배율·바마다의 숨김에서 확정(`MainViewState::settle_bay_layout` → `adapters::ui::bay::main_layout_shown`). 두 사이드바는 함께 설 수 있고 `sidebar_visible`·`sidebar_reopen_along`·`sidebar_collapse_source`는 왼쪽(0)·오른쪽(1) 사이드바마다 따로다. 숨김은 사용자 토글(사이드바마다의 접기 — 머리 행 버튼이나 그 사이드바 도구 모음의 Collapse 항목, 상·하 바의 Collapse 항목. 새 창은 모두 보임이고 저장하지 않는다), 다시 여는 탭의 높이와 그 원천(머리 행 버튼, 도구 모음 번호·항목 위치)은 그 사이드바가 보이는 프레임마다 첫 접기 버튼 자리에서 기록하고 원천이 바뀌면 버린다 → — | 없음 |
 | `pending_resize_cursor` · `switch_overlay` · `modifier_hint` · `tutorial` | 사용자 view 상태 | 프레임·열림 | GUI 입력 → GUI | 없음 |
 | `dialogs` | 사용자 view 상태 | 열림·요청 | 위 절 | 없음 |
 | `tab_bar_height` | 사용자 view 상태 | 프레임 | 탭바 실측 → — | 없음 (테스트 구성에는 있다 — ②) |
@@ -71,15 +75,16 @@ terminal tell·broadcast·respawn 실행 함수는 `EngineMut` 대신 `TerminalI
 | `port_scan` · `port_favorites_scan` | 사용자 view 상태 | 열림 | port scanner popup → popup | 없음 |
 | `command_palette` | 사용자 view 상태 | 열림 | 팔레트 → 팔레트 | 없음 |
 | `recent_files` | 도메인 사실 | 영속 | 디스크 로드·파일 열기 → — | 읽힘 |
-| `popup_hovered` · `banner_hovered` · `modifier_hint_hovered` · `resize_edge_widget_hovered` | 사용자 view 상태 | 프레임 | egui 패스 → 입력 라우팅 | 없음 |
-| `plugin_popup_open` | 사용자 view 상태 | 프레임 | plugin popup 그리기 → 입력 라우팅 | 없음 |
-| `popup_layers` · `plugin_popup_layers` · `host_popup_hittest` · `popup_escape_owner` · `plugin_popup_hittest` · `banner_layer` · `modifier_hint_layer` | 사용자 view 상태 | 프레임 | egui 패스 → 입력 라우팅 | 없음 |
+| `popup_paint` · `banner_hovered` · `resize_edge_widget_hovered` | 사용자 view 상태 | 프레임 | egui 패스 → 입력 라우팅 | 없음 |
+| `plugin_popup_open` | 사용자 view 상태 | 프레임 | plugin popup 그리기 → WebView 가림 판정 | 없음 |
+| `focus_seen_surface` | 사용자 view 상태 | 프레임 | 키 주인 후보 갱신·포커스 정규화 → 포커스 정규화 | 없음 |
+| `popup_layers` · `plugin_popup_layers` · `frame_key_owner` · `plugin_popup_frame_entries` · `banner_layer` | 사용자 view 상태 | 프레임 | egui 패스 → 입력 라우팅 | 없음 |
 | `preset_store` | 읽기 facade (`PresetCatalog`) | View 수명 | AppServices 저장소의 목록 query → popup 표시 | 없음 |
 | `memory` | View 필드 아님. AppServices/EngineRuntime의 실행 저장소 | process/engine | App·runtime adapter → 저장 서비스 | EngineRuntime 사용 |
 | `pending_lifecycle_events` | View 필드 아님. EngineRuntime 완료 큐 | engine 요청 | retirement 완료 → plugin 통지 | EngineRuntime 사용 |
 | `pending_host_events` | View 필드 아님. EngineRuntime 및 AppState의 별도 큐 | engine/process 요청 | 확정 결과·표시 관측 → Event Bus, hook 완료 | EngineRuntime drain |
 | `last_focused_surface_id` · `last_active_workspace_id` · `last_focused_tab` · `last_tab_locations` | 실행 자원 (변화 감지 기준값) | 세션 | GUI tick 의 감지 → 같은 자리 | 없음 |
-| `explorer_views` · `dag_graph_views` | 사용자 view 상태 | 열림 (surface 수명) | surface 그리기 → surface 닫힘 | 없음 |
+| `explorer_views` · `workflow_graph_views` | 사용자 view 상태 | 열림 (surface 수명) | surface 그리기 → surface 닫힘 | 없음 |
 | `explorer_clipboard` | 사용자 view 상태. AppServices 공용 슬롯의 핸들로 모든 창이 같은 값을 본다 | 세션 (process) | 어느 창의 explorer 복사·잘라내기 → 잘라내기 붙여넣기 성공(붙여넣은 창이나 surface 가 그 사이 닫혔어도 App 이 공용 슬롯에서 정리) | 없음 |
 | `branch_cache` | 사용자 view 상태 (상태바 표시 cache) | 세션 | busy tick 이 포커스 surface 로 갱신 → 다음 busy tick 이 덮어씀 | 없음 |
 | `shell_integration_hint_shown` | 사용자 view 상태 (배너 표시 기록) | 열림 (surface 수명) | 셸 통합 안내 cascade → surface 닫힘(`release_surface_views`) | 없음 |
@@ -93,15 +98,17 @@ terminal tell·broadcast·respawn 실행 함수는 `EngineMut` 대신 `TerminalI
 | `plugin_mesh_popup_forward` · `plugin_mesh_banner_forward` | 사용자 view 상태 | 열림 | egui 패스 → 합성 | 없음 |
 | `plugin_mesh_banner_regions` | 사용자 view 상태 | 프레임 | egui 패스 → 합성 | 없음 |
 | `plugin_mesh_popup_pending_repaint` · `plugin_mesh_banner_pending_repaint` | 사용자 view 상태 | 요청 | plugin repaint 요청 → 합성 | 없음 |
-| `plugin_popup_user_activated` | 실행 자원 (사용자 행동 근거) | 열림 | `draw_plugin_popups` 입력 forward → popup 닫힘 | 없음 |
+| `plugin_popup_user_activated` | 실행 자원 (사용자 행동 근거) | 열림 | `draw_prepared_plugin_popups` 입력 forward → popup 닫힘 | 없음 |
 | navigation proof | View 필드 아님. AppServices의 `NavigationProofs` | 원 document·View 요청 | App webview 동기화 → bound 요청에서 1회 소비/만료 | 없음 |
 | `pending_intents` | 실행 자원 (큐) | 요청 | GUI 의 `dispatch_intent` · IPC 진입점이 옮기는 요청 출구 → `dispatch_pending_intents` / headless drain | 읽힘 |
 
 활성 모달의 ID·종류는 MainViewState에 없다. 모달은 앱 전체에 최대 1개라 `ViewRegistry`(`src/view/mod.rs`)가 유일한 원본으로 갖고, `App::open_modal`이 세우고 `App::close_active_modal`과 macOS의 `App::handle_minimize`가 비운다. 이 세 곳 밖에서는 바꾸지 않는다. debug `ui.state`의 `modal_open`·`active_modal_id`·`active_modal_kind`는 handler가 모달 없음으로 채운 뒤 GUI App이 응답을 보내기 전에 이 원본으로 덮어쓴다. 그래서 창과 parked 상태 어느 쪽이 응답해도 같은 값이고, 헤드리스는 늘 모달 없음이다.
 
+연속 캡처 대기열과 히스토리는 App 필드 `screenshot_queue`가 가진 `ScreenshotQueue`(`src/app/screenshot_queue.rs`) 하나가 앱 전체의 원본이다. 창·engine·View 어디에도 사본을 두지 않고, 대기열과 히스토리 모두 메모리에만 있어 프로세스가 끝나면 사라진다. 항목마다 캡처 원본 파일 하나를 이 저장소가 소유하고 회수한다(히스토리에서 지워질 때, 저장소가 끝날 때, 다음 시작에서 홈 쓰기 잠금을 얻은 프로세스가 남은 파일을 지울 때).
+
 ## 윈도우가 함께 쓰는 영속 목록
 
-윈도우마다 engine 이 있으므로 engine 에 영속 목록의 사본을 두고 변경마다 사본 전체를 저장하면, 다른 윈도우의 저장이 이 윈도우의 변경을 파일에서 지운다. 파일 하나에 통째로 저장하고 UI 가 그리는 작은 목록은 `src/core/shared_list.rs` 의 `SharedList<T>` 로 프로세스에 원본 하나를 둔다. 대상은 Explorer 즐겨찾기(`explorer-favorites.toml`)와 포트 즐겨찾기(`port-favorites.toml`)다.
+윈도우마다 engine 이 있으므로 engine 에 영속 목록의 사본을 두고 변경마다 사본 전체를 저장하면, 다른 윈도우의 저장이 이 윈도우의 변경을 파일에서 지운다. 파일 하나에 통째로 저장하고 UI 가 그리는 작은 목록은 `src/core/shared_list.rs` 의 `SharedList<T>` 로 프로세스에 원본 하나를 둔다. 대상은 Explorer 즐겨찾기(`explorer-favorites.toml`), 포트 즐겨찾기(`port-favorites.toml`), 강제로 끊긴 저장 원격 행의 연결 대상(`remote-force-detached.toml`)이다. 마지막 것은 engine 사본 없이 App 이 원본을 읽는다.
 
 - `RuntimeRegistries` 가 시작할 때 파일을 한 번 읽어 원본을 만들고 모든 engine 이 같은 `Arc` 를 받는다. 실행 중 저장은 시작 때 관측한 원본과 비교하고 외부 편집이 있으면 덮지 않고 실패로 남긴다.
 - engine 은 그리기용 사본 `Replica<T>` 를 가진다. 읽기는 `Deref` 로만 열려 있고, 변경은 `Replica::change` 가 원본을 바꾸고 표시 revision을 올리고 불변 snapshot을 file writer에 접수한다. 원본 잠금 안에서는 접수 순서만 정하며 파일 I/O와 완료 대기는 하지 않는다. 변경 판단(예: 이미 있으면 해제)도 이 closure 안에서 원본 기준으로 한다.
@@ -148,9 +155,11 @@ cargo check -p tasty --no-default-features --all-targets
 
 `dead_code` 는 이 크레이트에서 error 라, 새 필드가 headless 에 컴파일되고 아무도 안 읽으면 앞
 검사가 그 필드를 이름으로 찍고 실패한다. `③` 의 `expect` 는 거꾸로 — headless 에 읽는 자가 생겨
-진단이 사라지면 `unfulfilled_lint_expectations` 가 해당 항목을 **경고로** 알린다. 빌드·CI 를 막지는
-않는다 — 그 lint 는 warn 이고 `Cargo.toml` 의 `[workspace.lints.rust]` deny 목록 밖이며, CI 는 `-D warnings` 를
-안 쓴다. 그래서 이 칸의 변화는 경고 수로만 보인다. `②` 를 `cfg(feature =
+진단이 사라지면 `unfulfilled_lint_expectations` 가 해당 항목을 **경고로** 알린다. 그 lint 는 warn 이고
+`Cargo.toml` 의 `[workspace.lints.rust]` deny 목록 밖이라 앞의 `cargo check` 에서는 경고로만 보인다.
+CI 의 headless clippy 스텝(`check-headless`·`check-windows` 의 `cargo clippy (headless)` 와
+`cargo clippy (headless, release)`)은 `-D warnings` 로 돌아 이 경고에서 **실패한다**
+(pre-push 의 headless 검사 B.6 은 `cargo check` 라 경고로만 보인다). `②` 를 `cfg(feature =
 "gui")` 로 좁히면 뒤 검사가 그 정의를 부르는 시험에서 실패한다.
 
 `없음` 칸은 MainViewState에만 있는 필드 또는 GUI 조건으로 제외되는 정의다.

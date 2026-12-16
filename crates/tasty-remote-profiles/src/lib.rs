@@ -11,6 +11,7 @@
 mod participant;
 mod passkey;
 mod profile;
+mod profile_names;
 mod registry;
 mod secret_file;
 mod ssh_config;

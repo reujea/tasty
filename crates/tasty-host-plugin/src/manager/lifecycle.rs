@@ -1,7 +1,7 @@
 //! Plugin 생명주기: 인스턴스 생성, listener bind, discover→spawn, healthcheck restart 후
-//! plugin process 정리, enable/disable, 권한 갱신, log path 조회.
+//! plugin process 정리, enable/disable, log path 조회.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -15,7 +15,7 @@ use crate::listener::HostListener;
 use crate::process::{CHILD_EXIT_POLL_INTERVAL, PluginProcess, ShutdownBatch};
 use crate::registry_state::PluginsConfig;
 use tasty_ipc::ipc_namespace::IpcNamespaceRegistry;
-use tasty_plugin_manifest::{Permission, PluginPackage};
+use tasty_plugin_manifest::PluginPackage;
 
 use super::{
     AUTO_RELOAD_POLL_INTERVAL, PING_INTERVAL, PLUGIN_SHUTDOWN_TIMEOUT, PluginManager, PluginTick,
@@ -87,6 +87,7 @@ impl PluginManager {
                     PluginTick::Rss => "PluginRss",
                     PluginTick::AutoReload => "PluginAutoReload",
                     PluginTick::Retire => "PluginRetire",
+                    PluginTick::Respawn => "PluginRespawn",
                 },
                 interval: s.interval,
                 next_due: s.next_due,
@@ -143,9 +144,12 @@ impl PluginManager {
             log_dir,
             next_request_id: AtomicU64::new(1),
             timers: Self::initial_timers(Instant::now()),
+            last_pump_at: None,
             spawn_failures: HashMap::new(),
             auto_disabled: std::collections::HashSet::new(),
+            respawn_streaks: HashMap::new(),
             start_tracker: Default::default(),
+            start_records: Default::default(),
             plugin_binary_mtimes: HashMap::new(),
             plugin_manifest_versions: HashMap::new(),
             auto_reload_enabled: false,
@@ -159,7 +163,6 @@ impl PluginManager {
             plugin_wait: None,
             slow_requests: None,
             channel_ledger: crate::process::channel_bytes::ChannelLedger::process_wide(),
-            plugin_permissions: HashMap::new(),
             pending_plugin_calls: Vec::new(),
             command_registry: crate::command_registry::PluginCommandRegistry::new(),
             settings_pages: crate::settings_registry::SettingsPageRegistry::new(),
@@ -181,14 +184,21 @@ impl PluginManager {
             event_trace_seq: AtomicU64::new(1),
             popup_instances: HashMap::new(),
             next_popup_instance_id: 1,
-            pending_surface_popups: Vec::new(),
-            banner_instances: HashMap::new(),
-            next_banner_instance_id: 1,
+            failed_popup_opens: Vec::new(),
+            popup_keys: Default::default(),
+            popup_decls: HashMap::new(),
+            banner_inputs: Default::default(),
+            banner_decls: HashMap::new(),
+            banner_routes: HashMap::new(),
             banner_mesh_frames: HashMap::new(),
             invalidated_surfaces: Vec::new(),
             fresh_frame_surfaces: std::collections::HashSet::new(),
+            fresh_frame_popups: Default::default(),
             invalidated_popups: Vec::new(),
+            retired_banners: Vec::new(),
             invalidated_banners: Vec::new(),
+            copied_texts: std::collections::VecDeque::new(),
+            edit_outcomes: Default::default(),
             sys: sysinfo::System::new(),
             pending_rss_samples: Vec::new(),
             file_format,
@@ -199,6 +209,8 @@ impl PluginManager {
             plugin_reaper,
             shutdown_batch: None,
             retiring: HashMap::new(),
+            #[cfg(any(windows, test))]
+            terminal_swaps: HashMap::new(),
             reaped_generations: Vec::new(),
             mesh_publications: Default::default(),
             closing_surfaces: Default::default(),
@@ -227,13 +239,6 @@ impl PluginManager {
         registrar: Arc<dyn tasty_plugin_protocol::host_port::I18nNamespaceRegistrar>,
     ) {
         self.i18n_registrar = Some(registrar);
-    }
-
-    /// plugin에 grant된 권한 set을 갱신. 매니페스트 hello 시점 또는 사용자가
-    /// grant/revoke 했을 때 호출. plugin process 재시작 없이 즉시 반영된다.
-    pub fn set_plugin_permissions(&mut self, plugin_id: &str, perms: HashSet<Permission>) {
-        self.plugin_permissions
-            .insert(plugin_id.to_string(), Arc::new(perms));
     }
 
     /// 호스트 main loop이 라우팅하기 위해 plugin IPC 호출을 모두 가져간다.
@@ -280,9 +285,14 @@ impl PluginManager {
     }
 
     /// Retire a running generation for an accepted file swap; the caller polls its completion.
-    pub fn begin_file_swap(&mut self, id: &str, stop_running: bool) -> (bool, bool) {
-        let restart = self.take_file_restart(id);
+    /// The swap also takes over a pending restart: one on a retirement, an automatic restart
+    /// retry, or the streak of an automatic restart this swap stops or whose restart it takes off
+    /// a retirement, so nothing starts the old files during the write. A taken retry comes back in
+    /// [`super::FileSwap::retry`] so a swap that leaves the install unchanged can restore it.
+    pub fn begin_file_swap(&mut self, id: &str, stop_running: bool) -> super::FileSwap {
         let swapping = stop_running && self.is_running(id);
+        let retirement_restart = self.take_file_restart(id);
+        let retry = self.take_respawn_retry(id, swapping || retirement_restart);
         if swapping {
             self.start_tracker.cancelled(id);
             if let Some(process) = self.processes.remove(id) {
@@ -290,7 +300,60 @@ impl PluginManager {
             }
             self.forget_plugin_runtime(id, "plugin swap restart");
         }
-        (swapping, restart)
+        super::FileSwap {
+            swapping,
+            restart: retry.is_some() || retirement_restart,
+            retry,
+        }
+    }
+
+    /// Windows locks executable images and working directories until the child exits.
+    /// Poll from separate requests so the host loop can keep servicing shutdown.
+    #[cfg(any(windows, test))]
+    pub fn prepare_terminal_write(&mut self, id: &str) -> bool {
+        if self.is_running(id) {
+            let generation = self.start_status(id).map_or(0, |s| s.generation);
+            if self.begin_file_swap(id, true).swapping {
+                self.terminal_swaps.insert(id.to_owned(), generation);
+            }
+        }
+        self.poll_file_retirement(id)
+    }
+
+    /// Recheck discovery and user intent before starting a previously live generation.
+    #[cfg(any(windows, test))]
+    pub fn finish_terminal_write(&mut self, id: &str, restart: bool) -> Option<u64> {
+        let generation = self.terminal_swaps.remove(id)?;
+        if !restart
+            || self.is_running(id)
+            || self.config.is_disabled(id)
+            || !self.packages.iter().any(|p| p.manifest.id == id)
+            || self
+                .start_status(id)
+                .is_some_and(|s| s.generation != generation)
+        {
+            return None;
+        }
+        self.start_one_enabled(id);
+        Some(generation)
+    }
+
+    /// A terminal commit has already replaced the files. Restart only a previously live,
+    /// still approved and enabled package, after the old generation is gone.
+    pub fn retire_replaced_installation(&mut self, id: &str, restart: bool) -> bool {
+        if restart
+            && !self.config.is_disabled(id)
+            && self.packages.iter().any(|pkg| pkg.manifest.id == id)
+            && let Some(process) = self.processes.remove(id)
+        {
+            self.start_tracker.cancelled(id);
+            self.retire_process(id, process, true);
+            self.forget_plugin_runtime(id, "terminal update");
+            true
+        } else {
+            self.begin_file_swap(id, true);
+            false
+        }
     }
 
     /// Report whether this completion actually started a new process, excluding an existing one.
@@ -392,9 +455,20 @@ impl PluginManager {
             );
             return;
         }
+        self.start_at_boot(&to_start);
+    }
+
+    /// 부팅 기동. 그 기동의 실패는 자동 재시작과 같이 연속 실패로 세어 다시 띄운다(manager::respawn).
+    pub(super) fn start_at_boot(&mut self, ids: &[String]) {
         self.ensure_listener();
-        for id in &to_start {
+        for id in ids {
+            // 이미 떠 있는 세대는 사용자 enable·요청별 기동이 띄운 것이다. 그 실패는 부팅 기동으로 세지 않는다.
+            if self.processes.contains_key(id) {
+                continue;
+            }
+            self.begin_respawn_streak(id);
             self.start_enabled_package(id);
+            self.end_streak_without_start(id);
         }
         // GUI 부팅 워커에서 연결을 먼저 기다려, 이후 hello 대기 시간을 연결에 쓰지 않는다.
         self.wait_for_connections();
@@ -518,12 +592,15 @@ impl PluginManager {
             Some(l) => l,
             None => {
                 tracing::warn!("plugin '{}' start skipped — no listener", pkg.manifest.id);
+                // 부팅·자동 재시작의 기동이면 다시 띄울 때 listener 를 다시 연다(start_if_still_wanted).
+                let now = Instant::now();
+                let auto_disabled = self.note_respawn_failure(&pkg.manifest.id, false, now);
                 self.start_tracker.failed(
                     &pkg.manifest.id,
                     super::FailureKind::SpawnFailed,
                     "the plugin host listener is not available".to_string(),
-                    None,
-                    Instant::now(),
+                    auto_disabled,
+                    now,
                 );
                 return;
             }
@@ -539,6 +616,7 @@ impl PluginManager {
         ) {
             Ok(p) => {
                 self.start_tracker.spawned(&pkg.manifest.id, generation);
+                self.record_start(pkg);
                 self.on_plugin_spawn_success(pkg, p)
             }
             Err(e) => {
@@ -575,14 +653,14 @@ impl PluginManager {
             };
             self.emit_host_event("plugin.error", &payload, EventScope::System);
         }
-        let auto_disabled = self.record_spawn_failure(plugin_id);
-        self.start_tracker.failed(
-            plugin_id,
-            kind,
-            e.to_string(),
-            auto_disabled,
-            Instant::now(),
-        );
+        let now = Instant::now();
+        let mut auto_disabled = self.record_spawn_failure(plugin_id);
+        // 자동 재시작의 기동이면 한도 전까지 다시 띄우고, 한도에 닿으면 자동 비활성화한다.
+        if let Some(n) = self.note_respawn_failure(plugin_id, auto_disabled.is_some(), now) {
+            auto_disabled = Some(n);
+        }
+        self.start_tracker
+            .failed(plugin_id, kind, e.to_string(), auto_disabled, now);
     }
 
     /// 실패를 세고, 이 실패로 자동 비활성화했으면 누적 실패 수를 돌려준다.
@@ -701,6 +779,7 @@ impl PluginManager {
             anyhow::bail!("plugin generation is still retiring");
         }
         self.auto_disabled.remove(plugin_id);
+        self.end_respawn_streak(plugin_id);
         self.start_tracker.reset_reporting(plugin_id);
         self.recompute_extensions();
         // file_format / file_handler 두 registry 에 plugin 의 contribute 등록.
@@ -720,6 +799,9 @@ impl PluginManager {
         }
 
         if !self.processes.contains_key(plugin_id) {
+            // 전체 기동(`discover_and_start`)을 거치지 않은 매니저(헤드리스의 메타데이터만 준비한 매니저)에서도 기동
+            // 기록으로 만드는 설정 경고가 이 플러그인의 문장·항목 이름을 쓰도록 번역을 먼저 준비한다.
+            self.register_package_i18n(&pkg);
             self.ensure_listener();
             self.start_plugin_internal(&pkg);
         }
@@ -754,8 +836,9 @@ impl PluginManager {
         }
         self.recompute_extensions();
         let was_running = self.processes.contains_key(plugin_id);
-        // 결과가 나기 전의 기동은 취소로 끝낸다.
+        // 결과가 나기 전의 기동은 취소로 끝낸다. 자동 재시작의 재시도도 거둔다.
         self.start_tracker.cancelled(plugin_id);
+        self.end_respawn_streak(plugin_id);
         // 회수는 별도 스레드에서 진행하며 기존 재시작 예약은 취소한다.
         if let Some(proc) = self.processes.remove(plugin_id) {
             self.retire_process(plugin_id, proc, false);
@@ -786,7 +869,12 @@ impl PluginManager {
         // 거둔다(`reclaim_requests_sent_to`).
         self.cancel_pending_namespace_calls(plugin_id, reason);
         self.plugin_buffers.remove(plugin_id);
+        self.forget_copied_texts(plugin_id);
+        self.forget_edit_requests(plugin_id);
         self.settings_pages.unregister_plugin(plugin_id);
+        // 새 프로세스는 시작할 때 팝업을 다시 선언한다.
+        self.forget_popup_decls(plugin_id);
+        self.forget_banners(plugin_id);
         // 다음 hello에서 권한과 설정 페이지 등을 다시 등록할 수 있게 한다.
         self.registered_plugins.remove(plugin_id);
     }
@@ -838,6 +926,9 @@ impl PluginManager {
         if self.processes.contains_key(plugin_id) {
             return Ok(());
         }
+        // 교체한 번들은 언어 파일도 바뀌었을 수 있다. 기동 기록으로 만드는 설정 경고가 새 패키지의
+        // 항목 이름·규칙 문장을 쓰도록 띄우기 전에 그 번역을 등록한다. 내용이 같으면 등록은 아무것도 하지 않는다.
+        self.register_package_i18n(&pkg);
         self.ensure_listener();
         self.start_plugin_internal(&pkg);
         if !self.processes.contains_key(plugin_id) {

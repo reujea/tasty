@@ -1,21 +1,26 @@
 # Tasty IPC METHOD_TABLE baseline — frozen at v0.7.0 (2026-06-04).
 #
 # 본 파일은 0.7.0 시점의 IPC 메서드 목록이다. 여기 있는 이름이 METHOD_TABLE 에서
-# 사라지면 tests/api_baseline_0_7.rs 가 실패한다 — 의도하지 않은 제거를 검출하는 목록이다.
+# 사라지면 crates/tasty-ipc/tests/api_baseline_0_7.rs 가 실패한다 — 의도하지 않은 제거를 검출하는 목록이다.
 #
 # 의도한 제거·이름 변경을 낼지는 버전 단계와 관계없이 개발자가 판단한다. 낼 때는 같은 커밋에서
 # CHANGELOG.md 에 `(BREAK)` 로 적고, 이 파일에서 이름을 빼 아래에 사유를 남기고,
 # 시험의 BASELINE_METHOD_COUNT 를 고친다.
 # 정책: docs/dev-guide/api-conventions.md 「안정성 정책」.
 #
-# 보안 사유로 제거된 항목 (CHANGELOG.md 에 `(BREAK)` 로 적었다 —
+# 보안 사유로 제거된 항목 (docs/changelog/0.10.md 에 `(BREAK)` 로 적었다 —
 # api-conventions.md 「안정성 정책」):
 #   surface.raw_key            — macOS CGEventPost 로 OS 전역 키 주입.
 #   surface.switch_input_source — TISSelectInputSource 로 시스템 입력 소스 전환.
 # 둘 다 사용자 입력 재현이라 release 표면에 있어선 안 되는 것이 원칙이었고
 # (docs/principles/control-and-data.md), TerminalWrite 권한 plugin 에까지 열려 있었다.
 # debug 전용 local_only() 로 옮겼다 — docs/dev-guide/plugin-permissions.md#사용자-입력-재현.
+#
+# 의도해 제거한 항목 (docs/changelog/0.14.md 에 `(BREAK)` 로 적었다):
+#   plugin.grant, plugin.revoke, plugin.permissions — 플러그인 권한 승인을 없앴다.
+#   플러그인은 plugin_callable 메서드를 승인 없이 부른다(docs/dev-guide/plugin-permissions.md).
 
+# image.open과 image.list는 종류 인자를 받는 surface.file.open과 surface.file.list로 이전했다.
 agent.barrier_await
 agent.barrier_create
 agent.barrier_delete
@@ -60,9 +65,7 @@ hook.list
 hook.set
 hook.unset
 image.export_png
-image.list
 image.next
-image.open
 image.paste
 image.prev
 image.save
@@ -131,15 +134,12 @@ plugin.audit_summary
 plugin.disable
 plugin.enable
 plugin.extension.list
-plugin.grant
 plugin.grant_agent_permission
 plugin.install
 plugin.list
 plugin.list_agent_permissions
-plugin.permissions
 plugin.remove
 plugin.request_permission
-plugin.revoke
 plugin.revoke_agent_permission
 plugin.show
 popup.close

@@ -9,11 +9,11 @@ use serde_json::json;
 use crate::protocol::{self, IpcCallResult, PluginRequest};
 use tasty_ipc::protocol::JsonRpcResponse;
 use tasty_ipc::server::send_response;
-use tasty_plugin_manifest::{HookMode, IpcHookDecl, Permission};
+use tasty_plugin_manifest::{HookMode, IpcHookDecl};
 
 use super::{
     FinalCaller, HOOK_FAIL_BACKOFF, HOOK_FAIL_LIMIT, NAMESPACE_CALL_TIMEOUT, PendingPluginCall,
-    PendingRequest, PendingRequestKind, PluginManager,
+    PendingRequest, PendingRequestKind, PluginManager, PluginReplyError,
 };
 
 impl PluginManager {
@@ -65,6 +65,67 @@ impl PluginManager {
         }
     }
 
+    /// 호출의 회신을 송신 큐에 넣고 그 결과를 돌려준다. 회신을 보낸 뒤에만 할 일이 있는 호출자가 쓴다.
+    /// 처리하는 사이에 process가 바뀌었으면 넣지 않는다. 실패는 경고 한 줄을 남긴다.
+    pub fn try_send_plugin_call_result(
+        &mut self,
+        call: &PendingPluginCall,
+        result: Option<serde_json::Value>,
+        error: Option<String>,
+        code: Option<i32>,
+    ) -> Result<(), PluginReplyError> {
+        let plugin_id = &call.plugin_id;
+        let Some(process) = self
+            .processes
+            .get(plugin_id)
+            .filter(|process| process.reply_binding().ptr_eq(&call.binding))
+        else {
+            tracing::warn!(
+                "plugin {plugin_id}: ipc.result for call {} not sent: the plugin process changed",
+                call.call_id
+            );
+            return Err(PluginReplyError::BindingChanged);
+        };
+        let req = self.ipc_result_request(call.call_id, result, error, code);
+        process.try_send_request(req).map_err(|e| {
+            tracing::warn!("plugin {plugin_id}: failed to send ipc.result: {e}");
+            PluginReplyError::Send(e)
+        })
+    }
+
+    /// [`Self::try_send_plugin_call_result`]에 라우터 응답을 그대로 넘긴다. 오류 코드도 유지한다.
+    pub fn try_send_plugin_call_response(
+        &mut self,
+        call: &PendingPluginCall,
+        response: JsonRpcResponse,
+    ) -> Result<(), PluginReplyError> {
+        let (result, error, code) = match response.error {
+            Some(error) => (None, Some(error.message), Some(error.code)),
+            None => (response.result, None, None),
+        };
+        self.try_send_plugin_call_result(call, result, error, code)
+    }
+
+    fn ipc_result_request(
+        &self,
+        call_id: u64,
+        result: Option<serde_json::Value>,
+        error: Option<String>,
+        error_code: Option<i32>,
+    ) -> PluginRequest {
+        PluginRequest::new(
+            protocol::METHOD_IPC_RESULT,
+            serde_json::to_value(IpcCallResult {
+                call_id,
+                result,
+                error,
+                error_code,
+            })
+            .unwrap_or(serde_json::Value::Null),
+            self.next_request_id.fetch_add(1, Ordering::Relaxed),
+        )
+    }
+
     /// 라우터 결과를 plugin에 전달한다. 원래 JSON-RPC 오류 코드도 유지한다.
     /// 코드 없는 내부 오류에만 None을 사용한다.
     pub fn send_ipc_result(
@@ -75,17 +136,7 @@ impl PluginManager {
         error: Option<String>,
         error_code: Option<i32>,
     ) {
-        let req = PluginRequest::new(
-            protocol::METHOD_IPC_RESULT,
-            serde_json::to_value(IpcCallResult {
-                call_id,
-                result,
-                error,
-                error_code,
-            })
-            .unwrap_or(serde_json::Value::Null),
-            self.next_request_id.fetch_add(1, Ordering::Relaxed),
-        );
+        let req = self.ipc_result_request(call_id, result, error, error_code);
         if let Some(proc) = self.processes.get(plugin_id)
             && let Err(e) = proc.try_send_request(req)
         {
@@ -618,7 +669,7 @@ impl PluginManager {
         }
     }
 
-    /// 소유·caller 권한을 확인한 뒤 활성 owner만 준비한다. 성공 시 owner id를 반환.
+    /// 소유자를 확인하고 자기 namespace 호출을 거절한 뒤 활성 owner만 준비한다. 성공 시 owner id를 반환.
     /// 실패 시 (JSON-RPC code, message) 페어를 반환.
     pub(super) fn validate_namespace_call(
         &mut self,
@@ -629,32 +680,21 @@ impl PluginManager {
             .namespaces_read()
             .resolve(method)
             .map(str::to_string)
-            .ok_or_else(|| (-32601, format!("method '{method}' not found")))?;
-        if let Some(caller) = caller_plugin_id {
-            if caller == plugin_id {
-                return Err((
-                    -32001,
-                    format!("plugin '{caller}' cannot invoke its own namespace method '{method}'"),
-                ));
-            }
-            let prefix = method.split('.').next().unwrap_or("");
-            let required = Permission::IpcInvoke(prefix.to_string());
-            let allowed = self
-                .plugin_permissions
-                .get(caller)
-                .map(|set| set.contains(&required))
-                .unwrap_or(false);
-            if !allowed {
-                return Err((
-                    -32001,
-                    format!(
-                        "permission_denied: plugin '{caller}' lacks 'ipc.invoke:{prefix}' \
-                         permission for namespace method '{method}'"
-                    ),
-                ));
-            }
+            .ok_or_else(|| {
+                (
+                    tasty_ipc::protocol::METHOD_NOT_FOUND,
+                    format!("method '{method}' not found"),
+                )
+            })?;
+        if let Some(caller) = caller_plugin_id
+            && caller == plugin_id
+        {
+            return Err((
+                -32001,
+                format!("plugin '{caller}' cannot invoke its own namespace method '{method}'"),
+            ));
         }
-        // Does not enable, install, grant, or restart an already running owner.
+        // Does not enable, install, or restart an already running owner.
         self.start_one_enabled(&plugin_id);
         if !self.processes.contains_key(&plugin_id) {
             return Err((-32002, format!("plugin '{plugin_id}' is not running")));

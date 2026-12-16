@@ -3,7 +3,7 @@
 - **Status**: Implemented
 - **주체**: 로컬 사용자(GUI 직접) · AI Agent(IPC/CLI 로 ID 지정 조작) · 원격 접속 사용자(surface/workspace 점유)
 - **설계**: 없음
-- **코드**: `crates/tasty-model/` (`workspace.rs`/`pane.rs`/`tab.rs`/`surface_layout.rs`/`pane_tree.rs`), `crates/tasty-core/src/state.rs` (`CoreState`), `src/runtime/engine_session.rs` (`EngineSession`), `src/state/navigation.rs` (View 선택 `NavigationState`), `src/state/` (`workspace.rs`/`pane.rs`/`tab.rs` 요청 구성)
+- **코드**: `crates/tasty-model/` (`workspace.rs`/`pane.rs`/`tab.rs`/`surface_layout.rs`/`pane_tree.rs`), `crates/tasty-core/src/tree/state.rs` (`CoreState`), `src/runtime/engine_session.rs` (`EngineSession`), `crates/tasty-model/src/layout/selection.rs` (트리 노드의 선택 칸), `src/state/layout/navigation.rs` (View 선택 연산 `NavigationState`), `src/state/layout/` (`workspace.rs`/`pane.rs`/`tab.rs` 요청 구성)
 - **화면**: [아래 절](#화면)
 
 ## 목적
@@ -21,42 +21,44 @@ CoreState
 └── Workspace          (Vec — 사이드바로 전환)
     └── PaneNode        ← 상위 레이아웃: Pane 들의 이진 분할 트리 (탭 무관)
         └── Pane         (탭 바 하나를 가진 화면 영역)
-            └── Tab       (Vec — active_tab 하나가 활성)
+            └── Tab       (Vec — 선택 탭은 pane 노드의 선택 칸)
                 └── SurfaceLayout   ← 하위 레이아웃: Surface 들의 이진 분할 트리 (탭 종속)
-                    └── SurfaceDescriptor  (leaf — surface ID 와 kind)
+                    └── SurfaceLeaf  (leaf — SurfaceDescriptor(surface ID 와 kind)와 실행 객체 칸)
 ```
 
-이 트리는 구조만 가진다. 실행 자원과 관측값, 사용자의 선택은 다른 소유자에 있다.
+이 트리는 구조와 leaf 의 실행 객체 칸, 노드의 선택 칸을 가진다. 그 밖의 실행 자원과 관측값은 다른 소유자에 있다.
 
 | 상태 | 소유자 |
 |---|---|
 | 구조 트리(워크스페이스·pane·탭·분할·leaf) | `CoreState` — journal 이 확정한 projection |
-| surface 실행 객체(`Surface` trait 구현), PTY, kind registry | `EngineSession` 의 runtime(`EngineRuntime`) |
+| surface 실행 객체(`Surface` trait 구현) | `CoreState` 구조 트리 leaf 의 객체 칸 |
+| PTY, kind registry | `EngineSession` 의 runtime(`EngineRuntime`) |
 | 탭 제목 관측값(OSC 제목·cwd 이름), 점유, 알림, busy | `EngineSession.live`(`LiveDomainState`, `src/core/live.rs`) |
-| 선택된 워크스페이스·pane·탭·surface, 분할 노드별 선택 힌트 | View 의 `NavigationState`(`src/state/navigation.rs`) — 창마다 따로 둔다 |
+| 선택된 워크스페이스·pane·탭·surface, 분할 노드별 선택 힌트 | 세션 트리 노드의 선택 칸 — 창마다 세션 트리가 따로라 창마다 따로다. 쓰기는 View 의 `NavigationState`(`src/state/layout/navigation.rs`) 연산만 한다 |
 
-선택이 View 에 있는 이유와 ID 지정 원칙은 [포커스 정책 (운영 상세)](../../design/policies/focus.md)에 있다.
+선택을 구조가 아닌 칸으로 두는 이유와 ID 지정 원칙은 [포커스 정책 (운영 상세)](../../design/policies/focus.md)에 있다.
 
 ### Workspace
 
 MainView 의 최상위 컨테이너. 한 MainView 가 **여러 개**를 갖고 사이드바에서 전환한다.
 
-- 필드: `id` · `name` · `subtitle` · `description` · 상위 레이아웃 `PaneNode` · `attach_mapping`(원격 attach 매핑, 있으면 활성화 시 자동 attach) · `mirror`(원격을 attach 한 client mirror 인지 — 사이드바 REMOTE 표시/레일 corner chip 으로 구분) · `category`(사이드바 카테고리).
-- 포커스된 Pane 은 워크스페이스 필드가 아니라 View 의 `NavigationState` 가 워크스페이스마다 기억한다 — 전환해도 각자의 포커스가 보존된다.
-- 변형: 일반 워크스페이스 / **mirror 워크스페이스**(원격 attach 의 client측). mirror 는 런타임 전용(영속 안 함, 재시작 시 재attach), attach 의 점유 모델은 [actors](../../concepts/actors.md#점유-occupation-모델).
+- 필드: `id` · `name` · `subtitle` · `description` · 상위 레이아웃 `PaneNode` · `mirror`(원격을 attach 한 client mirror 인지 — 사이드바 REMOTE 표시로 구분) · `remote_row`(저장된 원격 행의 연결 대상, attach 프로필과 원격 workspace id) · `category`(사이드바 카테고리).
+- 포커스된 Pane 은 워크스페이스의 구조 필드가 아니라 워크스페이스 노드의 선택 칸이 기억한다 — 전환해도 각자의 포커스가 보존된다.
+- 변형: 일반 워크스페이스 / **mirror 워크스페이스**(원격 attach 의 client측). mirror 의 형상은 런타임 전용이고, 원격 연결 팝업에서 붙인 mirror 는 [저장된 원격 행](../remote-attach/index.md#저장된-원격-행과-mirror-내용)으로 남아 재시작 뒤 다시 연결한다, attach 의 점유 모델은 [actors](../../concepts/actors.md#점유-occupation-모델).
 
 ### Pane — 상위 레이아웃 (탭 무관)
 
 Pane 은 **독립적인 탭 바를 가진 화면 영역**이다. Workspace 안에서 Pane 들의 배치는 `PaneNode` 이진 트리(`Leaf(Pane)` | `Split { direction, ratio, first, second }`)로 결정되고, **탭 전환과 무관하게 고정**된다 — tmux 의 "분할이 window 에 고정" 에 대응.
 
 - 필드: `id` · `tabs: Vec<Tab>`. 탭 바 가로 스크롤은 도메인 Pane과 별도로 View가 pane ID별 논리 픽셀 값으로 소유한다.
-- 탭 동작: 추가(`add_*_tab`, 활성/백그라운드) · 닫기(`close_tab`/`close_tab_by_id` — **마지막 탭은 못 닫음**, `active_tab` 은 제거 위치 기준으로 자동 보정돼 보던 탭을 계속 가리킨다) · 전환(`goto_tab`/`next_tab`/`prev_tab`) · 이동(`move_tab`, `active_tab` 자동 보정).
+- 탭 동작: 추가(사용자 생성은 새 탭 선택, 에이전트 생성은 선택 유지) · 닫기(**마지막 탭은 못 닫음** — 구조 명령의 `close_facts`가 거절한다) · 전환 · 이동. 선택 탭은 Pane 구조가 아니라 pane 노드의 선택 칸에 있고 닫기·이동 뒤에도 살아 있는 선택 ID를 유지한다. 상태 축과 전이는 [pane 상태 모델](../../concepts/state-model/pane.md)에 있다.
 - **활성 탭 추종 스크롤**: 탭이 많아 탭 바에 좌우 화살표가 뜬 상태에서 전환(단축키·클릭 공통)하거나 pane 이 리사이즈돼 활성 탭이 뷰포트 밖으로 밀려나면 View의 pane ID별 `tab_bar_scroll`을 자동 보정해 다시 보이게 한다(`src/adapters/ui/tab_bar.rs` `TabBarAction::AutoScrollToActiveTab`). 활성 인덱스/지오메트리가 실제로 바뀐 시점에만 보정하므로, 사용자가 화살표로 수동 스크롤해 둔 상태(활성 탭 불변)는 덮어쓰지 않는다.
+- **키보드 정지점 아님**: 탭 바의 탭·닫기·스크롤 표지·+·오른쪽 아이콘은 포인터 입력만 받는다. Tab·Shift+Tab 포커스가 들르지 않고 포커스 링도 그리지 않으며, 키 입력은 pane 내용으로 간다(디자인 소스 vendor/README.md "States via overlays", `src/adapters/ui/tab_bar.rs` `POINTER_CLICK`).
 - 분할(상위): `PaneNode::split_pane_in_place` 로 Pane 을 좌우/상하로 쪼갠다. 새 Pane 의 PTY 는 구조 변경 *전에* 미리 생성(트리가 빈 store 상태를 보지 않도록).
 
 ### Tab — 하위 레이아웃 (탭 종속)
 
-Pane 안의 탭 하나. 내부에 Surface 들의 `SurfaceLayout` 이진 트리(`Leaf(SurfaceDescriptor)` | `Split { direction, ratio, first, second, node_id }`)를 가진다. `node_id` 는 실행 중에만 안정적인 분할 노드 식별자이며, 어느 쪽을 선택했는지는 View 가 이 ID 로 기억한다. **탭을 전환하면 이 분할 전체가 함께 전환**된다 — iTerm2 의 "분할이 tab 에 종속" 에 대응.
+Pane 안의 탭 하나. 내부에 Surface 들의 `SurfaceLayout` 이진 트리(`Leaf(SurfaceLeaf)` | `Split { direction, ratio, first, second, node_id }`)를 가진다. `node_id` 는 실행 중에만 안정적인 분할 노드 식별자이며, 어느 쪽을 선택했는지는 이 분할 노드의 힌트 칸이 기억한다. **탭을 전환하면 이 분할 전체가 함께 전환**된다 — iTerm2 의 "분할이 tab 에 종속" 에 대응.
 
 - 필드: `id` · `name`(자동 생성, 예 "Shell") · `explicit_name`(명시 지정 — 최우선) · `layout_opt`(`SurfaceLayout`. 구조 변경 중에만 비어 있다).
 - **표시명 우선순위**: `explicit_name` > OSC 제목 > cwd 이름 > `name`(`Tab::display_name`). OSC 제목과 cwd 이름은 탭이 아니라 surface 마다 `LiveDomainState.surface_titles` 에 관측값으로 저장된다(`refresh_tab_osc_title` · `refresh_tab_display_name`). cwd 변경 시 shell prompt 가 새 OSC title 을 보내면 cwd가 반영. `explicit_name` 은 cwd/OSC 로 덮이지 않음(에이전트 `tab.create --name`).
@@ -69,7 +71,7 @@ Pane 안의 탭 하나. 내부에 Surface 들의 `SurfaceLayout` 이진 트리(`
 
 ### Surface
 
-Tab 의 SurfaceLayout 트리 leaf, 최하위 컨테이너. 트리에는 고유 `surface_id` 와 **타입(kind)** 만 담은 `SurfaceDescriptor` 가 있고, 실행 객체는 runtime 이 같은 ID 로 가진다. 실행 객체가 구현하는 `Surface` trait 의 핵심: `kind()`(불변 식별자) · `type_name()`(표시 라벨) · `surface_id()` · `source_cwd()`(새 surface 생성 시 상속할 시작 cwd — Surface cwd invariant, [`design/policies/cwd` Surface cwd invariant](../../design/policies/cwd.md#surface-cwd-invariant)) · `display_name()`. 닫기/포커스/리스트 동작은 타입과 무관하게 동일하다.
+Tab 의 SurfaceLayout 트리 leaf, 최하위 컨테이너. 트리 leaf 는 고유 `surface_id` 와 **타입(kind)** 만 담은 `SurfaceDescriptor` 와 실행 객체 칸을 가진다. 실행 객체가 구현하는 `Surface` trait 의 핵심: `kind()`(불변 식별자) · `type_name()`(표시 라벨) · `surface_id()` · `source_cwd()`(새 surface 생성 시 상속할 시작 cwd — Surface cwd invariant, [`design/policies/cwd` Surface cwd invariant](../../design/policies/cwd.md#surface-cwd-invariant)) · `display_name()`. 닫기/포커스/리스트 동작은 타입과 무관하게 동일하다.
 
 #### 아직 콘텐츠가 없는 자리
 
@@ -95,32 +97,32 @@ Tab 의 SurfaceLayout 트리 leaf, 최하위 컨테이너. 트리에는 고유 `
 | `markdown` | Remote | `com.tasty.markdown` plugin (`rendering=webview`) | 네이티브 WebView overlay — plugin 이 sanitize HTML 문서 생성(`RemoteSurface`) | [WebView 호스트 계약](../../design/systems/webview.md). 대용량/파일열기 확인 popup 2개는 surface 가 아니라 egui-mesh popup 기여 |
 | `image` | EguiMesh | `com.tasty.image` plugin (`rendering=egui-mesh`) | plugin 자가 렌더 mesh (비트맵=egui 텍스처) | egui-mesh 등록(api_version·이름 충돌) |
 | `explorer` | Explorer | **host 내장** | egui | host builtin surface |
-| `dag_graph` | DAG | **host 내장** | egui | agent task DAG 뷰 ([agent-collaboration](../agent-collaboration/index.md)) |
+| `workflow_graph` | workflow | **host 내장** | egui | agent workflow 뷰 ([agent-collaboration](../agent-collaboration/index.md)) |
 | `html` | Remote | `com.tasty.html` plugin (`rendering=webview`) | 네이티브 WebView overlay (`RemoteSurface`) | plugin 은 URL/navigation 만 제어 |
-| `mesh_demo` | EguiMesh | `com.tasty.mesh-demo` plugin (`rendering=egui-mesh`) | plugin 자가 렌더 mesh | 개발/검증용. 매니페스트가 `bundle = false` 라 배포 패키징에는 안 들어간다 |
 
-- **host 내장**은 `register_builtin_kinds`(`terminal`/`empty`/`explorer`/`dag_graph`) 가 부팅 시 등록.
-- **egui-mesh plugin surface**(`image`, 개발용 `mesh_demo`)는 매니페스트의 `[[surface_kinds]]` 가 `rendering="egui-mesh"` 로 선언하고 api_version 이 일치하며 kind 이름이 host 내장·다른 plugin 의 등록과 충돌하지 않으면 `EguiMeshSurface` stand-in 으로 등록된다. 커스텀 plugin 도 같은 조건이다 — 콘텐츠는 plugin 프로세스가 tessellate 한 mesh 를 host 가 합성 (docs/dev-guide/egui-mesh-channel.md). markdown 의 확인 popup 2개는 같은 egui-mesh 채널을 쓰지만 `[[contributes.popup]]` 기여이며 surface kind 로 등록되지 않는다([popup 구현](../../dev-guide/popup-implementation.md)).
+- **host 내장**은 `register_builtin_kinds`(`terminal`/`empty`/`explorer`/`workflow_graph`) 가 부팅 시 등록.
+- **egui-mesh plugin surface**(`image`)는 매니페스트의 `[[surface_kinds]]` 가 `rendering="egui-mesh"` 로 선언하고 api_version 이 일치하며 kind 이름이 host 내장·다른 plugin 의 등록과 충돌하지 않으면 `EguiMeshSurface` stand-in 으로 등록된다. 커스텀 plugin 도 같은 조건이다 — 콘텐츠는 plugin 프로세스가 tessellate 한 mesh 를 host 가 합성 (docs/dev-guide/egui-mesh-channel.md). markdown 의 확인 popup 2개는 같은 egui-mesh 채널을 쓰지만 플러그인 시작 시 `popup.declare`로 등록하며 surface kind 로 등록되지 않는다([popup 구현](../../dev-guide/popup-implementation.md)).
 - **webview plugin**(`html`/`markdown`)은 `RemoteSurface` stand-in 위에 host 가 native WebView overlay 를 자동 관리한다. `html` 은 `webview.set_url` IPC 로 URL/navigation 만 제어하고, `markdown` 은 plugin 이 직접 sanitize 된 HTML 문서 전체를 생성해 로드시킨다([WebView 호스트 계약](../../design/systems/webview.md)).
   - **overlay 생성에 실패하면 그 surface 는 비어 있고, 앱은 계속 돈다.** 실패는 두 종류로 갈린다 — 다음 시도에 달라질 수 있는 것(서버 자원 고갈 등)은 상한까지 다시 시도하고, 이 프로세스에서 달라지지 않는 것(창 종류·라이브러리 부재 등)은 한 번에 포기한다. 어느 쪽이든 시도 횟수에 상한이 있어 실패가 무한히 반복되지 않는다. 로그에는 첫 실패와 포기하는 순간만 남고, 포기 줄이 실제로 몇 번 시도했는지를 적는다. 그 surface 를 닫았다 다시 열면 시도 예산도 새로 생긴다. 근거·재검토 조건은 [WebView 호스트 계약](../../design/systems/webview.md).
   - webview kind 는 **탭 내부 분할(SurfaceGroup)의 어느 leaf 에서도** 동작한다. host 는 탭의 `SurfaceLayout` 트리 전체를 순회해 URL 을 가진 leaf 마다 overlay 를 만들고(포커스 leaf 로 한정하지 않는다), overlay 의 bounds 는 pane 전체가 아니라 `SurfaceLayout::compute_rects` 가 준 **그 leaf 의 rect** 다 — 같은 탭의 옆 surface 를 덮지 않는다. Linux 에서는 overlay 가 leaf rect 를 꽉 채운다. native 창은 마우스를 직접 받으므로, pane·surface 분할선의 hit 띠(`DIVIDER_HIT_THRESHOLD` 양쪽)와 창 가장자리 리사이즈 밴드(`RESIZE_EDGE_MARGIN`, 최대화·전체화면이면 없음)에 겹치는 부분만 X input shape 에서 뺀다(`state::webview_edges`). 빼는 픽셀은 host 의 분할선·리사이즈 판정이 보는 픽셀과 같다. 그 띠의 포인터 입력은 host 가 받고, 띠 밖의 클릭·스크롤은 페이지로 간다. macOS 는 같은 구멍을 `KeyWebView` 의 `hitTest:` 에서 빼 그 띠의 포인터를 host 가 받는다(그림은 그대로). 그래서 webview 옆 분할선을 틈이나 webview 쪽 띠에서 끌 수 있다. Windows 는 아직 input shape 에 해당하는 처리가 없다. macOS·Windows 는 leaf 의 변이 **pane 콘텐츠 영역 외곽에 닿을 때만** divider 드래그용 4px inset 을 두고 분할된 leaf 사이 내부 경계에는 divider gap 만 둔다. 그 OS 의 webview chrome 은 배경·테두리를 leaf 전체에 그리고 안내 글자는 WebView 가 덮는 영역 안으로 자르는 코드 경로를 쓴다(그 OS 실 기기에서는 미측정). `webview.set_url` / `webview.navigation_attempt` 의 surface 조회도 같은 기준이라 비포커스 leaf 도 도달한다.
 - 새 kind 는 `SurfaceKindRegistry` 에 동적 등록 — plugin 이 hello 후 추가 가능.
 - **등록된 kind 는 `surface.kinds` / `tasty list surface-kinds` 로 묻는다.** 이 조회가 읽는 것은 매니페스트가 아니라 `SurfaceKindRegistry` — 런타임의 사실이다. 여기 나오는 kind 가 정확히 `--type <kind>` 로 만들 수 있는 kind 이고(끄거나 지운 plugin 의 kind 는 곧바로 빠진다 — [플러그인 제작 가이드](../../dev-guide/plugin-development.md)), host 내장 4 종도 함께 나온다(그쪽은 plugin 이 아니라 어느 `plugin.*` 조회에도 안 나온다). 칸은 kind · 표시명 i18n 키 · icon · **실제** 렌더 경로(`rendering`: `host-egui`/`egui-mesh`/`webview`/`remote`) · 출처(`source`: `host`/`plugin` + `plugin_id`) · 필수 params 다.
 - **`plugin.show` 는 선언과 사실을 갈라 낸다.** `declared_rendering` 이 매니페스트가 요청한 값이고, `registered` 가 그 선언이 **이 plugin 의 것으로** 등록됐는지, `effective_rendering` 이 등록됐을 때 host 가 실제로 쓰는 경로다. kind 이름이 registry 에 있는데 소유자가 다르면(host 내장 kind 를 remote 로 재선언 · 다른 plugin 이 먼저 등록) `registered` 는 false 이고 소유자가 `registered_by`로 나온다. 헤드리스도 `webview`·`remote`·`egui-mesh` 선언을 GUI 와 같이 모두 등록한다(`src/boot/headless_plugins.rs` 의 `register_one_surface_kind` — 서버는 원문·제어를 맡고 렌더는 attach 한 클라이언트가 할 수 있다). 그래서 이 갈림은 kind 소유가 겹칠 때만 난다. `plugin.list` 는 여전히 kind **이름만** 배열로 준다.
-- kind 각각의 동작은 [Surface 종류](../../surfaces/index.md)(terminal/empty/explorer/dag_graph/markdown/image/html). 분류 축·렌더 분기 개념은 [concepts/plugins](../../concepts/plugins.md).
+- kind 각각의 동작은 [Surface 종류](../../surfaces/index.md)(terminal/empty/explorer/workflow_graph/markdown/image/html). 분류 축·렌더 분기 개념은 [concepts/plugins](../../concepts/plugins.md).
 
 ## 인터페이스
 
 - **AI Agent (IPC/CLI)**: 작업 영역의 도메인을 ID 로 직접 조작.
   - 생성: `tasty new workspace [--surface <S>]` · `tasty new tab --pane <P> [--type terminal|markdown|explorer|html|image]`. `--surface` 는 새 워크스페이스를 **그 surface 를 가진 창**에 만든다(IPC `workspace.create` 의 `surface_id` — 라우터가 주인 창을 고르고, 그 surface 를 가진 창이 없으면 포커스로 새지 않고 거절한다). 생략하면 사용자가 보고 있는 창이다([CLI 크레이트 내부 구조 — 세 갈래 대칭](../../dev-guide/cli-structure.md)). `--cwd` 를 생략한 terminal 워크스페이스는 `--surface` 를 주면 **그 surface** 의 cwd 를, 안 주면 그 창의 포커스 surface 의 cwd 를 상속한다(`inherit_cwd` 설정이 켜져 있을 때 · [CLI 크레이트 내부 구조 — 세 갈래 대칭](../../dev-guide/cli-structure.md)).
-    에이전트가 만든 탭은 kind 와 무관하게 선택되지 않는다 — pane 의 `active_tab` 과 포커스가 그대로다([focus 정책](../../design/policies/focus.md) "에이전트가 만든 탭과 선택").
+    IPC `workspace.create` 의 `inherit_cwd` 인자는 창 배치와 따로 상속 원본만 정한다. `{"surface": N}` 이면 surface N 의 위치를 잇고(이 인스턴스의 `inherit_cwd` 설정과 무관), `"none"` 이면 상속하지 않는다. N 은 요청을 처리하는 창이 아니라 어느 창(숨긴 창 포함)에 있어도 된다. 위치는 로컬 상속과 같은 규칙이다. 터미널은 셸 위치, explorer 는 root, 파일을 연 surface 는 그 파일의 폴더다. 어느 창에도 N 이 없거나 모르는 값이면 만들지 않고 거절한다. 생략하면 위 규칙이다. 원격 attach 팝업의 "+ 새 워크스페이스"가 client 의 선택을 원격에 전하는 데 쓴다([원격 attach](../remote-attach/index.md#원격-워크스페이스-추가-팝업-gui-picker--사용자-경로)). CLI 에는 이 인자의 플래그가 없다.
+    에이전트가 만든 탭은 kind 와 무관하게 선택되지 않는다 — pane 의 선택 탭과 포커스가 그대로다([focus 정책](../../design/policies/focus.md) "에이전트가 만든 탭과 선택").
   - 분할: `tasty split --level pane|surface [--surface <S>] [--pane <P>] [--direction …]` (상위/하위 레이아웃 각각, `--pane` 은 `--level pane` 전용).
   - 닫기: `tasty close tab|pane|surface --… <ID>` · `tasty close workspace --workspace <W>`(안의 모든 pane/tab/surface 포함) · `tasty close window --window <N>`.
     워크스페이스 닫기는 마지막 하나, mirror 워크스페이스, **원격 attach 가 하드 점유 중인 surface 를 든 워크스페이스**를 거부한다 — 창까지 없앨지는 별개의 결정이라 `close window` 로 명시하고(헤드리스는 `window.close` 가 없어 거절 문구가 그것을 권하지 않고 마지막 워크스페이스를 닫을 수 없다고만 말한다), mirror 는 attach 세션 쪽에서 거두며, 점유 중인 터미널은 그것을 쓰고 있는 원격 세션이 놓아야 닫힌다. **되돌릴 수 없다**(안의 터미널이 죽고 되돌리기 스택·스크롤백에 남지 않는다). 경계와 근거는 [포커스 정책 (운영 상세)](../../design/policies/focus.md).
     사용자가 보고 있지 않은 워크스페이스를 닫아도 화면에 있는 워크스페이스는 그대로다([포커스 독립성](../../design/policies/focus.md)).
   - 조회: `tasty list workspaces|panes|surfaces` · `tasty list tabs --pane <P>` (전 워크스페이스 순회, 포커스 무관 — [포커스 독립성](../../design/policies/focus.md#cliipc-포커스-독립-원칙)).
 - **사용자 트리거**: 단축키/마우스로 탭 추가·전환·이동, Pane/Surface 분할, 닫기. (단축키는 `KeybindingSettings` — 하드코딩 금지.)
-- **원격 / 점유**: **Workspace 와 Surface 는 점유(attach) 대상**이다. 원격 접속 사용자가 attach 로 배타 **점유**하면 그 대상은 점유자만 조작하고 로컬·AI 는 readonly 가 된다. 점유된 surface 는 트리에서 원본 kind(terminal)를 그대로 유지하고, 점유는 `OccupancyRegistry`(`is_hard_occupied`)가 추적하며 서버측은 readonly mirror 오버레이(`src/remote/readonly.rs`)로 렌더 + 로컬 입력을 차단한다(전용 트리 marker kind 없음). 점유된 워크스페이스는 mirror 면 사이드바의 하늘색 REMOTE 표시(레일=우하단 corner chip)로 구분된다. 동작은 [remote-attach](../remote-attach/index.md), 개념은 [actors 점유](../../concepts/actors.md#점유-occupation-모델).
+- **원격 / 점유**: **Workspace 와 Surface 는 점유(attach) 대상**이다. 원격 접속 사용자가 attach 로 배타 **점유**하면 그 대상은 점유자만 조작하고 로컬·AI 는 readonly 가 된다. 점유된 surface 는 트리에서 원본 kind(terminal)를 그대로 유지하고, 점유는 `OccupancyRegistry`(`is_hard_occupied`)가 추적하며 서버측은 readonly mirror 오버레이(`src/remote/readonly.rs`)로 렌더 + 로컬 입력을 차단한다(전용 트리 marker kind 없음). 점유된 워크스페이스는 mirror 면 사이드바의 하늘색 REMOTE 표시로 구분된다. 동작은 [remote-attach](../remote-attach/index.md), 개념은 [actors 점유](../../concepts/actors.md#점유-occupation-모델).
 
 ## split 명령
 
@@ -161,7 +163,7 @@ tasty split --level pane --surface this --type markdown --file /path/doc.md
 - 이미 하한보다 낮은 탐색기 칸(창이 작아서)은 지금 높이 아래로만 줄지 않으면 된다. 그래서 옆으로 나누는 split 처럼 높이가 바뀌지 않는 분할은 그대로 받는다. 분할선 드래그 하한과 같은 규칙이다.
 - 하한은 탐색기 칸에만 있다. 다른 종류의 칸은 분할선 드래그와 창 크기 변경에서 최소가 0 이다. 다만 탐색기가 걸린 새 분할(대상이나 새 칸이 탐색기)은 탐색기가 아닌 쪽 칸을 `split_sibling_min_height`(기본 56px = pane 탭 줄 28 + 한 줄 28, UI zoom 적용) 아래로 만들지 않는다. pane 분할은 탭 줄을 포함한 pane 높이로, surface 분할은 그 칸 높이로 잰다. 비율 0~1 안에서 모든 탐색기 칸의 하한과 이 최소를 함께 지키는 비율이 없으면 split 을 거절하고 레이아웃을 바꾸지 않는다. 예: 두 탐색기 칸이 모두 하한을 지킬 높이가 없을 때, 탐색기를 하한에 맞추면 다른 종류의 형제 칸이 56px 아래가 될 때. 탐색기가 걸리지 않은 분할은 비율을 고치지 않는다.
 - 거절 응답(IPC·CLI·plugin 등 에이전트 split): `-32602`, 메시지 `split refused: not enough room`, `error.data` `{"reason": "explorer_min_height", "explorer_min_height": <N>}`. `<N>` 은 UI zoom 을 곱한 하한(기본 180, 예: zoom 1.25 면 225)이며 `data` 에는 실수(`180.0`)로 실린다. CLI 는 이 메시지와 `data:` 줄을 stderr 에 내고 종료 코드 1 로 끝난다. 에이전트 split 의 거절은 토스트를 띄우지 않고 포커스도 바꾸지 않는다.
-- 분할 메뉴·단축키(사용자) split 이 거절되면 레이아웃은 그대로이고, 그 창에 info 토스트 "Not enough room to split this pane"(`toast.split_refused`, ko·ja 번역 있음)를 표준 토스트 표시 시간 동안 띄운다. 토스트 문구에는 숫자가 없다.
+- 분할 메뉴·단축키(사용자) split 이 거절되면 레이아웃은 그대로이고, 그 창에 info 토스트 "Not enough room to split this pane"(`toast.split_refused`, 모든 내장 언어 번역 있음)를 표준 토스트 표시 시간 동안 띄운다. 토스트 문구에는 숫자가 없다.
 - 픽셀 높이는 split 대상 칸이 속한 workspace 를 지금 보여 주는 창의 터미널 영역·탭 바 높이·배율로 계산한다. 그런 창이 여럿이면 배율을 걷어 낸 터미널 영역 넓이가 가장 큰 창으로 판정한다. 창이 journal 을 돌릴 때마다 창이 보여 주는 workspace 와 함께 엔진별로 기록하며 journal 에 저장하지 않는다. 그 workspace 를 보여 주는 창이 없으면(다른 workspace 를 보고 있거나 헤드리스) 하한 없이 0.5 로 나눈다. 칸 크기는 다음 레이아웃 패스의 기존 규칙을 따른다.
 - attach mirror 워크스페이스의 split 은 원격(서버) 엔진으로 넘어가므로 서버 창의 크기로 판정한다(서버에 그 엔진을 보여 주는 창이 없으면 하한 없이 0.5). client 창이 서버 창보다 낮으면 client 화면의 탐색기 칸은 180 아래로 보일 수 있다.
 - 창 크기 변경은 하한을 지키지 않는다([탐색기](../../surfaces/explorer/index.md)의 compact 상태가 그 경우를 맡는다).
@@ -196,7 +198,7 @@ source 별 `source_cwd()` 는 [cwd 정책](../../design/policies/cwd.md). 이 �
 ## 비-목표 (Out of scope)
 
 - **사이드바의 워크스페이스 목록/전환 UI** — [sidebar](../sidebar/index.md) 영역.
-- **탭 스트립의 시각/드래그 동작** — [`features/workspace-tabs/`](../workspace-tabs/index.md). 여기선 Pane 의 `tabs`/`active_tab` *도메인* 만.
+- **탭 스트립의 시각/드래그 동작** — [`features/workspace-tabs/`](../workspace-tabs/index.md). 여기선 Pane 의 `tabs` *도메인* 과 선택 탭의 의미만.
 - **상태바** — [`features/workspace-status-bar/`](../workspace-status-bar/index.md).
 - **터미널 PTY/그리드/스크롤백 내부** — surface 는 leaf marker 일 뿐, 터미널 데이터는 `TerminalStore`.
 - **attach/detach 실행 메커니즘** — surface 는 원본 kind 를 유지하고 점유는 `OccupancyRegistry` 로 추적; 점유 동작·실행은 [remote-attach](../remote-attach/index.md), 메커니즘은 [dev-guide/attach-behavior](../../dev-guide/attach-behavior.md).
@@ -207,7 +209,7 @@ source 별 `source_cwd()` 는 [cwd 정책](../../design/policies/cwd.md). 이 �
 - Given 사용자가 보던 탭이 있는 Pane When 에이전트가 `tasty new tab --pane <P> --type html|markdown|…` 로 탭을 만든다 Then `tasty list tree` 의 활성 탭과 focus 가 그대로이고, 단축키·메뉴로 사용자가 연 탭은 선택된다.
 - Given Pane 하나 When `tasty split --level pane --pane <P>` Then 워크스페이스에 Pane 이 둘이 되고 탭 전환과 무관하게 분할이 유지된다.
 - Given 탭 안 Surface 하나 When `tasty split --level surface --surface <S>` Then 그 탭에서만 Surface 가 둘이 되고, 다른 탭으로 전환하면 분할이 사라졌다 돌아온다.
-- Given Pane 모델에 마지막 탭 하나 When close_tab/close_tab_by_id 호출 Then 닫히지 않는다. surface 닫기에 따른 상위 pane 정리는 별도 닫기 경로다.
+- Given Pane 에 마지막 탭 하나 When 그 탭 닫기를 요청한다 Then 닫히지 않는다. surface 닫기에 따른 상위 pane 정리는 별도 닫기 경로다.
 - Given 사용자가 보고 있지 않은 탭 · Pane · 워크스페이스 When 그것이 닫힌다(에이전트 `tasty close`/`surface.close` 포함) Then 사용자가 보고 있던 대상은 그대로다 — 시야는 보던 대상 **자체**가 사라졌을 때만 움직인다 ([focus 정책](../../design/policies/focus.md) "삭제로 인한 인덱스 이동").
 - Given 비활성 탭에 터미널이 있는 상태로 저장한 레이아웃 When 앱을 다시 시작한다 Then 그 터미널은 `tasty list tree` 에서 `type:"Pending"`, `kind:"terminal"` 로 보고되고, 탭을 화면에 보이거나 `tasty wake --surface <ID>` 를 보내면 PTY 가 생긴다([empty surface](../../surfaces/empty/index.md)).
 - Given `--type markdown` 으로 만든 surface When `tasty list tree` Then `kind:"markdown"` 으로 보고된다.
@@ -216,9 +218,9 @@ source 별 `source_cwd()` 는 [cwd 정책](../../design/policies/cwd.md). 이 �
 
 ## 구현
 
-- 도메인 모델: `crates/tasty-model/` — `Workspace`(`workspace.rs`) · `Pane`+`PaneNode`(`pane.rs`/`pane_tree.rs`, 상위 레이아웃) · `Tab`(`tab.rs`) · `SurfaceLayout`(`surface_layout.rs`, 하위 레이아웃) · `SurfaceDescriptor` 값(`surface_descriptor.rs`). 실행 `Surface` trait과 구체 surface는 host runtime이 소유한다. markdown/image 는 별도 domain 타입이 아니라 image 는 host `src/runtime/egui_mesh_surface.rs`의 `EguiMeshSurface`(plugin 공용 mesh surface), markdown 은 `src/plugin_bridge/remote_surface.rs` 의 `RemoteSurface`(webview)로 구현된다.
+- 도메인 모델: `crates/tasty-model/` — `Workspace`(`workspace.rs`) · `Pane`+`PaneNode`(`pane.rs`/`pane_tree.rs`, 상위 레이아웃) · `Tab`(`tab.rs`) · `SurfaceLayout`(`surface_layout.rs`, 하위 레이아웃) · `SurfaceDescriptor` 값(`surface_descriptor.rs`)과 leaf 의 실행 객체 칸(`surface_leaf.rs`). 실행 `Surface` trait 은 `crates/tasty-model/`, 구체 surface 의 일부는 host 에 있고, 만든 객체는 leaf 의 칸이 소유한다. markdown/image 는 별도 domain 타입이 아니라 image 는 host `src/runtime/egui_mesh_surface.rs`의 `EguiMeshSurface`(plugin 공용 mesh surface), markdown 은 `src/plugin_bridge/remote_surface.rs` 의 `RemoteSurface`(webview)로 구현된다.
 - 이진 트리 공통: `binary_tree.rs` (`BinaryTree` trait — Pane/Surface 양쪽이 구현).
-- 보유/동작: `crates/tasty-core/src/state.rs`의 `CoreState`는 확정 구조를 제공하고, `src/runtime/engine_session.rs`의 `EngineSession`은 `runtime`·`remote`·`live`를 소유한다. 실행 surface/registry는 `EngineRuntime`, 점유는 `live.occupancy`에 있다. `src/state/`의 `workspace.rs`/`pane.rs`/`tab.rs`는 View 요청을 구성한다.
+- 보유/동작: `crates/tasty-core/src/tree/state.rs`의 `CoreState`는 확정 구조를 제공하고, `src/runtime/engine_session.rs`의 `EngineSession`은 `runtime`·`remote`·`live`를 소유한다. 실행 surface 객체는 `CoreState` 구조 트리 leaf 의 칸, registry 는 `EngineRuntime`, 점유는 `live.occupancy`에 있다. `src/state/layout/`의 `workspace.rs`/`pane.rs`/`tab.rs`는 View 요청을 구성한다.
 - 종류 레지스트리: `src/runtime/surface_registry/` (`register_builtin_kinds`, egui-mesh 등록 `egui_mesh.rs`), RemoteSurface: `src/plugin_bridge/remote_kind.rs`.
 
 ## 화면

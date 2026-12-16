@@ -278,7 +278,13 @@ pub(super) fn draw_plugins_subtab(
                 reset_hint: t("settings.keybindings.plugins.reset_hint"),
                 draft_hint: t("settings.keybindings.plugins.draft_hint"),
                 unrecognized: t("settings.keybindings.plugins.unrecognized_key"),
-                os_key_name: t("keys.os_key_name"),
+                os_key_name: t(if !cfg!(target_os = "macos") {
+                    "keys.os_key_name"
+                } else if general.mac_alt_key == "option" {
+                    "keys.os_key_name_macos_option_alt"
+                } else {
+                    "keys.os_key_name_macos_cmd_alt"
+                }),
                 press_key: t("settings.keybindings.hint_press_key"),
                 no_key: t("settings.keybindings.hint_none"),
                 add_hint: t("settings.keybindings.add_binding_button"),
@@ -617,7 +623,7 @@ mod tests {
     #[test]
     fn a_reserved_combo_becomes_a_warning_only_without_a_parse_problem() {
         let general = GeneralSettings::default();
-        let keys = vec!["ctrl+k".to_string(), "option+l".to_string()];
+        let keys = vec!["ctrl+k".to_string(), "extra+l".to_string()];
         let win =
             os_reserved_caption(&keys, Some(ReservedOs::Windows), &general).expect("Windows 예약");
         assert!(win.contains("+L") && !win.contains("{}"), "{win}");
@@ -627,7 +633,7 @@ mod tests {
         );
         assert_eq!(os_reserved_caption(&keys, None, &general), None);
 
-        let r = row(BindingMode::Independent, key(&["cmd+k", "option+l"]));
+        let r = row(BindingMode::Independent, key(&["cmd+k", "extra+l"]));
         assert!(matches!(
             state(&r, &Default::default()).problem(),
             Some(tasty_ui_widgets::KbPluginKeyProblem::OsKeyName { .. })
@@ -754,7 +760,7 @@ mod tests {
             Some(("com.tasty.clipboard-viewer", "clipboard.open_viewer"))
         );
         for other in [
-            "toggle_sidebar",
+            "toggle_left_sidebar",
             "script:abc",
             "__keybindings_import_migration",
         ] {
@@ -806,7 +812,7 @@ mod tests {
         let snap = snapshot(vec![r.clone()]);
         let mut draft = std::collections::BTreeMap::new();
         let mut rec = Some(RecordingSlot {
-            field_id: "toggle_sidebar".into(),
+            field_id: "toggle_left_sidebar".into(),
             idx: 0,
             field_kind: FieldKind::Combo,
         });

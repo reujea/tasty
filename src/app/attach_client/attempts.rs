@@ -2,7 +2,6 @@
 use super::pending::PendingMirrorInstall;
 use std::collections::HashMap;
 use tasty_remote::{
-    connection::ConnectionEpoch,
     outbound::{AttemptToken, Remote},
     pending_connection::ConnectionTicket,
 };
@@ -65,11 +64,11 @@ impl MirrorAttempts {
         remote: &mut Remote,
     ) {
         self.connections.retain(|ticket, pending| {
-            let replaced = (target.anchor.is_some() || target.reconnect.is_some())
+            let replaced = (target.row.is_some() || target.reconnect.is_some())
                 && pending.engine == target.engine
                 && pending.reconnect.as_ref().map(|(id, _)| *id)
                     == target.reconnect.as_ref().map(|(id, _)| *id)
-                && pending.anchor == target.anchor;
+                && pending.row == target.row;
             if replaced {
                 pending.cancel_run(REPLACED);
                 remote.cancel_connection(*ticket);
@@ -97,13 +96,38 @@ impl MirrorAttempts {
             .map(|(ticket, target)| (*ticket, target.clone()))
             .collect()
     }
-    pub(crate) fn installing_epoch(&self, workspace: u32, epoch: &ConnectionEpoch) -> bool {
-        self.connections.values().any(|pending| {
-            pending
-                .reconnect
-                .as_ref()
-                .is_some_and(|(id, pending_epoch)| *id == workspace && epoch.same(pending_epoch))
-        })
+    /// 행의 진행 중 시도(endpoint 해석·연결 대기)를 명시적 출처로 올린다. 사용자가 직접 요청한
+    /// 연결이 진행 중인 자동 시도에 합류할 때 쓴다.
+    pub(crate) fn mark_row_explicit(&mut self, row: u32) {
+        for target in self
+            .endpoints
+            .values_mut()
+            .chain(self.connections.values_mut())
+        {
+            if target.row == Some(row) {
+                target.explicit = true;
+            }
+        }
+    }
+    pub(crate) fn mark_user_connect(&mut self, row: u32) {
+        for target in self
+            .endpoints
+            .values_mut()
+            .chain(self.connections.values_mut())
+        {
+            if target.row == Some(row) {
+                target.user_connect = true;
+            }
+        }
+    }
+    /// 행의 진행 중 시도. 활성 endpoint 해석과 연결 대기만 본다.
+    pub(crate) fn row_attempts(&self, row: u32) -> impl Iterator<Item = &PendingMirrorInstall> {
+        self.endpoints
+            .iter()
+            .filter(|(token, _)| token.is_active())
+            .map(|(_, target)| target)
+            .chain(self.connections.values())
+            .filter(move |target| target.row == Some(row))
     }
 }
 
@@ -113,22 +137,29 @@ mod tests {
 
     fn target(
         engine: crate::runtime::engine_session::EngineId,
-        anchor: Option<u32>,
+        row: Option<u32>,
     ) -> PendingMirrorInstall {
         PendingMirrorInstall {
             engine,
-            anchor,
+            row,
             window: None,
             view: None,
             selection: None,
             activate: false,
-            mapping: None,
-            mapping_token: None,
+            binding: None,
+            row_token: None,
             reconnect: None,
             resync: false,
             run: None,
             user: false,
+            user_connect: false,
+            explicit: false,
+            profile: None,
+            remote_workspace: None,
             manual: None,
+            resolve_attempt: None,
+            graph_surface: None,
+            endpoint_port: None,
         }
     }
 
@@ -169,7 +200,7 @@ mod tests {
         );
         assert_eq!(lookup(other, None).unwrap()["state"], "running");
         assert_eq!(lookup(newer, None).unwrap()["state"], "running");
-        // anchor 없는 요청은 기존 대체 규칙으로는 서로 바꾸지 않는다.
+        // 행 없는 요청은 기존 대체 규칙으로는 서로 바꾸지 않는다.
         pending.supersede_connections(&target(engine.id, None), &mut remote);
         assert_eq!(lookup(other, None).unwrap()["state"], "running");
     }
@@ -197,12 +228,13 @@ mod tests {
                 tasty_remote::pending_connection::ConnectionTarget {
                     port,
                     workspace,
-                    anchor: None,
-                    mapping: None,
+                    row: None,
+                    binding: None,
+                    record: None,
                 },
                 None,
                 wake.clone(),
-                tasty_ipc::stream::HEARTBEAT_TIMEOUT,
+                tasty_ipc::stream::DEFAULT_LINK_READ_TIMEOUT,
             );
             (run, queued)
         };
@@ -280,6 +312,20 @@ mod tests {
         remote.finish_attempt(&current);
     }
 
+    /// 시험 보조: 이 workspace·epoch를 재연결 대상으로 삼은 설치 대기가 등록돼 있는지.
+    fn reconnect_pending(
+        attempts: &MirrorAttempts,
+        workspace: u32,
+        epoch: &tasty_remote::connection::ConnectionEpoch,
+    ) -> bool {
+        attempts.connection_snapshot().iter().any(|(_, target)| {
+            target
+                .reconnect
+                .as_ref()
+                .is_some_and(|(id, pending)| *id == workspace && epoch.same(pending))
+        })
+    }
+
     #[test]
     fn connection_replacement_and_failure_keep_other_targets_and_epochs() {
         let (_, first) = crate::state::tests::test_state();
@@ -296,14 +342,14 @@ mod tests {
         replacement.reconnect = Some((20, new_sender.epoch()));
         pending.supersede_connections(&replacement, &mut remote);
         pending.register_connection(ConnectionTicket(3), replacement);
-        assert!(!pending.installing_epoch(20, &old_sender.epoch()));
-        assert!(pending.installing_epoch(20, &new_sender.epoch()));
+        assert!(!reconnect_pending(&pending, 20, &old_sender.epoch()));
+        assert!(reconnect_pending(&pending, 20, &new_sender.epoch()));
         // A late failure for the replaced ticket cannot remove the replacement.
         pending.cancel_connection(ConnectionTicket(1), &mut remote);
-        assert!(pending.installing_epoch(20, &new_sender.epoch()));
+        assert!(reconnect_pending(&pending, 20, &new_sender.epoch()));
         assert_eq!(pending.connection_snapshot().len(), 2);
         pending.finish_connection(ConnectionTicket(3));
-        assert!(!pending.installing_epoch(20, &new_sender.epoch()));
+        assert!(!reconnect_pending(&pending, 20, &new_sender.epoch()));
         let remaining = pending.connection_snapshot();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].1.engine, other.id);

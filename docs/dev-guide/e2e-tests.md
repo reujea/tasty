@@ -3,15 +3,19 @@
 `tests/e2e_tests.rs` 를 비롯한 e2e 테스트는 실 tasty 바이너리를 spawn 하여 IPC 로 조작한다. `tests/common/mod.rs` 가 공통 하네스이며 진입점이 둘이다 — 공유 인스턴스 `common::shared()`(기본)와 전용 인스턴스 `TastyInstance::spawn`(예외). 자체 검증 절차는 [self-verification.md](self-verification.md), debug 전용 IPC 는 [debug-ipc.md](debug-ipc.md).
 
 
-## 0. 전제: plugin 바이너리 최신화 (필수)
+## 0. 전제: 개발 번들 준비 (필수)
 
-번들을 사용하는 E2E를 개별 실행하기 전에 `cargo build --workspace`를 실행하거나
-처음부터 `cargo test --workspace`를 사용한다. 패키지 한정 test는 플러그인 bin을 모두
-빌드하지 않는다. 개발 번들은 매니페스트와 바이너리를 각각 복사하므로 옛 바이너리에 새
-매니페스트가 붙을 수 있다. 실패 시 stderr의 version drift와 identity drift를 확인한다.
+번들을 사용하는 E2E를 실행하기 전에 `PROFILE=debug just build-plugins`로 실행 파일 옆
+`builtin-plugins/`에 공식 플러그인(잠금 파일의 릴리스 산출물)을 준비한다.
+`cargo build --workspace`와 `cargo test --workspace`는 공식 플러그인을 준비하지 않는다.
+부팅은 workspace에서 번들을 채우지 않는다. 공식 플러그인 코드나 호스트 계약을
+바꾼 작업은 `--from-checkout`(계약도 바꿨다면 `--with-local-tasty`)으로 그 레포 체크아웃에서
+빌드해 준비한다([build.md](build.md#plugin-빌드--스테이징)). 실패 시 stderr의 version drift와
+identity drift를 확인한다.
 
-spawn_diag::staged_bundle_note는 번들 사용 스위트의 실패 메시지에 바이너리가 0개일 때
-빌드 안내를 붙인다. 부분 스테이징이나 모든 버전 불일치를 검출하는 검사는 아니다.
+spawn_diag::staged_bundle_note는 번들 사용 스위트의 실패 메시지에, 자식이 고르는 번들 폴더에서
+매니페스트가 없는 번들 플러그인 id를 들고 준비 명령을 안내한다. 매니페스트 유무만 보며
+실행 파일·버전·계약 호환까지 검출하지는 않는다.
 플러그인을 쓰지 않는 스위트의 정상 실행을 막지 않도록 부팅 전 강제 실패 대신 진단에 사용한다.
 
 ## 0-1. 어느 바이너리를 띄우는가
@@ -20,29 +24,40 @@ spawn_diag::staged_bundle_note는 번들 사용 스위트의 실패 메시지에
 GUI 바이너리는 창·GPU 초기화 뒤 IPC를 시작하고, headless 데몬은 창·GPU를 만들지 않는다.
 바이너리 선택은 spawn_diag::instance_bin을 공유한다.
 
-`scripts/build-e2e-headless.sh` 또는 `just e2e-headless-bin`으로 별도의 headless 데몬을
-준비할 수 있다. 스크립트가 빌드에 실패하거나 낡은 결과를 발견하면 경로를 출력하지 않는다.
+`scripts/build-e2e-headless.sh` 또는 `just e2e-headless-bin`으로 `target-e2e-headless`에
+별도의 headless 데몬을 준비할 수 있다. 도우미는 `tasty` 패키지의 `tasty` 앱만
+기본 feature를 끄고 빌드한 뒤, 성공하면 stdout에 실행 파일의 절대경로 한 줄을 출력한다.
+빌드·번들 준비·최신성 검사 중 하나라도 실패하면 비영 종료하고 경로를 출력하지 않는다.
 override를 넘기지 않았을 때의 기본 실행 통과가 headless override 사용을 증명하지는 않는다.
 
 TASTY_E2E_BIN은 스위트 분류에 따라 적용된다. DaemonKind::SameCombo는 자기 feature의
 데몬을 유지하고 HeadlessOk만 override를 받는다. 테스트 쪽 cfg뿐 아니라 데몬의 호출 경로가
 다른 경우도 SameCombo다. attach_structure_sync_loopback이 그 예다.
 HEADLESS_OK_SUITES와 EXPECTED_INSTANCE_TESTS는 양방향으로 대조하며 미분류는 SameCombo다.
+빈 값은 미설정과 같다. 경로를 지정했다면 두 분류 모두 먼저 파일이 있는지 확인한다.
 
-override의 소스 최신성은 하네스와 빌드 스크립트가 모두 검사한다. src/crates의 Rust 소스
-mtime이 바이너리보다 새롭거나 같으면 거부한다. 동률은 빌드 순서를 알 수 없기 때문이다.
-mtime을 읽지 못하는 파일은 두 검사 모두 놓치는 한계가 있다.
+도우미와 하네스는 같은 최신성 검사를 사용한다. 도우미는 Cargo가 앱의 dep-info에 기록한
+입력 목록을 실행 파일 옆에 저장한다. 이 목록에는 앱과 전이 path 의존성의 소스가 들어간다.
+빌드에 참여하지 않는 갤러리 소스만 수정하면 기존 앱을 재사용할 수 있다.
+HeadlessOk의 override에 현재 체크아웃에서 만든 목록이 있으면 실행 파일과 목록이 서로 대응하는지 확인한 뒤,
+입력을 읽을 수 없거나 mtime이 바이너리보다 새롭거나 같으면 거부한다.
+목록이 없거나 다른 체크아웃에서 만든 목록이 붙은 override는 이 체크아웃의 `src/`와
+`crates/`의 Rust 파일 mtime을 비교한다. 이 방식에서 읽지 못한 파일은 검사에서 빠진다.
+동률은 빌드 순서를 판별할 수 없으므로 두 방식 모두 거부한다. mtime은 파일 내용이나
+Cargo 입력 목록 밖의 설정 변경까지 판별하지는 못한다.
 
 ```bash
-CARGO_TARGET_DIR=target-e2e-headless cargo build --no-default-features --workspace
-TASTY_E2E_BIN=$PWD/target-e2e-headless/debug/tasty cargo test --test shared_instance_harness
+BIN=$(scripts/build-e2e-headless.sh) && export TASTY_E2E_BIN=$BIN
+cargo test --test shared_instance_harness
 ```
 
 기본 target/debug/tasty와 별도 경로를 사용해야 다음 GUI test 빌드가 override를 덮어쓰지 않는다.
-플러그인도 필요한 target에 빌드한다. 번들은 exe 옆 builtin-plugins에서 찾고, 없으면 exe 위치로
-개발 저장소를 찾아 구성한다. 저장소 밖 target에서는 이 추론이 실패할 수 있으므로 번들을
-명시적으로 준비해야 한다. 복사한 번들은 자동 갱신되지 않아 플러그인을 바꾸면 다시 준비한다.
-현재 빌드 스크립트의 스테이징 절차를 우선 사용한다.
+번들 플러그인도 같은 target에 준비한다. 번들은 exe 옆 builtin-plugins에서 찾는다.
+공식 플러그인은 `scripts/stage-dev-plugins.sh`(`just build-plugins`)가 잠금 파일의 릴리스 산출물로 채우고,
+부팅은 workspace 크레이트로 덮지 않는다.
+`scripts/build-e2e-headless.sh`는 빌드 뒤 이 준비까지 한다. 기본 target을 쓰는 스위트는 먼저
+`PROFILE=debug just build-plugins`를 실행한다. 공식 플러그인을 바꾸면 그 레포 체크아웃에서
+`--from-checkout`으로 다시 준비한다([build.md](build.md#plugin-빌드--스테이징)).
 
 namespace 첫 호출은 활성 소유자와 필요한 IPC hook extension의 기동을 기다린다.
 소속은 매니페스트로 먼저 확인한다. -32601이면 이름·설치를, -32002이면 비활성 상태나
@@ -96,7 +111,7 @@ GUI 테스트 바이너리와 headless 데몬의 혼합을 동종 조합의 검�
 
 **선례**: `tests/gui_common/mod.rs` 는 `OnceLock` + `atexit` 기반 공유 인스턴스와 "테스트마다 자기 workspace" 전략을 이미 구현해 둔 참조 구현이다. 다만 그것을 쓰는 `gui_tests.rs` 는 전수 `#[ignore]` 라 `cargo test --workspace` 에서도 실행되지 않는다 — 어느 채널에도 한 번도 걸리지 않았고, 선례로 보이지도 않았다.
 
-**집행**: 이 원칙은 `tests/e2e_single_instance_guard.rs` 가 강제한다 — 통합 테스트라 **컴파일은 두 조합 모두 자동, 실행은 헤드리스 조합에서만 자동**이다(기본 조합의 전체 스위트는 자동 채널이 없다). 조합별 실태와 단서(`paths-ignore` 등)는 [ci-gates](ci-gates.md) 가 정본이고 여기 복제하지 않는다. 세 축을 본다 — ① 파일당 전용 spawn 호출 수(`DEDICATED_SPAWN_MARKERS` 에 든 생성자만 센다 — `spawn_with_env`·`spawn_with_restore_layout` 은 안 센다. 미등록 파일은 0 회, 예외는 `ALLOWLIST_FILES` 에 이유와 함께 등록), ② 인스턴스를 띄우는 test 파일 목록 고정(`EXPECTED_INSTANCE_TESTS`), ③ 바이너리 선택이 §0-1 의 한 곳을 거치는지(`BIN_SELECTION_ALLOWLIST` — **면제는 파일 통째가 아니라 횟수까지 묶는다**). ②가 필요한 이유는 파일당 spawn 을 아무리 조여도 binary 가 늘면 총량이 다시 증가하기 때문이다. 실행 중 tasty PID 개수를 세는 **동적 가드는 일부러 쓰지 않는다** — 테스트 밖에서 실행 중인 사용자 프로세스까지 세면 공유 하네스의 위반 여부를 구분할 수 없기 때문이다.
+**집행**: 이 원칙은 `tests/e2e_single_instance_guard.rs` 가 강제한다 — 통합 테스트라 **컴파일은 두 조합 모두 자동, 실행은 헤드리스 조합에서만 자동**이다(기본 조합의 전체 스위트는 자동 채널이 없다). 조합별 실태와 단서(`paths-ignore` 등)는 [ci-gates](ci-gates.md) 가 정본이고 여기 복제하지 않는다. 세 축을 본다 — ① 파일당 전용 spawn 호출 수(`DEDICATED_SPAWN_MARKERS` 에 든 생성자와, 같은 홈을 여러 호스트가 쓰는 시험의 호스트 명령 `common::SharedHome::host_command()` 호출만 센다 — `spawn_with_env`·`spawn_with_restore_layout` 은 안 센다. `e2e_tests.rs` 는 같은 홈의 writer 잠금 충돌을 재현하려고 호스트 명령을 두 번 만든다. 미등록 파일은 0 회, 예외는 `ALLOWLIST_FILES` 에 이유와 함께 등록), ② 인스턴스를 띄우는 test 파일 목록 고정(`EXPECTED_INSTANCE_TESTS`), ③ 바이너리 선택이 §0-1 의 한 곳을 거치는지(`BIN_SELECTION_ALLOWLIST` — **면제는 파일 통째가 아니라 횟수까지 묶는다**). ②가 필요한 이유는 파일당 spawn 을 아무리 조여도 binary 가 늘면 총량이 다시 증가하기 때문이다. 실행 중 tasty PID 개수를 세는 **동적 가드는 일부러 쓰지 않는다** — 테스트 밖에서 실행 중인 사용자 프로세스까지 세면 공유 하네스의 위반 여부를 구분할 수 없기 때문이다.
 
 ## 2. 공유 하네스 (`common::shared()`)
 
@@ -130,7 +145,7 @@ GUI 테스트 바이너리와 headless 데몬의 혼합을 동종 조합의 검�
 
 **두 회수 경로가 하네스에서 실제로 도는지는 자동 채널이 없다.** 둘 다 실패하는 부팅이나 죽는 바이너리에서만 드러나고, 그 조건을 만드는 잡이 없다. 손으로 재는 법 — 대조 팔(회수 코드를 뺀 사본)과 같이 돌려야 값이 된다:
 
-- **핸들 전 패닉**(`ChildReaper`): 웹훅·범용 하네스는 `TASTY_E2E_BIN` 을 포트 파일을 안 쓰고 자기 pid 를 파일에 적은 뒤 오래 자는 셸 스크립트로 덮고, override 를 받는 스위트에 `catch_unwind` 로 spawn 을 감싼 임시 시험을 넣어 패닉 **뒤에** 그 pid 가 사는지 본다. 바이너리가 끝나면 PDEATHSIG 가 어차피 죽이므로 반드시 **같은 프로세스 안에서** 물어야 한다. GUI 하네스는 바이너리를 덮을 수 없어 부팅 상한 상수를 0 으로 바꾼 사본을 전용 Xvfb 에서 돌리고 `/proc/*/environ` 의 격리 `TASTY_HOME` 접두(`tasty-gui-test-home-<시험 pid>-`)로 남은 프로세스를 센다.
+- **핸들 전 패닉**(`ChildReaper`): 웹훅·범용 하네스는 `TASTY_E2E_BIN` 을 포트 파일을 안 쓰고 자기 pid 를 파일에 적은 뒤 오래 자는 셸 스크립트로 덮고, override 를 받는 스위트에 `catch_unwind` 로 spawn 을 감싼 임시 시험을 넣어 패닉 **뒤에** 그 pid 가 사는지 본다. 바이너리가 끝나면 PDEATHSIG 가 어차피 죽이므로 반드시 **같은 프로세스 안에서** 물어야 한다. GUI 하네스는 바이너리를 덮을 수 없어 부팅 상한 상수를 0 으로 바꾼 사본을 전용 Xvfb 에서 돌리고 `/proc/*/environ` 의 격리 `TASTY_HOME` 접두(`tasty-gui-test-<시험 pid>-`, 홈은 그 시험 루트의 `home/`)로 남은 프로세스를 센다.
 - **바이너리 즉사**(`spawn_child`): 부팅에 성공한 뒤 시험이 자기에게 `SIGKILL` 을 보내게 하고, 자식 pid 가 남는지 본다. `xvfb-run` 은 끝나며 X 서버를 내려 GUI 를 함께 죽이므로 이 물음을 가린다 — Xvfb 를 직접 띄우고 그 PID 를 저장해 두었다가 확인 뒤에 내린다.
 
 실측 2026-09-14(Linux, 대조 팔 = 회수 코드가 없던 사본): 웹훅 하네스 상한 초과 뒤 가짜 데몬 생존 `true` → `false`, GUI 하네스 상한 초과 뒤 생존 프로세스 2 → 0, GUI 하네스 바이너리 `SIGKILL` 뒤 창 생존(부모가 init 계열로 바뀐 고아) → 소멸.
@@ -155,7 +170,7 @@ GUI 테스트 바이너리와 headless 데몬의 혼합을 동종 조합의 검�
 
 ## 3. 환경 격리
 
-인스턴스마다 `$TMPDIR/tasty-test-home-{pid}-{nanos}/` 를 새 HOME 으로 만들고, host 환경 누수를 spawn 직전에 차단한다. ("인스턴스마다" 이지 "테스트마다" 가 아니다 — §1 참조.)
+인스턴스마다 `$TMPDIR/tasty-test-home-{pid}-<무작위>/` 를 새 HOME 으로 만들어 시험이 처음부터 소유하고(자식을 회수한 뒤 지운다), host 환경 누수를 spawn 직전에 차단한다. ("인스턴스마다" 이지 "테스트마다" 가 아니다 — §1 참조.)
 
 | env | 처리 | 이유 |
 |-----|------|------|
@@ -373,6 +388,7 @@ Xvfb는 저장한 PID로 회수한다.
 - 분할 배치에서 WebView 창 = surface 사각형이다. WebView 왼쪽 끝(분할선 hit 띠)과 오른쪽 8 물리 px(창 리사이즈 밴드)은 입력 영역 밖이고 가운데는 안이다.
 - 가운데 링크를 누르면 페이지가 바뀐다(띠 밖 입력은 페이지로 간다). WebView 왼쪽 끝을 눌러 끌면 분할선이 움직인다.
 - 왼쪽 pane을 닫은 단일 pane 배치에서도 WebView 창 = surface 사각형이다. 사이드바와 닿는 왼쪽 끝은 입력 영역 안이고, 오른쪽 밴드는 밖이다.
+- 오른쪽 사이드바(`webview_beside_a_right_sidebar_leaves_the_west_band_to_the_host`, 격리 설정에 `[bars.left] on = false`와 기본 위젯을 둔 `[bars.right] on = true`)의 단일 pane: WebView가 창 왼쪽 끝에서 시작하고, 서쪽 창 밴드는 입력 영역 밖, 사이드바와 닿는 동쪽 끝과 가운데는 안이다.
 - 창 리사이즈 자체는 창 관리자가 있어야 일어나므로 이 시험이 재지 않는다. 입력 영역에서 밴드가 빠졌는지만 확인한다.
 - 포인터를 움직이므로 다른 GUI 시험과 같은 디스플레이에서 동시에 돌리지 않는다. 번들 plugin(html)과 기본 크기 Xvfb에서 실행할 수 있다.
 
@@ -392,6 +408,9 @@ TASTY_E2E_DISPLAY=:<n> cargo test --locked --test e2e_tests -- --ignored --exact
 TASTY_E2E_DISPLAY=:<n> cargo test --locked --test e2e_tests -- --ignored --exact \
   webview_lets_the_first_press_drag_the_pane_divider_below_it_at_scale_two
 ```
+
+`webview_resumes_page_editing_after_the_keyboard_opened_popup_closes`는 같은 X11 환경에서 실제 키를 보낸다. HTML 입력칸을 클릭해 입력·삭제를 확인한 뒤 Ctrl+Shift+P로 명령 팔레트를 연다. 팔레트에서 글자를 입력하고 Esc로 닫은 뒤 페이지에 다시 입력한다. 페이지의 입력값이 마지막 글자 하나와 정확히 일치해야 입력칸 색이 바뀐다. 격리 디스플레이와 번들 HTML 플러그인, `xdotool`이 필요하다.
+
 
 ## VTE 시뮬레이터 (`tasty-tui-simulator`)
 
@@ -443,13 +462,13 @@ raw escape 직접 출력이 목적이라 crossterm/ratatui 같은 추상화는 �
 
 ##### `debug.cell_info` — termwiz 파싱 단계 셀 속성
 
-`tasty debug cell-info --row 0 --col 0`. termwiz `CellAttributes` 단계를 그대로 노출 — **렌더러가 GPU 에 반영했는지는 `debug.glyph_color` 로 별도 확인.** 필드: `text` `fg`/`bg`(`default`/`palette:N`/`#rrggbb`) `bold` `italic` `underline` `strikethrough` `inverse` `width`(1/2) `intensity`(normal/bold/half) `underline_style` `underline_color` `blink` `invisible` `overline` `vertical_align`.
+`tasty debug cell-info --row 0 --col 0`. termwiz `CellAttributes` 단계를 그대로 노출한다. **그려졌는지는 알 수 없다.** 색 계산은 `debug.glyph_color`로, 밑줄·취소선처럼 도형이 있는 속성은 `tasty screenshot`의 칠한 픽셀로 확인한다. 필드: `text` `fg`/`bg`(`default`/`palette:N`/`#rrggbb`) `bold` `italic` `underline` `strikethrough` `inverse` `width`(1/2) `intensity`(normal/bold/half) `underline_style` `underline_color` `blink` `invisible` `overline` `vertical_align`.
 
-> `overline`/`underline_color`/`vertical_align` 은 termwiz `CellAttributes` 엔 있으나 `AttributeChange` enum 에 variant 가 없어 현재 SGR 파이프라인(`crates/tasty-terminal/src/vte_handler.rs`)이 셀에 전달하지 못한다 — SGR 로 입력해도 기본값 반환. 검증 인프라만 준비된 상태.
+> `overline`/`underline_color`/`vertical_align`은 termwiz `AttributeChange`에 variant가 없어 SGR 파이프라인(`crates/tasty-terminal/src/vte_handler/control.rs`의 `map_sgr`)이 현재 펜을 복제해 `AllAttributes`로 넣는다. 다른 속성과 같이 셀에 전달된다. 그리는 속성은 [터미널 surface](../surfaces/terminal/index.md)의 문자 속성 행을 따른다.
 
 ##### `debug.glyph_color` — 렌더러가 GPU 에 push 하는 색
 
-`tasty debug glyph-color --row 0 --col 0 [--bg-mode unfocused] [--surface 3]`. 응답: `in_bounds` `bg_mode`(focused/unfocused) `default_bg`/`bg`/`fg`(각 `{r,g,b,a,hex}`). `compute_cell_colors`(`src/cell_palette.rs`)가 GPU 인스턴스 색의 단일 출처 — 렌더러와 `debug.glyph_color` 가 같은 함수를 쓰므로 누락된 SGR 처리가 즉시 드러난다. (faint/dim 회귀: cell_info `intensity == "half"` → glyph_color 에서 fg 가 어둡게 적용됐는지 비교.)
+`tasty debug glyph-color --row 0 --col 0 [--bg-mode unfocused] [--surface 3]`. 응답: `in_bounds` `bg_mode`(focused/unfocused) `default_bg`/`bg`/`fg`(각 `{r,g,b,a,hex}`). `compute_cell_colors`(`crates/tasty-cell-renderer/src/cell_palette.rs`)가 GPU 인스턴스 색의 단일 출처 — 렌더러와 `debug.glyph_color` 가 같은 함수를 쓰므로 누락된 SGR 처리가 즉시 드러난다. (faint/dim 회귀: cell_info `intensity == "half"` → glyph_color 에서 fg 가 어둡게 적용됐는지 비교.)
 
 ##### 입력 시뮬레이션 (debug + `--enable-input-simulation`)
 
@@ -494,7 +513,8 @@ E2E 와 달리 **GUI surface 없이** 도는 결정적 회귀 가드. `crates/ta
 
 - **ratatui 금지** — raw escape 직접 출력해야 "터미널이 시퀀스를 올바로 해석하는가"를 검증할 수 있다.
 - 디버그 IPC 는 release 에 없다 — E2E 는 debug 빌드 전용.
-- **shell ZLE/readline 함정**: E2E 하네스는 격리 config 에 `shell = "/bin/sh"` 를 박고 `SHELL` 을 지우지만(`tests/common/mod.rs`), 셸을 직접 띄운 surface 나 수동 검증 인스턴스는 사용자 로그인 셸을 쓴다(`GeneralSettings::detect_shell`). `Alt+X`(execute-named-cmd), `Ctrl+R`(history-search), `Ctrl+X Ctrl+E`(edit-command-line) 등은 prompt 를 바꿔 후속 명령을 오염시킨다. shell-disruptive 키는 별도 임시 surface 에서 보내고 닫거나, `Ctrl+G`(abort)로 reset 후 진행. 증상: stripped 출력에 글자 사이 `_` 나 BEL 다수면 ZLE incremental 모드에 갇힌 것.
+- **shell ZLE/readline 함정**: E2E 하네스는 격리 config 에 `shell = "/bin/sh"` 를 박고 `SHELL` 을 지우지만(`tests/common/mod.rs`), 셸을 직접 띄운 surface 나 수동 검증 인스턴스는 기본 설정으로 시작하면 셸을 자동 탐지한다(`GeneralSettings::detect_shell`, 후보는 [경로 해석](../concepts/path-resolution.md#셸에-적용하는-범위)). `Alt+X`(execute-named-cmd), `Ctrl+R`(history-search), `Ctrl+X Ctrl+E`(edit-command-line) 등은 prompt 를 바꿔 후속 명령을 오염시킨다. shell-disruptive 키는 별도 임시 surface 에서 보내고 닫거나, `Ctrl+G`(abort)로 reset 후 진행. 증상: stripped 출력에 글자 사이 `_` 나 BEL 다수면 ZLE incremental 모드에 갇힌 것.
+- **시스템 rc의 OSC 제목 함정**: Windows가 아니면 Tasty는 하네스의 `/bin/sh`를 `-li`(login)로 띄운다. login 셸이 읽는 시스템 시작 스크립트가 OSC 0 제목을 보내는 배포판이 있다. Fedora는 `/bin/sh`가 bash이고, `/etc/profile`이 `/etc/bashrc`를 읽어 조건이 맞으면 OSC 0 제목을 보내는 `PROMPT_COMMAND`를 설정한다. 탭 표시 이름은 OSC 제목이 cwd보다 우선하므로, 탭 이름이나 제목을 단언하는 시험은 시작 스크립트를 읽지 않는 셸로 띄우고 제목이 오지 않았는지 먼저 확인한다(`an_osc7_cwd_becomes_the_tab_name`의 래퍼 `sh` 참고).
 
 ## 관련
 
@@ -502,3 +522,11 @@ E2E 와 달리 **GUI surface 없이** 도는 결정적 회귀 가드. `crates/ta
 - [self-verification.md](self-verification.md) — 커밋 전 시나리오 재현
 - [attach-behavior.md](attach-behavior.md) — 점유 레지스트리(workspace/surface 단위 lock)
 - [build.md](build.md) — dev/release/dist 프로필 (timeout 값 산정 근거)
+
+## macOS WebView에서 명령 팔레트 연속 입력
+
+로그인한 macOS GUI 세션에서 디버그 HTML 플러그인을 `PROFILE=debug just build-plugins`로 준비한다. 손쉬운 사용 권한을 받은 `TastyInputHelper.app`의 경로를 지정해 실행한다. 검사는 임시 창을 활성화하고 ABC 입력 소스로 전환한 뒤 원래 입력 소스를 복원한다.
+
+```sh
+TASTY_INPUT_HELPER_APP="$HOME/Applications/TastyInputHelper.app" cargo test --locked -p tasty --test e2e_tests webview_palette_receives_the_next_native_key -- --ignored --test-threads=1
+```

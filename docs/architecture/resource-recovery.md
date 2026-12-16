@@ -96,7 +96,9 @@ metadata·scrollback 보존 ID)으로 돌려놓는다. 설치 전 거절로 후�
 정리한다. 그 사이에 스스로 끝난 프로세스는 reap되지 않은 채(zombie) 남고, 그 PTY reader는 종료가 관측될
 때까지 늘어나는 간격(최대 500ms)으로 깨움을 반복한다. 보관 중인 프로세스는 `pty.list`와 surface 조회에
 나타나지 않는다. 중단(halt) 경로가 owner를 `EngineRelease`에 모을 때도 같다. 중단 시점에 아직 설치 전인
-채택 후보(`pending_materializations`)도 원 프로세스를 retire하지 않고 같은 방법으로 보관한다. 이 처리는 사용자 프로세스를 종료하지 않으면서
+채택 후보(`pending_materializations`)도 원 프로세스를 retire하지 않고 같은 방법으로 보관한다. 설치가
+시작돼 PTY가 후보의 연결에서 surface 터미널 저장소로 옮겨진 뒤에는 아직 공개 전이어도 그 PTY의 소유가 surface로
+바뀐 것으로 보므로, 중단 경로는 그 PTY를 보관하지 않고 엔진 해제 때 다른 surface 터미널과 함께 retire한다. 이 처리는 사용자 프로세스를 종료하지 않으면서
 엔진 해제를 끝내기 위한 것이며, 그 엔진의 다른 standalone PTY가 엔진 해제 때 retire되는 것과 다르다.
 
 생성이 불명이 되는 순간(child가 생겼을 수 있는 준비 오류·폐기 실패·폐기 reap 기한 경과·설치 실패)
@@ -106,14 +108,20 @@ operation·stream·attempt·generation·단계·원인을 경고 로그로 한 �
 터미널 spawn 오류는 child가 생기기 전 실패와 생긴 뒤 실패로 나뉜다(`tasty_terminal::SpawnStage`).
 경계는 portable-pty `spawn_command`의 반환이다. PTY 할당·셸 실행 파일 확인·프로세스 생성 실패는
 child를 남기지 않으므로 알려진 준비 실패로 응답하고 불명 기록을 남기지 않는다. 같은 키의 재요청은
-기록된 실패를 돌려주고, 설정을 고친 뒤 새 키로 요청하면 다시 실행한다. 설정한 셸 경로에 파일이 없으면 실행 시 탐지한 셸로
-대신하므로(`GeneralSettings::runtime_shell`) spawn 오류가 되지 않는다. 대신할 셸도 없을 때만 실행 파일 확인에서
-실패한다. macOS·Linux 에서 설정 셸이 디렉터리이거나 실행 권한 없는 파일이면 대신하지 않고 아래 확인에서
-원인과 함께 실패한다. child가 생긴 뒤 입출력 준비·
+기록된 실패를 돌려주고, 설정을 고친 뒤 새 키로 요청하면 다시 실행한다. macOS·Linux 에서 설정한 셸 경로에 파일이 없으면
+실행 시 탐지한 셸로 대신하므로(`GeneralSettings::runtime_shell`) spawn 오류가 되지 않는다. 대신할 셸도 없을 때만 실행 파일
+확인에서 실패한다. macOS·Linux 에서 설정 셸이 디렉터리이거나 실행 권한 없는 파일이면 대신하지 않고 아래 확인에서
+원인과 함께 실패한다. Windows 는 Git Bash 가 아니거나 없는 경로, 빈 실행값을 아래 확인에서 거절하고, 원인 문장(`terminal_error.*`)은 그 시점의 표시 언어로 만들어 화면과 IPC 응답에 같은 값을 넘긴다. child가 생긴 뒤 입출력 준비·
 reader/writer worker 시작·capture 주입이 실패하면 불명이다.
 
-- Unix: `openpty`와 실행 파일 검색(`access(X_OK)`)은 fork 전에 실패한다. 디렉터리는 `access(X_OK)`를
-  통과하므로 `tasty-terminal`이 그 전에 디렉터리인지 확인해 "is a directory" 원인과 함께 거절한다. fork 뒤
+- Unix: `openpty`와 실행 파일 검색은 fork 전에 실패한다. 설정 셸은 `ShellConfig`가 판정에 쓴 절대 경로로 넘어오므로
+  ([경로 해석](../concepts/path-resolution.md)) 아래 상대 경로 검색은 해석하지 못한 값(대신할 셸도 없을 때)에만 쓰인다.
+  portable-pty는 절대 경로를 그대로 쓰고, `./`·`../`로
+  시작하는 상대 경로는 작업 디렉터리 기준으로 찾는다. 이 두 경우 후보가 디렉터리이거나 `access(X_OK)`를 통과하지
+  못하면 원인과 함께 거절한다. 그 밖의 상대 이름은 PATH 항목에서 차례로 찾는다. 상대 PATH 항목은 작업 디렉터리
+  기준이다. 쓸 수 없는 후보(디렉터리, 실행 권한 없음)는 사유만 모으고 다음 항목으로 넘어가며, 끝까지 쓸 수 있는
+  후보가 없을 때만 모은 사유와 함께 실패한다. 디렉터리는 `access(X_OK)`를 통과하므로 `tasty-terminal`이
+  portable-pty보다 먼저 디렉터리인지 확인해 "is a directory" 원인과 함께 거절한다. fork 뒤
   pre_exec의 `setsid`·`TIOCSCTTY` 실패는 std `Command::spawn`이 오류 파이프로 받아 그 child를 회수한 뒤
   돌려준다. exec 실패는 오류로 돌아오지 않는다. portable-pty의 pre_exec가 stderr 위 descriptor를 모두
   닫아 std의 오류 파이프도 닫히기 때문이다. 이 경우 생성은 성공하고 child가 곧바로 종료된다(실행 비트가
@@ -177,7 +185,9 @@ retirement를 기다리던 중 기한이 지나면 그 slot은 은퇴하지 않�
 닫힌 View나 실패한 View 생성의 EngineSession도 필수 의무를 먼저 배출한다.
 `EngineRelease`는 남은 kind 인스턴스, standalone을 포함한 PTY, 기존 installation 및
 private candidate의 회수 receipt를 보관한다. 원 등록 밖에 있는 채택 프로세스(반납 실패, 중단 시점의 설치 전 후보)는 예외로 retire하지
-않고 해제 완료를 기다리게 하지도 않는다(위 생성의 완료 조건 참조). 실제 reap·plugin 응답이 끝나기 전에는
+않고 해제 완료를 기다리게 하지도 않는다(위 생성의 완료 조건 참조). 설치가 시작돼 PTY가 surface 터미널 저장소로
+옮겨진 후보는 공개 전이어도 이 예외에 들지 않고 다른 surface 터미널처럼 retire된다. 설치가 실패해 원 등록으로
+돌려놓지 못한 프로세스는 반납 실패에 든다. 실제 reap·plugin 응답이 끝나기 전에는
 registry owner를 버리지 않는다. stream 보존 close는 구조·metadata를 지우지 않는다.
 private candidate가 아직 publication closure를 보유하면 그 closure를 실행하지 않고
 폐기했다는 원 binding의 완료 receipt를 전달한다. closure가 Installation으로 이동한
@@ -224,7 +234,7 @@ correlation 값으로 원 command 입력 바이트에 보존하며 중복 제거
 
 Headless 종료도 journal 실행을 먼저 중단한 뒤 미공개 후보와 기존 설치·PTY·plugin 회수 receipt를 같은 EngineRelease에 모은다. 종료의 5초 상한 안에서 runner join, 감지 worker join, PTY reap 및 원 plugin destroy 응답을 각각 관측한다. 시간초과는 회수 완료나 durable 명령 취소를 뜻하지 않으며, 미완 operation은 다음 시작의 Recovery 대상으로 남는다.
 
-View의 구조 정합은 실제 Explorer·DAG cache 및 셸 안내 기록의 ID를 현재 descriptor와 대조해 사라진 항목을 회수한다. terminal viewport는 기존 retain 경로를 유지한다. 늦게 도착한 닫기 통지의 ID만으로 cache를 지우지 않으므로 동일 ID에 현재 descriptor가 있는 후속 owner의 표시 상태는 보존된다.
+View의 구조 정합은 실제 Explorer·workflow cache 및 셸 안내 기록의 ID를 현재 descriptor와 대조해 사라진 항목을 회수한다. terminal viewport는 기존 retain 경로를 유지한다. 늦게 도착한 닫기 통지의 ID만으로 cache를 지우지 않으므로 동일 ID에 현재 descriptor가 있는 후속 owner의 표시 상태는 보존된다.
 
 튜토리얼 연습 workspace 준비는 최초 생성 완료를 원 View와 원 준비 요청 token에 전달한다. 성공 시 실제 생성 surface의 현재 activation·physical binding을 확인해 practice workspace/pane/tab을 설정하고, 실패 시 같은 요청의 preparing을 해제한다. 중단·재시작된 튜토리얼의 이전 결과나 replay는 새 준비 요청을 완료시키지 않는다.
 

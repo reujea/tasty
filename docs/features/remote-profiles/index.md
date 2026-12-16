@@ -1,5 +1,7 @@
 # 원격 접속 프로필 + Passkey (remote_tool)
 
+프로필 이름은 종류와 관계없이 고유해야 한다. 대소문자와 앞뒤 공백을 구별한다. 기존 파일의 빈 이름에는 `unnamed(1)`부터, 중복 이름에는 첫 항목을 제외하고 `이름(1)`부터 비어 있는 번호를 붙인다. 저장에 실패하면 이번 실행에서 보정된 이름을 사용하고 경고를 남긴다.
+
 > Status: Implemented. 도구 메뉴 > **Remote connections**. 화면: [remote-tool](screens/remote-tool.md).
 > 설계 근거: 이 문서의 연결 프로필 구조와 [에이전트 메모리 시스템](../../design/systems/memory.md)의 비밀 저장 규칙.
 
@@ -12,7 +14,7 @@
   - `fields` 는 타입별 자유 키-값(`FieldValue = Str | List`, TOML 스칼라/배열). typed 접근은 kind 별 view.
   - **2-레이어**(docs/features/remote-profiles/index.md):
     - **`ssh`** = 순수 연결 정보. `host`/`user`/`port`/`extra_options` + `shell`/`detect_failed`(셸 감지 상태). `SshView` 로 접근. **attach 전용 필드(`remote_tasty`/`port_mode`)는 여기 없다.**
-    - **`tasty-attach`** = attach 스펙. 연결은 `ssh_ref = <ssh 프로필 name>`(참조 — 연결할 때 다시 읽어 최신 설정 사용) **또는** 인라인(자기 fields 의 ssh 정보). attach 전용: `remote_tasty`(기본 `tasty`)/`port_mode`(기본 `auto`)/`port_file`(원격 port 파일 명시 경로, 관례보다 최우선). `AttachView` 로 접근. attach 동작이 소비한다(→ [remote-attach](../remote-attach/index.md)).
+    - **`tasty-attach`** = attach 스펙. 연결은 `ssh_ref = <ssh 프로필 name>`(참조 — 연결할 때 다시 읽어 최신 설정 사용) **또는** 인라인(자기 fields 의 ssh 정보). attach 전용: `remote_tasty`(기본 `tasty`)/`port_mode`(기본 `auto`)/`port_file`(원격 연결 레코드 파일의 명시 경로, 관례보다 최우선. 숫자 포트 파일이 아니라 연결 레코드(`tasty port --record` 가 내는 JSON, 관례 이름 `tasty.port.record-v2`)로 읽는다. SSH 로 포트를 발견하는 프로필에서 숫자 포트 파일 `tasty.port` 를 지정한 기존 프로필은(loopback 직결 프로필은 `port_file` 을 읽기 전에 그 포트로 붙으므로 해당하지 않는다) 상대가 새 판이어도 옆의 레코드를 찾지 않고 옛 판(`PeerTooOld`)으로 끝나므로 레코드 파일 경로로 바꿔야 한다). `AttachView` 로 접근. attach 동작이 소비한다(→ [remote-attach](../remote-attach/index.md)).
 - **Passkey** — `~/.tasty/passkeys.toml`(0600). `{ name, kind, path }`. `kind = path`(사용자 소유 파일 참조) | `inline`(입력값을 `~/.tasty/passkeys/<name>` 0600 파일로 저장). **toml 엔 비밀 값이 없다**(경로뿐). 이름은 `[A-Za-z0-9_-]` 만 허용(파일명·traversal 차단).
 
 ## 동작

@@ -1,6 +1,7 @@
 //! 탐색기 파일 작업의 진행·충돌·결과·드래그 표시. 본체와 갤러리가 같은 함수를 부른다.
 //! 문구는 호출자가 번역해 넘기고, 배치와 색은 Theme 토큰에서 읽는다.
-//! 디자인의 semibold(충돌 제목, 드래그 대상 폴더)는 굵은 UI 글꼴이 없어 text-primary 색으로 근사한다.
+//! 디자인의 semibold(충돌 제목, 드래그 대상 폴더)는 regular로 그리고 text-primary 색으로 근사한다.
+//! 굵은 UI family(`tasty-ui-bold`, D2Coding Bold)는 등록돼 있지만 이 자리에는 아직 쓰지 않는다.
 
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
@@ -96,6 +97,11 @@ fn path_line(ui: &mut egui::Ui, text: &str, font: egui::FontId, color: egui::Col
 #[derive(Clone, Copy)]
 pub struct HostMark<'a> {
     pub name: &'a str,
+    /// 이름이 비었을 때(프로필 이름이 없는 attach) 이름 자리에 쓰는 낱말(`attach.mirror_pill_label`).
+    pub empty_label: &'a str,
+    /// `empty_label`의 언어. 그 언어의 label 글꼴로 낱말을 그린다. `None`이면 프로세스 언어의 label 글꼴이다.
+    /// 앱은 늘 `None`이다. 여러 언어를 한 화면에 나란히 그리는 갤러리 표본만 언어를 준다.
+    pub label_language: Option<&'a str>,
     pub paint_glyph: IconPainter<'a>,
 }
 
@@ -141,7 +147,20 @@ fn bounded_host(
     let size = theme.workspace_mirror_icon_size();
     let gap = theme.workspace_mirror_gap();
     let color = theme.workspace_mirror_fg().to_egui();
-    let name = ui.fonts(|f| f.layout_no_wrap(mark.name.to_owned(), caption_mono(theme), color));
+    // 빈 이름(프로필 이름이 없는 attach)은 이름 자리에 낱말을 label 글꼴로 쓴다. 글리프·잉크·간격은 같다.
+    let (text, font) = if mark.name.is_empty() {
+        (
+            mark.empty_label,
+            egui::FontId::new(
+                theme.font_size_caption.value(),
+                mark.label_language
+                    .map_or_else(crate::label_font_family, crate::label_font_family_for),
+            ),
+        )
+    } else {
+        (mark.name, caption_mono(theme))
+    };
+    let name = ui.fonts(|f| f.layout_no_wrap(text.to_owned(), font.clone(), color));
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(
             (size + gap + LogicalPx(name.size().x)).min(width).value(),
@@ -158,19 +177,13 @@ fn bounded_host(
     child.spacing_mut().item_spacing.x = gap.value();
     let (glyph, glyph_response) =
         child.allocate_exact_size(egui::vec2(size.value(), size.value()), egui::Sense::hover());
-    glyph_response.on_hover_text(mark.name);
+    glyph_response.on_hover_text(text);
     (mark.paint_glyph)(&mut child, glyph, color);
     if width > size + gap {
-        bounded_line(
-            &mut child,
-            mark.name,
-            caption_mono(theme),
-            color,
-            width - size - gap,
-        );
+        bounded_line(&mut child, text, font, color, width - size - gap);
     } else {
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), mark.name)
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), text)
         });
     }
     response
@@ -426,7 +439,8 @@ pub struct QueueHeader<'a> {
     pub after: &'a str,
 }
 
-fn queue_header(ui: &mut egui::Ui, theme: &Theme, header: &QueueHeader<'_>) {
+/// 대기열 팝오버의 머리 줄을 그린다. 팝오버 밖(갤러리의 언어별 표본)에서도 같은 줄을 쓴다.
+pub fn op_queue_header(ui: &mut egui::Ui, theme: &Theme, header: &QueueHeader<'_>) {
     // The fixed header margins and inter-part gaps must fit before adding any children.
     if LogicalPx(ui.available_width())
         < theme.spacing_sm * 2.0 + theme.explorer_remote_queue_head_gap() * 2.0
@@ -526,7 +540,7 @@ pub fn op_queue_popover(
         .show(&mut child, |ui| {
             ui.set_width(content_width.value());
             if let Some(header) = header {
-                queue_header(ui, theme, header);
+                op_queue_header(ui, theme, header);
             }
             removed = op_queue_rows(ui, theme, rows, paint_close, paint_queued);
         })
@@ -581,12 +595,14 @@ pub enum ConflictPick {
 }
 
 /// 충돌 카드의 내용. 카드 표면(배경·테두리·그림자)은 popup 셸이 그린다. 고른 답을 돌려준다.
-/// Enter 는 Keep both, Esc 는 Cancel the rest 다.
+/// 카드는 키를 읽지 않는다. `confirm` 은 호출자가 이번 프레임 확정 기본 조작(Enter)을 판정한 값이고, 버튼으로 고른
+/// 답이 없을 때 Keep both 를 고른다. Esc 는 카드가 다루지 않는다.
 pub fn conflict_card(
     ui: &mut egui::Ui,
     theme: &Theme,
     props: &ConflictProps<'_>,
     apply_all: &mut bool,
+    confirm: bool,
 ) -> Option<ConflictPick> {
     let mut pick = None;
     ui.vertical(|ui| {
@@ -714,14 +730,8 @@ pub fn conflict_card(
                 });
             });
     });
-    if pick.is_none() {
-        ui.input(|i| {
-            if i.key_pressed(egui::Key::Enter) {
-                pick = Some(ConflictPick::KeepBoth);
-            } else if i.key_pressed(egui::Key::Escape) {
-                pick = Some(ConflictPick::CancelRest);
-            }
-        });
+    if pick.is_none() && confirm {
+        pick = Some(ConflictPick::KeepBoth);
     }
     pick
 }
@@ -985,20 +995,10 @@ pub fn drag_chip(
         .rect
 }
 
-/// 놓을 대상 표시: 안쪽 1px 강조 링과 강조 틴트. 배치는 바꾸지 않는다.
-pub fn paint_drop_target(painter: &egui::Painter, theme: &Theme, rect: egui::Rect, radius: f32) {
-    painter.rect(
-        rect,
-        radius,
-        theme.explorer_drop_target_bg().to_egui(),
-        egui::Stroke::new(
-            theme.border_width.value(),
-            theme.explorer_drop_target_border().to_egui(),
-        ),
-        egui::StrokeKind::Inside,
-    );
-}
-
 #[cfg(test)]
 #[path = "explorer_ops_layout_tests.rs"]
 mod layout_tests;
+
+#[cfg(test)]
+#[path = "explorer_ops_card_key_tests.rs"]
+mod card_key_tests;

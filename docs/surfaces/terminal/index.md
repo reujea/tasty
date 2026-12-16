@@ -18,23 +18,37 @@ ConPTY(Windows) / Unix PTY 로 네이티브 셸 실행(`TERM=xterm-256color`).
 
 **실행할 셸**: 설정 셸의 판정은 `tasty_settings::ShellPathStatus` 하나다. 런타임 대체(`GeneralSettings::runtime_shell`), 부팅 판정, 설정 창 터미널 탭 경고, 첫 실행 셸 설정 화면이 모두 이 판정을 쓰므로 같은 경로에 같은 결론을 낸다.
 
+- 설정값은 [경로 해석](../../concepts/path-resolution.md)의 실행 명령 규칙으로 먼저 절대 경로 하나로 푼다(`tasty_settings::ResolvedShell`). 이름만 쓴 값(`zsh`)은 자식 셸이 받을 PATH(`tasty_utils::process::shell_child_path`)에서 찾고, 구분자가 있는 상대 값(`./sh`, `../x/sh`, `rel/sh`)은 Tasty를 실행한 폴더 기준이다. 판정은 그 절대 경로로 하고, 대신하지 않으면 spawn도 같은 절대 경로를 실행한다. 실행할 셸 경로는 문자열로 넘기므로, 푼 경로가 UTF-8로 표현되지 않으면(실행 폴더 이름에 UTF-8이 아닌 바이트가 있는 경우 등) 없는 경로로 판정한다. Windows 에서 실행 폴더 이름을 유니코드로 표현할 수 없으면 그 폴더를 기준으로 하는 상대 값은 풀지 않고 없는 경로로 판정한다. 그래서 셸 설정 값은 터미널 작업 폴더나 탭과 관계없이 판정한 파일과 실행한 파일이 같다. macOS·Linux의 로그인 셸과 `$SHELL`, PTY에 직접 넘긴 상대 셸도 이 규칙으로 해석한다([셸에 적용하는 범위](../../concepts/path-resolution.md#셸에-적용하는-범위)). 설정값과 `config.toml`은 바꾸지 않는다.
+
 - macOS·Linux 는 셸 이름을 보지 않는다. 실행할 수 있는 파일이면 fish·dash 처럼 bash·zsh 가 아닌 셸도 쓴다. 실행 가능 여부는 portable-pty 가 실행 전에 쓰는 것과 같은 `access(X_OK)` 로 본다.
-- Windows 는 파일이 있고 파일명에 bash·zsh 가 있어야 쓴다(실행 비트가 없다).
-- 값이 비었거나 경로에 아무것도 없거나 Windows 에서 이름 조건을 못 맞추면, 새 터미널을 만들 때마다 탐지한 셸(`GeneralSettings::detect_bash`)로 대신 실행한다. 빈 값은 자동 탐지에 맡긴다는 뜻이고, 없는 경로는 설치를 지웠거나 옮긴 경우라 기존처럼 대신한다. 이 대체는 실행 시점에만 적용하며 설정값과 `config.toml` 은 바꾸지 않는다. 설정 창은 경고 색 줄로 대체 중임을 알린다.
+- Windows 는 Git Bash 만 쓴다. 파일 이름이 `bash.exe` 이고 `<루트>\bin` 또는 `<루트>\usr\bin` 에 있으며 그 루트에 `cmd\git.exe` 와 `usr\bin\msys-2.0.dll` 이 있어야 한다(`tasty_utils::shell_family::is_git_for_windows_bash`). 루트의 위치는 보지 않으므로 다른 곳에 설치했거나 Portable 이어도 쓴다. zsh·cmd·PowerShell·pwsh·nu, `git-bash.exe`, MSYS2 bash, `System32\bash.exe`(WSL), 복사한 파일은 쓰지 않는다. `git-bash.exe` 는 셸 연동을 받지 못한다. `usr\bin\bash.exe` 는 쓸 수 있지만 `MSYSTEM` 이 `MSYS` 여서 Windows PATH 에 Git 이 없으면 그 셸에서 `git` 을 찾지 못한다.
+- 값이 비었거나 macOS·Linux 에서 경로에 아무것도 없으면, 새 터미널을 만들 때마다 탐지한 셸(`GeneralSettings::detect_bash`)로 대신 실행한다. 빈 값은 자동 탐지에 맡긴다는 뜻이고, 없는 경로는 설치를 지웠거나 옮긴 경우라 기존처럼 대신한다. 이 대체는 실행 시점에만 적용하며 설정값과 `config.toml` 은 바꾸지 않는다. macOS·Linux 의 설정 창은 경고 색 줄로 대체 중임을 알린다. Windows 의 탐지는 기본 설치 위치 세 곳만 본다. 다른 위치의 Git Bash 는 셸 설정 화면이나 설정 창에 경로를 입력해 쓴다.
+- Windows 에서 비어 있지 않은 값이 Git Bash 가 아니거나 경로에 아무것도 없으면 대신하지 않는다. 탐지한 Git Bash 가 있어도 마찬가지다. 설정 창은 원인별 오류 색 줄을 보이고, 새 터미널은 `tasty-terminal` 의 spawn 전 확인에서 child 를 만들기 전에 원인과 함께 실패한다. 값이 비었는데 Git Bash 도 없으면 `COMSPEC`(cmd.exe)으로 빠지지 않고 같은 자리에서 실패한다. 모든 셸 실행이 이 확인을 지나므로 다른 셸이 뜨는 경로는 없다.
 - macOS·Linux 에서 경로가 디렉터리이거나 실행 권한 없는 파일이면 대신하지 않는다. 사용자가 고른 경로가 왜 실패하는지 보여 주고 고치게 하려는 것이다. 설정 창은 원인별 오류 색 줄을 보이고, 새 터미널은 원인을 담은 생성 실패가 된다. 실행 권한이 없으면 portable-pty 의 실행 파일 확인이, 디렉터리이면 `tasty-terminal` 의 spawn 전 확인이 child 를 만들기 전에 거절한다([자원 회수](../../architecture/resource-recovery.md)).
 
-모든 셸 실행 경로가 `ShellConfig::from_settings` 에서 `GeneralSettings::runtime_shell` 을 읽는다. GUI 부팅은 설정 셸을 쓸 수 있으면 그대로, 대체 셸로 열 수 있으면 `warn` 로그(설정값·대체 셸)를 남기고 부팅한다. 대체할 셸이 없거나 대체하지 않는 판정(디렉터리·실행 권한 없음)이면 [첫 실행 셸 설정 화면](../../architecture/boot-sequence.md)을 열어 판정 줄로 원인을 보인다. 설정 창 터미널 탭의 셸 입력란은 쓸 수 없는 값을 그대로 보여 준다. 저장은 사용자가 셸 설정 화면이나 설정 창에서 확정할 때만 일어난다.
+모든 셸 실행 경로가 `ShellConfig::from_settings` 에서 `GeneralSettings::runtime_shell` 을 읽는다. GUI 부팅은 설정 셸을 쓸 수 있으면 그대로, 대체 셸로 열 수 있으면 `warn` 로그(설정값·대체 셸)를 남기고 부팅한다. 대체할 셸이 없거나 대체하지 않는 판정(디렉터리·실행 권한 없음, Windows 의 비어 있지 않은 무효 값)이면 [첫 실행 셸 설정 화면](../../architecture/boot-sequence.md)을 열어 판정 줄로 원인을 보인다. 설정 창 터미널 탭의 셸 입력란은 쓸 수 없는 값을 그대로 보여 준다. 저장은 사용자가 셸 설정 화면이나 설정 창에서 확정할 때만 일어난다.
 
-- Given `general.shell` 이 존재하지 않는 경로이고 탐지한 셸이 있다 When GUI 를 시작한다 Then 설정 화면 없이 부팅하고 새 터미널은 탐지한 셸로 실행되며 `config.toml` 의 값은 그대로다.
+- Given macOS·Linux 에서 `general.shell` 이 존재하지 않는 경로이고 탐지한 셸이 있다 When GUI 를 시작한다 Then 설정 화면 없이 부팅하고 새 터미널은 탐지한 셸로 실행되며 `config.toml` 의 값은 그대로다.
 - Given 같은 상태 When 설정 창을 열고 다른 항목만 바꿔 저장한다 Then 셸 값은 사용자가 적은 경로로 남는다.
 - Given macOS·Linux 에서 `general.shell` 이 실행할 수 있는 fish(또는 dash) 경로다 When GUI 를 시작하거나 새 터미널을 연다 Then 그 셸로 실행되고 경고가 없다.
 - Given macOS·Linux 에서 `general.shell` 이 디렉터리나 실행 권한 없는 파일이다 When GUI 를 시작한다 Then 첫 실행 셸 설정 화면이 그 원인을 판정 줄에 보이고 확정 버튼은 꺼져 있다. 실행 중에 설정을 그렇게 바꾸면 설정 창에 원인별 오류 줄이 뜨고 새 터미널은 원인과 함께 생성에 실패한다.
+- Given Windows 에서 `general.shell` 이 설치본 또는 다른 위치 Portable 의 `bin\bash.exe` 다 When GUI 를 시작한다 Then 설정 화면 없이 그 Git Bash 가 셸 연동과 함께 실행되고 값은 그대로다.
+- Given Windows 에서 `general.shell` 이 zsh, cmd, PowerShell, pwsh, nu, `git-bash.exe`, MSYS2 bash, `System32\bash.exe`, 임의 폴더의 `bash.exe`, `my-bash.exe`, `bash.exe` 라는 폴더, 또는 없는 경로다 When GUI 를 시작한다 Then Git Bash 가 설치돼 있어도 첫 실행 셸 설정 화면이 뜨고 입력란에 그 값이 있으며 확정 버튼은 꺼져 있다. 기본 설치 위치에서 Git Bash를 찾으면 안내 줄에 그 경로가 표시된다. 입력하는 동안에도 안내는 유지된다. Quit 하면 `config.toml` 의 값은 그대로다.
+- Given 같은 화면 When Git Bash 경로를 입력해 확정한다 Then 그 값이 저장되고 부팅이 이어진다.
+- Given Windows 에서 실행 중에 설정을 허용하지 않는 값으로 바꿨다 When 새 터미널을 연다 Then 그 셸도 다른 셸도 뜨지 않고 원인과 함께 생성에 실패한다.
+- Given Windows 에서 값이 비었다 When GUI 를 시작한다 Then 기본 위치에서 찾은 Git Bash 로 부팅하고, 찾지 못하면 첫 실행 셸 설정 화면이 뜬다.
+- Given macOS·Linux 에서 Tasty 를 실행한 폴더 dirA 에 실행 가능한 `sh` 가 있고 `general.shell` 이 `./sh` 다 When 첫 workspace 를 만들고 dirB 를 작업 폴더로 새 탭을 연다 Then 두 터미널 모두 dirA 의 `sh` 를 실행한다.
+- Given `general.shell` 이 `zsh` 이고 PATH 에 `zsh` 가 있다 When GUI 를 시작한다 Then PATH 에서 찾은 `zsh` 를 쓸 수 있는 셸로 판정하고 실행한다. Tasty 를 실행한 폴더의 같은 이름 파일은 보지 않는다. PATH 어디에도 없으면 없는 경로와 같이 탐지한 셸로 대신한다(macOS·Linux).
+- Given `general.shell` 이 `sh` 이고 PATH 앞에 상대 항목 `rel` 이 있다 When 다른 작업 폴더로 새 탭을 연다 Then Tasty 를 실행한 폴더 아래 `rel/sh` 를 판정·실행한다.
+- Given macOS·Linux 에서 상대 값이 Tasty 를 실행한 폴더 기준으로 디렉터리이거나 실행 권한 없는 파일이다 When GUI 를 시작한다 Then 첫 실행 셸 설정 화면이 원인을 보인다(실행 경로가 절대 경로로 바뀌어도 대체 성공으로 보지 않는다).
 
-**자식 셸 환경변수**: Tasty 가 `TERM`·`TASTY_SURFACE_ID`·`TASTY_PARENT_HOME` 을 넣고 `PATH` 앞에 자기 실행 파일 디렉터리를 붙인다. Tasty 프로세스에서 상속한 환경변수 중 다음은 지운다.
+**자식 셸 환경변수**: Tasty 가 `TERM`·`TASTY_SURFACE_ID`·`TASTY_PARENT_HOME` 을 넣고 `PATH` 앞에 자기 실행 파일 디렉터리를 붙인다(`tasty_utils::process::shell_child_path`, 셸 판정의 PATH 탐색도 같은 값을 쓴다). Tasty 프로세스에서 상속한 환경변수 중 다음은 지운다.
 
 - `CMUX_*`: 터미널 안에서 cmux CLI 가 동작하지 않게 한다.
-- 설치되고 활성인 플러그인이 매니페스트 `contributes.strip_inherited_env` 로 선언한 변수(이름·이름 접두사·이름+값 접두사). 특정 제품의 세션 표지·비밀은 그 제품 플러그인이 선언한다. 번들 플러그인의 목록은 [Claude](../../plugins/claude/index.md#tasty-자식에서-지우는-세션-변수)·[Codex](../../plugins/codex/index.md#tasty-자식에서-지우는-세션-변수) 문서에 있다. 선언 형식과 적용 조건은 [플러그인 제작 가이드](../../dev-guide/plugin-development.md#상속-환경변수-제거-contributesstrip_inherited_env)에 있다.
+- 설치되고 활성인 플러그인이 매니페스트 `contributes.strip_inherited_env` 로 선언한 변수(이름·이름 접두사·이름+값 접두사). 특정 제품의 세션 표지·비밀은 그 제품 플러그인이 선언한다. 번들 플러그인의 목록은 [Claude](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/docs/plugins/claude/index.md#tasty-자식에서-지우는-세션-변수)·[Codex](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/docs/plugins/codex/index.md#tasty-자식에서-지우는-세션-변수) 문서에 있다. 선언 형식과 적용 조건은 [플러그인 제작 가이드](../../dev-guide/plugin-development.md#상속-환경변수-제거-contributesstrip_inherited_env)에 있다.
 - 바깥 Tasty 인스턴스의 신원 `TASTY_SESSION_TOKEN`·`TASTY_SURFACE_ID`·`TASTY_PARENT_HOME`·`TASTY_AGENT_ID`: 이 Tasty 를 다른 Tasty 의 터미널에서 띄웠으면 바깥 인스턴스의 세션 토큰·surface·완료 알림 경로·에이전트 ID 가 남아 있다. 셸에서 부른 `tasty` 가 그 토큰을 실으면 이 인스턴스는 모르는 토큰이라 요청을 거절한다. 네 값을 먼저 지우고 `TASTY_SURFACE_ID`·`TASTY_PARENT_HOME` 은 이 셸의 값으로 다시 넣는다. 세션 토큰·에이전트 ID 는 일반 셸에 이 인스턴스가 발급한 값이 없으므로 넣지 않는다. 셸 설정의 환경변수에 같은 이름을 넣으면 그 값은 남는다. Claude 플러그인이 띄우는 자식은 실행 명령 앞에 이 인스턴스가 발급한 값을 붙인다. 목록은 `crates/tasty-utils/src/process.rs` 의 `OUTER_IDENTITY_ENV` 한 곳에 있고, surface 훅·전역 훅·hook_handler 실행과 작업 자식(Run·후처리·reduce custom 셸, [agent runner](../../dev-guide/agent-runner.md))도 같은 목록을 지운다. 플러그인 선언은 `TASTY_*` 를 지울 수 없다.
+
+macOS·Linux 에서 `SHELL` 은 Tasty 프로세스가 받은 값을 그대로 넘긴다. Tasty 를 띄운 환경에 `SHELL` 이 없을 때만 portable-pty 가 사용자 계정의 로그인 셸(passwd 항목)을 넣는다. 두 경우 모두 실제로 실행한 셸 경로와 다를 수 있다. 셸 설정의 환경변수에 `SHELL` 을 넣으면 그 값이 이긴다.
 
 판정은 `crates/tasty-utils/src/process.rs` 의 `is_stripped_inherited_env` 한 곳에 있고, 터미널 셸·surface 훅·전역 훅·hook_handler 실행·작업 자식이 같은 판정을 쓴다([훅](../../features/hooks/index.md#셸-핸들러-환경변수-tasty_hook_)). Windows·macOS·Linux 가 같은 코드 경로를 쓴다. 플러그인 규칙은 설치 목록과 사용자의 비활성 설정만 따른다. 부팅은 엔진이 첫 셸을 만들기 전에 규칙을 반영하므로([부팅 순서](../../architecture/boot-sequence.md)) 복원 셸도 첫 셸부터 같은 규칙을 받는다.
 
@@ -44,7 +58,9 @@ ConPTY(Windows) / Unix PTY 로 네이티브 셸 실행(`TERM=xterm-256color`).
 
 윈도우 리사이즈 시 자식에 새 크기 전파 — rows 축소 시 커서 아래 빈 행 먼저 제거 후 부족분은 위쪽 행을 scrollback 으로 캡처(커서-콘텐츠 관계 보존), 확대 시 scrollback 에서 복원.
 
-**작업 디렉토리 상속**: 새 surface 생성 시 소스의 현재 cwd 를 상속(`general.inherit_cwd`, 기본 on). macOS/Linux 는 셸 PID 로 OS 직접 조회(`proc_pidinfo` / `/proc/<pid>/cwd`, OSC 7 캐시 우선), Windows 는 타 프로세스 cwd API 부재로 셸이 내보내는 OSC 7 캐시에만 의존(합성 rcfile 로 OSC 7 emit 강제). 합성 rcfile 은 OSC 0(cwd 기반 탭 제목, `__tasty_title`)도 함께 보내며, 빌트인 블록에 버전 스탬프(`# tasty-bashrc-v<N>`)를 심어 스탬프가 다른 기존 `~/.tasty/bashrc`·`bashrc.default` 를 셸 spawn 시 자동 재생성한다(`ensure_compiled_bashrc_in` — 사용자 편집 영역 `bashrc.user` 는 보존). carry 규칙은 [surface-cwd invariant](../../design/policies/cwd.md#surface-cwd-invariant).
+숨은 터미널의 크기 적용을 그릴 때로 미루는 원칙은 아직 구현되지 않았고, 규칙은 [그릴 때 적용 정책](../../design/policies/render-on-draw.md)에 있다.
+
+**작업 디렉토리 상속**: 새 surface 생성 시 소스의 현재 cwd 를 상속(`general.inherit_cwd`, 기본 on). macOS/Linux 는 셸 PID 로 OS 직접 조회(`proc_pidinfo` / `/proc/<pid>/cwd`, OSC 7 캐시 우선), Windows 는 타 프로세스 cwd API 부재로 셸이 내보내는 OSC 7 캐시에만 의존(합성 rcfile 로 OSC 7 emit 강제). 합성 rcfile 은 OSC 0(cwd 기반 탭 제목, `__tasty_title`)도 함께 보내며, 빌트인 블록에 버전 스탬프(`# tasty-bashrc-v<N>`)를 심어 스탬프가 다른 기존 `~/.tasty/bashrc.default` 를 셸 spawn 시 자동 재생성한다(`ensure_compiled_bashrc_in`). carry 규칙은 [surface-cwd invariant](../../design/policies/cwd.md#surface-cwd-invariant).
 
 ### 프로세스 종료 / 절전 복귀
 
@@ -81,7 +97,10 @@ macOS·Linux에는 이 Windows 전용 처리를 적용하지 않는다.
 - Remote attach의 `Terminal::snapshot_and_stream(&mut self)`은 VT snapshot·cols/rows·구독 등록을 같은 parser lock 안에서 캡처한다. snapshot 뒤의 `Output`과 `Resize`는 하나의 `AttachEventReceiver`에 발생 순서대로 들어가므로 출력 청크와 크기 변경의 경계가 뒤섞이지 않는다.
 - 이 구독은 최대 256개 event와 1 MiB 큐 바이트 예산을 함께 적용하며 producer를 기다리게 하지 않는다. 한도를 넘으면 이미 수락한 prefix 뒤에 `Loss`를 한 번 전달하고 `Disconnected`로 끝난다. Remote는 손실된 구독을 계속 표시하지 않고 원 registration을 끊어 새 snapshot으로 재연결한다. 구독 해제는 원본 PTY 종료가 아니다.
 - 기존 `snapshot_and_tap`은 VT snapshot과 별도의 output·resize receiver를 사용하는 소비자를 위해 남아 있다. 한 lock에서 snapshot과 tap을 등록하지만 두 receiver 사이의 통합 순서·`Loss` 종료 계약은 새 ordered stream API의 계약이다.
-- resize는 grid 변경과 resize tap 통지가 먼저다. OS resize는 Pty에 예약만 하고, collection의 다음 process 처리에서 강제 flush 또는 호스트가 대기 중인 resize를 순회하는 `Pty::flush_resize`(100ms throttle)에서 적용한다. 그래서 tap은 OS 적용 확인이 아니다.
+- 레이아웃 크기는 그리는 터미널에만 바로 적용한다. 숨은 터미널(다른 workspace, 뒤쪽 탭, 최소화한 창)은 목표 크기만 기록하고 보이게 될 때 한 번 적용한다([그릴 때 적용](../../design/policies/render-on-draw.md#적용-사례-숨은-터미널의-창-크기)).
+- 폭을 줄여 가린 행 끝은 해당 행을 덮어쓰거나 지우면 버린다. 편집하지 않은 행이 기록으로 넘어갈 때는 원래 줄바꿈과 가린 글자를 함께 보존한다.
+- resize는 grid 변경과 resize tap 통지가 먼저다. OS resize는 Pty에 예약만 하고, collection의 다음 process 처리에서 강제 flush 또는 호스트가 대기 중인 resize를 순회하는 `flush_os_resize`(100ms throttle)에서 적용한다. OS 크기를 실제로 바꾼 적용은 그 뒤 앱의 재그리기 출력을 실행 중 신호에서 빼는 구간을 연다([적용이 일으킨 출력](../../design/policies/render-on-draw.md#적용이-일으킨-출력)). 그래서 tap은 OS 적용 확인이 아니다.
+- 기본 화면에서 높이를 줄이면 커서 아래 빈 행을 먼저 버리고, 모자라면 맨 위 행을 기록으로 보낸다. 이렇게 보낸 행만 나중에 높이가 늘 때 화면 위로 되돌린다. 줄바꿈은 다시 계산하지 않는다. 폭이 줄면 각 행에서 잘린 칸을 그 칸이 있던 열과 함께 보관했다가, 폭이 다시 늘 때 원래 열에 다시 쓴다. 새 폭에 들어가는 만큼만 칸 너비로 세어 쓰므로 넓은 글자가 오른쪽 끝을 넘지 않는다. 폭과 높이가 함께 바뀌면 되돌리는 행은 새 폭 안의 칸만 쓰고, 남는 칸은 같은 방식으로 보관한다. 오른쪽 끝에 걸친 넓은 글자는 반으로 자르지 않고 그 글자의 열부터 통째로 보관한다. 되돌린 행 끝의 기본 속성 공백은 다시 쓰지 않으며, 프로그램이 출력한 다른 공백 문자(NBSP, 전각 공백)는 그대로 둔다. 높이를 줄여 행을 기록으로 보낼 때는 화면에 보이던 칸만 기록에 넣고, 그 행에 보관한 칸은 버린다.
 - child의 kill·wait 소유자는 Pty 하나다. standalone에서 surface로 adopt해도 바뀌지 않으며 정상 Drop의 Unix 신호 전달 뒤 유예·회수는 메인 루프 밖에서 수행한다. reader/writer 준비가 실패해도 이미 생성한 child는 같은 owner가 정리한다.
 - EngineSession의 기존 TerminalStore는 한 항목에 Terminal과 Option<Pty>를 함께 보관한다. Terminal 자체에는 child/master가 없다. 내용 조회는 Terminal만 빌리고 PID·OS cwd·resize는 Pty를 명시적으로 조회한다.
 - resource generation은 현재 프로세스의 연결 신원으로 ContentEpoch와 독립이다. adopt는 세대를 유지하고 respawn은 교체한다. 로컬 Pty의 늦은 reader output·프로토콜 응답·resize 및 종료/제목/cwd 후속 요청은 현재 binding을 확인한다. durable journal activation과 연결된 세대는 아직 구현하지 않았다. mirror 응답은 기존 attach sink로 전달하며, 재연결 전 forwarder 큐의 바이트를 새 연결에서 배제하는 보장은 Remote connection epoch 이행에 남아 있다.
@@ -108,9 +127,9 @@ termwiz가 VT 시퀀스를 파싱하고 셀 grid를 갱신한다. 주요 지원 
 | 종류 | 동작 |
 |---|---|
 | 텍스트와 제어코드 | LF, CR, BS, Bell. HT는 기본 8칸 간격의 탭 정지점을 사용한다. HTS/CTC로 설정하고 TBC로 해제한다. RIS와 리사이즈 때 기본값을 재구성한다. |
-| 문자 속성 | SGR intensity, underline, italic, blink, inverse, strikethrough, 전경·배경색. dim은 배경과 50:50으로 섞어 그린다. |
+| 문자 속성 | 굵게, dim, 기울임, 반전, 전경·배경색을 그린다. dim은 배경과 50:50으로 섞어 그린다. 숨김(SGR 8) 칸은 바탕만 칠하고 글자를 그리지 않으며, 셀 텍스트는 남아 복사·찾기·`read screen`이 그대로 돌려준다. 밑줄(단일·이중·물결·점선·파선), 밑줄 색(SGR 58), 취소선, 윗줄을 그린다. 깜빡임, SGR 73·74는 파서가 받아 셀에 저장하고 `debug.cell_info`로 조회할 수 있지만 그리지 않는다. 깜빡임 글자는 정적으로 보인다. |
 | 커서 | CUP, CHA, VPA, CNL, CPL, CHT, CBT, 저장·복원. DECSCUSR의 블록·바·밑줄은 그리되 blink 변형도 정적으로 표시한다. |
-| 화면 편집 | ED, EL, SU, SD, DCH, ICH, DL, IL, ECH, REP. DCH/ICH는 전각 두 셀을 함께 처리한다. |
+| 화면 편집 | ED, EL, SU, SD, DCH, ICH, DL, IL, ECH, REP. DCH/ICH는 전각 두 셀을 함께 처리한다. DCH·ICH·삽입 모드는 밀리는 칸의 속성을 그대로 두고, 새로 생긴 칸은 [소거 규칙](#스크롤-영역과-소거)을 따른다. |
 | ESC | DECSC, DECRC, IND, RI, NEL, HTS, DECALN, RIS. DECALN은 화면을 E로 채운다. |
 | 문자 집합 | G0/G1 DEC line drawing과 SO/SI 전환. 활성 상태의 ASCII 0x60–0x7e를 박스 문자로 바꾼다. UK는 ASCII로 처리하고 RIS로 초기화한다. |
 | 소프트 리셋 | DECSTR은 마진·저장 커서·문자 속성·앱 커서 키·삽입 모드·커서 가시성을 초기화한다. 화면과 대체 화면은 유지한다. |
@@ -118,6 +137,7 @@ termwiz가 VT 시퀀스를 파싱하고 셀 grid를 갱신한다. 주요 지원 
 
 지원하는 DEC 모드는 DECCKM(1), DECTCEM(25), 대체 화면(47/1047/1049),
 마우스(1000/1002/1003/1006), 포커스 추적(1004), bracketed paste(2004), 동기화 출력(2026)이다.
+동기화 출력(2026) 블록 안의 출력은 화면 갱신을 요청하지 않고 블록이 끝나면 그린다. 블록이 150ms 넘게 끝나지 않으면 그 시점 화면을 그린다. 출력 하나에서 블록이 끝나고 다음 블록이 시작되면 새 블록을 처음부터 보류한다. 숨은 탭의 블록은 화면 갱신을 요청하지 않는다. RIS(`ESC c`)는 동기화 출력을 끝낸다. 입력 등 다른 원인으로 그리는 프레임에는 블록 중간 상태가 보일 수 있다([GPU 렌더링](../../dev-guide/gpu-rendering.md#동기화-출력-보류)).
 DECSCNM(5)은 기본 전경·배경을 바꿔 그린다. `general.reverse_screen_enabled`를 끄면
 모드 상태와 질의 응답은 유지하면서 화면 반전만 표시하지 않는다. readline의 visible bell도 이 설정으로 억제할 수 있다.
 DECOM(6)은 절대 커서 위치를 스크롤 영역 기준으로 해석하고, 설정·해제 시 home으로 이동한다.
@@ -133,7 +153,7 @@ DECOM(6)은 절대 커서 위치를 스크롤 영역 기준으로 해석하고, 
 | XtGetTcap | 요청별로 `DCS 0+r <hexcap> ST`. 능력 DB가 없어 현재 미지원임을 알리고 요청 hex를 그대로 돌려준다. |
 | XTWINOPS | 셀 크기 `18 t`→`CSI 8;rows;cols t`, `19 t`→`CSI 9;rows;cols t`. 제목 push/pop `22/23 t`는 단일 제목과 최대 64개 항목을 사용한다. |
 | OSC 8 | 이후 출력 셀에 하이퍼링크 URI를 붙이고 빈 URI로 해제한다. DECSTR/RIS도 속성을 초기화한다. |
-| OSC 52 읽기 | host가 `general.allow_clipboard_read`를 확인한 뒤 응답한다. 기본 off이면 응답하지 않는다. [클립보드](../../features/clipboard/index.md) 참조. |
+| OSC 52 읽기 | host가 `general.allow_clipboard_read`를 확인한 뒤 응답한다. 기본 off이면 응답하지 않는다. 터미널 효과를 맡겠다고 선언한 attach client의 연결로 출력이 넘어가는 터미널은 서버가 답하지 않고 client가 자기 설정과 클립보드로 답한다. [클립보드](../../features/clipboard/index.md) 참조. |
 | OSC 10/11/12, OSC 4 질의 | 현재 테마의 전경·배경·커서·ANSI 색을 `rgb:RRRR/GGGG/BBBB`와 ST로 응답한다. host가 생성·테마 변경 시 팔레트를 전달한다. 커서는 전경색이며, 팔레트가 없으면 응답하지 않는다. 색 설정 시퀀스는 무시한다. |
 
 창 이동·크기 변경·최대화·최소화·전체화면·앞뒤 순서 변경은 지원하지 않는다.
@@ -167,6 +187,8 @@ modifier는 Shift 4, Alt 8, Ctrl 16이다. 휠·버튼·debug 주입은 같은 �
 
 - 포커스 surface의 전면 프로세스가 셸일 때만 옮긴다. 셸이 아닌 프로그램은 자기 커서 규칙이 있어
   방향키 수로 위치를 맞출 수 없기 때문이다. 셸 판정 목록은 소스(`click_cursor::is_shell_process`)가 정한다.
+  로컬 surface는 클릭 때 PTY를 직접 조회한다. 원격 mirror는 로컬 PTY가 없어 서버가 약 1초 주기로 보낸 원격 foreground
+  이름을 쓰므로 프로그램 전환 직후에는 다음 전달까지 판정이 늦을 수 있고, 첫 값을 받기 전이나 구버전 서버에서는 옮기지 않는다.
 - 스크롤백을 올려 본 상태, 대체 화면, 마우스 트래킹 중에는 옮기지 않는다.
 - 편집 영역은 커서가 있는 줄과, 터미널 폭을 꽉 채워 이어지는 앞뒤 줄로 추정한다. 영역 위아래 한 줄까지의 클릭은
   영역 경계로 맞추고, 그보다 먼 클릭은 무시한다. 마지막 줄은 내용이 끝나는 칸까지만 옮긴다.
@@ -188,7 +210,7 @@ modifier는 Shift 4, Alt 8, Ctrl 16이다. 휠·버튼·debug 주입은 같은 �
 두 목록의 기본값은 비어 있다. 프로세스 이름에서 `.exe`를 제거하고 소문자로 바꾼 뒤
 substring 또는 `*` glob으로 비교한다. 1Hz foreground 조회 결과를 재사용한다.
 배너만 숨긴 경우에는 표시 가능 상태를 소비하지 않으므로, 같은 세션에서 다른 앱으로 바뀌면 안내가 나올 수 있다.
-원격 mirror는 로컬 foreground 프로세스가 없어 이 목록을 적용하지 않는다.
+원격 mirror는 로컬 PTY가 없어 서버가 보낸 원격 foreground 이름으로 같은 목록을 적용한다. 첫 값을 받기 전이나 이름을 보내지 않는 구버전 서버에서는 이름을 모르므로 적용하지 않는다([Attach 메커니즘](../../dev-guide/attach-behavior.md#전경-이름-전파)).
 
 배너의 더보기 메뉴는 Settings와 같은 목록을 수정한다. "{app}에서 다시 보지 않기"(배너 목록)는 배너를 즉시 닫고,
 "{app}에서 클릭은 Tasty가 처리"(캡처 목록)는 배너를 남겨 사용자가 안내를 읽고 닫을 수 있게 한다.
@@ -203,13 +225,13 @@ foreground 이름이 바뀌거나 사라져 배너가 닫히면 그 배너에서
 위아래 여백과 두 행 높이의 합이다. 프로그램 이름은 별도 텍스트 구간(mono, 행과 같은 글자색)으로 그려
 긴 번역문 때문에 이름부터 잘리지 않게 한다. 고정 문구가 메뉴 상한 폭(288)에 들어가지 않는 언어(ja)에서는
 그 행만 줄을 바꾸고 셸이 그만큼 높아진다. 되돌릴 수 있는 설정이므로 위험 동작 색을 쓰지 않는다.
-foreground 프로그램 이름을 모르면(원격 mirror, 첫 조회 전, 조회 실패) 더보기 버튼은 그대로 두고 메뉴를 이름 미상 형태로 연다.
+foreground 프로그램 이름을 모르면(첫 조회 전, 조회 실패, 원격 mirror의 첫 값 수신 전·구버전 서버) 더보기 버튼은 그대로 두고 메뉴를 이름 미상 형태로 연다.
 저장할 이름을 알 수 없다는 사유 줄 아래에 "이 프로그램"으로 쓴 같은 두 행을 비활성으로 보이며, 눌러도 저장·닫기가 없다.
-이 형태는 열 때 정해지며 열린 메뉴가 정상 행으로 바뀌지는 않는다. 로컬 surface 에서 메뉴가 열린 동안 이름이 확인되면 다음 1Hz foreground 확인에서 세대가 바뀌어 배너와 메뉴가 함께 닫히고, 원격 mirror 는 이름이 계속 없어 비활성 형태가 유지된다. 메뉴가 늘 있으므로 배너는 TTL 없이 남는다([배너 디자인](../../design/systems/banner.md#프로그램-이름을-모를-때)).
+이 형태는 열 때 정해지며 열린 메뉴가 정상 행으로 바뀌지는 않는다. 메뉴가 열린 동안 이름이 확인되면 다음 1Hz foreground 확인(원격 mirror 는 서버가 보낸 이름의 도착)에서 세대가 바뀌어 배너와 메뉴가 함께 닫힌다. 구버전 서버의 mirror 는 이름이 계속 없어 비활성 형태가 유지된다. 메뉴가 늘 있으므로 배너는 TTL 없이 남는다([배너 디자인](../../design/systems/banner.md#프로그램-이름을-모를-때)).
 
 배너가 열린 때의 foreground generation을 저장하고, 프로그램 이름이 바뀌면 1Hz 조회에서 닫는다.
 다른 종류의 배너를 닫지 않도록 ID를 확인한다. 같은 배너 종류라도 generation이 다르면 교체한다.
-같은 이름의 프로그램이 연속 실행된 경우와 원격 mirror에서는 이 방법으로 종료를 구별할 수 없다.
+원격 mirror는 서버가 보낸 이름이 바뀔 때 같은 방식으로 닫는다. 같은 이름의 프로그램이 연속 실행된 경우와 이름을 보내지 않는 구버전 서버의 mirror에서는 이 방법으로 종료를 구별할 수 없다.
 
 ### 스크롤 영역과 소거
 
@@ -286,11 +308,11 @@ compaction 이 실패하면(파일이 외부에서 지워짐, 디스크 가득 �
 
 ### 키보드 입력
 
-**앱별 Shift+Enter**: 설정 → 터미널 → 입력에서 앱을 추가하고 LF 전송을 켜거나 끄며 규칙을 삭제한다. 저장 모델은 `Settings.terminal_input.rules`의 `app`(실행 파일명)과 `shift_enter_newline`이다. 값이 true인 앱에서 Shift만 누른 Enter는 LF 한 바이트를 보낸다. false 또는 미일치는 아래 플랫폼 기본 인코딩을 쓴다. basename의 대소문자와 `.exe`를 정규화한 정확한 이름으로 매칭하며 부분 문자열이나 `node` 런처를 Claude로 추정하지 않는다. foreground는 기존 약 1초 주기 프로세스 캐시를 재사용하므로 앱 전환 직후에는 다음 갱신까지 지연될 수 있다. 붙여넣기·IME·IPC 텍스트와 호스트에서 소비한 키는 이 규칙을 거치지 않는다.
+**앱별 Shift+Enter**: 설정 → 터미널 → 입력에서 앱을 추가하고 LF 전송을 켜거나 끄며 규칙을 삭제한다. 저장 모델은 `Settings.terminal_input.rules`의 `app`(실행 파일명)과 `shift_enter_newline`이다. 값이 true인 앱에서 Shift만 누른 Enter는 LF 한 바이트를 보낸다. false 또는 미일치는 아래 플랫폼 기본 인코딩을 쓴다. basename의 대소문자와 `.exe`를 정규화한 정확한 이름으로 매칭하며 부분 문자열이나 `node` 런처를 Claude로 추정하지 않는다. foreground는 기존 약 1초 주기 프로세스 캐시를 재사용하므로 앱 전환 직후에는 다음 갱신까지 지연될 수 있다. 원격 mirror는 서버가 같은 주기로 보낸 원격 foreground 이름을 이 클라이언트의 규칙과 비교한다. 첫 값을 받기 전이나 이름을 보내지 않는 구버전 서버에서는 미일치로 본다. 붙여넣기·IME·IPC 텍스트와 호스트에서 소비한 키는 이 규칙을 거치지 않는다.
 
-CLI는 `tasty settings get-input-rules`, `set-input-rule --app claude --shift-enter-newline true`, `remove-input-rule --app claude`이다. 해당 IPC는 `settings.get_input_rules`, `settings.set_input_rule`, `settings.remove_input_rule`이며 전역 설정 저장·전 윈도우 반영 경로를 공유한다. 응답은 실행 시점의 설정에 적용하고 저장한 뒤에 오며, 저장 실패는 오류 응답이다. `settings.initialize_input_rule`은 호출자와 앱별 최초 기본값만 등록한다. 기존 사용자 규칙은 우선하며 최초 등록 이력은 삭제 후에도 남아 재시작으로 규칙을 복구하지 않는다. Claude 플러그인은 최초 활성화에서 `claude`의 LF 규칙을 등록한다(이미 설치된 플러그인도 새 버전의 최초 활성화에서 등록).
+CLI는 `tasty settings get-input-rules`, `set-input-rule --app claude --shift-enter-newline true`, `remove-input-rule --app claude`이다. 해당 IPC는 `settings.get_input_rules`, `settings.set_input_rule`, `settings.remove_input_rule`이며 전역 설정 저장·전 윈도우 반영 경로를 공유한다. 응답은 실행 시점의 설정에 적용하고 저장한 뒤에 오며, 저장 실패는 오류 응답이다. `settings.initialize_input_rule`은 호출자와 앱별 최초 기본값만 등록한다. plugin은 `on_start` 안에서만 부를 수 있고 그 밖의 호출은 `-32024`다. 기존 사용자 규칙은 우선하며 최초 등록 이력은 삭제 후에도 남아 재시작으로 규칙을 복구하지 않는다. Claude 플러그인은 최초 활성화의 `on_start`에서 `claude`의 LF 규칙을 등록한다(이미 설치된 플러그인도 새 버전의 최초 활성화에서 등록). 이 등록은 플러그인이 hello에 시작 단계 끝 이벤트 capability(`start_finished`)를 싣는 SDK로 빌드됐을 때만 받아들여진다. 지금 번들이 고정한 Claude 플러그인 0.3.10(`official-plugins.lock.toml`)은 이 capability가 없어 등록 호출이 `-32024`로 거절되고 LF 규칙이 생기지 않는다([초기화 단계](../../dev-guide/plugin-development.md#초기화-단계-on_start)).
 
-**Windows 줄바꿈 키**: Shift+Enter와 Ctrl+J는 ConPTY의 win32-input 시퀀스(`CSI Vk;Sc;Uc;Kd;Cs;Rc _`)로 key-down/up 한 쌍을 보낸다. Shift+Enter는 VK_RETURN·CR·SHIFT_PRESSED, Ctrl+J는 VK_J·LF·LEFT_CTRL_PRESSED를 보존한다. CSI-u는 ConPTY에서 소실되고, bare LF는 VK_RETURN으로 변환되어 Windows 네이티브 콘솔 앱이 Ctrl+J와 구분하지 못하기 때문이다. 보조키 좌우는 구분하지 않는다. 일반 Enter와 다른 Ctrl+문자는 기존 제어문자를 보내고, Unix PTY에는 Shift+Enter의 CSI-u와 Ctrl+J의 LF를 유지한다. 별도 설정은 없다. 이 선택은 Tasty를 빌드한 OS가 아니라 입력을 읽는 PTY를 따른다(`Terminal::win32_console_input`). 로컬 터미널은 실행 중인 OS를 따르고, attach mirror는 서버가 알린 PTY 형식을 따른다. 그래서 Windows에서 Linux 서버에 붙인 mirror는 CSI-u를, Linux·macOS에서 Windows 서버에 붙인 mirror는 win32-input 시퀀스를 보낸다([Attach 메커니즘](../../dev-guide/attach-behavior.md#키-인코딩은-서버-pty를-따른다)). 프로토콜 필드는 [Microsoft Terminal 구현](https://github.com/microsoft/terminal/blob/main/src/terminal/input/terminalInput.cpp)의 `_makeWin32Output`을 따른다. 인코딩 회귀는 `src/view/main/keyboard.rs`의 `newline_keys_*` 시험이 두 PTY 형식을 모두 검사하며 실제 콘솔 수신은 Windows에서 별도로 검증한다.
+**Windows 줄바꿈 키**: Shift+Enter와 Ctrl+J는 ConPTY의 win32-input 시퀀스(`CSI Vk;Sc;Uc;Kd;Cs;Rc _`)로 key-down/up 한 쌍을 보낸다. Shift+Enter는 VK_RETURN·CR·SHIFT_PRESSED, Ctrl+J는 VK_J·LF·LEFT_CTRL_PRESSED를 보존한다. CSI-u는 ConPTY에서 소실되고, bare LF는 VK_RETURN으로 변환되어 Windows 네이티브 콘솔 앱이 Ctrl+J와 구분하지 못하기 때문이다. 보조키 좌우는 구분하지 않는다. 일반 Enter와 다른 Ctrl+문자는 기존 제어문자를 보내고, Unix PTY에는 Shift+Enter의 CSI-u와 Ctrl+J의 LF를 유지한다. 별도 설정은 없다. 이 선택은 Tasty를 빌드한 OS가 아니라 입력을 읽는 PTY를 따른다(`Terminal::win32_console_input`). 로컬 터미널은 실행 중인 OS를 따르고, attach mirror는 서버가 알린 PTY 형식을 따른다. 그래서 Windows에서 Linux 서버에 붙인 mirror는 CSI-u를, Linux·macOS에서 Windows 서버에 붙인 mirror는 win32-input 시퀀스를 보낸다([Attach 메커니즘](../../dev-guide/attach-behavior.md#키-인코딩은-서버-pty를-따른다)). 프로토콜 필드는 [Microsoft Terminal 구현](https://github.com/microsoft/terminal/blob/main/src/terminal/input/terminalInput.cpp)의 `_makeWin32Output`을 따른다. 인코딩 회귀는 `crates/tasty-view/src/terminal_key.rs`의 `newline_keys_*` 시험이 두 PTY 형식을 모두 검사하며 실제 콘솔 수신은 Windows에서 별도로 검증한다.
 
 중앙 키보드 디스패처가 focused surface 타입에 따라 정확히 한 대상에만 전달 — Terminal 은 PTY 로 바이트. 특수 키(Enter/Backspace/Tab/Escape/방향키/Home·End/PageUp·Down/Insert·Delete/F1~F12) 매핑, DECCKM 모드에 따라 방향키 시퀀스 전환(`\x1b[{A..D}` ↔ `\x1bO{A..D}`). 복사/붙여넣기/선택/IME 는 [clipboard](../../features/clipboard/index.md).
 
@@ -303,6 +325,8 @@ CLI는 `tasty settings get-input-rules`, `set-input-rule --app claude --shift-en
 ### 색상 / 폰트
 
 xterm-256color(ANSI 16 + 216 큐브 + 24 그레이) + TrueColor. 색은 Theme 의 ansi 팔레트([theme](../../design/systems/theme.md)). 폰트는 번들 D2Coding ligature(OFL 1.1, 임베드 — OS 미설치에도 동작), CJK fallback, 블록/박스 드로잉 글리프는 픽셀 퍼펙트 커스텀 렌더. 번들 폰트 파일은 합자 글리프를 포함하지만(폰트 자원), tasty 는 셀-격자 cross-cell 합자(프로그래밍 ligature) 적용도 설정 토글도 **미지원** — 보류 결정은 이 문서. 렌더 파이프라인(누적→flush→단일 패스, atlas LRU)은 [dev-guide/gpu-rendering](../../dev-guide/gpu-rendering.md).
+
+바탕은 포커스 바탕 쌍을 쓰고 값은 [포커스 표현](../../design/policies/focus.md#surface-포커스-표현)의 판정을 따른다. 찾기의 현재 매치 글자도 같은 판정을 따라 비포커스 때는 `Theme::search_match_active_unfocused_fg()`를 쓴다. 일반 매치 안의 기본 글자 셀은 `text-primary`로 읽는다. 기본 글자 셀은 프로그램이 전경색을 고르지 않았고 반전 표시가 아닌 셀이다. 값이 기본색과 같아도 SGR로 고른 색은 셀의 색을 유지한다. bold와 dim은 기본 글자 셀이고 두 바탕에서 같다. 선택 칸의 기본 글자 셀은 두 바탕 모두 `text-on-active`로 읽고, ANSI 색 셀과 반전 셀은 자기 글자를 유지한다. 수식키를 누른 채 포인터 아래 있는 링크의 모든 segment는 `selection_bg` 바탕, `text-on-active` 글자, `accent-primary-raised` 밑줄로 그린다. 링크 칸에는 일반 매치와 현재 매치의 바탕을 칠하지 않고, 링크 안의 커서 칸은 커서 칸으로 남으며 밑줄은 커서 글자색이다. 밑줄 굵기는 `max(1, round(셀 높이 / 16))`이고 위치는 격자 기준선 바로 아래 행에 굵기를 더한 값이되 셀 아래쪽을 넘지 않는다. 글꼴의 선 지표는 읽지 않아 대체 글꼴이 섞여도 한 줄이다. 밑줄은 글리프 아래에 칠한다. 프로그램 밑줄은 링크 밑줄에 양보한다. 물결·점선·파선은 격자 왼쪽부터 무늬가 이어진다. SGR 58은 밑줄에만 적용하고 블록 커서와 vi 커서, 현재 검색 매치에서는 최종 글자색을 쓴다. 취소선과 윗줄은 글리프 위에 그린다. 선택, vi 커서, 링크의 바탕은 불투명해 비포커스에서도 값이 포커스와 같다. 비포커스 터미널에는 블록 커서를 그리지 않는다. 일반 매치의 `text-primary`는 DECSCNM 반전 화면과 블록 커서·vi 커서·링크 칸의 글자를 덮지 않는다. 선택과 매치가 겹친 칸은 선택 위에 매치를 합성하고 두 바탕에서 값이 같다. 일반 매치와 겹치면 기본 글자 셀은 `search-match-selected-fg`로 읽고 ANSI 색, 반전 셀, 반전 화면은 자기 글자를 유지한다. 현재 매치와 겹치면 바탕은 `search-match-active-selected-bg`이고 모든 칸의 글자가 `search-match-selected-fg`다. 블록 커서 칸은 매치 안팎 어디서나 선택을 칠하지 않아 커서 칸으로 남고, vi 커서 칸은 커서 바탕 위에 매치를 칠한다. 두 커서 칸이 현재 매치와 겹치면 선택과 상관없이 바탕은 `search-match-active-bg`, 글자는 `search-match-selected-fg`다. 일반 매치와 겹친 커서 칸은 커서 글자를 유지한다. 이 커서 칸들은 대비 표의 측정 대상이 아니다. `search-match-active-selected-bg`는 테마 키가 없어 다크 테마에서 `search_match_active_bg`와 같고, 라이트 테마에서는 그 테마의 yellow 80% + transparent(yellow 알파 × 80%)다.
 
 ### 이벤트 드리븐 렌더
 
@@ -347,13 +371,13 @@ plugin에 보내는 Scroll도 논리 포인트이므로 재현 로그에서 50�
 `surface.is_typing`은 최근 5초의 입력 여부와 마지막 입력 후 `idle_seconds`를 반환하며,
 기록이 없으면 `idle_seconds`는 -1이다. 에이전트 send/tell은 기록하지 않는다.
 
-붙여넣기는 `MainView::run_paste` 시작에서 기록한다. 단축키·명령 팔레트·이미지·plugin 붙여넣기가
+붙여넣기는 `MainView::run_paste_on` 시작에서 기록한다. 단축키·명령 팔레트·이미지·plugin 붙여넣기가
 같은 함수를 사용한다. 빈 클립보드나 붙여넣기 미지원 surface에서도 시도는 기록한다.
 원격 이미지 업로드 완료 시점에 다시 기록하지 않으므로 긴 업로드 뒤의 typing은 이미 만료될 수 있다.
 마우스 보고·휠·클릭 커서 이동과 새 탭을 여는 파일 드롭은 이 기록의 대상이 아니다.
 
 `--wait-idle` 전송과 자동 재개는 이 기록으로 사용자의 입력을 보호한다.
-새 붙여넣기 경로는 `run_paste`를 사용하며, 명령 팔레트 회귀 검증은
+새 붙여넣기 경로는 `run_paste_on`을 사용하며, 명령 팔레트 회귀 검증은
 `tests/gui_tests.rs`의 `test_palette_paste_records_user_typing`으로 수행한다.
 
 publication 동안 surface별 출력 깨움을 하나의 전체 drain으로 합칠 때, GUI·headless는 전체 drain 직전에 default와 모든 surface dedup 표지를 함께 푼다. 원 PTY reader가 보관한 콜백은 이후 출력과 EOF를 다시 알릴 수 있다. 전체 drain은 대상 자원이나 실행 세대를 바꾸지 않는다.

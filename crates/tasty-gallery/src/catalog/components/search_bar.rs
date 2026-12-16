@@ -74,6 +74,7 @@ fn bar_state(ui: &mut egui::Ui, theme: &Theme, count: &str, invalid: bool, focus
                     let trailing = counter_w
                         + theme.item_height_interactive.scaled(4.0)
                         + theme.spacing_md.scaled(4.0);
+                    // 입력 칸 하한 80은 견본 프레임 전용 하한이며 역할 토큰이 없다.
                     let input_w =
                         (WIDTH - theme.spacing_sm.scaled(2.0) - trailing).max(LogicalPx(80.0));
                     let mut query = if invalid { "(tas" } else { "tasty" }.to_owned();
@@ -94,12 +95,12 @@ fn bar_state(ui: &mut egui::Ui, theme: &Theme, count: &str, invalid: bool, focus
                             .size(theme.font_size_caption.value())
                             .color(counter_color.to_egui()),
                     );
-                    icon_btn(ui, theme, icons::CHEVRON_DOWN, false);
-                    icon_btn(ui, theme, icons::CHEVRON_RIGHT, false);
+                    icon_btn(ui, theme, icons::CHEVRON_DOWN, true);
+                    icon_btn(ui, theme, icons::CHEVRON_RIGHT, true);
                     toggle_chip(ui, theme, "Aa", false);
                     toggle_chip(ui, theme, ".*", invalid);
                     toggle_chip(ui, theme, "ab", !invalid);
-                    let h = theme.item_height_interactive.value() * 0.6;
+                    let h = theme.search_bar_divider_height().value();
                     let (r, _) = ui.allocate_exact_size(
                         egui::vec2(theme.border_width.value(), h),
                         egui::Sense::hover(),
@@ -109,7 +110,7 @@ fn bar_state(ui: &mut egui::Ui, theme: &Theme, count: &str, invalid: bool, focus
                         r.y_range(),
                         egui::Stroke::new(
                             theme.border_width.value(),
-                            theme.separator.to_egui_premultiplied(),
+                            theme.border_strong().to_egui(),
                         ),
                     );
                     icon_btn(ui, theme, icons::CLOSE, false);
@@ -119,10 +120,10 @@ fn bar_state(ui: &mut egui::Ui, theme: &Theme, count: &str, invalid: bool, focus
     );
 }
 
-fn icon_btn(ui: &mut egui::Ui, theme: &Theme, glyph: icons::MockGlyph, active: bool) {
+fn icon_btn(ui: &mut egui::Ui, theme: &Theme, glyph: icons::MockGlyph, stepper: bool) {
     IconButton::new()
         .variant(IconButtonVariant::Ghost)
-        .active(active)
+        .stepper(stepper)
         .show(ui, theme, &|ui, rect, c| {
             glyph.image(rect.height(), c).paint_at(ui, rect)
         });
@@ -150,4 +151,31 @@ fn toggle_chip(ui: &mut egui::Ui, theme: &Theme, label: &str, active: bool) {
     }
     ui.painter()
         .galley(rect.center() - galley.rect.size() * 0.5, galley, fg);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::components::painted::paint;
+
+    /// 토글과 닫기 사이 세로 구분선은 raised 바 위 선이라 border-strong으로 그린다.
+    #[test]
+    fn the_divider_before_close_is_border_strong() {
+        for theme in [
+            tasty_themes::mocha_fallback(),
+            crate::host_shell::latte_theme(),
+        ] {
+            let strong = theme.border_strong().to_egui();
+            assert_ne!(strong, theme.separator.to_egui_premultiplied());
+            let p = paint(|ui| bar(ui, &theme, "1/3", false));
+            let vertical: Vec<_> = p
+                .segments()
+                .into_iter()
+                .filter(|(a, b, _)| a.x == b.x && a.y != b.y)
+                .collect();
+            assert_eq!(vertical.len(), 1, "세로 구분선 하나: {vertical:?}");
+            assert_eq!(vertical[0].2, strong);
+            assert_eq!((vertical[0].0.y - vertical[0].1.y).abs(), 16.0);
+        }
+    }
 }

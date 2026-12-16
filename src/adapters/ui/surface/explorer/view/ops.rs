@@ -296,7 +296,9 @@ fn progress_line(
             show_label: t("explorer.op.show"),
             cancel_tip: t("explorer.op.cancel"),
             host: host.map(|name| HostMark {
+                label_language: None,
                 name,
+                empty_label: t("attach.mirror_pill_label"),
                 paint_glyph: &remote,
             }),
         },
@@ -446,7 +448,9 @@ fn queue(
     let header = host.map(|name| QueueHeader {
         before,
         host: HostMark {
+            label_language: None,
             name,
+            empty_label: t("attach.mirror_pill_label"),
             paint_glyph: &remote,
         },
         after,
@@ -533,6 +537,7 @@ pub(crate) fn reason_text(reason: &Reason) -> String {
         ),
         Reason::RemoveCancelled => t("explorer.result.remove_cancelled").to_owned(),
         Reason::SameAsCopy => t("explorer.result.same_as_copy").to_owned(),
+        Reason::StillThere => t("explorer.result.still_there_after_trash").to_owned(),
     }
 }
 

@@ -10,6 +10,7 @@ use super::{PluginManager, RESTART_FAILURE_LIMIT};
 use crate::protocol::PluginRequest;
 use crate::test_support::HomeEnvGuard;
 use tasty_terminal::waker_factory::NoopWakerFactory;
+use tasty_utils::test_wait::holds_by_every;
 
 const ID: &str = "com.example.connect";
 
@@ -64,16 +65,24 @@ fn manager(pkg: &tasty_plugin_manifest::PluginPackage, handshake: Duration) -> P
 
 fn pump_until(mgr: &mut PluginManager, what: &str, mut done: impl FnMut(&PluginManager) -> bool) {
     let give_up = Instant::now() + Duration::from_secs(10);
-    while !done(mgr) {
-        assert!(Instant::now() < give_up, "10 초 안에 안 됐다: {what}");
-        mgr.pump(Instant::now());
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let mut started = false;
+    assert!(
+        holds_by_every(give_up, Duration::ZERO, |last| {
+            if !last && std::mem::replace(&mut started, true) {
+                mgr.pump(Instant::now());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            done(mgr)
+        }),
+        "10 초 안에 안 됐다: {what}"
+    );
 }
 
 fn shut_down(mgr: &mut PluginManager) {
     mgr.begin_shutdown_all();
     let give_up = Instant::now() + Duration::from_secs(10);
+    // holds_by 로 바꾸지 않는다. poll_shutdown_all 은 내부 기한이 지난 살아 있는 자식을 kill 하고 기다리므로
+    // 기한 뒤 읽기로 쓰면 관측이 아니라 새 종료가 된다. 끝난 자식만 거두는 관측 경로가 없다.
     while !mgr.poll_shutdown_all() {
         assert!(Instant::now() < give_up, "종료가 10 초 안에 안 끝났다");
         std::thread::sleep(Duration::from_millis(20));

@@ -27,6 +27,8 @@ pub(crate) struct IntoGuiCheck {
     params: serde_json::Value,
     port: u16,
     workspace: u32,
+    /// 대상 포트의 연결 레코드 파일(`record` 인자).
+    record: Option<std::path::PathBuf>,
     verdict: Verdict,
     /// 결과 조회를 허용할 호출자([`crate::request_runs::reader_of`]).
     owner: Option<String>,
@@ -71,7 +73,7 @@ impl Default for IntoGuiChecks {
 /// 요청이 실패하면 판정하지 않고 false로 둔다. 연결 실패는 기존처럼 큐 처리 단계에서 드러난다.
 fn reaches_this_instance(port: u16) -> bool {
     match tasty_remote::self_instance::refuse_this_instance(true, port, None) {
-        Ok(()) => false,
+        Ok(_) => false,
         Err(error) => {
             let this = error
                 .downcast_ref::<tasty_remote::self_instance::ThisInstance>()
@@ -143,6 +145,13 @@ impl App {
                     return;
                 }
             };
+        let record = match attach::into_gui_record(&rpc_id, params) {
+            Ok(record) => record,
+            Err(response) => {
+                self.deliver_into_gui(reply, response);
+                return;
+            }
+        };
         let tx = self.state.into_gui_checks.tx.clone();
         let proxy = self.view.proxy.clone();
         let method = method.to_owned();
@@ -162,6 +171,7 @@ impl App {
                     params,
                     port,
                     workspace,
+                    record,
                     verdict: judge(move || reaches_this_instance(port)),
                     owner,
                 };
@@ -243,7 +253,7 @@ impl App {
             check.owner.clone(),
             serde_json::json!({ "port": check.port, "remote_workspace": check.workspace }),
         );
-        let request = (check.port, check.workspace, run);
+        let request = (check.port, check.workspace, run, check.record.clone());
         if let Some(id) = target
             && let Some((_, engine)) = self.engines_mut().window_pair(id)
         {

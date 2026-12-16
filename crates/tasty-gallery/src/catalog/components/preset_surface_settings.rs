@@ -78,10 +78,10 @@ fn demos() -> Vec<Demo> {
             caption: "1 · terminal — 2 fields",
             kind: 0,
             icon: icons::TERMINAL,
-            accent: |t| t.accent_success().to_egui(),
+            accent: |t| t.accent_success_raised().to_egui(),
             path: &["six", "pane 1", "code", "surface 2"],
             fields: vec![
-                path_field("Working directory", "~/tasty", "~"),
+                path_field(crate::i18n::t("preset.edit.cwd"), "~/tasty", "~"),
                 field("Startup command", "cargo watch -x run", "(none)"),
             ],
             dirty: false,
@@ -92,7 +92,7 @@ fn demos() -> Vec<Demo> {
             caption: "2 · markdown — 1 field + Browse",
             kind: 1,
             icon: icons::MARKDOWN,
-            accent: |t| t.accent_primary().to_egui(),
+            accent: |t| t.text_secondary().to_egui(),
             path: &["six", "pane 2", "ops", "surface 3"],
             fields: vec![path_field("File", "docs/runbook.md", "README.md")],
             dirty: false,
@@ -122,10 +122,10 @@ fn demos() -> Vec<Demo> {
             caption: "4 · kind changed → unsaved dot, OK enabled",
             kind: 0,
             icon: icons::TERMINAL,
-            accent: |t| t.accent_success().to_egui(),
+            accent: |t| t.accent_success_raised().to_egui(),
             path: &["claude", "pane 1", "edit", "surface 1"],
             fields: vec![
-                path_field("Working directory", "~/tasty/src", "~"),
+                path_field(crate::i18n::t("preset.edit.cwd"), "~/tasty/src", "~"),
                 field("Startup command", "", "(none)"),
             ],
             dirty: true,
@@ -136,7 +136,7 @@ fn demos() -> Vec<Demo> {
             caption: "5 · narrow detail (220px) — breadcrumb ellipsizes, Browse stays",
             kind: 1,
             icon: icons::MARKDOWN,
-            accent: |t| t.accent_primary().to_egui(),
+            accent: |t| t.text_secondary().to_egui(),
             path: &["claude", "pane 2", "preview", "surface 1"],
             fields: vec![path_field("File", "docs/architecture.md", "README.md")],
             dirty: false,
@@ -308,11 +308,11 @@ fn draw_footer(ui: &mut egui::Ui, theme: &Theme, footer: egui::Rect, dirty: bool
         .show(&mut fui, theme);
 }
 
-/// 필드 라벨 — mono micro uppercase muted, 입력과 3px(본체 `field_label` 전사).
+/// 필드 라벨 — font-label micro uppercase muted, 입력과 3px(본체 `field_label` 전사).
 fn field_label(ui: &mut egui::Ui, theme: &Theme, text: &str) {
     ui.label(
         egui::RichText::new(text.to_uppercase())
-            .monospace()
+            .family(tasty_ui_widgets::label_font_family())
             .size(theme.font_size_micro.value())
             .color(theme.text_muted().to_egui()),
     );

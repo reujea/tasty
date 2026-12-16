@@ -196,8 +196,8 @@ pub(super) fn draw_hook_handlers(
         vspace(ui, th.spacing_md);
     }
 
-    // ── Mono caps 섹션 헤드 (jsx `headStyle`) ──
-    mono_caps_head(
+    // ── 대문자 섹션 헤드 (jsx `headStyle`) ──
+    label_caps_head(
         ui,
         &th,
         t("settings.file_handler.hook_handlers.section_head"),
@@ -291,11 +291,11 @@ impl HookHandlerEditDraft {
     }
 }
 
-/// 대문자 고정폭 섹션 제목. 자간은 시안의 `letter-spacing-caps` 다.
-fn mono_caps_head(ui: &mut egui::Ui, th: &tasty_type_appearance::theme::Theme, text: &str) {
+/// 대문자 라벨 글꼴 섹션 제목. 자간은 시안의 `letter-spacing-caps` 다.
+fn label_caps_head(ui: &mut egui::Ui, th: &tasty_type_appearance::theme::Theme, text: &str) {
     ui.label(
         egui::RichText::new(text.to_uppercase())
-            .monospace()
+            .family(tasty_ui_widgets::label_font_family())
             .size(th.font_size_micro.value())
             .extra_letter_spacing(th.letter_spacing_caps(th.font_size_micro).value())
             .color(th.text_muted()),
@@ -452,7 +452,7 @@ fn draw_hook_row(
                                     "settings.file_handler.hook_handlers.prio",
                                     &h.priority.to_string(),
                                 ))
-                                .monospace()
+                                .family(tasty_ui_widgets::label_font_family())
                                 .size(th.font_size_micro.value())
                                 .color(th.text_muted()),
                             );
@@ -566,7 +566,7 @@ fn draw_pending_add_row(
                                     "settings.file_handler.hook_handlers.prio",
                                     &add.priority.to_string(),
                                 ))
-                                .monospace()
+                                .family(tasty_ui_widgets::label_font_family())
                                 .size(th.font_size_micro.value())
                                 .color(th.text_muted()),
                             );
@@ -876,13 +876,13 @@ fn draw_add_card(
         .fill(th.surface_raised().to_egui())
         .stroke(egui::Stroke::new(
             th.border_width.value(),
-            th.border_default().to_egui(),
+            th.border_strong().to_egui(),
         ))
         .corner_radius(th.corner_radius.value())
         .inner_margin(egui::Margin::same(th.spacing_md.value() as i8))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = th.spacing_sm.value();
-            mono_caps_head(ui, th, t("settings.file_handler.hook_handlers.new_head"));
+            label_caps_head(ui, th, t("settings.file_handler.hook_handlers.new_head"));
             add_field_row(
                 ui,
                 th,
@@ -994,6 +994,21 @@ fn commit_add(hh: &mut HookHandlerEditDraft, handlers: &[HookHandler]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hook Handlers 추가 카드는 raised 카드라 외곽이 border-strong이다.
+    #[test]
+    fn the_add_card_edges_with_border_strong() {
+        let head = t("settings.file_handler.hook_handlers.new_head").to_uppercase();
+        for th in crate::painted_test_support::themes() {
+            let strong = th.border_strong().to_egui();
+            assert_ne!(strong, th.border_default().to_egui());
+            let p = crate::painted_test_support::paint(|ui| {
+                let mut hh = HookHandlerEditDraft::default();
+                draw_add_card(ui, &th, &mut hh, &[]);
+            });
+            assert_eq!(p.edge_around(p.text_rect(&head)), strong);
+        }
+    }
 
     fn shell_add_draft(short: &str, cmd: &str, priority: i32) -> HookHandlerEditDraft {
         HookHandlerEditDraft {

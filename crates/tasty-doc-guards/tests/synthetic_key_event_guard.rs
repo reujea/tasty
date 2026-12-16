@@ -48,12 +48,8 @@ fn synthetic_gate_precedes_every_mode_branch() {
             "활성 모달 분기",
         ),
         (
-            "let plugin_consumed = if let WindowEvent::KeyboardInput { event: ke, .. } = &event {",
-            "plugin 단축키 가로채기",
-        ),
-        (
-            "self.dispatch_window_event_to_view(id, event);",
-            "View 이벤트 전달",
+            "self.route_window_input(id, event);",
+            "plugin 편집 보류·plugin 단축키·View 전달",
         ),
     ] {
         let at = only_at(&src, needle, what);
@@ -62,13 +58,115 @@ fn synthetic_gate_precedes_every_mode_branch() {
             "합성 키 차단이 {what}보다 뒤에 있다. 해당 경로가 먼저 키를 처리할 수 있다."
         );
     }
+
+    // window_event 에서 plugin 단축키 가로채기와 View 전달은 게이트 뒤 route_window_input 한 곳에서만 일어난다.
+    // 이 파일에 둘을 직접 부르는 곳이 있으면 게이트 앞에 놓여도 위 비교가 잡지 못하므로 0 개를 요구한다.
+    // dispatch_window_event_to_view 는 이 파일에 정의돼 있어 정의 줄만 뺀다.
+    for (call, definition, what) in [
+        (
+            "dispatch_window_event_to_view(",
+            Some("fn dispatch_window_event_to_view("),
+            "View 직접 전달",
+        ),
+        ("prepare_key_event(", None, "plugin 단축키 직접 판정"),
+    ] {
+        let calls = src.matches(call).count() - definition.map_or(0, |d| src.matches(d).count());
+        assert_eq!(
+            calls, 0,
+            "event_handler.rs 에 {what} `{call}` 호출이 {calls} 개 있다. window_event 는 게이트 뒤 \
+             route_window_input 으로만 보낸다."
+        );
+    }
+
+    // window_event 의 마지막 단계는 route_window_input 이 맡는다. plugin 단축키 가로채기와 View 전달이 그
+    // 안에 이 순서로 있어야 위 비교가 두 단계를 덮는다.
+    let route_src = read("src/app/edit_key_replay.rs");
+    let route = only_at(&route_src, "fn route_input_steps(", "창 입력 마지막 단계");
+    let body = &route_src[route..];
+    let body = &body[..body.find("\n    }\n").expect("route_window_input body end")];
+    let settle = only_at(body, "self.settle_window_key(id, &event)", "출발 노드 정착");
+    let view = only_at(
+        body,
+        "self.dispatch_key_to_view(id, event, settled);",
+        "View 이벤트 전달",
+    );
+    assert!(settle < view, "출발 노드를 정착한 뒤 창에 전달한다");
+    // View 전달은 `dispatch_key_to_view` 가 맡는다(키·IME 면 그 뒤 포커스 팝업 즉시 적용).
+    let to_view = only_at(&route_src, "fn dispatch_key_to_view(", "View 전달 함수");
+    let to_view_body = &route_src[to_view..];
+    let to_view_body = &to_view_body[..to_view_body
+        .find("\n    }\n")
+        .expect("dispatch_key_to_view body end")];
+    let mark = only_at(
+        to_view_body,
+        "main.key_settled = bindings.is_some();",
+        "창 키의 준비 여부",
+    );
+    let dispatch = only_at(
+        to_view_body,
+        "self.dispatch_window_event_to_view(id, event, bindings.unwrap_or_default());",
+        "View 전달 함수의 View 이벤트 전달",
+    );
+    assert!(mark < dispatch, "후보를 준비한 뒤 한 창에 전달한다");
+
+    // 이 파일의 View 직접 전달은 `dispatch_key_to_view` 안의 한 곳뿐이다. `dispatch_key_to_view` 는 정의 하나와
+    // 호출 둘(route_window_input 의 View 전달, 편집 보류 재생의 Original 갈래)이다. 재생 갈래가 넘기는 원래 키는
+    // 게이트를 지난 뒤 view 에서 붙잡힌 것이다. 줄 선 입력은 모두 route_window_input 맨 앞의 보류 검사에서
+    // 붙잡혔고 `ReplayStep::Input` 으로 route_window_input 을 다시 거친다.
+    assert_eq!(
+        route_src.matches("dispatch_window_event_to_view(").count(),
+        1,
+        "edit_key_replay.rs 에 dispatch_key_to_view 밖의 View 직접 전달이 있다"
+    );
+    assert_eq!(
+        route_src
+            .matches("self.dispatch_key_to_view(id, event")
+            .count(),
+        2,
+        "dispatch_key_to_view 호출이 route_window_input 의 View 전달과 재생의 원래 키 갈래가 아니다"
+    );
+    let replay = only_at(
+        &route_src,
+        "pub(crate) fn replay_edit_steps(",
+        "편집 보류 재생",
+    );
+    let replay_body = &route_src[replay..];
+    let replay_body = &replay_body[..replay_body
+        .find("\n    }\n")
+        .expect("replay_edit_steps body end")];
+    assert_eq!(
+        replay_body
+            .matches("self.dispatch_key_to_view(id, event, None);")
+            .count(),
+        1,
+        "재생의 Original 갈래가 dispatch_key_to_view 로 넘기지 않는다"
+    );
+    only_at(
+        replay_body,
+        "ReplayStep::Input(event, at) => self.route_window_input_at(id, event, at),",
+        "plugin 보류 줄의 재생",
+    );
+    // 다른 App 파일은 View 로 직접 넘기지 않고 재생 함수를 부른다.
+    for rel in [
+        "src/app/plugin_edit_holds.rs",
+        "src/app/plugin_popup_edit.rs",
+    ] {
+        let other = read(rel);
+        for call in ["dispatch_window_event_to_view(", "dispatch_key_to_view("] {
+            assert_eq!(
+                other.matches(call).count(),
+                0,
+                "{rel} 가 `{call}` 로 View 에 직접 넘긴다"
+            );
+        }
+    }
 }
 
 #[test]
 fn double_tap_detectors_reset_on_focus_change() {
     for (rel, what, arm) in [
         (
-            "src/view/main.rs",
+            "crates/tasty-view/src/main_view.rs",
             "MainView",
             "WindowEvent::Focused(focused) => {",
         ),

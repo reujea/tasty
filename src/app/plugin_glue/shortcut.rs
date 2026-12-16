@@ -1,9 +1,8 @@
 //! 플러그인 명령 단축키의 설정·조회·키 입력 처리.
 
 use crate::app::App;
-use crate::app::window_access::engines_mut;
 use crate::plugin::registry_state::shortcut_override_display;
-use crate::{plugin, settings_ui, shortcuts};
+use crate::{plugin, settings_ui};
 
 pub(crate) type Draft =
     std::collections::BTreeMap<(String, String), Option<plugin::registry_state::ShortcutOverride>>;
@@ -170,119 +169,128 @@ impl App {
                 .collect(),
         }
     }
-
-    /// 포커스된 플러그인이 있으면 그 플러그인의 모든 scope를, 없으면 전체 Global 명령을 찾는다.
-    /// 처리했으면 호출자는 일반 창 키 처리를 생략해 같은 키가 두 번 실행되지 않게 한다.
-    pub(crate) fn try_plugin_shortcut(
-        &mut self,
-        id: winit::window::WindowId,
-        ke: &winit::event::KeyEvent,
-    ) -> bool {
-        use winit::event::ElementState;
-        if ke.state != ElementState::Pressed {
-            return false;
-        }
-        let Some(main) = self.view.views.get_mut(&id).and_then(|w| w.as_main_mut()) else {
-            return false;
-        };
-        let mods = main.base.state.modifiers;
-        let shortcut_key = shortcuts::shortcut_lookup_key(&ke.logical_key, &ke.physical_key, mods);
-        self.dispatch_plugin_shortcut_key(id, &shortcut_key, mods)
-    }
-
-    /// winit과 native webview 입력이 같은 차단 조건·우선순위를 사용한다.
-    pub(crate) fn dispatch_plugin_shortcut_key(
-        &mut self,
-        id: winit::window::WindowId,
-        shortcut_key: &winit::keyboard::Key,
-        mods: winit::keyboard::ModifiersState,
-    ) -> bool {
-        if self.view.is_modal_active() {
-            return false;
-        }
-        let Some((main, engine)) = engines_mut!(self).window_pair(id) else {
-            return false;
-        };
-        // 일반 창 키 처리보다 먼저 실행되므로 popup·overlay·전체화면 무대의 키를 여기서 보호한다.
-        if main.state.keyboard_overlay_open() || main.state.fullscreen_stage_active() {
-            return false;
-        }
-        let focused = crate::plugin_bridge::key_dispatch::focused_plugin_surface(
-            &main.state,
-            &engine.as_ref(),
-        );
-        // 포커스 WebView의 편집 바인딩은 plugin 명령보다 먼저다. native 자식이 키를 받을 때와 같은 순서다.
-        if main
-            .webview_edit_for_key(&engine.read(), shortcut_key, mods)
-            .is_some()
-        {
-            return false;
-        }
-        let host_kb = engine.runtime.settings.keybindings.clone();
-
-        let matched = {
-            let Some(mgr) = self.plugin_manager.as_ref() else {
-                return false;
-            };
-            match &focused {
-                Some((plugin_id, surface_id)) => {
-                    crate::plugin_bridge::key_dispatch::match_plugin_shortcut(
-                        mgr,
-                        plugin_id,
-                        shortcut_key,
-                        mods,
-                        &host_kb,
-                    )
-                    .map(|cmd_id| (plugin_id.clone(), cmd_id, Some(*surface_id)))
-                }
-                None => crate::plugin_bridge::key_dispatch::match_global_shortcut(
-                    mgr,
-                    shortcut_key,
-                    mods,
-                    &host_kb,
-                )
-                .map(|(plugin_id, cmd_id)| (plugin_id, cmd_id, None)),
-            }
-        };
-        let Some((plugin_id, cmd_id, surface_id)) = matched else {
-            return false;
-        };
-
-        let action = self
-            .plugin_manager
-            .as_ref()
-            .and_then(|mgr| mgr.command_registry.find(&plugin_id, &cmd_id))
-            .and_then(|e| e.action.clone());
-
-        if let Some(action) = action {
-            // action과 command.invoke를 함께 실행하면 같은 명령이 두 번 처리된다.
-            // 호스트 action만 실행하되 command.invoked 알림은 보낸다.
-            if let Some(mgr) = self.plugin_manager.as_mut() {
-                crate::plugin_bridge::key_dispatch::emit_command_invoked(
-                    mgr, &plugin_id, &cmd_id, surface_id,
-                );
-            }
-            let item = plugin::tool_registry::ToolItem {
-                source: plugin::tool_registry::ToolSource::Plugin {
-                    plugin_id: plugin_id.clone(),
-                    tool_id: cmd_id.clone(),
-                },
-                key: format!("{plugin_id}/{cmd_id}"),
-                label_i18n_key: String::new(),
-                icon: None,
-                action,
-                order_hint: 0,
-            };
-            crate::adapters::ui::tools_menu::invoke_tool(&mut main.state, &engine.read(), &item);
-        } else if let Some(mgr) = self.plugin_manager.as_mut() {
-            crate::plugin_bridge::key_dispatch::dispatch_plugin_command(
-                mgr, &plugin_id, &cmd_id, surface_id,
-            );
-        }
-        true
-    }
 }
+
+mod window_bindings;
+pub(crate) use window_bindings::{WindowPluginBindings, run_forwarded_plugin_binding};
 
 pub(crate) fn draft_bytes(draft: &Draft) -> usize {
     crate::app::file_writer::command::value_bytes(&draft.iter().collect::<Vec<_>>())
+}
+
+#[cfg(test)]
+#[path = "shortcut_state_tests.rs"]
+mod state_tests;
+
+#[cfg(test)]
+mod action_tests {
+    use super::window_bindings::run_shortcut_action;
+    use crate::plugin::manifest::ToolAction;
+
+    const SURFACE_POPUP: &str = "com.example.viewer/confirm";
+
+    fn open() -> ToolAction {
+        ToolAction::OpenPopup {
+            popup_id: SURFACE_POPUP.into(),
+        }
+    }
+
+    fn matched() -> (String, String, Option<u32>) {
+        ("com.example.viewer".into(), "confirm".into(), None)
+    }
+
+    /// 초안 선택 중 global 로 매칭된 명령 단축키는 초안에 걸어 두고 키를 소비한다.
+    #[test]
+    fn a_global_shortcut_on_a_pending_draft_is_held_and_consumes_the_key() {
+        let (mut state, mut session) = crate::state::tests::test_mirror_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let _draft = crate::state::tests::select_pending_draft(&mut state, &read);
+        let pending = state.attach_pending.entries[0].id;
+        let target = state.command_target(&read);
+        assert!(run_shortcut_action(
+            &mut state,
+            &read,
+            None,
+            matched(),
+            open(),
+            &target
+        ));
+        assert_eq!(state.attach_pending.deferred.waiting_for(pending), 1);
+        assert!(state.pending_popup_opens.is_empty());
+    }
+
+    /// 호출자가 넘긴 입력 시점 대상으로 실행한다. 지금 초안이 선택돼 있어도 넘겨받은 surface 가 대상이다.
+    #[test]
+    fn a_shortcut_runs_on_the_target_its_caller_bound() {
+        let (mut state, mut session) = crate::state::tests::test_mirror_state();
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let anchor = state.focused_surface_id(&read).expect("focused surface");
+        let target = state.command_target(&read);
+        let _draft = crate::state::tests::select_pending_draft(&mut state, &read);
+        let pending = state.attach_pending.entries[0].id;
+        assert!(run_shortcut_action(
+            &mut state,
+            &read,
+            None,
+            matched(),
+            open(),
+            &target
+        ));
+        assert_eq!(state.attach_pending.deferred.waiting_for(pending), 0);
+        assert_eq!(state.pending_popup_opens.len(), 1);
+        assert_eq!(state.pending_popup_opens[0].target_surface, Some(anchor));
+    }
+
+    /// 초안이 선택돼 있으면 포커스 plugin surface 가 없다. 초안 뒤에 남은 기존 plugin surface 의 surface 범위
+    /// 명령을 고르지 않는다. native WebView 가 넘긴 키는 받은 surface 로 고른다.
+    #[test]
+    fn a_draft_hides_the_previous_plugin_surface_from_shortcut_scope() {
+        use crate::plugin_bridge::key_dispatch::{focused_plugin_surface, plugin_surface};
+        let (mut state, mut session) = crate::state::tests::test_mirror_state();
+        let anchor = state
+            .focused_surface_id(&session.read())
+            .expect("focused surface");
+        let plugin = "com.example.viewer";
+        session.install_surface_object(
+            anchor,
+            Box::new(crate::plugin_bridge::remote_surface::RemoteSurface::new(
+                anchor,
+                "terminal",
+                plugin.into(),
+                "remote".into(),
+            )),
+        );
+        let engine = session.borrow_mut();
+        let expected = Some((plugin.to_string(), anchor));
+        assert_eq!(focused_plugin_surface(&state, &engine.read()), expected);
+        let read = engine.read();
+        let _draft = crate::state::tests::select_pending_draft(&mut state, &read);
+        assert_eq!(focused_plugin_surface(&state, &engine.read()), None);
+        assert_eq!(plugin_surface(&engine.read(), anchor), expected);
+    }
+
+    /// 대상 surface 도 초안도 없으면 surface 팝업 명령은 실행하지 않고 키를 다음 처리자에 넘긴다.
+    #[test]
+    fn a_blocked_shortcut_runs_nothing_and_passes_the_key_on() {
+        let (mut state, mut session) =
+            crate::state::tests::test_state_from_model(crate::state::tests::test_model(vec![]));
+        state
+            .tool_registry
+            .set_surface_popups([SURFACE_POPUP.to_string()].into_iter().collect());
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        assert_eq!(state.command_surface_target(&read), None);
+        let target = state.command_target(&read);
+        assert!(!run_shortcut_action(
+            &mut state,
+            &read,
+            None,
+            matched(),
+            open(),
+            &target
+        ));
+        assert!(state.pending_popup_opens.is_empty());
+    }
 }

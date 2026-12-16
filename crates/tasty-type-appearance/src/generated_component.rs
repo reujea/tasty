@@ -10,6 +10,132 @@ use crate::motion::Millis;
 use tasty_type_geometry::length::LogicalPx;
 
 impl crate::theme::Theme {
+    /// `component.account-footer-pad-y` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn account_footer_pad_y(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.account-gap` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn account_gap(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.account-header-pad-y` → `{semantic.space-md}` = 12px
+    #[inline]
+    pub fn account_header_pad_y(&self) -> LogicalPx {
+        self.spacing_md
+    }
+
+    /// `component.account-pad-x` → `{semantic.space-md}` = 12px
+    #[inline]
+    pub fn account_pad_x(&self) -> LogicalPx {
+        self.spacing_md
+    }
+
+    /// `component.account-popup-width` → `{primitive.size-440}` = 440px
+    #[inline]
+    pub fn account_popup_width(&self) -> LogicalPx {
+        LogicalPx((440.0 * self.ui_zoom).round())
+    }
+
+    /// `component.account-row-pad-y` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn account_row_pad_y(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.android-popup-font-size` → `{semantic.font-size-max}` = 14px
+    #[inline]
+    pub fn android_popup_font_size(&self) -> LogicalPx {
+        self.font_size_max
+    }
+
+    /// `component.android-popup-lane-glyph` → `{semantic.icon-size-md}` = 16px
+    #[inline]
+    pub fn android_popup_lane_glyph(&self) -> LogicalPx {
+        self.icon_glyph_size_md
+    }
+
+    /// `component.android-popup-lane-width` → `{primitive.size-24}` = 24px
+    #[inline]
+    pub fn android_popup_lane_width(&self) -> LogicalPx {
+        LogicalPx((24.0 * self.ui_zoom).round())
+    }
+
+    /// `component.android-popup-margin` → `{semantic.space-lg}` = 16px
+    #[inline]
+    pub fn android_popup_margin(&self) -> LogicalPx {
+        self.spacing_lg
+    }
+
+    /// `component.android-popup-max-width` → `{primitive.size-320}` = 320px
+    #[inline]
+    pub fn android_popup_max_width(&self) -> LogicalPx {
+        LogicalPx((320.0 * self.ui_zoom).round())
+    }
+
+    /// `component.android-popup-padding-x` → `{semantic.space-lg}` = 16px
+    #[inline]
+    pub fn android_popup_padding_x(&self) -> LogicalPx {
+        self.spacing_lg
+    }
+
+    /// `component.android-popup-row-height` → `{primitive.size-48}` = 48px
+    #[inline]
+    pub fn android_popup_row_height(&self) -> LogicalPx {
+        LogicalPx((48.0 * self.ui_zoom).round())
+    }
+
+    /// `component.android-popup-thumb-width` → `{semantic.space-xs}` = 4px
+    #[inline]
+    pub fn android_popup_thumb_width(&self) -> LogicalPx {
+        self.spacing_xs
+    }
+
+    /// `component.android-popup-title-height` → `{primitive.size-48}` = 48px
+    #[inline]
+    pub fn android_popup_title_height(&self) -> LogicalPx {
+        LogicalPx((48.0 * self.ui_zoom).round())
+    }
+
+    /// `component.android-tab-button-reach` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn android_tab_button_reach(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.android-tab-button-width` → `{primitive.size-40}` = 40px
+    #[inline]
+    pub fn android_tab_button_width(&self) -> LogicalPx {
+        LogicalPx((40.0 * self.ui_zoom).round())
+    }
+
+    /// `component.android-tab-height` → `{primitive.size-32}` = 32px
+    #[inline]
+    pub fn android_tab_height(&self) -> LogicalPx {
+        LogicalPx((32.0 * self.ui_zoom).round())
+    }
+
+    /// `component.android-tab-logo-size` → `{primitive.size-20}` = 20px
+    #[inline]
+    pub fn android_tab_logo_size(&self) -> LogicalPx {
+        LogicalPx((20.0 * self.ui_zoom).round())
+    }
+
+    /// `component.android-tab-max-width` → `{primitive.size-240}` = 240px
+    #[inline]
+    pub fn android_tab_max_width(&self) -> LogicalPx {
+        LogicalPx((240.0 * self.ui_zoom).round())
+    }
+
+    /// `component.android-tab-min-width` → `{primitive.size-96}` = 96px
+    #[inline]
+    pub fn android_tab_min_width(&self) -> LogicalPx {
+        LogicalPx((96.0 * self.ui_zoom).round())
+    }
+
     /// `component.approval-danger-border` → `{semantic.accent-danger}`
     #[inline]
     pub fn approval_danger_border(&self) -> HexColor {
@@ -22,16 +148,22 @@ impl crate::theme::Theme {
         self.text_primary()
     }
 
-    /// `component.attach-refusal-chip-glyph-size` → `{component.move-source-chip-glyph-size}` = 8px
+    /// `component.approval-width` → `{primitive.size-480}` = 480px
     #[inline]
-    pub fn attach_refusal_chip_glyph_size(&self) -> LogicalPx {
-        self.move_source_chip_glyph_size()
+    pub fn approval_width(&self) -> LogicalPx {
+        LogicalPx((480.0 * self.ui_zoom).round())
     }
 
-    /// `component.attach-refusal-chip-size` → `{component.move-source-chip-size}` = 12px
+    /// `component.attach-refusal-chip-glyph-size` → `{semantic.avatar-chip-glyph-size}` = 8px
+    #[inline]
+    pub fn attach_refusal_chip_glyph_size(&self) -> LogicalPx {
+        LogicalPx((8.0 * self.ui_zoom).round())
+    }
+
+    /// `component.attach-refusal-chip-size` → `{semantic.avatar-chip-size}` = 12px
     #[inline]
     pub fn attach_refusal_chip_size(&self) -> LogicalPx {
-        self.move_source_chip_size()
+        LogicalPx((12.0 * self.ui_zoom).round())
     }
 
     /// `component.attach-refusal-glyph` → `{semantic.accent-warning-raised}`
@@ -82,7 +214,7 @@ impl crate::theme::Theme {
         self.border_width
     }
 
-    /// `component.autocomplete-max-height` → `{primitive.size-220}` = 220px
+    /// `component.autocomplete-max-height` → `{semantic.dropdown-max-height}` = 220px
     #[inline]
     pub fn autocomplete_max_height(&self) -> LogicalPx {
         LogicalPx((220.0 * self.ui_zoom).round())
@@ -280,6 +412,24 @@ impl crate::theme::Theme {
         self.attention_needs_input_fg()
     }
 
+    /// `component.band-height` → `{primitive.size-32}` = 32px
+    #[inline]
+    pub fn band_height(&self) -> LogicalPx {
+        LogicalPx((32.0 * self.ui_zoom).round())
+    }
+
+    /// `component.band-pad-x` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn band_pad_x(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.band-separator-inset` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn band_separator_inset(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
     /// `component.banner-body-fg` → `{semantic.text-muted-raised}`
     #[inline]
     pub fn banner_body_fg(&self) -> HexColor {
@@ -452,6 +602,132 @@ impl crate::theme::Theme {
     #[inline]
     pub fn banner_title_font_size(&self) -> LogicalPx {
         self.font_size_body
+    }
+
+    /// `component.bar-reopen-bg` → `{semantic.surface-raised}`
+    #[inline]
+    pub fn bar_reopen_bg(&self) -> HexColor {
+        self.surface_raised()
+    }
+
+    /// `component.bar-reopen-bg-hover` → `{semantic.overlay-hover}`
+    #[inline]
+    pub fn bar_reopen_bg_hover(&self) -> PremulColor {
+        self.overlay_hover()
+    }
+
+    /// `component.bar-reopen-bg-press` → `{semantic.overlay-active}`
+    #[inline]
+    pub fn bar_reopen_bg_press(&self) -> PremulColor {
+        self.overlay_active()
+    }
+
+    /// `component.bar-reopen-border` → `{semantic.border-strong}`
+    #[inline]
+    pub fn bar_reopen_border(&self) -> HexColor {
+        self.border_strong()
+    }
+
+    /// `component.bar-reopen-corner-inset` → `calc(1 * var(--tasty-bar-reopen-depth) + 1 * var(--tasty-space-xs))` = 20px
+    #[inline]
+    pub fn bar_reopen_corner_inset(&self) -> LogicalPx {
+        LogicalPx(self.bar_reopen_depth().value() * 1.0 + self.spacing_xs.value() * 1.0)
+    }
+
+    /// `component.bar-reopen-depth` → `{primitive.size-16}` = 16px
+    #[inline]
+    pub fn bar_reopen_depth(&self) -> LogicalPx {
+        LogicalPx((16.0 * self.ui_zoom).round())
+    }
+
+    /// `component.bar-reopen-edge-inset` → `{semantic.space-xs}` = 4px
+    #[inline]
+    pub fn bar_reopen_edge_inset(&self) -> LogicalPx {
+        self.spacing_xs
+    }
+
+    /// `component.bar-reopen-fg` → `{semantic.text-secondary}`
+    #[inline]
+    pub fn bar_reopen_fg(&self) -> HexColor {
+        self.text_secondary()
+    }
+
+    /// `component.bar-reopen-icon-size` → `{semantic.icon-size-xs}` = 12px
+    #[inline]
+    pub fn bar_reopen_icon_size(&self) -> LogicalPx {
+        self.icon_glyph_size_xs
+    }
+
+    /// `component.bar-reopen-length` → `{primitive.size-24}` = 24px
+    #[inline]
+    pub fn bar_reopen_length(&self) -> LogicalPx {
+        LogicalPx((24.0 * self.ui_zoom).round())
+    }
+
+    /// `component.bar-reopen-radius` → `{semantic.radius}` = 4px
+    #[inline]
+    pub fn bar_reopen_radius(&self) -> LogicalPx {
+        self.corner_radius
+    }
+
+    /// `component.bar-widget-divider-inset` → `{primitive.size-32}` = 32px
+    #[inline]
+    pub fn bar_widget_divider_inset(&self) -> LogicalPx {
+        LogicalPx((32.0 * self.ui_zoom).round())
+    }
+
+    /// `component.bars-picture-band` → `{primitive.size-28}` = 28px
+    #[inline]
+    pub fn bars_picture_band(&self) -> LogicalPx {
+        LogicalPx((28.0 * self.ui_zoom).round())
+    }
+
+    /// `component.bars-picture-chip-height` → `{primitive.size-20}` = 20px
+    #[inline]
+    pub fn bars_picture_chip_height(&self) -> LogicalPx {
+        LogicalPx((20.0 * self.ui_zoom).round())
+    }
+
+    /// `component.bars-picture-height` → `{primitive.size-240}` = 240px
+    #[inline]
+    pub fn bars_picture_height(&self) -> LogicalPx {
+        LogicalPx((240.0 * self.ui_zoom).round())
+    }
+
+    /// `component.bars-picture-off` → `{primitive.size-20}` = 20px
+    #[inline]
+    pub fn bars_picture_off(&self) -> LogicalPx {
+        LogicalPx((20.0 * self.ui_zoom).round())
+    }
+
+    /// `component.bars-picture-sidebar-medium` → `{primitive.size-108}` = 108px
+    #[inline]
+    pub fn bars_picture_sidebar_medium(&self) -> LogicalPx {
+        LogicalPx((108.0 * self.ui_zoom).round())
+    }
+
+    /// `component.bars-picture-sidebar-narrow` → `{primitive.size-88}` = 88px
+    #[inline]
+    pub fn bars_picture_sidebar_narrow(&self) -> LogicalPx {
+        LogicalPx((88.0 * self.ui_zoom).round())
+    }
+
+    /// `component.bars-picture-sidebar-wide` → `{primitive.size-132}` = 132px
+    #[inline]
+    pub fn bars_picture_sidebar_wide(&self) -> LogicalPx {
+        LogicalPx((132.0 * self.ui_zoom).round())
+    }
+
+    /// `component.bars-picture-titlebar-height` → `{primitive.size-12}` = 12px
+    #[inline]
+    pub fn bars_picture_titlebar_height(&self) -> LogicalPx {
+        LogicalPx((12.0 * self.ui_zoom).round())
+    }
+
+    /// `component.bars-toolbar-preview-min-width` → `{primitive.size-200}` = 200px
+    #[inline]
+    pub fn bars_toolbar_preview_min_width(&self) -> LogicalPx {
+        LogicalPx((200.0 * self.ui_zoom).round())
     }
 
     /// `component.boot-error-glyph` → `{semantic.accent-danger}`
@@ -628,6 +904,96 @@ impl crate::theme::Theme {
         self.border_strong()
     }
 
+    /// `component.capq-drop-mark-width` → `{semantic.selection-edge-width}` = 2px
+    #[inline]
+    pub fn capq_drop_mark_width(&self) -> LogicalPx {
+        self.selection_edge_width
+    }
+
+    /// `component.capq-gap` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn capq_gap(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.capq-pad` → `{semantic.space-md}` = 12px
+    #[inline]
+    pub fn capq_pad(&self) -> LogicalPx {
+        self.spacing_md
+    }
+
+    /// `component.capq-popup-width` → `{primitive.size-440}` = 440px
+    #[inline]
+    pub fn capq_popup_width(&self) -> LogicalPx {
+        LogicalPx((440.0 * self.ui_zoom).round())
+    }
+
+    /// `component.capq-thumb-height` → `{primitive.size-64}` = 64px
+    #[inline]
+    pub fn capq_thumb_height(&self) -> LogicalPx {
+        LogicalPx((64.0 * self.ui_zoom).round())
+    }
+
+    /// `component.capq-thumb-width` → `{primitive.size-96}` = 96px
+    #[inline]
+    pub fn capq_thumb_width(&self) -> LogicalPx {
+        LogicalPx((96.0 * self.ui_zoom).round())
+    }
+
+    /// `component.capq-tile-caption-height` → `{primitive.size-14}` = 14px
+    #[inline]
+    pub fn capq_tile_caption_height(&self) -> LogicalPx {
+        LogicalPx((14.0 * self.ui_zoom).round())
+    }
+
+    /// `component.capq-tile-pad` → `{semantic.space-xs}` = 4px
+    #[inline]
+    pub fn capq_tile_pad(&self) -> LogicalPx {
+        self.spacing_xs
+    }
+
+    /// `component.capq-viewer-width` → `{primitive.size-440}` = 440px
+    #[inline]
+    pub fn capq_viewer_width(&self) -> LogicalPx {
+        LogicalPx((440.0 * self.ui_zoom).round())
+    }
+
+    /// `component.capture-band-height` → `{semantic.toolbar-height}` = 32px
+    #[inline]
+    pub fn capture_band_height(&self) -> LogicalPx {
+        self.toolbar_height
+    }
+
+    /// `component.capture-edge-width` → `{semantic.border-width}` = 1px
+    #[inline]
+    pub fn capture_edge_width(&self) -> LogicalPx {
+        self.border_width
+    }
+
+    /// `component.capture-min-drag` → `{semantic.space-xs}` = 4px
+    #[inline]
+    pub fn capture_min_drag(&self) -> LogicalPx {
+        self.spacing_xs
+    }
+
+    /// `component.capture-stage-inset` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn capture_stage_inset(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.caret-specimen-field-width` → `{semantic.field-width-lg}` = 200px
+    #[inline]
+    pub fn caret_specimen_field_width(&self) -> LogicalPx {
+        self.field_width_lg
+    }
+
+    /// `component.caret-specimen-height` → `calc(1.3077 * var(--tasty-input-font-size))` = 17.000101px
+    #[inline]
+    pub fn caret_specimen_height(&self) -> LogicalPx {
+        LogicalPx(self.input_font_size().value() * 1.3077)
+    }
+
     /// `component.center-state-action-gap` → `{semantic.space-md}` = 12px
     #[inline]
     pub fn center_state_action_gap(&self) -> LogicalPx {
@@ -724,6 +1090,12 @@ impl crate::theme::Theme {
         LogicalPx((16.0 * self.ui_zoom).round())
     }
 
+    /// `component.clipboard-specimen-width` → `{primitive.size-460}` = 460px
+    #[inline]
+    pub fn clipboard_specimen_width(&self) -> LogicalPx {
+        LogicalPx((460.0 * self.ui_zoom).round())
+    }
+
     /// `component.codearea-error-fg` → `{semantic.accent-danger-raised}`
     #[inline]
     pub fn codearea_error_fg(&self) -> HexColor {
@@ -778,6 +1150,30 @@ impl crate::theme::Theme {
         self.spacing_xs
     }
 
+    /// `component.collapsed-popup-specimen-flow-max-width` → `{primitive.size-560}` = 560px
+    #[inline]
+    pub fn collapsed_popup_specimen_flow_max_width(&self) -> LogicalPx {
+        LogicalPx((560.0 * self.ui_zoom).round())
+    }
+
+    /// `component.collapsed-popup-specimen-frame-width` → `{primitive.size-288}` = 288px
+    #[inline]
+    pub fn collapsed_popup_specimen_frame_width(&self) -> LogicalPx {
+        LogicalPx((288.0 * self.ui_zoom).round())
+    }
+
+    /// `component.collapsed-popup-specimen-tooltip-room` → `{primitive.size-96}` = 96px
+    #[inline]
+    pub fn collapsed_popup_specimen_tooltip_room(&self) -> LogicalPx {
+        LogicalPx((96.0 * self.ui_zoom).round())
+    }
+
+    /// `component.collapsed-popup-specimen-width` → `{primitive.size-440}` = 440px
+    #[inline]
+    pub fn collapsed_popup_specimen_width(&self) -> LogicalPx {
+        LogicalPx((440.0 * self.ui_zoom).round())
+    }
+
     /// `component.convert-popup-width` → `{primitive.size-240}` = 240px
     #[inline]
     pub fn convert_popup_width(&self) -> LogicalPx {
@@ -788,606 +1184,6 @@ impl crate::theme::Theme {
     #[inline]
     pub fn cut_pending_fg(&self) -> HexColor {
         self.text_muted()
-    }
-
-    /// `component.dag-canvas-bg` → `{semantic.bg-panel}`
-    #[inline]
-    pub fn dag_canvas_bg(&self) -> HexColor {
-        self.bg_panel()
-    }
-
-    /// `component.dag-canvas-dot` → `{semantic.border-default}`
-    #[inline]
-    pub fn dag_canvas_dot(&self) -> HexColor {
-        self.border_default()
-    }
-
-    /// `component.dag-canvas-dot-gap` → `{primitive.size-16}` = 16px
-    #[inline]
-    pub fn dag_canvas_dot_gap(&self) -> LogicalPx {
-        LogicalPx((16.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-canvas-dot-size` → `{primitive.size-1}` = 1px
-    #[inline]
-    pub fn dag_canvas_dot_size(&self) -> LogicalPx {
-        LogicalPx((1.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-canvas-padding` → `{semantic.space-lg}` = 16px
-    #[inline]
-    pub fn dag_canvas_padding(&self) -> LogicalPx {
-        self.spacing_lg
-    }
-
-    /// `component.dag-chrome-bg` → `{semantic.bg-sidebar}`
-    #[inline]
-    pub fn dag_chrome_bg(&self) -> HexColor {
-        self.bg_sidebar()
-    }
-
-    /// `component.dag-chrome-border` → `{semantic.border-strong}`
-    #[inline]
-    pub fn dag_chrome_border(&self) -> HexColor {
-        self.border_strong()
-    }
-
-    /// `component.dag-chrome-fg` → `{semantic.text-secondary}`
-    #[inline]
-    pub fn dag_chrome_fg(&self) -> HexColor {
-        self.text_secondary()
-    }
-
-    /// `component.dag-chrome-height` → `{semantic.control-height}` = 28px
-    #[inline]
-    pub fn dag_chrome_height(&self) -> LogicalPx {
-        self.item_height_interactive
-    }
-
-    /// `component.dag-chrome-inset` → `{semantic.space-sm}` = 8px
-    #[inline]
-    pub fn dag_chrome_inset(&self) -> LogicalPx {
-        self.spacing_sm
-    }
-
-    /// `component.dag-cycle-fg` → `{semantic.accent-warning-strong}`
-    #[inline]
-    pub fn dag_cycle_fg(&self) -> HexColor {
-        self.accent_warning_strong()
-    }
-
-    /// `component.dag-cycle-height` → `{semantic.control-height}` = 28px
-    #[inline]
-    pub fn dag_cycle_height(&self) -> LogicalPx {
-        self.item_height_interactive
-    }
-
-    /// `component.dag-detail-bg` → `{semantic.bg-sidebar}`
-    #[inline]
-    pub fn dag_detail_bg(&self) -> HexColor {
-        self.bg_sidebar()
-    }
-
-    /// `component.dag-detail-border` → `{semantic.border-default}`
-    #[inline]
-    pub fn dag_detail_border(&self) -> HexColor {
-        self.border_default()
-    }
-
-    /// `component.dag-detail-log-bg` → `{semantic.bg-app}`
-    #[inline]
-    pub fn dag_detail_log_bg(&self) -> HexColor {
-        self.bg_app()
-    }
-
-    /// `component.dag-detail-log-max-height` → `{primitive.size-160}` = 160px
-    #[inline]
-    pub fn dag_detail_log_max_height(&self) -> LogicalPx {
-        LogicalPx((160.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-detail-out-max-height` → `{primitive.size-112}` = 112px
-    #[inline]
-    pub fn dag_detail_out_max_height(&self) -> LogicalPx {
-        LogicalPx((112.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-detail-padding` → `{semantic.space-md}` = 12px
-    #[inline]
-    pub fn dag_detail_padding(&self) -> LogicalPx {
-        self.spacing_md
-    }
-
-    /// `component.dag-detail-sheet-height` → `{primitive.size-220}` = 220px
-    #[inline]
-    pub fn dag_detail_sheet_height(&self) -> LogicalPx {
-        LogicalPx((220.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-detail-width` → `{primitive.size-288}` = 288px
-    #[inline]
-    pub fn dag_detail_width(&self) -> LogicalPx {
-        LogicalPx((288.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-edge-arrow-size` → `{primitive.size-8}` = 8px
-    #[inline]
-    pub fn dag_edge_arrow_size(&self) -> LogicalPx {
-        LogicalPx((8.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-edge-binding` → `{semantic.accent-data-strong}`
-    #[inline]
-    pub fn dag_edge_binding(&self) -> HexColor {
-        self.accent_data_strong()
-    }
-
-    /// `component.dag-edge-corner-radius` → `{semantic.radius}` = 4px
-    #[inline]
-    pub fn dag_edge_corner_radius(&self) -> LogicalPx {
-        self.corner_radius
-    }
-
-    /// `component.dag-edge-depends` → `{semantic.border-control}`
-    #[inline]
-    pub fn dag_edge_depends(&self) -> HexColor {
-        self.border_control()
-    }
-
-    /// `component.dag-edge-dim` → `{semantic.border-control}`
-    #[inline]
-    pub fn dag_edge_dim(&self) -> HexColor {
-        self.border_control()
-    }
-
-    /// `component.dag-edge-fallback` → `{semantic.accent-attention-raised}`
-    #[inline]
-    pub fn dag_edge_fallback(&self) -> HexColor {
-        self.accent_attention_raised()
-    }
-
-    /// `component.dag-edge-highlight` → `{semantic.accent-primary}`
-    #[inline]
-    pub fn dag_edge_highlight(&self) -> HexColor {
-        self.accent_primary()
-    }
-
-    /// `component.dag-edge-reduce` → `{semantic.accent-info-raised}`
-    #[inline]
-    pub fn dag_edge_reduce(&self) -> HexColor {
-        self.accent_info_raised()
-    }
-
-    /// `component.dag-edge-selected-width` → `{semantic.focus-ring-width}` = 2px
-    #[inline]
-    pub fn dag_edge_selected_width(&self) -> LogicalPx {
-        self.focus_ring_width
-    }
-
-    /// `component.dag-edge-transition` → `{semantic.accent-route-raised}`
-    #[inline]
-    pub fn dag_edge_transition(&self) -> HexColor {
-        self.accent_route_raised()
-    }
-
-    /// `component.dag-edge-width` → `{primitive.size-1}` = 1px
-    #[inline]
-    pub fn dag_edge_width(&self) -> LogicalPx {
-        LogicalPx((1.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-header-count-fg` → `{component.dag-row-count-fg}`
-    #[inline]
-    pub fn dag_header_count_fg(&self) -> HexColor {
-        self.dag_row_count_fg()
-    }
-
-    /// `component.dag-layer-gap` → `{primitive.size-32}` = 32px
-    #[inline]
-    pub fn dag_layer_gap(&self) -> LogicalPx {
-        LogicalPx((32.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-minimap-bg` → `{semantic.bg-sidebar}`
-    #[inline]
-    pub fn dag_minimap_bg(&self) -> HexColor {
-        self.bg_sidebar()
-    }
-
-    /// `component.dag-minimap-height` → `{primitive.size-112}` = 112px
-    #[inline]
-    pub fn dag_minimap_height(&self) -> LogicalPx {
-        LogicalPx((112.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-minimap-min-surface` → `{primitive.size-560}` = 560px
-    #[inline]
-    pub fn dag_minimap_min_surface(&self) -> LogicalPx {
-        LogicalPx((560.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-minimap-node` → `{semantic.border-control}`
-    #[inline]
-    pub fn dag_minimap_node(&self) -> HexColor {
-        self.border_control()
-    }
-
-    /// `component.dag-minimap-node-dim` → `{semantic.border-control}`
-    #[inline]
-    pub fn dag_minimap_node_dim(&self) -> HexColor {
-        self.border_control()
-    }
-
-    /// `component.dag-minimap-viewport` → `{semantic.accent-primary}`
-    #[inline]
-    pub fn dag_minimap_viewport(&self) -> HexColor {
-        self.accent_primary()
-    }
-
-    /// `component.dag-minimap-width` → `{primitive.size-160}` = 160px
-    #[inline]
-    pub fn dag_minimap_width(&self) -> LogicalPx {
-        LogicalPx((160.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-node-bar-width` → `{primitive.size-3}` = 3px
-    #[inline]
-    pub fn dag_node_bar_width(&self) -> LogicalPx {
-        LogicalPx((3.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-node-bg` → `{semantic.surface-raised}`
-    #[inline]
-    pub fn dag_node_bg(&self) -> HexColor {
-        self.surface_raised()
-    }
-
-    /// `component.dag-node-border` → `{semantic.border-strong}`
-    #[inline]
-    pub fn dag_node_border(&self) -> HexColor {
-        self.border_strong()
-    }
-
-    /// `component.dag-node-fg` → `{semantic.text-primary}`
-    #[inline]
-    pub fn dag_node_fg(&self) -> HexColor {
-        self.text_primary()
-    }
-
-    /// `component.dag-node-gap` → `{semantic.space-sm}` = 8px
-    #[inline]
-    pub fn dag_node_gap(&self) -> LogicalPx {
-        self.spacing_sm
-    }
-
-    /// `component.dag-node-height` → `{primitive.size-48}` = 48px
-    #[inline]
-    pub fn dag_node_height(&self) -> LogicalPx {
-        LogicalPx((48.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-node-hover-bg` → `{semantic.overlay-hover}`
-    #[inline]
-    pub fn dag_node_hover_bg(&self) -> PremulColor {
-        self.overlay_hover()
-    }
-
-    /// `component.dag-node-meta-fg` → `{semantic.text-muted-raised}`
-    #[inline]
-    pub fn dag_node_meta_fg(&self) -> HexColor {
-        self.text_muted_raised()
-    }
-
-    /// `component.dag-node-meta-font-size` → `{semantic.font-size-micro}` = 10px
-    #[inline]
-    pub fn dag_node_meta_font_size(&self) -> LogicalPx {
-        self.font_size_micro
-    }
-
-    /// `component.dag-node-meta-status-fg` → `{semantic.text-on-active}`
-    #[inline]
-    pub fn dag_node_meta_status_fg(&self) -> HexColor {
-        self.text_on_active()
-    }
-
-    /// `component.dag-node-name-font-size` → `{semantic.font-size-body}` = 13px
-    #[inline]
-    pub fn dag_node_name_font_size(&self) -> LogicalPx {
-        self.font_size_body
-    }
-
-    /// `component.dag-node-padding-x` → `{semantic.space-sm}` = 8px
-    #[inline]
-    pub fn dag_node_padding_x(&self) -> LogicalPx {
-        self.spacing_sm
-    }
-
-    /// `component.dag-node-padding-y` → `{semantic.space-xs}` = 4px
-    #[inline]
-    pub fn dag_node_padding_y(&self) -> LogicalPx {
-        self.spacing_xs
-    }
-
-    /// `component.dag-node-radius` → `{semantic.radius}` = 4px
-    #[inline]
-    pub fn dag_node_radius(&self) -> LogicalPx {
-        self.corner_radius
-    }
-
-    /// `component.dag-node-row-gap` → `{semantic.space-xs}` = 4px
-    #[inline]
-    pub fn dag_node_row_gap(&self) -> LogicalPx {
-        self.spacing_xs
-    }
-
-    /// `component.dag-node-selected-ring` → `{semantic.accent-primary}`
-    #[inline]
-    pub fn dag_node_selected_ring(&self) -> HexColor {
-        self.accent_primary()
-    }
-
-    /// `component.dag-node-selected-ring-width` → `{semantic.focus-ring-width}` = 2px
-    #[inline]
-    pub fn dag_node_selected_ring_width(&self) -> LogicalPx {
-        self.focus_ring_width
-    }
-
-    /// `component.dag-node-width` → `{primitive.size-168}` = 168px
-    #[inline]
-    pub fn dag_node_width(&self) -> LogicalPx {
-        LogicalPx((168.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-phase-awaiting` → `{semantic.accent-warning-strong}`
-    #[inline]
-    pub fn dag_phase_awaiting(&self) -> HexColor {
-        self.accent_warning_strong()
-    }
-
-    /// `component.dag-phase-awaiting-label` → `{semantic.accent-warning-strong}`
-    #[inline]
-    pub fn dag_phase_awaiting_label(&self) -> HexColor {
-        self.accent_warning_strong()
-    }
-
-    /// `component.dag-popup-height` → `{primitive.size-460}` = 460px
-    #[inline]
-    pub fn dag_popup_height(&self) -> LogicalPx {
-        LogicalPx((460.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-popup-width` → `{primitive.size-560}` = 560px
-    #[inline]
-    pub fn dag_popup_width(&self) -> LogicalPx {
-        LogicalPx((560.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-row-count-fg` → `{semantic.text-muted}`
-    #[inline]
-    pub fn dag_row_count_fg(&self) -> HexColor {
-        self.text_muted()
-    }
-
-    /// `component.dag-row-count-font-size` → `{semantic.font-size-caption}` = 11px
-    #[inline]
-    pub fn dag_row_count_font_size(&self) -> LogicalPx {
-        self.font_size_caption
-    }
-
-    /// `component.dag-row-height` → `{component.listctrl-row-min-height}` = 36px
-    #[inline]
-    pub fn dag_row_height(&self) -> LogicalPx {
-        self.listctrl_row_min_height()
-    }
-
-    /// `component.dag-row-summary-gap` → `{semantic.space-sm}` = 8px
-    #[inline]
-    pub fn dag_row_summary_gap(&self) -> LogicalPx {
-        self.spacing_sm
-    }
-
-    /// `component.dag-runner-bg` → `{semantic.surface-raised}`
-    #[inline]
-    pub fn dag_runner_bg(&self) -> HexColor {
-        self.surface_raised()
-    }
-
-    /// `component.dag-runner-border` → `{semantic.border-strong}`
-    #[inline]
-    pub fn dag_runner_border(&self) -> HexColor {
-        self.border_strong()
-    }
-
-    /// `component.dag-runner-crashed-fg` → `{semantic.accent-danger-strong}`
-    #[inline]
-    pub fn dag_runner_crashed_fg(&self) -> HexColor {
-        self.accent_danger_strong()
-    }
-
-    /// `component.dag-runner-fg` → `{semantic.text-secondary-raised}`
-    #[inline]
-    pub fn dag_runner_fg(&self) -> HexColor {
-        self.text_secondary_raised()
-    }
-
-    /// `component.dag-runner-gap` → `{semantic.space-sm}` = 8px
-    #[inline]
-    pub fn dag_runner_gap(&self) -> LogicalPx {
-        self.spacing_sm
-    }
-
-    /// `component.dag-runner-height` → `{semantic.control-height-tree}` = 22px
-    #[inline]
-    pub fn dag_runner_height(&self) -> LogicalPx {
-        self.item_height_tree
-    }
-
-    /// `component.dag-runner-idle-fg` → `{semantic.text-muted-raised}`
-    #[inline]
-    pub fn dag_runner_idle_fg(&self) -> HexColor {
-        self.text_muted_raised()
-    }
-
-    /// `component.dag-runner-padding-x` → `{semantic.space-sm}` = 8px
-    #[inline]
-    pub fn dag_runner_padding_x(&self) -> LogicalPx {
-        self.spacing_sm
-    }
-
-    /// `component.dag-runner-radius` → `{semantic.radius-sm}` = 2px
-    #[inline]
-    pub fn dag_runner_radius(&self) -> LogicalPx {
-        self.corner_radius_sm
-    }
-
-    /// `component.dag-runner-stalled-fg` → `{semantic.accent-warning-strong}`
-    #[inline]
-    pub fn dag_runner_stalled_fg(&self) -> HexColor {
-        self.accent_warning_strong()
-    }
-
-    /// `component.dag-sibling-gap` → `{primitive.size-24}` = 24px
-    #[inline]
-    pub fn dag_sibling_gap(&self) -> LogicalPx {
-        LogicalPx((24.0 * self.ui_zoom).round())
-    }
-
-    /// `component.dag-status-cancelled` → `{semantic.glyph-dim-raised}`
-    #[inline]
-    pub fn dag_status_cancelled(&self) -> HexColor {
-        self.glyph_dim_raised()
-    }
-
-    /// `component.dag-status-cancelled-bg` → `{component.dag-node-bg}`
-    #[inline]
-    pub fn dag_status_cancelled_bg(&self) -> HexColor {
-        self.dag_node_bg()
-    }
-
-    /// `component.dag-status-cancelled-label` → `{semantic.text-secondary-raised}`
-    #[inline]
-    pub fn dag_status_cancelled_label(&self) -> HexColor {
-        self.text_secondary_raised()
-    }
-
-    /// `component.dag-status-failed` → `{semantic.accent-danger-raised}`
-    #[inline]
-    pub fn dag_status_failed(&self) -> HexColor {
-        self.accent_danger_raised()
-    }
-
-    /// `component.dag-status-failed-label` → `{semantic.accent-danger-strong}`
-    #[inline]
-    pub fn dag_status_failed_label(&self) -> HexColor {
-        self.accent_danger_strong()
-    }
-
-    /// `component.dag-status-partially-failed` → `{semantic.accent-attention-raised}`
-    #[inline]
-    pub fn dag_status_partially_failed(&self) -> HexColor {
-        self.accent_attention_raised()
-    }
-
-    /// `component.dag-status-partially-failed-label` → `{semantic.accent-attention-strong}`
-    #[inline]
-    pub fn dag_status_partially_failed_label(&self) -> HexColor {
-        self.accent_attention_strong()
-    }
-
-    /// `component.dag-status-ready` → `{semantic.accent-info-raised}`
-    #[inline]
-    pub fn dag_status_ready(&self) -> HexColor {
-        self.accent_info_raised()
-    }
-
-    /// `component.dag-status-ready-bg` → `{component.dag-node-bg}`
-    #[inline]
-    pub fn dag_status_ready_bg(&self) -> HexColor {
-        self.dag_node_bg()
-    }
-
-    /// `component.dag-status-ready-label` → `{component.dag-status-ready}`
-    #[inline]
-    pub fn dag_status_ready_label(&self) -> HexColor {
-        self.dag_status_ready()
-    }
-
-    /// `component.dag-status-running` → `{semantic.accent-primary-raised}`
-    #[inline]
-    pub fn dag_status_running(&self) -> HexColor {
-        self.accent_primary_raised()
-    }
-
-    /// `component.dag-status-running-label` → `{semantic.accent-primary-strong}`
-    #[inline]
-    pub fn dag_status_running_label(&self) -> HexColor {
-        self.accent_primary_strong()
-    }
-
-    /// `component.dag-status-skipped` → `{semantic.glyph-dim-raised}`
-    #[inline]
-    pub fn dag_status_skipped(&self) -> HexColor {
-        self.glyph_dim_raised()
-    }
-
-    /// `component.dag-status-skipped-bg` → `{component.dag-node-bg}`
-    #[inline]
-    pub fn dag_status_skipped_bg(&self) -> HexColor {
-        self.dag_node_bg()
-    }
-
-    /// `component.dag-status-skipped-label` → `{semantic.text-secondary-raised}`
-    #[inline]
-    pub fn dag_status_skipped_label(&self) -> HexColor {
-        self.text_secondary_raised()
-    }
-
-    /// `component.dag-status-succeeded` → `{semantic.accent-success-raised}`
-    #[inline]
-    pub fn dag_status_succeeded(&self) -> HexColor {
-        self.accent_success_raised()
-    }
-
-    /// `component.dag-status-succeeded-bg` → `{component.dag-node-bg}`
-    #[inline]
-    pub fn dag_status_succeeded_bg(&self) -> HexColor {
-        self.dag_node_bg()
-    }
-
-    /// `component.dag-status-succeeded-label` → `{component.dag-status-succeeded}`
-    #[inline]
-    pub fn dag_status_succeeded_label(&self) -> HexColor {
-        self.dag_status_succeeded()
-    }
-
-    /// `component.dag-status-unknown` → `{semantic.accent-warning-raised}`
-    #[inline]
-    pub fn dag_status_unknown(&self) -> HexColor {
-        self.accent_warning_raised()
-    }
-
-    /// `component.dag-status-unknown-label` → `{semantic.accent-warning-strong}`
-    #[inline]
-    pub fn dag_status_unknown_label(&self) -> HexColor {
-        self.accent_warning_strong()
-    }
-
-    /// `component.dag-status-waiting` → `{semantic.glyph-dim-raised}`
-    #[inline]
-    pub fn dag_status_waiting(&self) -> HexColor {
-        self.glyph_dim_raised()
-    }
-
-    /// `component.dag-status-waiting-bg` → `{component.dag-node-bg}`
-    #[inline]
-    pub fn dag_status_waiting_bg(&self) -> HexColor {
-        self.dag_node_bg()
-    }
-
-    /// `component.dag-status-waiting-label` → `{semantic.text-muted-raised}`
-    #[inline]
-    pub fn dag_status_waiting_label(&self) -> HexColor {
-        self.text_muted_raised()
     }
 
     /// `component.dialog-bg` → `{semantic.bg-panel}`
@@ -1438,7 +1234,31 @@ impl crate::theme::Theme {
         self.font_size_body
     }
 
-    /// `component.explorer-address-pending-delay` → `{semantic.motion-ui-fade}` = 200ms
+    /// `component.empty-surface-padding` → `{semantic.space-lg}` = 16px
+    #[inline]
+    pub fn empty_surface_padding(&self) -> LogicalPx {
+        self.spacing_lg
+    }
+
+    /// `component.empty-surface-reason-fg` → `{semantic.text-secondary}`
+    #[inline]
+    pub fn empty_surface_reason_fg(&self) -> HexColor {
+        self.text_secondary()
+    }
+
+    /// `component.empty-surface-reason-gap` → `{semantic.space-md}` = 12px
+    #[inline]
+    pub fn empty_surface_reason_gap(&self) -> LogicalPx {
+        self.spacing_md
+    }
+
+    /// `component.empty-surface-reason-max-width` → `{semantic.measure-sm}` = 300px
+    #[inline]
+    pub fn empty_surface_reason_max_width(&self) -> LogicalPx {
+        self.measure_sm
+    }
+
+    /// `component.explorer-address-pending-delay` → `{semantic.motion-busy-delay}` = 200ms
     #[inline]
     pub fn explorer_address_pending_delay(&self) -> Millis {
         Millis(200.0)
@@ -1490,6 +1310,36 @@ impl crate::theme::Theme {
     #[inline]
     pub fn explorer_delete_list_max_height(&self) -> LogicalPx {
         LogicalPx((160.0 * self.ui_zoom).round())
+    }
+
+    /// `component.explorer-detail-date-col-width` → `{primitive.size-132}` = 132px
+    #[inline]
+    pub fn explorer_detail_date_col_width(&self) -> LogicalPx {
+        LogicalPx((132.0 * self.ui_zoom).round())
+    }
+
+    /// `component.explorer-detail-name-col-min-width` → `{primitive.size-140}` = 140px
+    #[inline]
+    pub fn explorer_detail_name_col_min_width(&self) -> LogicalPx {
+        LogicalPx((140.0 * self.ui_zoom).round())
+    }
+
+    /// `component.explorer-detail-padding-x` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn explorer_detail_padding_x(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.explorer-detail-size-col-width` → `{primitive.size-80}` = 80px
+    #[inline]
+    pub fn explorer_detail_size_col_width(&self) -> LogicalPx {
+        LogicalPx((80.0 * self.ui_zoom).round())
+    }
+
+    /// `component.explorer-detail-type-col-width` → `{primitive.size-92}` = 92px
+    #[inline]
+    pub fn explorer_detail_type_col_width(&self) -> LogicalPx {
+        LogicalPx((92.0 * self.ui_zoom).round())
     }
 
     /// `component.explorer-drag-chip-max-width` → `{primitive.size-240}` = 240px
@@ -1558,6 +1408,24 @@ impl crate::theme::Theme {
         LogicalPx((600.0 * self.ui_zoom).round())
     }
 
+    /// `component.explorer-full-specimen-width` → `{primitive.size-760}` = 760px
+    #[inline]
+    pub fn explorer_full_specimen_width(&self) -> LogicalPx {
+        LogicalPx((760.0 * self.ui_zoom).round())
+    }
+
+    /// `component.explorer-grid-cell-width` → `{primitive.size-80}` = 80px
+    #[inline]
+    pub fn explorer_grid_cell_width(&self) -> LogicalPx {
+        LogicalPx((80.0 * self.ui_zoom).round())
+    }
+
+    /// `component.explorer-grid-label-line-height` → `{primitive.size-14}` = 14px
+    #[inline]
+    pub fn explorer_grid_label_line_height(&self) -> LogicalPx {
+        LogicalPx((14.0 * self.ui_zoom).round())
+    }
+
     /// `component.explorer-grid-thumb-size` → `{primitive.size-40}` = 40px
     #[inline]
     pub fn explorer_grid_thumb_size(&self) -> LogicalPx {
@@ -1594,10 +1462,10 @@ impl crate::theme::Theme {
         LogicalPx((200.0 * self.ui_zoom).round())
     }
 
-    /// `component.explorer-match-fg` → `{component.autocomplete-match-fg}`
+    /// `component.explorer-match-fg` → `{semantic.accent-primary-raised}`
     #[inline]
     pub fn explorer_match_fg(&self) -> HexColor {
-        self.autocomplete_match_fg()
+        self.accent_primary_raised()
     }
 
     /// `component.explorer-match-fg-active` → `{component.autocomplete-part-fg-active}`
@@ -1622,6 +1490,18 @@ impl crate::theme::Theme {
     #[inline]
     pub fn explorer_name_error_max_width(&self) -> LogicalPx {
         LogicalPx((240.0 * self.ui_zoom).round())
+    }
+
+    /// `component.explorer-name-error-specimen-row-room` → `{primitive.size-56}` = 56px
+    #[inline]
+    pub fn explorer_name_error_specimen_row_room(&self) -> LogicalPx {
+        LogicalPx((56.0 * self.ui_zoom).round())
+    }
+
+    /// `component.explorer-name-error-specimen-width` → `{primitive.size-560}` = 560px
+    #[inline]
+    pub fn explorer_name_error_specimen_width(&self) -> LogicalPx {
+        LogicalPx((560.0 * self.ui_zoom).round())
     }
 
     /// `component.explorer-preview-body-min-height` → `{primitive.size-120}` = 120px
@@ -1812,16 +1692,58 @@ impl crate::theme::Theme {
         LogicalPx((120.0 * self.ui_zoom).round())
     }
 
+    /// `component.explorer-state-specimen-row-width` → `{primitive.size-700}` = 700px
+    #[inline]
+    pub fn explorer_state_specimen_row_width(&self) -> LogicalPx {
+        LogicalPx((700.0 * self.ui_zoom).round())
+    }
+
     /// `component.explorer-toolbar-compact-below` → `{primitive.size-440}` = 440px
     #[inline]
     pub fn explorer_toolbar_compact_below(&self) -> LogicalPx {
         LogicalPx((440.0 * self.ui_zoom).round())
     }
 
-    /// `component.fh-when-width` → `{primitive.size-56}` = 56px
+    /// `component.fallback-menu-edge-margin` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn fallback_menu_edge_margin(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.fallback-menu-max-width` → `{primitive.size-320}` = 320px
+    #[inline]
+    pub fn fallback_menu_max_width(&self) -> LogicalPx {
+        LogicalPx((320.0 * self.ui_zoom).round())
+    }
+
+    /// `component.fallback-menu-min-width` → `{primitive.size-160}` = 160px
+    #[inline]
+    pub fn fallback_menu_min_width(&self) -> LogicalPx {
+        LogicalPx((160.0 * self.ui_zoom).round())
+    }
+
+    /// `component.fh-remote-fg` → `{semantic.accent-remote-raised}`
+    #[inline]
+    pub fn fh_remote_fg(&self) -> HexColor {
+        self.accent_remote_raised()
+    }
+
+    /// `component.fh-remote-gap` → `{semantic.space-xs}` = 4px
+    #[inline]
+    pub fn fh_remote_gap(&self) -> LogicalPx {
+        self.spacing_xs
+    }
+
+    /// `component.fh-remote-max-width` → `{primitive.size-160}` = 160px
+    #[inline]
+    pub fn fh_remote_max_width(&self) -> LogicalPx {
+        LogicalPx((160.0 * self.ui_zoom).round())
+    }
+
+    /// `component.fh-when-width` → `{primitive.size-64}` = 64px
     #[inline]
     pub fn fh_when_width(&self) -> LogicalPx {
-        LogicalPx((56.0 * self.ui_zoom).round())
+        LogicalPx((64.0 * self.ui_zoom).round())
     }
 
     /// `component.file-drop-overlay-fg` → `{semantic.accent-primary-strong}`
@@ -1968,6 +1890,12 @@ impl crate::theme::Theme {
         LogicalPx((96.0 * self.ui_zoom).round())
     }
 
+    /// `component.fp-crumb-glyph-size` → `{primitive.size-13}` = 13px
+    #[inline]
+    pub fn fp_crumb_glyph_size(&self) -> LogicalPx {
+        LogicalPx((13.0 * self.ui_zoom).round())
+    }
+
     /// `component.fp-crumb-max-width` → `{primitive.size-180}` = 180px
     #[inline]
     pub fn fp_crumb_max_width(&self) -> LogicalPx {
@@ -2028,6 +1956,12 @@ impl crate::theme::Theme {
         LogicalPx((64.0 * self.ui_zoom).round())
     }
 
+    /// `component.fp-footer-line-glyph-size` → `{component.fp-crumb-glyph-size}` = 13px
+    #[inline]
+    pub fn fp_footer_line_glyph_size(&self) -> LogicalPx {
+        self.fp_crumb_glyph_size()
+    }
+
     /// `component.fp-footer-pad-y` → `{semantic.space-sm}` = 8px
     #[inline]
     pub fn fp_footer_pad_y(&self) -> LogicalPx {
@@ -2037,6 +1971,48 @@ impl crate::theme::Theme {
     /// `component.fp-header-pad-y` → `{semantic.space-sm}` = 8px
     #[inline]
     pub fn fp_header_pad_y(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.fp-host-badge-bg` → `{semantic.tint-info-bg}`
+    #[inline]
+    pub fn fp_host_badge_bg(&self) -> HexColor {
+        self.tint_info_bg()
+    }
+
+    /// `component.fp-host-badge-fg` → `{semantic.accent-remote-raised}`
+    #[inline]
+    pub fn fp_host_badge_fg(&self) -> HexColor {
+        self.accent_remote_raised()
+    }
+
+    /// `component.fp-host-badge-font-size` → `{semantic.font-size-caption}` = 11px
+    #[inline]
+    pub fn fp_host_badge_font_size(&self) -> LogicalPx {
+        self.font_size_caption
+    }
+
+    /// `component.fp-host-badge-gap` → `{semantic.space-xs}` = 4px
+    #[inline]
+    pub fn fp_host_badge_gap(&self) -> LogicalPx {
+        self.spacing_xs
+    }
+
+    /// `component.fp-host-badge-height` → `{semantic.chip-height}` = 22px
+    #[inline]
+    pub fn fp_host_badge_height(&self) -> LogicalPx {
+        LogicalPx((22.0 * self.ui_zoom).round())
+    }
+
+    /// `component.fp-host-badge-icon-size` → `{semantic.icon-size-xs}` = 12px
+    #[inline]
+    pub fn fp_host_badge_icon_size(&self) -> LogicalPx {
+        self.icon_glyph_size_xs
+    }
+
+    /// `component.fp-host-badge-padding-x` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn fp_host_badge_padding_x(&self) -> LogicalPx {
         self.spacing_sm
     }
 
@@ -2058,6 +2034,12 @@ impl crate::theme::Theme {
         self.spacing_xs
     }
 
+    /// `component.fp-modified-col-width` → `{primitive.size-108}` = 108px
+    #[inline]
+    pub fn fp_modified_col_width(&self) -> LogicalPx {
+        LogicalPx((108.0 * self.ui_zoom).round())
+    }
+
     /// `component.fp-path-pad-y` → `{semantic.space-xs}` = 4px
     #[inline]
     pub fn fp_path_pad_y(&self) -> LogicalPx {
@@ -2068,6 +2050,48 @@ impl crate::theme::Theme {
     #[inline]
     pub fn fp_popup_min_width(&self) -> LogicalPx {
         LogicalPx((320.0 * self.ui_zoom).round())
+    }
+
+    /// `component.fp-remote-strip-height` → `{semantic.selection-edge-width}` = 2px
+    #[inline]
+    pub fn fp_remote_strip_height(&self) -> LogicalPx {
+        self.selection_edge_width
+    }
+
+    /// `component.fp-row-focus-ring` → `{semantic.border-focus}`
+    #[inline]
+    pub fn fp_row_focus_ring(&self) -> HexColor {
+        self.border_focus()
+    }
+
+    /// `component.fp-row-focus-ring-selected` → `{semantic.accent-primary-raised}`
+    #[inline]
+    pub fn fp_row_focus_ring_selected(&self) -> HexColor {
+        self.accent_primary_raised()
+    }
+
+    /// `component.fp-row-focus-ring-selected-hover` → `{semantic.accent-primary-on-active}`
+    #[inline]
+    pub fn fp_row_focus_ring_selected_hover(&self) -> HexColor {
+        self.accent_primary_on_active()
+    }
+
+    /// `component.fp-row-focus-ring-width` → `{semantic.border-width}` = 1px
+    #[inline]
+    pub fn fp_row_focus_ring_width(&self) -> LogicalPx {
+        self.border_width
+    }
+
+    /// `component.fp-row-glyph-fg-hover` → `{semantic.text-secondary}`
+    #[inline]
+    pub fn fp_row_glyph_fg_hover(&self) -> HexColor {
+        self.text_secondary()
+    }
+
+    /// `component.fp-row-meta-fg-hover` → `{semantic.text-muted}`
+    #[inline]
+    pub fn fp_row_meta_fg_hover(&self) -> HexColor {
+        self.text_muted()
     }
 
     /// `component.fp-row-pad-y` → `{semantic.space-xs}` = 4px
@@ -2082,10 +2106,142 @@ impl crate::theme::Theme {
         self.spacing_sm
     }
 
+    /// `component.fp-size-col-width` → `{primitive.size-68}` = 68px
+    #[inline]
+    pub fn fp_size_col_width(&self) -> LogicalPx {
+        LogicalPx((68.0 * self.ui_zoom).round())
+    }
+
+    /// `component.fp-specimen-row-tooltip-left` → `{primitive.size-96}` = 96px
+    #[inline]
+    pub fn fp_specimen_row_tooltip_left(&self) -> LogicalPx {
+        LogicalPx((96.0 * self.ui_zoom).round())
+    }
+
+    /// `component.fp-specimen-view-height` → `{primitive.size-300}` = 300px
+    #[inline]
+    pub fn fp_specimen_view_height(&self) -> LogicalPx {
+        LogicalPx((300.0 * self.ui_zoom).round())
+    }
+
+    /// `component.fp-specimen-view-width` → `{primitive.size-400}` = 400px
+    #[inline]
+    pub fn fp_specimen_view_width(&self) -> LogicalPx {
+        LogicalPx((400.0 * self.ui_zoom).round())
+    }
+
+    /// `component.git-diff-add-bg` → `{semantic.tint-success-bg}`
+    #[inline]
+    pub fn git_diff_add_bg(&self) -> HexColor {
+        self.tint_success_bg()
+    }
+
+    /// `component.git-diff-del-bg` → `{semantic.tint-danger-bg}`
+    #[inline]
+    pub fn git_diff_del_bg(&self) -> HexColor {
+        self.tint_danger_bg()
+    }
+
+    /// `component.git-diff-hunk-bg` → `{semantic.tint-info-bg}`
+    #[inline]
+    pub fn git_diff_hunk_bg(&self) -> HexColor {
+        self.tint_info_bg()
+    }
+
     /// `component.git-toolbar-height` → `{semantic.toolbar-height}` = 32px
     #[inline]
     pub fn git_toolbar_height(&self) -> LogicalPx {
         self.toolbar_height
+    }
+
+    /// `component.git-viewer-specimen-width` → `{primitive.size-640}` = 640px
+    #[inline]
+    pub fn git_viewer_specimen_width(&self) -> LogicalPx {
+        LogicalPx((640.0 * self.ui_zoom).round())
+    }
+
+    /// `component.graph-base-chip-gap` → `{semantic.space-xs}` = 4px
+    #[inline]
+    pub fn graph_base_chip_gap(&self) -> LogicalPx {
+        self.spacing_xs
+    }
+
+    /// `component.graph-base-chip-height` → `{primitive.size-16}` = 16px
+    #[inline]
+    pub fn graph_base_chip_height(&self) -> LogicalPx {
+        LogicalPx((16.0 * self.ui_zoom).round())
+    }
+
+    /// `component.graph-base-chip-padding-x` → `{semantic.space-xs}` = 4px
+    #[inline]
+    pub fn graph_base_chip_padding_x(&self) -> LogicalPx {
+        self.spacing_xs
+    }
+
+    /// `component.graph-base-picker-height` → `{primitive.size-400}` = 400px
+    #[inline]
+    pub fn graph_base_picker_height(&self) -> LogicalPx {
+        LogicalPx((400.0 * self.ui_zoom).round())
+    }
+
+    /// `component.graph-base-picker-width` → `{primitive.size-360}` = 360px
+    #[inline]
+    pub fn graph_base_picker_width(&self) -> LogicalPx {
+        LogicalPx((360.0 * self.ui_zoom).round())
+    }
+
+    /// `component.graph-child-popup-height` → `{component.workflow-popup-height}` = 460px
+    #[inline]
+    pub fn graph_child_popup_height(&self) -> LogicalPx {
+        self.workflow_popup_height()
+    }
+
+    /// `component.graph-child-popup-width` → `{primitive.size-600}` = 600px
+    #[inline]
+    pub fn graph_child_popup_width(&self) -> LogicalPx {
+        LogicalPx((600.0 * self.ui_zoom).round())
+    }
+
+    /// `component.graph-drawer-cover-below` → `{primitive.size-480}` = 480px
+    #[inline]
+    pub fn graph_drawer_cover_below(&self) -> LogicalPx {
+        LogicalPx((480.0 * self.ui_zoom).round())
+    }
+
+    /// `component.graph-drawer-head-height` → `{component.graph-toolbar-height}` = 36px
+    #[inline]
+    pub fn graph_drawer_head_height(&self) -> LogicalPx {
+        self.graph_toolbar_height()
+    }
+
+    /// `component.graph-drawer-motion` → `{semantic.motion-ui}` = 120ms
+    #[inline]
+    pub fn graph_drawer_motion(&self) -> Millis {
+        Millis(120.0)
+    }
+
+    /// `component.graph-drawer-width` → `{component.workflow-detail-width}` = 288px
+    #[inline]
+    pub fn graph_drawer_width(&self) -> LogicalPx {
+        self.workflow_detail_width()
+    }
+
+    /// `component.graph-push-motion` → `{semantic.motion-ui}` = 120ms
+    #[inline]
+    pub fn graph_push_motion(&self) -> Millis {
+        Millis(120.0)
+    }
+
+    /// `component.graph-reveal-margin` → `{semantic.space-lg}` = 16px
+    #[inline]
+    pub fn graph_reveal_margin(&self) -> LogicalPx {
+        self.spacing_lg
+    }
+
+    /// `component.graph-toolbar-height` → `{component.drilldown-backbar-height}` = 36px
+    #[inline]
+    pub fn graph_toolbar_height(&self) -> LogicalPx {
+        self.drilldown_backbar_height()
     }
 
     /// `component.help-hint-color` → `{semantic.text-muted}`
@@ -2280,6 +2436,12 @@ impl crate::theme::Theme {
         self.accent_info_raised()
     }
 
+    /// `component.html-surface-specimen-min-width` → `{primitive.size-288}` = 288px
+    #[inline]
+    pub fn html_surface_specimen_min_width(&self) -> LogicalPx {
+        LogicalPx((288.0 * self.ui_zoom).round())
+    }
+
     /// `component.icon-button-bg-active` → `{semantic.overlay-active}`
     #[inline]
     pub fn icon_button_bg_active(&self) -> PremulColor {
@@ -2380,6 +2542,12 @@ impl crate::theme::Theme {
     #[inline]
     pub fn image_size_input_width(&self) -> LogicalPx {
         LogicalPx((64.0 * self.ui_zoom).round())
+    }
+
+    /// `component.image-state-specimen-grid-width` → `{primitive.size-760}` = 760px
+    #[inline]
+    pub fn image_state_specimen_grid_width(&self) -> LogicalPx {
+        LogicalPx((760.0 * self.ui_zoom).round())
     }
 
     /// `component.image-too-large-fg` → `{semantic.accent-warning-raised}`
@@ -2808,6 +2976,24 @@ impl crate::theme::Theme {
         LogicalPx((16.0 * self.ui_zoom).round())
     }
 
+    /// `component.link-remote-fg` → `{semantic.accent-remote-raised}`
+    #[inline]
+    pub fn link_remote_fg(&self) -> HexColor {
+        self.accent_remote_raised()
+    }
+
+    /// `component.link-remote-gap` → `{semantic.space-xs}` = 4px
+    #[inline]
+    pub fn link_remote_gap(&self) -> LogicalPx {
+        self.spacing_xs
+    }
+
+    /// `component.link-remote-specimen-tooltip-room` → `{primitive.size-56}` = 56px
+    #[inline]
+    pub fn link_remote_specimen_tooltip_room(&self) -> LogicalPx {
+        LogicalPx((56.0 * self.ui_zoom).round())
+    }
+
     /// `component.listctrl-chevron-fg` → `{semantic.text-muted}`
     #[inline]
     pub fn listctrl_chevron_fg(&self) -> HexColor {
@@ -2916,13 +3102,19 @@ impl crate::theme::Theme {
         self.selection_edge_width
     }
 
-    /// `component.loading-lockup-tracking` → `{primitive.letter-spacing-n1px}` = -1px
+    /// `component.loading-lockup-font-size` → `{semantic.font-size-brand-lockup}` = 38px
+    #[inline]
+    pub fn loading_lockup_font_size(&self) -> LogicalPx {
+        LogicalPx((38.0 * self.ui_zoom).round())
+    }
+
+    /// `component.loading-lockup-tracking` → `{semantic.letter-spacing-brand-lockup}` = -1px
     #[inline]
     pub fn loading_lockup_tracking(&self) -> LogicalPx {
         LogicalPx((-(1.0 * self.ui_zoom)).round())
     }
 
-    /// `component.loading-overlay-delay` → `{semantic.motion-ui-fade}` = 200ms
+    /// `component.loading-overlay-delay` → `{semantic.motion-busy-delay}` = 200ms
     #[inline]
     pub fn loading_overlay_delay(&self) -> Millis {
         Millis(200.0)
@@ -3300,6 +3492,12 @@ impl crate::theme::Theme {
         self.border_strong()
     }
 
+    /// `component.mod-hint-specimen-width` → `{primitive.size-560}` = 560px
+    #[inline]
+    pub fn mod_hint_specimen_width(&self) -> LogicalPx {
+        LogicalPx((560.0 * self.ui_zoom).round())
+    }
+
     /// `component.modhint-empty-row-min-height` → `{primitive.size-20}` = 20px
     #[inline]
     pub fn modhint_empty_row_min_height(&self) -> LogicalPx {
@@ -3378,13 +3576,13 @@ impl crate::theme::Theme {
         LogicalPx((24.0 * self.ui_zoom).round())
     }
 
-    /// `component.move-source-chip-glyph-size` → `{primitive.size-8}` = 8px
+    /// `component.move-source-chip-glyph-size` → `{semantic.avatar-chip-glyph-size}` = 8px
     #[inline]
     pub fn move_source_chip_glyph_size(&self) -> LogicalPx {
         LogicalPx((8.0 * self.ui_zoom).round())
     }
 
-    /// `component.move-source-chip-size` → `{primitive.size-12}` = 12px
+    /// `component.move-source-chip-size` → `{semantic.avatar-chip-size}` = 12px
     #[inline]
     pub fn move_source_chip_size(&self) -> LogicalPx {
         LogicalPx((12.0 * self.ui_zoom).round())
@@ -3510,10 +3708,10 @@ impl crate::theme::Theme {
         self.spacing_xs
     }
 
-    /// `component.multiselect-menu-max-height` → `{component.autocomplete-max-height}` = 220px
+    /// `component.multiselect-menu-max-height` → `{semantic.dropdown-max-height}` = 220px
     #[inline]
     pub fn multiselect_menu_max_height(&self) -> LogicalPx {
-        self.autocomplete_max_height()
+        LogicalPx((220.0 * self.ui_zoom).round())
     }
 
     /// `component.multiselect-menu-max-width` → `{primitive.size-320}` = 320px
@@ -3606,6 +3804,12 @@ impl crate::theme::Theme {
         self.text_placeholder()
     }
 
+    /// `component.narrow-window-specimen-width` → `{primitive.size-400}` = 400px
+    #[inline]
+    pub fn narrow_window_specimen_width(&self) -> LogicalPx {
+        LogicalPx((400.0 * self.ui_zoom).round())
+    }
+
     /// `component.notice-column-gap` → `{semantic.space-sm}` = 8px
     #[inline]
     pub fn notice_column_gap(&self) -> LogicalPx {
@@ -3622,6 +3826,24 @@ impl crate::theme::Theme {
     #[inline]
     pub fn notice_column_width(&self) -> LogicalPx {
         LogicalPx((360.0 * self.ui_zoom).round())
+    }
+
+    /// `component.notice-search-specimen-height` → `{primitive.size-32}` = 32px
+    #[inline]
+    pub fn notice_search_specimen_height(&self) -> LogicalPx {
+        LogicalPx((32.0 * self.ui_zoom).round())
+    }
+
+    /// `component.notice-search-specimen-width` → `{primitive.size-240}` = 240px
+    #[inline]
+    pub fn notice_search_specimen_width(&self) -> LogicalPx {
+        LogicalPx((240.0 * self.ui_zoom).round())
+    }
+
+    /// `component.notice-split-specimen-width` → `{primitive.size-760}` = 760px
+    #[inline]
+    pub fn notice_split_specimen_width(&self) -> LogicalPx {
+        LogicalPx((760.0 * self.ui_zoom).round())
     }
 
     /// `component.notification-badge-error-bg` → `{semantic.notify-error}`
@@ -3744,10 +3966,10 @@ impl crate::theme::Theme {
         self.attention_completion()
     }
 
-    /// `component.notification-item-line-gap` → `{primitive.size-2}` = 2px
+    /// `component.notification-item-line-gap` → `{semantic.label-detail-gap}` = 2px
     #[inline]
     pub fn notification_item_line_gap(&self) -> LogicalPx {
-        LogicalPx((2.0 * self.ui_zoom).round())
+        self.label_detail_gap
     }
 
     /// `component.notification-item-meta-fg` → `{semantic.text-muted}`
@@ -3930,10 +4152,22 @@ impl crate::theme::Theme {
         self.spacing_sm
     }
 
+    /// `component.palette-hint-gap` → `{primitive.size-14}` = 14px
+    #[inline]
+    pub fn palette_hint_gap(&self) -> LogicalPx {
+        LogicalPx((14.0 * self.ui_zoom).round())
+    }
+
     /// `component.palette-list-max-height` → `{primitive.size-320}` = 320px
     #[inline]
     pub fn palette_list_max_height(&self) -> LogicalPx {
         LogicalPx((320.0 * self.ui_zoom).round())
+    }
+
+    /// `component.palette-unavailable-specimen-height` → `{primitive.size-300}` = 300px
+    #[inline]
+    pub fn palette_unavailable_specimen_height(&self) -> LogicalPx {
+        LogicalPx((300.0 * self.ui_zoom).round())
     }
 
     /// `component.palette-width` → `{primitive.size-540}` = 540px
@@ -3960,10 +4194,10 @@ impl crate::theme::Theme {
         LogicalPx((200.0 * self.ui_zoom).round())
     }
 
-    /// `component.pending-indicator-delay` → `{component.loading-overlay-delay}` = 200ms
+    /// `component.pending-indicator-delay` → `{semantic.motion-busy-delay}` = 200ms
     #[inline]
     pub fn pending_indicator_delay(&self) -> Millis {
-        self.loading_overlay_delay()
+        Millis(200.0)
     }
 
     /// `component.pending-indicator-fg` → `{semantic.text-secondary-raised}`
@@ -4092,6 +4326,12 @@ impl crate::theme::Theme {
         LogicalPx((32.0 * self.ui_zoom).round())
     }
 
+    /// `component.plugin-trust-attn-empty-height` → `{primitive.size-240}` = 240px
+    #[inline]
+    pub fn plugin_trust_attn_empty_height(&self) -> LogicalPx {
+        LogicalPx((240.0 * self.ui_zoom).round())
+    }
+
     /// `component.plugin-trust-body-fg` → `{semantic.text-secondary-raised}`
     #[inline]
     pub fn plugin_trust_body_fg(&self) -> HexColor {
@@ -4122,10 +4362,52 @@ impl crate::theme::Theme {
         self.accent_warning_glyph()
     }
 
+    /// `component.plugin-trust-specimen-width` → `{primitive.size-560}` = 560px
+    #[inline]
+    pub fn plugin_trust_specimen_width(&self) -> LogicalPx {
+        LogicalPx((560.0 * self.ui_zoom).round())
+    }
+
+    /// `component.plugin-trust-specimen-width-narrow` → `{primitive.size-320}` = 320px
+    #[inline]
+    pub fn plugin_trust_specimen_width_narrow(&self) -> LogicalPx {
+        LogicalPx((320.0 * self.ui_zoom).round())
+    }
+
+    /// `component.plugin-trust-specimen-width-sm` → `{primitive.size-440}` = 440px
+    #[inline]
+    pub fn plugin_trust_specimen_width_sm(&self) -> LogicalPx {
+        LogicalPx((440.0 * self.ui_zoom).round())
+    }
+
     /// `component.plugin-trust-title-fg` → `{semantic.text-primary}`
     #[inline]
     pub fn plugin_trust_title_fg(&self) -> HexColor {
         self.text_primary()
+    }
+
+    /// `component.plugins-add-pad-bottom` → `{primitive.size-22}` = 22px
+    #[inline]
+    pub fn plugins_add_pad_bottom(&self) -> LogicalPx {
+        LogicalPx((22.0 * self.ui_zoom).round())
+    }
+
+    /// `component.plugins-add-pad-y` → `calc(1 * var(--tasty-space-sm) + 1 * var(--tasty-space-md))` = 20px
+    #[inline]
+    pub fn plugins_add_pad_y(&self) -> LogicalPx {
+        LogicalPx(self.spacing_sm.value() * 1.0 + self.spacing_md.value() * 1.0)
+    }
+
+    /// `component.plugins-attention-list-width` → `{primitive.size-240}` = 240px
+    #[inline]
+    pub fn plugins_attention_list_width(&self) -> LogicalPx {
+        LogicalPx((240.0 * self.ui_zoom).round())
+    }
+
+    /// `component.plugins-header-divider-height` → `{primitive.size-20}` = 20px
+    #[inline]
+    pub fn plugins_header_divider_height(&self) -> LogicalPx {
+        LogicalPx((20.0 * self.ui_zoom).round())
     }
 
     /// `component.plugins-header-glyph` → `{semantic.accent-decorative}`
@@ -4134,16 +4416,118 @@ impl crate::theme::Theme {
         self.accent_decorative()
     }
 
-    /// `component.plugins-list-width` → `{primitive.size-288}` = 288px
+    /// `component.plugins-header-height` → `{primitive.size-48}` = 48px
+    #[inline]
+    pub fn plugins_header_height(&self) -> LogicalPx {
+        LogicalPx((48.0 * self.ui_zoom).round())
+    }
+
+    /// `component.plugins-header-pad-left` → `calc(var(--tasty-size-20) + -1 * var(--tasty-border-width))` = 19px
+    #[inline]
+    pub fn plugins_header_pad_left(&self) -> LogicalPx {
+        LogicalPx(
+            LogicalPx((20.0 * self.ui_zoom).round()).value() * 1.0 - self.border_width.value(),
+        )
+    }
+
+    /// `component.plugins-header-pad-right` → `calc(var(--tasty-space-lg) + -1 * var(--tasty-border-width))` = 15px
+    #[inline]
+    pub fn plugins_header_pad_right(&self) -> LogicalPx {
+        LogicalPx(self.spacing_lg.value() * 1.0 - self.border_width.value())
+    }
+
+    /// `component.plugins-inset` → `{primitive.size-14}` = 14px
+    #[inline]
+    pub fn plugins_inset(&self) -> LogicalPx {
+        LogicalPx((14.0 * self.ui_zoom).round())
+    }
+
+    /// `component.plugins-link-underline-offset` → `{primitive.size-2}` = 2px
+    #[inline]
+    pub fn plugins_link_underline_offset(&self) -> LogicalPx {
+        LogicalPx((2.0 * self.ui_zoom).round())
+    }
+
+    /// `component.plugins-list-row-gap` → `calc(1 * var(--tasty-space-xs) + 1 * var(--tasty-size-2))` = 6px
+    #[inline]
+    pub fn plugins_list_row_gap(&self) -> LogicalPx {
+        LogicalPx(
+            self.spacing_xs.value() * 1.0 + LogicalPx((2.0 * self.ui_zoom).round()).value() * 1.0,
+        )
+    }
+
+    /// `component.plugins-list-width` → `{primitive.size-240}` = 240px
     #[inline]
     pub fn plugins_list_width(&self) -> LogicalPx {
-        LogicalPx((288.0 * self.ui_zoom).round())
+        LogicalPx((240.0 * self.ui_zoom).round())
+    }
+
+    /// `component.plugins-manifest-meta-gap` → `{primitive.size-3}` = 3px
+    #[inline]
+    pub fn plugins_manifest_meta_gap(&self) -> LogicalPx {
+        LogicalPx((3.0 * self.ui_zoom).round())
+    }
+
+    /// `component.plugins-tab-focus-ring` → `{semantic.accent-primary-raised}`
+    #[inline]
+    pub fn plugins_tab_focus_ring(&self) -> HexColor {
+        self.accent_primary_raised()
+    }
+
+    /// `component.plugins-tab-gap` → `calc(1 * var(--tasty-space-sm) + 1 * var(--tasty-size-2))` = 10px
+    #[inline]
+    pub fn plugins_tab_gap(&self) -> LogicalPx {
+        LogicalPx(
+            self.spacing_sm.value() * 1.0 + LogicalPx((2.0 * self.ui_zoom).round()).value() * 1.0,
+        )
+    }
+
+    /// `component.plugins-tab-height` → `{primitive.size-26}` = 26px
+    #[inline]
+    pub fn plugins_tab_height(&self) -> LogicalPx {
+        LogicalPx((26.0 * self.ui_zoom).round())
+    }
+
+    /// `component.plugins-window-height` → `{primitive.size-560}` = 560px
+    #[inline]
+    pub fn plugins_window_height(&self) -> LogicalPx {
+        LogicalPx((560.0 * self.ui_zoom).round())
+    }
+
+    /// `component.plugins-window-width` → `{primitive.size-880}` = 880px
+    #[inline]
+    pub fn plugins_window_width(&self) -> LogicalPx {
+        LogicalPx((880.0 * self.ui_zoom).round())
+    }
+
+    /// `component.popup-border-focused` → `{semantic.border-frame}`
+    #[inline]
+    pub fn popup_border_focused(&self) -> HexColor {
+        self.border_frame()
+    }
+
+    /// `component.popup-border-unfocused` → `{semantic.border-default}`
+    #[inline]
+    pub fn popup_border_unfocused(&self) -> HexColor {
+        self.border_default()
     }
 
     /// `component.popup-content-margin` → `{semantic.space-xs}` = 4px
     #[inline]
     pub fn popup_content_margin(&self) -> LogicalPx {
         self.spacing_xs
+    }
+
+    /// `component.popup-focus-edge-focused` → `{semantic.text-secondary}`
+    #[inline]
+    pub fn popup_focus_edge_focused(&self) -> HexColor {
+        self.text_secondary()
+    }
+
+    /// `component.popup-focus-edge-width` → `{semantic.selection-edge-width}` = 2px
+    #[inline]
+    pub fn popup_focus_edge_width(&self) -> LogicalPx {
+        self.selection_edge_width
     }
 
     /// `component.popup-title-btn-gap` → `{semantic.space-xs}` = 4px
@@ -4176,6 +4560,12 @@ impl crate::theme::Theme {
         LogicalPx((140.0 * self.ui_zoom).round())
     }
 
+    /// `component.port-columns-menu-min-width` → `{primitive.size-180}` = 180px
+    #[inline]
+    pub fn port_columns_menu_min_width(&self) -> LogicalPx {
+        LogicalPx((180.0 * self.ui_zoom).round())
+    }
+
     /// `component.port-favorites-bg` → `{semantic.bg-sidebar}`
     #[inline]
     pub fn port_favorites_bg(&self) -> HexColor {
@@ -4200,10 +4590,34 @@ impl crate::theme::Theme {
         self.item_height_tree
     }
 
+    /// `component.port-favorites-state-min-width` → `{primitive.size-112}` = 112px
+    #[inline]
+    pub fn port_favorites_state_min_width(&self) -> LogicalPx {
+        LogicalPx((112.0 * self.ui_zoom).round())
+    }
+
+    /// `component.port-port-col-width` → `{primitive.size-84}` = 84px
+    #[inline]
+    pub fn port_port_col_width(&self) -> LogicalPx {
+        LogicalPx((84.0 * self.ui_zoom).round())
+    }
+
     /// `component.port-process-col-min-width` → `{primitive.size-200}` = 200px
     #[inline]
     pub fn port_process_col_min_width(&self) -> LogicalPx {
         LogicalPx((200.0 * self.ui_zoom).round())
+    }
+
+    /// `component.port-process-specimen-width` → `{primitive.size-960}` = 960px
+    #[inline]
+    pub fn port_process_specimen_width(&self) -> LogicalPx {
+        LogicalPx((960.0 * self.ui_zoom).round())
+    }
+
+    /// `component.port-proto-col-width` → `{primitive.size-76}` = 76px
+    #[inline]
+    pub fn port_proto_col_width(&self) -> LogicalPx {
+        LogicalPx((76.0 * self.ui_zoom).round())
     }
 
     /// `component.port-star-col-width` → `{primitive.size-28}` = 28px
@@ -4236,10 +4650,64 @@ impl crate::theme::Theme {
         self.accent_warning_on_active()
     }
 
+    /// `component.port-state-col-width` → `{primitive.size-140}` = 140px
+    #[inline]
+    pub fn port_state_col_width(&self) -> LogicalPx {
+        LogicalPx((140.0 * self.ui_zoom).round())
+    }
+
     /// `component.port-state-none-dot` → `{component.status-dot-idle}`
     #[inline]
     pub fn port_state_none_dot(&self) -> HexColor {
         self.status_dot_idle()
+    }
+
+    /// `component.port-tab-col-width` → `{primitive.size-80}` = 80px
+    #[inline]
+    pub fn port_tab_col_width(&self) -> LogicalPx {
+        LogicalPx((80.0 * self.ui_zoom).round())
+    }
+
+    /// `component.port-workspace-col-width` → `{primitive.size-120}` = 120px
+    #[inline]
+    pub fn port_workspace_col_width(&self) -> LogicalPx {
+        LogicalPx((120.0 * self.ui_zoom).round())
+    }
+
+    /// `component.ports-columns-menu-specimen-height` → `{primitive.size-300}` = 300px
+    #[inline]
+    pub fn ports_columns_menu_specimen_height(&self) -> LogicalPx {
+        LogicalPx((300.0 * self.ui_zoom).round())
+    }
+
+    /// `component.ports-columns-menu-specimen-side` → `{primitive.size-80}` = 80px
+    #[inline]
+    pub fn ports_columns_menu_specimen_side(&self) -> LogicalPx {
+        LogicalPx((80.0 * self.ui_zoom).round())
+    }
+
+    /// `component.ports-narrow-window-specimen-height` → `{primitive.size-120}` = 120px
+    #[inline]
+    pub fn ports_narrow_window_specimen_height(&self) -> LogicalPx {
+        LogicalPx((120.0 * self.ui_zoom).round())
+    }
+
+    /// `component.ports-pad-x` → `{primitive.size-14}` = 14px
+    #[inline]
+    pub fn ports_pad_x(&self) -> LogicalPx {
+        LogicalPx((14.0 * self.ui_zoom).round())
+    }
+
+    /// `component.ports-window-height` → `{primitive.size-520}` = 520px
+    #[inline]
+    pub fn ports_window_height(&self) -> LogicalPx {
+        LogicalPx((520.0 * self.ui_zoom).round())
+    }
+
+    /// `component.ports-window-width` → `{primitive.size-660}` = 660px
+    #[inline]
+    pub fn ports_window_width(&self) -> LogicalPx {
+        LogicalPx((660.0 * self.ui_zoom).round())
     }
 
     /// `component.preset-cfg-draft-fg` → `{semantic.accent-warning-raised}`
@@ -4308,6 +4776,12 @@ impl crate::theme::Theme {
         self.font_size_caption
     }
 
+    /// `component.preset-rename-text-width` → `{primitive.size-150}` = 150px
+    #[inline]
+    pub fn preset_rename_text_width(&self) -> LogicalPx {
+        LogicalPx((150.0 * self.ui_zoom).round())
+    }
+
     /// `component.preset-split-divider-width` → `{semantic.selection-edge-width}` = 2px
     #[inline]
     pub fn preset_split_divider_width(&self) -> LogicalPx {
@@ -4318,6 +4792,18 @@ impl crate::theme::Theme {
     #[inline]
     pub fn preset_split_zone_border(&self) -> HexColor {
         self.accent_primary_raised()
+    }
+
+    /// `component.preset-window-height` → `{primitive.size-640}` = 640px
+    #[inline]
+    pub fn preset_window_height(&self) -> LogicalPx {
+        LogicalPx((640.0 * self.ui_zoom).round())
+    }
+
+    /// `component.preset-window-width` → `{primitive.size-960}` = 960px
+    #[inline]
+    pub fn preset_window_width(&self) -> LogicalPx {
+        LogicalPx((960.0 * self.ui_zoom).round())
     }
 
     /// `component.progress-fill-bg` → `{semantic.accent-primary}`
@@ -4374,10 +4860,28 @@ impl crate::theme::Theme {
         LogicalPx((28.0 * self.ui_zoom).round())
     }
 
+    /// `component.remote-content-pad-top` → `{primitive.size-10}` = 10px
+    #[inline]
+    pub fn remote_content_pad_top(&self) -> LogicalPx {
+        LogicalPx((10.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-detect-spinner-size` → `{semantic.font-size-caption}` = 11px
+    #[inline]
+    pub fn remote_detect_spinner_size(&self) -> LogicalPx {
+        self.font_size_caption
+    }
+
     /// `component.remote-filter-dropdown-width` → `{primitive.size-240}` = 240px
     #[inline]
     pub fn remote_filter_dropdown_width(&self) -> LogicalPx {
         LogicalPx((240.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-filter-list-max-height` → `{primitive.size-168}` = 168px
+    #[inline]
+    pub fn remote_filter_list_max_height(&self) -> LogicalPx {
+        LogicalPx((168.0 * self.ui_zoom).round())
     }
 
     /// `component.remote-filter-menu-width` → `{primitive.size-240}` = 240px
@@ -4386,10 +4890,140 @@ impl crate::theme::Theme {
         LogicalPx((240.0 * self.ui_zoom).round())
     }
 
+    /// `component.remote-form-specimen-height` → `{component.remote-window-height}` = 460px
+    #[inline]
+    pub fn remote_form_specimen_height(&self) -> LogicalPx {
+        self.remote_window_height()
+    }
+
+    /// `component.remote-form-specimen-width` → `{primitive.size-460}` = 460px
+    #[inline]
+    pub fn remote_form_specimen_width(&self) -> LogicalPx {
+        LogicalPx((460.0 * self.ui_zoom).round())
+    }
+
     /// `component.remote-label-col` → `{primitive.size-112}` = 112px
     #[inline]
     pub fn remote_label_col(&self) -> LogicalPx {
         LogicalPx((112.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-pad-x` → `{primitive.size-14}` = 14px
+    #[inline]
+    pub fn remote_pad_x(&self) -> LogicalPx {
+        LogicalPx((14.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-picker-height` → `{primitive.size-460}` = 460px
+    #[inline]
+    pub fn remote_picker_height(&self) -> LogicalPx {
+        LogicalPx((460.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-picker-width` → `{primitive.size-680}` = 680px
+    #[inline]
+    pub fn remote_picker_width(&self) -> LogicalPx {
+        LogicalPx((680.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-port-field-width` → `{primitive.size-96}` = 96px
+    #[inline]
+    pub fn remote_port_field_width(&self) -> LogicalPx {
+        LogicalPx((96.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-reveal-inset` → `{primitive.size-6}` = 6px
+    #[inline]
+    pub fn remote_reveal_inset(&self) -> LogicalPx {
+        LogicalPx((6.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-reveal-pad-right` → `calc(1 * var(--tasty-remote-reveal-inset) + 1 * var(--tasty-icon-button-size-sm) + 1 * var(--tasty-size-2))` = 32px
+    #[inline]
+    pub fn remote_reveal_pad_right(&self) -> LogicalPx {
+        LogicalPx(
+            self.remote_reveal_inset().value() * 1.0
+                + self.icon_button_size_sm().value() * 1.0
+                + LogicalPx((2.0 * self.ui_zoom).round()).value() * 1.0,
+        )
+    }
+
+    /// `component.remote-row-action-gap` → `{primitive.size-1}` = 1px
+    #[inline]
+    pub fn remote_row_action_gap(&self) -> LogicalPx {
+        LogicalPx((1.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-row-line-gap` → `{primitive.size-2}` = 2px
+    #[inline]
+    pub fn remote_row_line_gap(&self) -> LogicalPx {
+        LogicalPx((2.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-row-popup-width` → `{primitive.size-360}` = 360px
+    #[inline]
+    pub fn remote_row_popup_width(&self) -> LogicalPx {
+        LogicalPx((360.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-row-specimen-height` → `{primitive.size-288}` = 288px
+    #[inline]
+    pub fn remote_row_specimen_height(&self) -> LogicalPx {
+        LogicalPx((288.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-row-specimen-narrow-width` → `{primitive.size-320}` = 320px
+    #[inline]
+    pub fn remote_row_specimen_narrow_width(&self) -> LogicalPx {
+        LogicalPx((320.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-row-specimen-rail-width` → `{primitive.size-288}` = 288px
+    #[inline]
+    pub fn remote_row_specimen_rail_width(&self) -> LogicalPx {
+        LogicalPx((288.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-row-specimen-width` → `{primitive.size-480}` = 480px
+    #[inline]
+    pub fn remote_row_specimen_width(&self) -> LogicalPx {
+        LogicalPx((480.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-ssh-line-pad-top` → `{primitive.size-2}` = 2px
+    #[inline]
+    pub fn remote_ssh_line_pad_top(&self) -> LogicalPx {
+        LogicalPx((2.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-tab-gap` → `{primitive.size-2}` = 2px
+    #[inline]
+    pub fn remote_tab_gap(&self) -> LogicalPx {
+        LogicalPx((2.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-tab-height` → `{primitive.size-35}` = 35px
+    #[inline]
+    pub fn remote_tab_height(&self) -> LogicalPx {
+        LogicalPx((35.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-type-suggest-width` → `{primitive.size-64}` = 64px
+    #[inline]
+    pub fn remote_type_suggest_width(&self) -> LogicalPx {
+        LogicalPx((64.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-window-height` → `{primitive.size-460}` = 460px
+    #[inline]
+    pub fn remote_window_height(&self) -> LogicalPx {
+        LogicalPx((460.0 * self.ui_zoom).round())
+    }
+
+    /// `component.remote-window-width` → `{primitive.size-520}` = 520px
+    #[inline]
+    pub fn remote_window_width(&self) -> LogicalPx {
+        LogicalPx((520.0 * self.ui_zoom).round())
     }
 
     /// `component.restore-notice-body-fg` → `{semantic.text-secondary}`
@@ -4446,10 +5080,40 @@ impl crate::theme::Theme {
         self.notice_column_width()
     }
 
-    /// `component.search-bar-border` → `{component.menu-border}`
+    /// `component.search-bar-border` → `{semantic.border-strong}`
     #[inline]
     pub fn search_bar_border(&self) -> HexColor {
-        self.menu_border()
+        self.border_strong()
+    }
+
+    /// `component.search-bar-counter-font-size` → `{semantic.font-size-counter}` = 12px
+    #[inline]
+    pub fn search_bar_counter_font_size(&self) -> LogicalPx {
+        LogicalPx((12.0 * self.ui_zoom).round())
+    }
+
+    /// `component.search-bar-counter-width` → `{primitive.size-40}` = 40px
+    #[inline]
+    pub fn search_bar_counter_width(&self) -> LogicalPx {
+        LogicalPx((40.0 * self.ui_zoom).round())
+    }
+
+    /// `component.search-bar-divider-height` → `{primitive.size-16}` = 16px
+    #[inline]
+    pub fn search_bar_divider_height(&self) -> LogicalPx {
+        LogicalPx((16.0 * self.ui_zoom).round())
+    }
+
+    /// `component.search-bar-toggle-font-size` → `{semantic.font-size-caption}` = 11px
+    #[inline]
+    pub fn search_bar_toggle_font_size(&self) -> LogicalPx {
+        self.font_size_caption
+    }
+
+    /// `component.segmented-gap` → `{primitive.size-6}` = 6px
+    #[inline]
+    pub fn segmented_gap(&self) -> LogicalPx {
+        LogicalPx((6.0 * self.ui_zoom).round())
     }
 
     /// `component.segtoggle-on-bg` → `{semantic.accent-primary}`
@@ -4524,10 +5188,10 @@ impl crate::theme::Theme {
         self.spacing_md
     }
 
-    /// `component.select-placeholder` → `{component.input-placeholder}`
+    /// `component.select-placeholder` → `{semantic.text-placeholder}`
     #[inline]
     pub fn select_placeholder(&self) -> HexColor {
-        self.input_placeholder()
+        self.text_placeholder()
     }
 
     /// `component.select-radius` → `{semantic.radius}` = 4px
@@ -4680,6 +5344,12 @@ impl crate::theme::Theme {
         LogicalPx((620.0 * self.ui_zoom).round())
     }
 
+    /// `component.settings-l1-height` → `{primitive.size-44}` = 44px
+    #[inline]
+    pub fn settings_l1_height(&self) -> LogicalPx {
+        self.settings_l1_height
+    }
+
     /// `component.settings-label-gap` → `{semantic.space-lg}` = 16px
     #[inline]
     pub fn settings_label_gap(&self) -> LogicalPx {
@@ -4734,16 +5404,64 @@ impl crate::theme::Theme {
         LogicalPx((200.0 * self.ui_zoom).round())
     }
 
+    /// `component.settings-window-csd-height` → `calc(var(--tasty-settings-window-height) + var(--tasty-titlebar-height))` = 736px
+    #[inline]
+    pub fn settings_window_csd_height(&self) -> LogicalPx {
+        LogicalPx(self.settings_window_height().value() * 1.0 + self.titlebar_height.value() * 1.0)
+    }
+
     /// `component.settings-window-height` → `{primitive.size-700}` = 700px
     #[inline]
     pub fn settings_window_height(&self) -> LogicalPx {
-        LogicalPx((700.0 * self.ui_zoom).round())
+        self.settings_window_height
     }
 
     /// `component.settings-window-width` → `{primitive.size-1100}` = 1100px
     #[inline]
     pub fn settings_window_width(&self) -> LogicalPx {
-        LogicalPx((1100.0 * self.ui_zoom).round())
+        self.settings_window_width
+    }
+
+    /// `component.setup-footer-pad-y` → `{semantic.space-md}` = 12px
+    #[inline]
+    pub fn setup_footer_pad_y(&self) -> LogicalPx {
+        self.spacing_md
+    }
+
+    /// `component.setup-gap` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn setup_gap(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.setup-pad` → `{semantic.space-lg}` = 16px
+    #[inline]
+    pub fn setup_pad(&self) -> LogicalPx {
+        self.spacing_lg
+    }
+
+    /// `component.setup-rail-width` → `{primitive.size-160}` = 160px
+    #[inline]
+    pub fn setup_rail_width(&self) -> LogicalPx {
+        LogicalPx((160.0 * self.ui_zoom).round())
+    }
+
+    /// `component.setup-wizard-height` → `{primitive.size-440}` = 440px
+    #[inline]
+    pub fn setup_wizard_height(&self) -> LogicalPx {
+        LogicalPx((440.0 * self.ui_zoom).round())
+    }
+
+    /// `component.setup-wizard-width` → `{primitive.size-600}` = 600px
+    #[inline]
+    pub fn setup_wizard_width(&self) -> LogicalPx {
+        LogicalPx((600.0 * self.ui_zoom).round())
+    }
+
+    /// `component.short-screen-specimen-height` → `{primitive.size-240}` = 240px
+    #[inline]
+    pub fn short_screen_specimen_height(&self) -> LogicalPx {
+        LogicalPx((240.0 * self.ui_zoom).round())
     }
 
     /// `component.sidebar-button-label-font-size` → `{semantic.font-size-caption}` = 11px
@@ -4830,10 +5548,34 @@ impl crate::theme::Theme {
         self.sidebar_section_heading_font_size
     }
 
+    /// `component.sidebar-width-medium` → `{primitive.size-212}` = 212px
+    #[inline]
+    pub fn sidebar_width_medium(&self) -> LogicalPx {
+        self.sidebar_width_medium
+    }
+
+    /// `component.sidebar-width-narrow` → `{primitive.size-176}` = 176px
+    #[inline]
+    pub fn sidebar_width_narrow(&self) -> LogicalPx {
+        self.sidebar_width_narrow
+    }
+
+    /// `component.sidebar-width-wide` → `{primitive.size-256}` = 256px
+    #[inline]
+    pub fn sidebar_width_wide(&self) -> LogicalPx {
+        self.sidebar_width_wide
+    }
+
     /// `component.sidebar-wordmark-font-size` → `{semantic.font-size-brand-wordmark}` = 17px
     #[inline]
     pub fn sidebar_wordmark_font_size(&self) -> LogicalPx {
         self.sidebar_wordmark_font_size
+    }
+
+    /// `component.specimen-annotation-border` → `{semantic.border-control-raised}`
+    #[inline]
+    pub fn specimen_annotation_border(&self) -> HexColor {
+        self.border_control_raised()
     }
 
     /// `component.spinner-duration` → `{primitive.duration-900}` = 900ms
@@ -5004,10 +5746,22 @@ impl crate::theme::Theme {
         self.accent_warning_on_active()
     }
 
+    /// `component.statusbar-branch-max-width` → `{primitive.size-160}` = 160px
+    #[inline]
+    pub fn statusbar_branch_max_width(&self) -> LogicalPx {
+        LogicalPx((160.0 * self.ui_zoom).round())
+    }
+
     /// `component.statusbar-dot-size` → `{component.status-dot-size-compact}` = 6px
     #[inline]
     pub fn statusbar_dot_size(&self) -> LogicalPx {
         self.status_dot_size_compact()
+    }
+
+    /// `component.statusbar-gap` → `{primitive.size-10}` = 10px
+    #[inline]
+    pub fn statusbar_gap(&self) -> LogicalPx {
+        LogicalPx((10.0 * self.ui_zoom).round())
     }
 
     /// `component.statusbar-glyph` → `{semantic.glyph-dim}`
@@ -5020,6 +5774,30 @@ impl crate::theme::Theme {
     #[inline]
     pub fn statusbar_glyph_size(&self) -> LogicalPx {
         self.icon_glyph_size_xs
+    }
+
+    /// `component.statusbar-pad-x` → `{primitive.size-10}` = 10px
+    #[inline]
+    pub fn statusbar_pad_x(&self) -> LogicalPx {
+        LogicalPx((10.0 * self.ui_zoom).round())
+    }
+
+    /// `component.statusbar-remote-fg` → `{semantic.accent-remote-raised}`
+    #[inline]
+    pub fn statusbar_remote_fg(&self) -> HexColor {
+        self.accent_remote_raised()
+    }
+
+    /// `component.statusbar-remote-gap` → `{semantic.space-xs}` = 4px
+    #[inline]
+    pub fn statusbar_remote_gap(&self) -> LogicalPx {
+        self.spacing_xs
+    }
+
+    /// `component.statusbar-remote-max-width` → `{primitive.size-160}` = 160px
+    #[inline]
+    pub fn statusbar_remote_max_width(&self) -> LogicalPx {
+        LogicalPx((160.0 * self.ui_zoom).round())
     }
 
     /// `component.statusbar-theme-glyph` → `{semantic.glyph-dim}`
@@ -5086,6 +5864,48 @@ impl crate::theme::Theme {
     #[inline]
     pub fn surface_occupied_soft_border(&self) -> HexColor {
         self.accent_success_raised()
+    }
+
+    /// `component.surface-state-card-bg` → `{semantic.surface-raised}`
+    #[inline]
+    pub fn surface_state_card_bg(&self) -> HexColor {
+        self.surface_raised()
+    }
+
+    /// `component.surface-state-card-border` → `{semantic.border-default}`
+    #[inline]
+    pub fn surface_state_card_border(&self) -> HexColor {
+        self.border_default()
+    }
+
+    /// `component.surface-state-card-fg` → `{semantic.text-primary}`
+    #[inline]
+    pub fn surface_state_card_fg(&self) -> HexColor {
+        self.text_primary()
+    }
+
+    /// `component.surface-state-card-padding` → `{semantic.space-md}` = 12px
+    #[inline]
+    pub fn surface_state_card_padding(&self) -> LogicalPx {
+        self.spacing_md
+    }
+
+    /// `component.surface-state-error-fg` → `{semantic.accent-danger-raised}`
+    #[inline]
+    pub fn surface_state_error_fg(&self) -> HexColor {
+        self.accent_danger_raised()
+    }
+
+    /// `component.surface-state-line-width` → `{primitive.size-200}` = 200px
+    #[inline]
+    pub fn surface_state_line_width(&self) -> LogicalPx {
+        LogicalPx((200.0 * self.ui_zoom).round())
+    }
+
+    /// `component.swatch-border` → `{semantic.border-control}`
+    #[inline]
+    pub fn swatch_border(&self) -> HexColor {
+        self.border_control()
     }
 
     /// `component.swatch-radius` → `{semantic.radius-sm}` = 2px
@@ -5190,12 +6010,6 @@ impl crate::theme::Theme {
         LogicalPx((12.0 * self.ui_zoom).round())
     }
 
-    /// `component.switch-track-bg` → `{semantic.border-control}`
-    #[inline]
-    pub fn switch_track_bg(&self) -> HexColor {
-        self.border_control()
-    }
-
     /// `component.switch-track-bg-on` → `{semantic.accent-primary}`
     #[inline]
     pub fn switch_track_bg_on(&self) -> HexColor {
@@ -5206,12 +6020,6 @@ impl crate::theme::Theme {
     #[inline]
     pub fn switch_track_height(&self) -> LogicalPx {
         LogicalPx((16.0 * self.ui_zoom).round())
-    }
-
-    /// `component.switch-track-raised-bg` → `{semantic.border-control-raised}`
-    #[inline]
-    pub fn switch_track_raised_bg(&self) -> HexColor {
-        self.border_control_raised()
     }
 
     /// `component.switch-track-width` → `{primitive.size-28}` = 28px
@@ -5230,6 +6038,12 @@ impl crate::theme::Theme {
     #[inline]
     pub fn tab_bg_active(&self) -> HexColor {
         self.bg_panel()
+    }
+
+    /// `component.tab-bg-raised` → `{semantic.surface-raised}`
+    #[inline]
+    pub fn tab_bg_raised(&self) -> HexColor {
+        self.surface_raised()
     }
 
     /// `component.tab-close-radius` → `{semantic.radius-sm}` = 2px
@@ -5280,6 +6094,12 @@ impl crate::theme::Theme {
         self.accent_warning_raised()
     }
 
+    /// `component.tab-fg-raised` → `{semantic.text-muted-raised}`
+    #[inline]
+    pub fn tab_fg_raised(&self) -> HexColor {
+        self.text_muted_raised()
+    }
+
     /// `component.tab-gap` → `{semantic.space-sm}` = 8px
     #[inline]
     pub fn tab_gap(&self) -> LogicalPx {
@@ -5292,6 +6112,12 @@ impl crate::theme::Theme {
         self.item_height_tab
     }
 
+    /// `component.tab-icon-gap` → `{primitive.size-6}` = 6px
+    #[inline]
+    pub fn tab_icon_gap(&self) -> LogicalPx {
+        LogicalPx((6.0 * self.ui_zoom).round())
+    }
+
     /// `component.tab-icon-size` → `{semantic.icon-size-sm}` = 14px
     #[inline]
     pub fn tab_icon_size(&self) -> LogicalPx {
@@ -5302,6 +6128,12 @@ impl crate::theme::Theme {
     #[inline]
     pub fn tab_indicator(&self) -> HexColor {
         self.accent_primary()
+    }
+
+    /// `component.tab-indicator-dot-size` → `{primitive.size-4}` = 4px
+    #[inline]
+    pub fn tab_indicator_dot_size(&self) -> LogicalPx {
+        LogicalPx((4.0 * self.ui_zoom).round())
     }
 
     /// `component.tab-indicator-width` → `{semantic.selection-edge-width}` = 2px
@@ -5362,6 +6194,22 @@ impl crate::theme::Theme {
     #[inline]
     pub fn tab_status_gap(&self) -> LogicalPx {
         self.spacing_xs
+    }
+
+    /// `component.tab-strip-action-gap` → `{primitive.size-2}` = 2px
+    #[inline]
+    pub fn tab_strip_action_gap(&self) -> LogicalPx {
+        LogicalPx((2.0 * self.ui_zoom).round())
+    }
+
+    /// `component.tab-strip-action-slot` → `calc(2 * var(--tasty-space-sm) + 2 * var(--tasty-icon-button-size-sm) + 1 * var(--tasty-tab-strip-action-gap))` = 66px
+    #[inline]
+    pub fn tab_strip_action_slot(&self) -> LogicalPx {
+        LogicalPx(
+            self.spacing_sm.value() * 2.0
+                + self.icon_button_size_sm().value() * 2.0
+                + self.tab_strip_action_gap().value() * 1.0,
+        )
     }
 
     /// `component.tab-strip-width` → `{semantic.tab-width}` = 150px
@@ -5442,10 +6290,22 @@ impl crate::theme::Theme {
         self.text_on_active()
     }
 
+    /// `component.tag-attached-border` → `{semantic.tint-attached-border}`
+    #[inline]
+    pub fn tag_attached_border(&self) -> HexColor {
+        self.tint_attached_border()
+    }
+
     /// `component.tag-attached-fg` → `{semantic.accent-attached-raised}`
     #[inline]
     pub fn tag_attached_fg(&self) -> HexColor {
         self.accent_attached_raised()
+    }
+
+    /// `component.tag-attention-border` → `{semantic.tint-attention-border}`
+    #[inline]
+    pub fn tag_attention_border(&self) -> HexColor {
+        self.tint_attention_border()
     }
 
     /// `component.tag-attention-fg` → `{semantic.accent-attention-raised}`
@@ -5464,6 +6324,12 @@ impl crate::theme::Theme {
     #[inline]
     pub fn tag_border(&self) -> HexColor {
         self.border_default()
+    }
+
+    /// `component.tag-danger-border` → `{semantic.tint-danger-border}`
+    #[inline]
+    pub fn tag_danger_border(&self) -> HexColor {
+        self.tint_danger_border()
     }
 
     /// `component.tag-danger-fg` → `{semantic.accent-danger-raised}`
@@ -5514,6 +6380,12 @@ impl crate::theme::Theme {
         self.spacing_xs
     }
 
+    /// `component.tag-info-border` → `{semantic.tint-info-border}`
+    #[inline]
+    pub fn tag_info_border(&self) -> HexColor {
+        self.tint_info_border()
+    }
+
     /// `component.tag-info-fg` → `{semantic.accent-info-raised}`
     #[inline]
     pub fn tag_info_fg(&self) -> HexColor {
@@ -5538,10 +6410,22 @@ impl crate::theme::Theme {
         LogicalPx((16.0 * self.ui_zoom).round())
     }
 
+    /// `component.tag-success-border` → `{semantic.tint-success-border}`
+    #[inline]
+    pub fn tag_success_border(&self) -> HexColor {
+        self.tint_success_border()
+    }
+
     /// `component.tag-success-fg` → `{semantic.accent-success-ink}`
     #[inline]
     pub fn tag_success_fg(&self) -> HexColor {
         self.accent_success_ink()
+    }
+
+    /// `component.tag-warning-border` → `{semantic.tint-warning-border}`
+    #[inline]
+    pub fn tag_warning_border(&self) -> HexColor {
+        self.tint_warning_border()
     }
 
     /// `component.tag-warning-fg` → `{semantic.accent-warning-raised}`
@@ -5572,6 +6456,12 @@ impl crate::theme::Theme {
     #[inline]
     pub fn titlebar_button_hover_bg(&self) -> PremulColor {
         self.overlay_hover()
+    }
+
+    /// `component.titlebar-caption-glyph-size` → `{semantic.icon-size-window-caption}` = 10px
+    #[inline]
+    pub fn titlebar_caption_glyph_size(&self) -> LogicalPx {
+        self.caption_glyph_size
     }
 
     /// `component.titlebar-caption-width` → `{primitive.size-46}` = 46px
@@ -5644,6 +6534,12 @@ impl crate::theme::Theme {
     #[inline]
     pub fn titlebar_window_button_size(&self) -> LogicalPx {
         self.window_button_size
+    }
+
+    /// `component.titlebar-window-glyph-size` → `calc(0.44 * var(--tasty-titlebar-window-button-size))` = 10.559999px
+    #[inline]
+    pub fn titlebar_window_glyph_size(&self) -> LogicalPx {
+        LogicalPx(self.titlebar_window_button_size().value() * 0.44)
     }
 
     /// `component.toast-accent-agent` → `{semantic.accent-agent}`
@@ -5752,6 +6648,24 @@ impl crate::theme::Theme {
     #[inline]
     pub fn toast_stack_offset_bottom_settings(&self) -> LogicalPx {
         LogicalPx((64.0 * self.ui_zoom).round())
+    }
+
+    /// `component.toolbar-dropdown-glyph-size` → `{semantic.icon-size-xs}` = 12px
+    #[inline]
+    pub fn toolbar_dropdown_glyph_size(&self) -> LogicalPx {
+        self.icon_glyph_size_xs
+    }
+
+    /// `component.toolbar-item-gap` → `{primitive.size-2}` = 2px
+    #[inline]
+    pub fn toolbar_item_gap(&self) -> LogicalPx {
+        LogicalPx((2.0 * self.ui_zoom).round())
+    }
+
+    /// `component.toolbar-item-gap-inline` → `{semantic.space-xs}` = 4px
+    #[inline]
+    pub fn toolbar_item_gap_inline(&self) -> LogicalPx {
+        self.spacing_xs
     }
 
     /// `component.tools-menu-max-width` → `{primitive.size-240}` = 240px
@@ -5934,16 +6848,28 @@ impl crate::theme::Theme {
         self.text_on_active()
     }
 
-    /// `component.trigger-menu-max-height` → `{component.autocomplete-max-height}` = 220px
+    /// `component.trigger-menu-max-height` → `{semantic.dropdown-max-height}` = 220px
     #[inline]
     pub fn trigger_menu_max_height(&self) -> LogicalPx {
-        self.autocomplete_max_height()
+        LogicalPx((220.0 * self.ui_zoom).round())
     }
 
     /// `component.trigger-menu-min-width` → `{semantic.field-width-lg}` = 200px
     #[inline]
     pub fn trigger_menu_min_width(&self) -> LogicalPx {
         self.field_width_lg
+    }
+
+    /// `component.tutorial-marker-specimen-min-width` → `{primitive.size-320}` = 320px
+    #[inline]
+    pub fn tutorial_marker_specimen_min_width(&self) -> LogicalPx {
+        LogicalPx((320.0 * self.ui_zoom).round())
+    }
+
+    /// `component.tutorial-step-specimen-min-width` → `{primitive.size-440}` = 440px
+    #[inline]
+    pub fn tutorial_step_specimen_min_width(&self) -> LogicalPx {
+        LogicalPx((440.0 * self.ui_zoom).round())
     }
 
     /// `component.ui-code-bg` → `{semantic.surface-raised}`
@@ -5980,6 +6906,660 @@ impl crate::theme::Theme {
     #[inline]
     pub fn webview_opaque_radius(&self) -> LogicalPx {
         LogicalPx((0.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-canvas-bg` → `{semantic.bg-panel}`
+    #[inline]
+    pub fn workflow_canvas_bg(&self) -> HexColor {
+        self.bg_panel()
+    }
+
+    /// `component.workflow-canvas-dot` → `{semantic.border-default}`
+    #[inline]
+    pub fn workflow_canvas_dot(&self) -> HexColor {
+        self.border_default()
+    }
+
+    /// `component.workflow-canvas-dot-gap` → `{primitive.size-16}` = 16px
+    #[inline]
+    pub fn workflow_canvas_dot_gap(&self) -> LogicalPx {
+        LogicalPx((16.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-canvas-dot-size` → `{primitive.size-1}` = 1px
+    #[inline]
+    pub fn workflow_canvas_dot_size(&self) -> LogicalPx {
+        LogicalPx((1.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-canvas-padding` → `{semantic.space-lg}` = 16px
+    #[inline]
+    pub fn workflow_canvas_padding(&self) -> LogicalPx {
+        self.spacing_lg
+    }
+
+    /// `component.workflow-chrome-bg` → `{semantic.bg-sidebar}`
+    #[inline]
+    pub fn workflow_chrome_bg(&self) -> HexColor {
+        self.bg_sidebar()
+    }
+
+    /// `component.workflow-chrome-border` → `{semantic.border-strong}`
+    #[inline]
+    pub fn workflow_chrome_border(&self) -> HexColor {
+        self.border_strong()
+    }
+
+    /// `component.workflow-chrome-fg` → `{semantic.text-secondary}`
+    #[inline]
+    pub fn workflow_chrome_fg(&self) -> HexColor {
+        self.text_secondary()
+    }
+
+    /// `component.workflow-chrome-height` → `{semantic.control-height}` = 28px
+    #[inline]
+    pub fn workflow_chrome_height(&self) -> LogicalPx {
+        self.item_height_interactive
+    }
+
+    /// `component.workflow-chrome-inset` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn workflow_chrome_inset(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.workflow-cycle-fg` → `{semantic.accent-warning-strong}`
+    #[inline]
+    pub fn workflow_cycle_fg(&self) -> HexColor {
+        self.accent_warning_strong()
+    }
+
+    /// `component.workflow-cycle-height` → `{semantic.control-height}` = 28px
+    #[inline]
+    pub fn workflow_cycle_height(&self) -> LogicalPx {
+        self.item_height_interactive
+    }
+
+    /// `component.workflow-detail-bg` → `{semantic.bg-sidebar}`
+    #[inline]
+    pub fn workflow_detail_bg(&self) -> HexColor {
+        self.bg_sidebar()
+    }
+
+    /// `component.workflow-detail-border` → `{semantic.border-default}`
+    #[inline]
+    pub fn workflow_detail_border(&self) -> HexColor {
+        self.border_default()
+    }
+
+    /// `component.workflow-detail-log-bg` → `{semantic.bg-app}`
+    #[inline]
+    pub fn workflow_detail_log_bg(&self) -> HexColor {
+        self.bg_app()
+    }
+
+    /// `component.workflow-detail-log-max-height` → `{primitive.size-160}` = 160px
+    #[inline]
+    pub fn workflow_detail_log_max_height(&self) -> LogicalPx {
+        LogicalPx((160.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-detail-out-max-height` → `{primitive.size-112}` = 112px
+    #[inline]
+    pub fn workflow_detail_out_max_height(&self) -> LogicalPx {
+        LogicalPx((112.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-detail-padding` → `{semantic.space-md}` = 12px
+    #[inline]
+    pub fn workflow_detail_padding(&self) -> LogicalPx {
+        self.spacing_md
+    }
+
+    /// `component.workflow-detail-sheet-height` → `{primitive.size-220}` = 220px
+    #[inline]
+    pub fn workflow_detail_sheet_height(&self) -> LogicalPx {
+        LogicalPx((220.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-detail-width` → `{primitive.size-288}` = 288px
+    #[inline]
+    pub fn workflow_detail_width(&self) -> LogicalPx {
+        LogicalPx((288.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-edge-arrow-size` → `{primitive.size-8}` = 8px
+    #[inline]
+    pub fn workflow_edge_arrow_size(&self) -> LogicalPx {
+        LogicalPx((8.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-edge-binding` → `{semantic.accent-data-strong}`
+    #[inline]
+    pub fn workflow_edge_binding(&self) -> HexColor {
+        self.accent_data_strong()
+    }
+
+    /// `component.workflow-edge-corner-radius` → `{semantic.radius}` = 4px
+    #[inline]
+    pub fn workflow_edge_corner_radius(&self) -> LogicalPx {
+        self.corner_radius
+    }
+
+    /// `component.workflow-edge-depends` → `{semantic.border-control}`
+    #[inline]
+    pub fn workflow_edge_depends(&self) -> HexColor {
+        self.border_control()
+    }
+
+    /// `component.workflow-edge-dim` → `{semantic.border-control}`
+    #[inline]
+    pub fn workflow_edge_dim(&self) -> HexColor {
+        self.border_control()
+    }
+
+    /// `component.workflow-edge-fallback` → `{semantic.accent-attention-raised}`
+    #[inline]
+    pub fn workflow_edge_fallback(&self) -> HexColor {
+        self.accent_attention_raised()
+    }
+
+    /// `component.workflow-edge-frame-gap` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn workflow_edge_frame_gap(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.workflow-edge-from-job` → `{component.workflow-edge-binding}`
+    #[inline]
+    pub fn workflow_edge_from_job(&self) -> HexColor {
+        self.workflow_edge_binding()
+    }
+
+    /// `component.workflow-edge-highlight` → `{semantic.accent-primary}`
+    #[inline]
+    pub fn workflow_edge_highlight(&self) -> HexColor {
+        self.accent_primary()
+    }
+
+    /// `component.workflow-edge-lane-from-job` → `{primitive.size-20}` = 20px
+    #[inline]
+    pub fn workflow_edge_lane_from_job(&self) -> LogicalPx {
+        LogicalPx((20.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-edge-lane-needs` → `{semantic.space-md}` = 12px
+    #[inline]
+    pub fn workflow_edge_lane_needs(&self) -> LogicalPx {
+        self.spacing_md
+    }
+
+    /// `component.workflow-edge-lane-step` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn workflow_edge_lane_step(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.workflow-edge-port-gap` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn workflow_edge_port_gap(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.workflow-edge-reduce` → `{semantic.accent-info-raised}`
+    #[inline]
+    pub fn workflow_edge_reduce(&self) -> HexColor {
+        self.accent_info_raised()
+    }
+
+    /// `component.workflow-edge-selected-width` → `{semantic.focus-ring-width}` = 2px
+    #[inline]
+    pub fn workflow_edge_selected_width(&self) -> LogicalPx {
+        self.focus_ring_width
+    }
+
+    /// `component.workflow-edge-transition` → `{semantic.accent-route-raised}`
+    #[inline]
+    pub fn workflow_edge_transition(&self) -> HexColor {
+        self.accent_route_raised()
+    }
+
+    /// `component.workflow-edge-width` → `{primitive.size-1}` = 1px
+    #[inline]
+    pub fn workflow_edge_width(&self) -> LogicalPx {
+        LogicalPx((1.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-header-count-fg` → `{component.workflow-row-count-fg}`
+    #[inline]
+    pub fn workflow_header_count_fg(&self) -> HexColor {
+        self.workflow_row_count_fg()
+    }
+
+    /// `component.workflow-job-head-height` → `{primitive.size-24}` = 24px
+    #[inline]
+    pub fn workflow_job_head_height(&self) -> LogicalPx {
+        LogicalPx((24.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-job-padding` → `{semantic.space-md}` = 12px
+    #[inline]
+    pub fn workflow_job_padding(&self) -> LogicalPx {
+        self.spacing_md
+    }
+
+    /// `component.workflow-layer-gap` → `{primitive.size-32}` = 32px
+    #[inline]
+    pub fn workflow_layer_gap(&self) -> LogicalPx {
+        LogicalPx((32.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-minimap-bg` → `{semantic.bg-sidebar}`
+    #[inline]
+    pub fn workflow_minimap_bg(&self) -> HexColor {
+        self.bg_sidebar()
+    }
+
+    /// `component.workflow-minimap-height` → `{primitive.size-112}` = 112px
+    #[inline]
+    pub fn workflow_minimap_height(&self) -> LogicalPx {
+        LogicalPx((112.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-minimap-min-surface` → `{primitive.size-560}` = 560px
+    #[inline]
+    pub fn workflow_minimap_min_surface(&self) -> LogicalPx {
+        LogicalPx((560.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-minimap-node` → `{semantic.border-control}`
+    #[inline]
+    pub fn workflow_minimap_node(&self) -> HexColor {
+        self.border_control()
+    }
+
+    /// `component.workflow-minimap-node-dim` → `{semantic.border-control}`
+    #[inline]
+    pub fn workflow_minimap_node_dim(&self) -> HexColor {
+        self.border_control()
+    }
+
+    /// `component.workflow-minimap-viewport` → `{semantic.accent-primary}`
+    #[inline]
+    pub fn workflow_minimap_viewport(&self) -> HexColor {
+        self.accent_primary()
+    }
+
+    /// `component.workflow-minimap-width` → `{primitive.size-160}` = 160px
+    #[inline]
+    pub fn workflow_minimap_width(&self) -> LogicalPx {
+        LogicalPx((160.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-node-bar-width` → `{primitive.size-3}` = 3px
+    #[inline]
+    pub fn workflow_node_bar_width(&self) -> LogicalPx {
+        LogicalPx((3.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-node-bg` → `{semantic.surface-raised}`
+    #[inline]
+    pub fn workflow_node_bg(&self) -> HexColor {
+        self.surface_raised()
+    }
+
+    /// `component.workflow-node-border` → `{semantic.border-strong}`
+    #[inline]
+    pub fn workflow_node_border(&self) -> HexColor {
+        self.border_strong()
+    }
+
+    /// `component.workflow-node-fg` → `{semantic.text-primary}`
+    #[inline]
+    pub fn workflow_node_fg(&self) -> HexColor {
+        self.text_primary()
+    }
+
+    /// `component.workflow-node-gap` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn workflow_node_gap(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.workflow-node-height` → `{primitive.size-48}` = 48px
+    #[inline]
+    pub fn workflow_node_height(&self) -> LogicalPx {
+        LogicalPx((48.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-node-hover-bg` → `{semantic.overlay-hover}`
+    #[inline]
+    pub fn workflow_node_hover_bg(&self) -> PremulColor {
+        self.overlay_hover()
+    }
+
+    /// `component.workflow-node-meta-fg` → `{semantic.text-muted-raised}`
+    #[inline]
+    pub fn workflow_node_meta_fg(&self) -> HexColor {
+        self.text_muted_raised()
+    }
+
+    /// `component.workflow-node-meta-font-size` → `{semantic.font-size-micro}` = 10px
+    #[inline]
+    pub fn workflow_node_meta_font_size(&self) -> LogicalPx {
+        self.font_size_micro
+    }
+
+    /// `component.workflow-node-meta-status-fg` → `{semantic.text-on-active}`
+    #[inline]
+    pub fn workflow_node_meta_status_fg(&self) -> HexColor {
+        self.text_on_active()
+    }
+
+    /// `component.workflow-node-name-font-size` → `{semantic.font-size-body}` = 13px
+    #[inline]
+    pub fn workflow_node_name_font_size(&self) -> LogicalPx {
+        self.font_size_body
+    }
+
+    /// `component.workflow-node-padding-x` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn workflow_node_padding_x(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.workflow-node-padding-y` → `{semantic.space-xs}` = 4px
+    #[inline]
+    pub fn workflow_node_padding_y(&self) -> LogicalPx {
+        self.spacing_xs
+    }
+
+    /// `component.workflow-node-radius` → `{semantic.radius}` = 4px
+    #[inline]
+    pub fn workflow_node_radius(&self) -> LogicalPx {
+        self.corner_radius
+    }
+
+    /// `component.workflow-node-row-gap` → `{semantic.space-xs}` = 4px
+    #[inline]
+    pub fn workflow_node_row_gap(&self) -> LogicalPx {
+        self.spacing_xs
+    }
+
+    /// `component.workflow-node-selected-ring` → `{semantic.accent-primary}`
+    #[inline]
+    pub fn workflow_node_selected_ring(&self) -> HexColor {
+        self.accent_primary()
+    }
+
+    /// `component.workflow-node-selected-ring-offset` → `{semantic.border-width}` = 1px
+    #[inline]
+    pub fn workflow_node_selected_ring_offset(&self) -> LogicalPx {
+        self.border_width
+    }
+
+    /// `component.workflow-node-selected-ring-width` → `{semantic.focus-ring-width}` = 2px
+    #[inline]
+    pub fn workflow_node_selected_ring_width(&self) -> LogicalPx {
+        self.focus_ring_width
+    }
+
+    /// `component.workflow-node-width` → `{primitive.size-168}` = 168px
+    #[inline]
+    pub fn workflow_node_width(&self) -> LogicalPx {
+        LogicalPx((168.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-phase-awaiting` → `{semantic.accent-warning-strong}`
+    #[inline]
+    pub fn workflow_phase_awaiting(&self) -> HexColor {
+        self.accent_warning_strong()
+    }
+
+    /// `component.workflow-phase-awaiting-label` → `{semantic.accent-warning-strong}`
+    #[inline]
+    pub fn workflow_phase_awaiting_label(&self) -> HexColor {
+        self.accent_warning_strong()
+    }
+
+    /// `component.workflow-popup-height` → `{primitive.size-460}` = 460px
+    #[inline]
+    pub fn workflow_popup_height(&self) -> LogicalPx {
+        LogicalPx((460.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-popup-width` → `{primitive.size-560}` = 560px
+    #[inline]
+    pub fn workflow_popup_width(&self) -> LogicalPx {
+        LogicalPx((560.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-row-count-fg` → `{semantic.text-muted}`
+    #[inline]
+    pub fn workflow_row_count_fg(&self) -> HexColor {
+        self.text_muted()
+    }
+
+    /// `component.workflow-row-count-font-size` → `{semantic.font-size-caption}` = 11px
+    #[inline]
+    pub fn workflow_row_count_font_size(&self) -> LogicalPx {
+        self.font_size_caption
+    }
+
+    /// `component.workflow-row-height` → `{component.listctrl-row-min-height}` = 36px
+    #[inline]
+    pub fn workflow_row_height(&self) -> LogicalPx {
+        self.listctrl_row_min_height()
+    }
+
+    /// `component.workflow-row-summary-gap` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn workflow_row_summary_gap(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.workflow-runner-bg` → `{semantic.surface-raised}`
+    #[inline]
+    pub fn workflow_runner_bg(&self) -> HexColor {
+        self.surface_raised()
+    }
+
+    /// `component.workflow-runner-border` → `{semantic.border-strong}`
+    #[inline]
+    pub fn workflow_runner_border(&self) -> HexColor {
+        self.border_strong()
+    }
+
+    /// `component.workflow-runner-crashed-fg` → `{semantic.accent-danger-strong}`
+    #[inline]
+    pub fn workflow_runner_crashed_fg(&self) -> HexColor {
+        self.accent_danger_strong()
+    }
+
+    /// `component.workflow-runner-fg` → `{semantic.text-secondary-raised}`
+    #[inline]
+    pub fn workflow_runner_fg(&self) -> HexColor {
+        self.text_secondary_raised()
+    }
+
+    /// `component.workflow-runner-gap` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn workflow_runner_gap(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.workflow-runner-height` → `{semantic.control-height-tree}` = 22px
+    #[inline]
+    pub fn workflow_runner_height(&self) -> LogicalPx {
+        self.item_height_tree
+    }
+
+    /// `component.workflow-runner-idle-fg` → `{semantic.text-muted-raised}`
+    #[inline]
+    pub fn workflow_runner_idle_fg(&self) -> HexColor {
+        self.text_muted_raised()
+    }
+
+    /// `component.workflow-runner-padding-x` → `{semantic.space-sm}` = 8px
+    #[inline]
+    pub fn workflow_runner_padding_x(&self) -> LogicalPx {
+        self.spacing_sm
+    }
+
+    /// `component.workflow-runner-radius` → `{semantic.radius-sm}` = 2px
+    #[inline]
+    pub fn workflow_runner_radius(&self) -> LogicalPx {
+        self.corner_radius_sm
+    }
+
+    /// `component.workflow-runner-stalled-fg` → `{semantic.accent-warning-strong}`
+    #[inline]
+    pub fn workflow_runner_stalled_fg(&self) -> HexColor {
+        self.accent_warning_strong()
+    }
+
+    /// `component.workflow-sibling-gap` → `{primitive.size-24}` = 24px
+    #[inline]
+    pub fn workflow_sibling_gap(&self) -> LogicalPx {
+        LogicalPx((24.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workflow-status-cancelled` → `{semantic.glyph-dim-raised}`
+    #[inline]
+    pub fn workflow_status_cancelled(&self) -> HexColor {
+        self.glyph_dim_raised()
+    }
+
+    /// `component.workflow-status-cancelled-bg` → `{component.workflow-node-bg}`
+    #[inline]
+    pub fn workflow_status_cancelled_bg(&self) -> HexColor {
+        self.workflow_node_bg()
+    }
+
+    /// `component.workflow-status-cancelled-label` → `{semantic.text-secondary-raised}`
+    #[inline]
+    pub fn workflow_status_cancelled_label(&self) -> HexColor {
+        self.text_secondary_raised()
+    }
+
+    /// `component.workflow-status-failed` → `{semantic.accent-danger-raised}`
+    #[inline]
+    pub fn workflow_status_failed(&self) -> HexColor {
+        self.accent_danger_raised()
+    }
+
+    /// `component.workflow-status-failed-label` → `{semantic.accent-danger-strong}`
+    #[inline]
+    pub fn workflow_status_failed_label(&self) -> HexColor {
+        self.accent_danger_strong()
+    }
+
+    /// `component.workflow-status-partially-failed` → `{semantic.accent-attention-raised}`
+    #[inline]
+    pub fn workflow_status_partially_failed(&self) -> HexColor {
+        self.accent_attention_raised()
+    }
+
+    /// `component.workflow-status-partially-failed-label` → `{semantic.accent-attention-strong}`
+    #[inline]
+    pub fn workflow_status_partially_failed_label(&self) -> HexColor {
+        self.accent_attention_strong()
+    }
+
+    /// `component.workflow-status-ready` → `{semantic.accent-info-raised}`
+    #[inline]
+    pub fn workflow_status_ready(&self) -> HexColor {
+        self.accent_info_raised()
+    }
+
+    /// `component.workflow-status-ready-bg` → `{component.workflow-node-bg}`
+    #[inline]
+    pub fn workflow_status_ready_bg(&self) -> HexColor {
+        self.workflow_node_bg()
+    }
+
+    /// `component.workflow-status-ready-label` → `{component.workflow-status-ready}`
+    #[inline]
+    pub fn workflow_status_ready_label(&self) -> HexColor {
+        self.workflow_status_ready()
+    }
+
+    /// `component.workflow-status-running` → `{semantic.accent-primary-raised}`
+    #[inline]
+    pub fn workflow_status_running(&self) -> HexColor {
+        self.accent_primary_raised()
+    }
+
+    /// `component.workflow-status-running-label` → `{semantic.accent-primary-strong}`
+    #[inline]
+    pub fn workflow_status_running_label(&self) -> HexColor {
+        self.accent_primary_strong()
+    }
+
+    /// `component.workflow-status-skipped` → `{semantic.glyph-dim-raised}`
+    #[inline]
+    pub fn workflow_status_skipped(&self) -> HexColor {
+        self.glyph_dim_raised()
+    }
+
+    /// `component.workflow-status-skipped-bg` → `{component.workflow-node-bg}`
+    #[inline]
+    pub fn workflow_status_skipped_bg(&self) -> HexColor {
+        self.workflow_node_bg()
+    }
+
+    /// `component.workflow-status-skipped-label` → `{semantic.text-secondary-raised}`
+    #[inline]
+    pub fn workflow_status_skipped_label(&self) -> HexColor {
+        self.text_secondary_raised()
+    }
+
+    /// `component.workflow-status-succeeded` → `{semantic.accent-success-raised}`
+    #[inline]
+    pub fn workflow_status_succeeded(&self) -> HexColor {
+        self.accent_success_raised()
+    }
+
+    /// `component.workflow-status-succeeded-bg` → `{component.workflow-node-bg}`
+    #[inline]
+    pub fn workflow_status_succeeded_bg(&self) -> HexColor {
+        self.workflow_node_bg()
+    }
+
+    /// `component.workflow-status-succeeded-label` → `{component.workflow-status-succeeded}`
+    #[inline]
+    pub fn workflow_status_succeeded_label(&self) -> HexColor {
+        self.workflow_status_succeeded()
+    }
+
+    /// `component.workflow-status-unknown` → `{semantic.accent-warning-raised}`
+    #[inline]
+    pub fn workflow_status_unknown(&self) -> HexColor {
+        self.accent_warning_raised()
+    }
+
+    /// `component.workflow-status-unknown-label` → `{semantic.accent-warning-strong}`
+    #[inline]
+    pub fn workflow_status_unknown_label(&self) -> HexColor {
+        self.accent_warning_strong()
+    }
+
+    /// `component.workflow-status-waiting` → `{semantic.glyph-dim-raised}`
+    #[inline]
+    pub fn workflow_status_waiting(&self) -> HexColor {
+        self.glyph_dim_raised()
+    }
+
+    /// `component.workflow-status-waiting-bg` → `{component.workflow-node-bg}`
+    #[inline]
+    pub fn workflow_status_waiting_bg(&self) -> HexColor {
+        self.workflow_node_bg()
+    }
+
+    /// `component.workflow-status-waiting-label` → `{semantic.text-muted-raised}`
+    #[inline]
+    pub fn workflow_status_waiting_label(&self) -> HexColor {
+        self.text_muted_raised()
     }
 
     /// `component.workspace-dot-gap` → `{semantic.space-xs}` = 4px
@@ -6040,5 +7620,23 @@ impl crate::theme::Theme {
     #[inline]
     pub fn workspace_row_padding_x(&self) -> LogicalPx {
         self.spacing_sm
+    }
+
+    /// `component.workspace-running-count-font-size` → `{semantic.font-size-micro}` = 10px
+    #[inline]
+    pub fn workspace_running_count_font_size(&self) -> LogicalPx {
+        self.font_size_micro
+    }
+
+    /// `component.workspace-running-count-gap` → `{primitive.size-2}` = 2px
+    #[inline]
+    pub fn workspace_running_count_gap(&self) -> LogicalPx {
+        LogicalPx((2.0 * self.ui_zoom).round())
+    }
+
+    /// `component.workspace-running-count-min-width` → `{primitive.size-10}` = 10px
+    #[inline]
+    pub fn workspace_running_count_min_width(&self) -> LogicalPx {
+        LogicalPx((10.0 * self.ui_zoom).round())
     }
 }

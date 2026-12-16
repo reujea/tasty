@@ -27,10 +27,41 @@ impl App {
             id.len()
                 .saturating_add(root.as_os_str().len())
                 .saturating_add(known.as_os_str().len()),
-            move |app| app.start_plugin_remove(id, root, known, Box::new(finish)),
+            move |app| app.review_plugin_remove(id, root, known, Box::new(finish)),
         )?;
         (self.services.reply_wake())();
         Ok(())
+    }
+
+    fn review_plugin_remove(
+        &mut self,
+        id: String,
+        root: std::path::PathBuf,
+        known: std::path::PathBuf,
+        finish: Finish,
+    ) {
+        if cfg!(debug_assertions) {
+            return self.start_plugin_remove(id, root, known, finish);
+        }
+        let dir = root.join(&id);
+        let key = id.clone();
+        self.run_plugin_file(
+            (dir.as_os_str().len() + id.len(), 0),
+            move || {
+                approve_remove(
+                    &dir,
+                    &key,
+                    tasty_host_plugin::install_approval::os::authorize,
+                )
+                .map_err(Failure::before)
+            },
+            |result| result.as_ref().err().map_or(0, |e| e.message.len()),
+            crate::app::plugin_file_lifecycle::classify_failure,
+            move |app, result| match result.and_then(|r| r) {
+                Err(err) => finish(app, Err(err)),
+                Ok(()) => app.start_plugin_remove(id, root, known, finish),
+            },
+        );
     }
 
     fn start_plugin_remove(
@@ -120,6 +151,36 @@ impl App {
     }
 }
 
+fn approve_remove(
+    dir: &std::path::Path,
+    id: &str,
+    authorize: impl FnOnce(
+        tasty_host_plugin::install_approval::Request,
+    ) -> tasty_host_plugin::install_approval::ApprovalReply,
+) -> anyhow::Result<()> {
+    use tasty_host_plugin::{
+        install_approval::{Operation, Origin, Request},
+        package_files::PackageFiles,
+    };
+    let files = PackageFiles::capture(dir)?;
+    let manifest = crate::plugin::Manifest::load(dir)?;
+    anyhow::ensure!(
+        manifest.id == id && dir.file_name() == Some(std::ffi::OsStr::new(id)),
+        "plugin identity changed"
+    );
+    let request = Request::new(
+        Operation::Remove,
+        Origin::Host,
+        [(manifest.id, manifest.version)].into(),
+    );
+    request.require_approved(authorize(request.clone()))?;
+    anyhow::ensure!(
+        files == PackageFiles::capture(dir)?,
+        "plugin changed while awaiting removal approval"
+    );
+    Ok(())
+}
+
 fn remove_files(
     dir: &std::path::Path,
     known: &std::path::Path,
@@ -139,6 +200,9 @@ fn remove_files(
         cleanup_started = true;
         std::fs::remove_dir_all(dir)?;
         removed = true;
+        if let Some(home) = known.parent() {
+            tasty_host_plugin::install_approval::record::forget(home, id)?;
+        }
         tasty_host_plugin::trust_verdict::forget_unverified_choice_in(known, id)?;
         let mut after = before.clone();
         after.enable(id);
@@ -181,6 +245,51 @@ fn after_disable(mut error: Failure) -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_declined_or_stale_removal_cannot_start_disabling() {
+        use tasty_host_plugin::install_approval::{AuthResult, Operation};
+        let home = tempfile::tempdir().unwrap();
+        let id = "org.example.removal";
+        let dir = home.path().join(id);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("tasty-plugin.toml"),
+            format!(
+                r#"manifest_version=1
+id="{id}"
+version="1.0.0"
+name="removal"
+api_version="1"
+[entry]
+type="process"
+command="unused""#
+            ),
+        )
+        .unwrap();
+        for result in [
+            AuthResult::Cancelled,
+            AuthResult::Unavailable("OS".into()),
+            AuthResult::Failed("OS".into()),
+        ] {
+            assert!(
+                approve_remove(&dir, id, |request| {
+                    assert_eq!(request.operation(), Operation::Remove);
+                    request.finish(result)
+                })
+                .is_err()
+            );
+        }
+        assert!(
+            approve_remove(&dir, id, |request| {
+                std::fs::write(dir.join("unreviewed"), "new").unwrap();
+                request.finish(AuthResult::Approved)
+            })
+            .is_err()
+        );
+        assert!(dir.join("tasty-plugin.toml").is_file());
+        assert!(approve_remove(&dir, id, |request| request.finish(AuthResult::Approved)).is_ok());
+    }
+
     #[cfg(unix)]
     #[test]
     fn recursive_cleanup_error_retains_unknown_directory_outcome_and_known_disable() {

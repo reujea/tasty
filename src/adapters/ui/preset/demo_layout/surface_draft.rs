@@ -207,19 +207,13 @@ impl DemoLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::ui::preset::demo_layout::EDIT_KINDS;
     use tasty_presets::{
         PanePreset, PresetPane, PresetPaneNode, PresetSplitDirection, PresetSurface,
         PresetSurfaceLayout, PresetTab, TabPreset, WorkspacePreset,
     };
 
     fn tc() -> KindCatalog {
-        KindCatalog::from_pairs(
-            EDIT_KINDS
-                .iter()
-                .map(|k| (k.to_string(), k.to_string()))
-                .collect(),
-        )
+        KindCatalog::test_catalog()
     }
 
     fn leaf(kind: &str, cwd: Option<&str>, params: serde_json::Value) -> PresetSurfaceLayout {

@@ -17,7 +17,7 @@ impl App {
         self.collect_restore_notice_acknowledgements();
         for view in self.view.views.values_mut() {
             if let Some(main) = view.as_main_mut()
-                && main.state.restore_notices.has_undrawn()
+                && crate::adapters::ui::restore_notice::has_undrawn(&main.state)
             {
                 crate::view::ui::View::mark_dirty(main);
                 main.base.winit.request_redraw();
@@ -50,13 +50,15 @@ impl App {
                 self.engine_release_poll_deadline(),
                 self.runner_stop_poll_deadline(),
             ),
-            paint,
+            min_deadline(paint, self.quit_deadline()),
         )
     }
 
     /// halt 중에도 보이는 native 페이지의 그림이 반영되도록 일반 webview 폴링과 같은 간격으로 GTK
     /// 대기열만 비운다. 먼저 모든 페이지의 입력을 막으므로 키·포인터는 페이지와 host 어느 쪽에도
-    /// 전달되지 않는다. 키·포커스 전달, 탐색 결정 반영, 설정 적용은 하지 않는다. 다음 마감을 돌려준다.
+    /// 전달되지 않는다. 키·포커스 전달, 탐색 결정 반영, 설정 적용은 하지 않는다. 그래서 native 입력 대기열
+    /// (누름 알림·전달 키)을 소비하지 않는 펌프를 쓴다. halt 는 되돌리지 않으므로(`hold_input_for_halt`) 쌓인 입력은
+    /// 소비되지 않고 남는다. 다음 마감을 돌려준다.
     pub(crate) fn halted_webview_paint_deadline(&mut self) -> Option<std::time::Instant> {
         if !cfg!(target_os = "linux") {
             return None;
@@ -80,9 +82,12 @@ impl App {
     }
 
     /// halt 중 창 닫기. 종료 확인 창은 halt 중 입력을 받지 못하므로 마지막 창이면 확인 없이 종료한다.
-    /// 창이 여럿이면 그 창만 닫는다.
+    /// 창이 여럿이면 그 창만 닫는다. 이미 닫힌 창의 요청은 셈을 하기 전에 버린다.
     pub(crate) fn request_halted_close(&mut self, id: WindowId, event_loop: &ActiveEventLoop) {
-        if self.state.preset_view_id == Some(id) || self.main_window_count() > 1 {
+        if !self.close_request_targets_an_open_window(id) {
+            return;
+        }
+        if self.state.preset_view_id == Some(id) || self.close_keeps_a_workspace_window(id) {
             self.request_close_window(id, event_loop);
         } else {
             tracing::info!(
@@ -94,6 +99,17 @@ impl App {
 
     /// halt 중 창 이벤트. `CloseRequested`는 호출자가 일반 경로로 보낸다.
     pub(crate) fn handle_halted_window_event(&mut self, id: WindowId, event: WindowEvent) {
+        // Linux 설정창은 OS 닫기 버튼 대신 앱 제목 줄의 닫기를 쓴다. halt 중에도 그 버튼의 클릭만 받아 OS 닫기와 같이 닫는다.
+        #[cfg(target_os = "linux")]
+        if let Some(settings) = self.view.views.get_mut(&id).and_then(|view| {
+            view.as_any_mut()
+                .downcast_mut::<crate::view::SettingsView>()
+        }) {
+            if settings.halted_close_click(&event) {
+                self.close_active_modal();
+            }
+            return;
+        }
         let Some(main) = self
             .view
             .views
@@ -107,9 +123,17 @@ impl App {
                 let Some(engine) = self.engines.window_read(id) else {
                     return;
                 };
-                let shown = main.state.restore_notices.len();
+                let shown = crate::adapters::ui::restore_notice::count(&main.state);
                 main.base.state.dirty = true;
-                main.render_if_dirty(&engine, None);
+                // halt 화면은 `prepare_redraw`를 거치지 않는다. PTY 격자와 기본 격자는 그대로 두고 배치만 정한다.
+                main.state.settle_bay_layout(engine.settings);
+                let surface = main
+                    .ready_for_surface()
+                    .then(|| main.acquire_surface_frame());
+                if let Some(frame) = main.prepare_surface_frame(surface, &engine, None) {
+                    let shown = main.submit_gpu_frame(frame);
+                    main.finish_surface_frame(&engine, shown);
+                }
                 // 이번 프레임의 안내 카드에 맞춰 native 페이지의 그림·입력 구멍만 다시 맞춘다.
                 if let Some(engine) = self.engines.window_engine(id) {
                     crate::app::webview_sync::sync_halted_clipping(main, &engine);
@@ -122,7 +146,7 @@ impl App {
                     );
                 }
                 // 이번 프레임에서 닫힌 안내는 다음 프레임에서 지워진다.
-                main.state.restore_notices.len() != shown
+                crate::adapters::ui::restore_notice::count(&main.state) != shown
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let ppp = main.base.gpu.egui_pixels_per_point();
@@ -135,7 +159,7 @@ impl App {
                         .value(),
                 );
                 let was = main.state.halt_pointer_inside;
-                let inside = main.state.restore_notices.covers(pos)
+                let inside = main.state.popups.quiet_popup_covers(pos)
                     || main
                         .state
                         .titlebar_close_rect

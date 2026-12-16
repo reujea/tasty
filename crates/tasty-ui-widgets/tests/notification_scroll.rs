@@ -1,8 +1,8 @@
 use egui::{Context, Id, RawInput, Rect, Shape, pos2, vec2};
 use tasty_type_appearance::theme::Theme;
 use tasty_ui_widgets::{
-    NotificationLabels, NotificationPanelState, NotificationRow, NotificationTone,
-    notification_panel,
+    NotificationJump, NotificationLabels, NotificationPanelState, NotificationRow,
+    NotificationTone, notification_panel,
 };
 
 type ScrollState = egui::containers::scroll_area::State;
@@ -15,7 +15,8 @@ fn row(id: u64, title: &'static str) -> NotificationRow<'static> {
         unread: true,
         body: "A body that wraps inside the narrow popup and can be expanded.",
         source: "workspace",
-        source_closed: false,
+        source_tail: None,
+        jump: NotificationJump::Available,
         time: "1m",
     }
 }
@@ -140,4 +141,40 @@ fn coalesced_arrival_keeps_existing_visible_row() {
         (title_y(&moved, "Third") - (before_y - 20.0)).abs() < 0.1,
         "unchanged layout must not undo the user's scroll"
     );
+}
+
+#[test]
+fn plugin_ids_keep_their_tail_and_expand_without_a_jump_button() {
+    let ctx = Context::default();
+    let mut state = NotificationPanelState::default();
+    let mut plugin = row(17, "Logs");
+    plugin.source = "Plugin com.example.infrastructure.notifications.structured-log-viewer";
+    plugin.source_tail = plugin.source.strip_prefix("Plugin ");
+    plugin.jump = NotificationJump::Hidden;
+    let rows = [plugin];
+    let (_, collapsed) = frame(&ctx, &mut state, &rows);
+    let source = |shapes: &[egui::epaint::ClippedShape]| {
+        let mut found = None;
+        for shape in shapes {
+            if let Shape::Text(text) = &shape.shape {
+                let galley = &text.galley;
+                assert_ne!(galley.text(), "Jump");
+                if galley.text().starts_with("Plugin ") {
+                    found = Some((galley.text().to_owned(), galley.rows.len(), galley.elided));
+                }
+            }
+        }
+        found.expect("source line")
+    };
+    let (short, lines, elided) = source(&collapsed);
+    assert!(
+        short.starts_with("Plugin …") && short.ends_with("viewer"),
+        "{short}"
+    );
+    assert_eq!((lines, elided), (1, false));
+    state.expanded = Some(17);
+    let (_, expanded) = frame(&ctx, &mut state, &rows);
+    let (full, lines, elided) = source(&expanded);
+    assert_eq!(full, rows[0].source);
+    assert!(lines > 1 && !elided);
 }

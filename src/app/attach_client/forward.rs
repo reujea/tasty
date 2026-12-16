@@ -2,13 +2,16 @@
 
 #[cfg(test)]
 mod tests;
+// X11 이벤트 루프로 App 을 만드는 시험이라 Linux 에서만 컴파일한다.
+#[cfg(all(test, target_os = "linux"))]
+mod markdown_deadline_tests;
 
+use super::deliver_git_query_result;
 use super::navigation::pending_op_focus_for;
 use super::resources::{markdown_content_failure, push_markdown_content_result};
 use super::wire::send_control_frame;
 use crate::app::App;
-use crate::app::attach_client::{GIT_VIEWER_PLUGIN_ID, GIT_VIEWER_QUERY_RESULT_EVENT};
-use crate::ipc::stream::{StreamControl, StreamTag, StructuralOp};
+use crate::ipc::stream::{InheritCwd, StreamControl, StreamTag, StructuralOp};
 use crate::runtime::engine_session::EngineId;
 use crate::state::attach_pending::QueryConsumer;
 use std::collections::HashMap;
@@ -18,18 +21,18 @@ impl App {
     /// 로컬 구조 변경 큐를 원격으로 보내며 결과는 회신과 delta로 적용한다.
     /// resize 요청만 전송한다. 로컬 mirror grid는 서버의 Resize 회신으로 갱신한다.
     pub(crate) fn dispatch_pending_resize_forwards(&mut self) {
-        let mut pending: Vec<(u32, usize, usize)> = Vec::new();
-        for engine in self.engines_mut().windows_and_pending() {
-            for (sid, (cols, rows)) in engine.remote.pending_resize_forward.drain() {
-                pending.push((sid, cols, rows));
-            }
-        }
-        for (local_sid, cols, rows) in pending {
-            self.forward_one_resize(local_sid, cols, rows);
+        for (local_sid, cols, rows, origin) in self.take_resize_forwards() {
+            self.forward_one_resize(local_sid, cols, rows, origin);
         }
     }
 
-    fn forward_one_resize(&mut self, local_sid: u32, cols: usize, rows: usize) {
+    fn forward_one_resize(
+        &mut self,
+        local_sid: u32,
+        cols: usize,
+        rows: usize,
+        origin: tasty_model::banner_kind::BannerOrigin,
+    ) {
         let Some((sess, remote_sid)) =
             find_mirror_session_and_remote_id(&mut self.remote.sessions, local_sid, "resize")
         else {
@@ -51,7 +54,7 @@ impl App {
         let now = std::time::Instant::now();
         sess.state
             .resize_sync
-            .note_sent(remote_sid, cols, rows, now);
+            .note_sent_from(remote_sid, cols, rows, now, origin);
     }
 
     /// 목록 요청을 원격으로 보낸다. 세션이 없으면 폐기하며 소비자는 자체 timeout으로 실패 처리한다.
@@ -80,15 +83,10 @@ impl App {
             pending.append(&mut engine.remote.pending_git_query_forward);
         }
         for req in pending {
-            let send_result = self.send_git_query_request(
-                req.local_surface_id,
-                req.request_id,
-                req.kind,
-                req.worktree_path.as_deref(),
-                req.diff_path.as_deref(),
-            );
+            let send_result = self.send_git_query_request(&req);
             if send_result.is_ok()
                 && let Some(consumer) = req.consumer
+                && self.popup_belongs_to(consumer, req.requester.as_deref())
             {
                 self.begin_query_wait(
                     req.local_surface_id,
@@ -103,12 +101,16 @@ impl App {
                     req.local_surface_id,
                     req.request_id
                 );
-                self.fail_pending_git_query(req.request_id, req.kind, &e.to_string());
+                if let Some(requester) = &req.requester {
+                    let kind = req.kind.as_wire_str();
+                    self.fail_git_query(requester, req.request_id, kind, &e.to_string());
+                }
             }
         }
     }
 
     /// 원격 원문 요청을 보낼 수 없으면 플러그인에 즉시 실패 결과를 전달한다.
+    /// 보낸 뒤 회신 없이 마감을 지난 요청도 이 회차에 실패로 끝낸다.
     pub(crate) fn dispatch_pending_markdown_content_forwards(&mut self) {
         let mut pending: Vec<crate::core::PendingMarkdownContentForward> = Vec::new();
         for engine in self.engines_mut().windows_and_pending() {
@@ -136,62 +138,43 @@ impl App {
                 );
             }
         }
+        self.expire_markdown_content_requests(std::time::Instant::now());
     }
 
-    fn fail_pending_git_query(
-        &mut self,
-        request_id: u64,
-        kind: tasty_ipc::stream_hub::GitQueryKind,
-        reason: &str,
-    ) {
-        self.broadcast_git_query_reply(serde_json::json!({
+    /// 요청한 plugin에 조회 실패를 알리고 그 plugin의 열린 popup을 다시 그린다.
+    fn fail_git_query(&mut self, requester: &str, request_id: u64, kind: &str, reason: &str) {
+        let payload = serde_json::json!({
             "request_id": request_id,
             "ok": false,
-            "kind": kind.as_wire_str(),
+            "kind": kind,
             "data": serde_json::Value::Null,
             "truncated": false,
             "reason": reason,
-        }));
-    }
-
-    /// request_id=0으로 플러그인이 기다리는 조회를 취소한다.
-    /// 호스트는 플러그인의 대기 ID를 몰라 다른 살아 있는 workspace의 조회도 취소될 수 있다.
-    pub(super) fn notify_git_viewer_mirror_lost(&mut self) {
-        self.broadcast_git_query_reply(serde_json::json!({
-            "request_id": 0,
-            "ok": false,
-            "kind": "",
-            "data": serde_json::Value::Null,
-            "truncated": false,
-            "reason": "mirror workspace disconnected",
-        }));
-    }
-
-    /// git-viewer에 결과를 전달하고 열린 인스턴스의 repaint를 예약한다.
-    fn broadcast_git_query_reply(&mut self, payload: serde_json::Value) {
-        let git_viewer_instances: Vec<u64> = match self.plugin_manager.as_mut() {
-            Some(mgr) => {
-                mgr.emit_host_event_to_plugin(
-                    GIT_VIEWER_PLUGIN_ID,
-                    GIT_VIEWER_QUERY_RESULT_EVENT,
-                    &payload,
-                    tasty_plugin_protocol::EventScope::System,
-                );
-                mgr.popup_instances()
-                    .filter(|(_, inst)| inst.plugin_id == GIT_VIEWER_PLUGIN_ID)
-                    .map(|(iid, _)| iid)
-                    .collect()
-            }
-            None => Vec::new(),
-        };
-        if git_viewer_instances.is_empty() {
-            return;
-        }
+        });
+        let instances = deliver_git_query_result(&mut self.plugin_manager, requester, &payload);
         for main in self.main_windows_iter_mut() {
-            for iid in &git_viewer_instances {
-                main.state.plugin_mesh_popup_pending_repaint.insert(*iid);
-            }
+            main.state
+                .plugin_mesh_popup_pending_repaint
+                .extend(instances.iter().copied());
         }
+    }
+
+    /// 세션이 끝나 회신을 받을 수 없어진 조회를 request_id=0으로 취소한다.
+    /// 호스트는 plugin의 대기 ID를 몰라, 그 plugin이 다른 workspace에서 기다리던 조회도 취소될 수 있다.
+    pub(super) fn notify_git_viewer_mirror_lost(&mut self, requesters: &HashMap<u64, String>) {
+        let requesters: std::collections::BTreeSet<&String> = requesters.values().collect();
+        for requester in requesters {
+            self.fail_git_query(requester, 0, "", "mirror workspace disconnected");
+        }
+    }
+
+    /// 대기 표시는 요청한 plugin의 popup에만 건다.
+    fn popup_belongs_to(&self, instance: u64, requester: Option<&str>) -> bool {
+        self.plugin_manager.as_ref().is_some_and(|manager| {
+            manager
+                .popup_instances()
+                .any(|(id, popup)| id == instance && Some(popup.plugin_id.as_str()) == requester)
+        })
     }
 
     pub(crate) fn dispatch_pending_mesh_context_forwards(&mut self) {
@@ -220,6 +203,8 @@ impl App {
             height_px: ctx.height_px,
             pixels_per_point: ctx.pixels_per_point,
             theme: ctx.theme,
+            ime_cursor: true,
+            mesh_edit_relay: sess.transport.mesh_edit_relay,
             focused: ctx.focused,
         })
         .unwrap_or_default();
@@ -249,13 +234,16 @@ impl App {
         else {
             return;
         };
-        let payload = serde_json::to_vec(&StreamControl::MeshInput {
+        let control = StreamControl::MeshInput {
             surface_id: remote_sid,
             input,
-        })
-        .unwrap_or_default();
-        if let Err(e) = sess.send_frame(StreamTag::Control, payload) {
-            tracing::warn!("mesh input forward: 전송 큐가 닫혀 요청을 보내지 못했다: {e}");
+        };
+        if let Err(e) = sess
+            .transport
+            .frame_tx
+            .send_mesh_input(control, sess.transport.mesh_input_chunks)
+        {
+            tracing::warn!("mesh input forward: 입력을 보내지 못했다: {e}");
         } else {
             sess.transport.frame_tx.user_input_dispatched(admitted);
         }
@@ -343,28 +331,34 @@ fn structural_op_payload(
 }
 
 /// 로컬 mirror ID로 만든 구조 변경을 원격 ID로 바꾼다. anchor는 호출자가 이미 찾았다.
-/// MoveSurface의 target도 로컬 ID이므로 같은 세션의 매핑으로 바꾸고, 없으면 보내지 않는다.
-/// 로컬 ID를 그대로 보내면 서버의 무관한 surface를 가리킬 수 있다.
+/// MoveSurface의 target과 생성 op의 cwd 상속 원본도 로컬 ID이므로 같은 세션의 매핑으로 바꾼다.
+/// 매핑이 없으면 요청을 거절한다. 로컬 ID를 그대로 보내면 서버의 무관한 surface를 가리키고,
+/// 상속 원본을 조용히 빼면 서버가 자기 선택으로 다른 cwd를 고른다.
 fn remote_structural_op(
     local_op: &StructuralOp,
     remote_anchor: u32,
     remote_to_local: &HashMap<u32, u32>,
-) -> Option<StructuralOp> {
-    let wire = local_op.with_anchor_surface_id(remote_anchor);
-    let Some(local_target) = local_op.move_target_surface_id() else {
-        return Some(wire);
+) -> Result<StructuralOp, String> {
+    let remote_of = |local: u32| {
+        remote_to_local
+            .iter()
+            .find(|&(_, &l)| l == local)
+            .map(|(&r, _)| r)
     };
-    let Some(remote_target) = remote_to_local
-        .iter()
-        .find(|&(_, &l)| l == local_target)
-        .map(|(&r, _)| r)
-    else {
-        tracing::warn!(
-            "structural forward: 이동 대상 로컬 surface {local_target} 가 같은 mirror 세션에 없어 요청을 버린다"
-        );
-        return None;
-    };
-    Some(wire.with_move_target_surface_id(remote_target))
+    let mut wire = local_op.with_anchor_surface_id(remote_anchor);
+    if let Some(local_target) = local_op.move_target_surface_id() {
+        let remote_target = remote_of(local_target).ok_or_else(|| {
+            format!("structural target surface {local_target} is outside the original mirror")
+        })?;
+        wire = wire.with_move_target_surface_id(remote_target);
+    }
+    if let Some(local_source) = local_op.inherit_cwd().and_then(InheritCwd::surface) {
+        let remote_source = remote_of(local_source).ok_or_else(|| {
+            format!("inherit_cwd surface {local_source} is outside the original mirror")
+        })?;
+        wire = wire.with_inherit_cwd(Some(InheritCwd::Surface(remote_source)));
+    }
+    Ok(wire)
 }
 
 pub(super) fn find_mirror_session_and_remote_id<'a>(
@@ -430,11 +424,20 @@ impl App {
             workspace,
             surface,
             sender: session.transport.frame_tx.clone(),
-            port: session.state.bulk_port,
+            bulk: session.transport.workers.bulk_opener(),
             remote_workspace: session.state.remote_workspace,
         })
     }
     pub(crate) fn remote_target_is_current(&self, target: &RemoteTarget) -> bool {
+        self.remote_target_surface_is_current(target, true)
+    }
+
+    /// 요청을 받은 연결과 그 mirror workspace가 아직 살아 있는지만 본다. 대상 surface는 보지 않는다.
+    pub(crate) fn remote_connection_is_current(&self, target: &RemoteTarget) -> bool {
+        self.remote_target_surface_is_current(target, false)
+    }
+
+    fn remote_target_surface_is_current(&self, target: &RemoteTarget, check_surface: bool) -> bool {
         if !target.sender.epoch().is_active() {
             return false;
         }
@@ -459,6 +462,9 @@ impl App {
         if !engine.has_workspace(target.workspace) {
             return false;
         }
+        if !check_surface {
+            return true;
+        }
         target.surface.is_none_or(|(local, remote, generation)| {
             session.state.remote_to_local.get(&remote) == Some(&local)
                 && engine
@@ -476,18 +482,57 @@ pub(crate) struct RemoteTarget {
     pub(crate) workspace: u32,
     pub(crate) surface: Option<(u32, u32, tasty_terminal::ResourceGeneration)>,
     pub(crate) sender: SharedFrameSender,
-    pub(crate) port: u16,
+    /// 이 연결의 attach 링크 아래에 bulk 채널을 여는 손잡이. 연결이 끝나면 열지 않는다.
+    pub(crate) bulk: tasty_ipc::client::BulkOpener,
     pub(crate) remote_workspace: u32,
+}
+
+/// forward 요청을 서버 닫기 회신과 맞추는 분류.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CloseClass {
+    /// 서버 workspace 닫기 회신을 기다린다: 명시 workspace 닫기와, 확인을 거친 저장 행의 마지막 surface 닫기.
+    pub(crate) closes_workspace: bool,
+    /// 저장 행의 surface 닫기. 보낸 op id를 기록해 서버의 workspace 닫힘 표지와 맞춘다.
+    pub(crate) saved_surface_close: bool,
+}
+
+/// `saved_row`는 이 mirror가 저장된 원격 행인지, `confirmed`는 원격 닫기 확인을 거쳐 다시 보낸 요청인지다.
+/// 에이전트 mirror의 surface 닫기는 기록하지 않아 그 mirror를 닫힘으로 정리하지 않는다.
+pub(crate) fn close_class(op: &StructuralOp, saved_row: bool, confirmed: bool) -> CloseClass {
+    let saved_surface_close = saved_row && matches!(op, StructuralOp::CloseSurface { .. });
+    CloseClass {
+        closes_workspace: matches!(op, StructuralOp::CloseWorkspace { .. })
+            || (saved_surface_close && confirmed),
+        saved_surface_close,
+    }
+}
+
+/// 이 연결로 닫기를 보내지 않을 이유. 명시 workspace 닫기는 연결·capability·기다리는 닫기를 본다. 마지막
+/// surface 닫기는 서버의 workspace 닫기 capability와 상관없이 보내고, 같은 mirror의 닫기 회신을 기다리는
+/// 동안 두 번째 것만 막는다. 그 밖의 요청은 막지 않는다.
+pub(crate) fn close_refusal(
+    session: &tasty_remote::client_session::AttachClientSession,
+    op: &StructuralOp,
+    class: CloseClass,
+) -> Option<super::workspace_close::CloseRefusal> {
+    match op {
+        StructuralOp::CloseWorkspace { .. } => super::workspace_close::refusal_of(session),
+        _ if class.closes_workspace => super::workspace_close::send_refusal(session),
+        _ => None,
+    }
 }
 
 impl App {
     /// Only values are reserved here. The bounded writer cannot receive the instruction before
     /// its operation/outbox commit and the original connection's validated Running claim.
+    /// `confirmed`는 사용자가 원격 닫기 확인을 거쳐 다시 보낸 요청이다. 저장 행의 surface 닫기면 마지막
+    /// surface 닫기로 보고 서버 닫기 회신을 기다린다.
     pub(crate) fn prepare_journal_forward(
         &mut self,
         engine: EngineId,
         op: &StructuralOp,
         user: bool,
+        confirmed: bool,
         candidates: &[u32],
     ) -> anyhow::Result<crate::app::journal::forward::Draft> {
         let owner = self
@@ -535,11 +580,15 @@ impl App {
             .ok_or_else(|| anyhow::anyhow!("mirror anchor mapping missing"))?
             .0;
         let wire = remote_structural_op(op, remote_anchor, &session.state.remote_to_local)
-            .ok_or_else(|| anyhow::anyhow!("structural target is outside the original mirror"))?;
-        let closes_workspace = matches!(op, StructuralOp::CloseWorkspace { .. });
-        if closes_workspace {
-            super::workspace_close::refusal_of(session)
-                .map_or(Ok(()), |refusal| Err(anyhow::anyhow!(refusal.reason())))?;
+            .map_err(|reason| anyhow::anyhow!(reason))?;
+        if wire.inherit_cwd() == Some(&InheritCwd::NoInherit) && !session.transport.inherit_cwd {
+            tracing::info!(
+                "structural forward: the remote instance predates inherit_cwd and inherits by its own selection"
+            );
+        }
+        let class = close_class(op, session.state.saved_row.is_some(), confirmed);
+        if let Some(refusal) = close_refusal(session, op, class) {
+            anyhow::bail!(refusal.reason());
         }
         let op_id = session.state.op_seq;
         session.state.op_seq = op_id
@@ -563,7 +612,8 @@ impl App {
             payload,
             focus,
             silent_failure: !user,
-            closes_workspace,
+            closes_workspace: class.closes_workspace,
+            saved_surface_close: class.saved_surface_close,
             completion: None,
         })
     }
@@ -603,13 +653,10 @@ impl App {
     /// 원격 surface ID를 보내 서버가 실제 cwd에서 Git 정보를 찾게 한다.
     fn send_git_query_request(
         &mut self,
-        local_surface_id: u32,
-        request_id: u64,
-        kind: tasty_ipc::stream_hub::GitQueryKind,
-        worktree_path: Option<&str>,
-        diff_path: Option<&str>,
+        req: &crate::core::PendingGitQueryForward,
     ) -> anyhow::Result<()> {
-        let Some(sess) = self.remote.sessions.iter().find(|s| {
+        let local_surface_id = req.local_surface_id;
+        let Some(sess) = self.remote.sessions.iter_mut().find(|s| {
             s.state
                 .remote_to_local
                 .values()
@@ -628,13 +675,19 @@ impl App {
         };
         let msg = serde_json::json!({
             "event": "git_query_request",
-            "request_id": request_id,
+            "request_id": req.request_id,
             "surface_id": remote_sid,
-            "kind": kind.as_wire_str(),
-            "worktree_path": worktree_path,
-            "diff_path": diff_path,
+            "kind": req.kind.as_wire_str(),
+            "worktree_path": req.worktree_path,
+            "diff_path": req.diff_path,
         });
-        send_control_frame(&sess.transport.frame_tx, &msg)
+        send_control_frame(&sess.transport.frame_tx, &msg)?;
+        if let Some(requester) = &req.requester {
+            sess.state
+                .git_query_requesters
+                .insert(req.request_id, requester.clone());
+        }
+        Ok(())
     }
 
     fn send_markdown_content_request(
@@ -671,6 +724,9 @@ impl App {
         sess.state
             .agent_requests
             .note_markdown(req.agent_origin, request_id);
+        sess.state
+            .markdown_requests
+            .note(request_id, local_surface_id, std::time::Instant::now());
         Ok(())
     }
 }

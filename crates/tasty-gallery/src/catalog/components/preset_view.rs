@@ -12,17 +12,13 @@ use super::preset_editor::{
     Kind, Scope, Surf, cell, draw_scope_body, leaf_with, pleaf, psplit, ssplit, tab,
 };
 use crate::catalog::icons::{self, MockGlyph};
-use crate::catalog::spec::{StageVariant, TokenChip, meta, note, stage};
+use crate::catalog::spec::{self, StageVariant, TokenChip, meta, note, stage};
 
 // 시안 창의 전시 치수. 대응 토큰이 없다.
 /// 무대 안쪽 여백 — `padding: 20`.
 const STAGE_PAD: LogicalPx = LogicalPx(20.0);
 /// 목록 본문 여백 — `padding: "0 6px 6px"`.
 const LIST_PAD: LogicalPx = LogicalPx(6.0);
-/// 창 최대 폭 — `maxWidth: 680`. 무대가 좁으면 무대 폭을 따른다.
-const WIN_MAX_W: LogicalPx = LogicalPx(680.0);
-/// 창 높이 — `height: 452`.
-const WIN_H: LogicalPx = LogicalPx(452.0);
 /// 제목줄 높이 — `height: 36`.
 const TITLE_H: LogicalPx = LogicalPx(36.0);
 /// L1 범위 탭 줄 높이 — `height: 40`. 탭 버튼은 아래 테두리 1 을 뺀 39.
@@ -47,10 +43,6 @@ const ROW_SUB_FONT: LogicalPx = LogicalPx(10.5);
 const HEAD_TRACKING_EM: f32 = 0.06;
 /// 도구줄 높이 — `height: 44`.
 const TOOLBAR_H: LogicalPx = LogicalPx(44.0);
-/// 편집 중 이름 입력 폭 — `width: 150`.
-const NAME_INPUT_W: LogicalPx = LogicalPx(150.0);
-/// 편집 중 이름 입력 높이 — `height: 26`. 공용 Input 은 input-height(28) 고정이라 직접 그린다.
-const NAME_INPUT_H: LogicalPx = LogicalPx(26.0);
 /// 도구줄 세로 구분선 높이 — `height: 18`.
 const TOOLBAR_SEP_H: LogicalPx = LogicalPx(18.0);
 /// 저장 방식 안내 앞 체크 글리프 배율 — `transform: scale(.8)`. 자리는 원래 크기를 차지한다.
@@ -134,7 +126,7 @@ fn terminal(startup: Option<&'static str>) -> Surf {
     leaf_with(Kind::Terminal, rows)
 }
 fn editor(cwd: &'static str) -> Surf {
-    leaf_with(Kind::Editor, vec![cell("cwd", cwd, true)])
+    leaf_with(Kind::Explorer, vec![cell("cwd", cwd, true)])
 }
 fn log() -> Surf {
     leaf_with(Kind::Log, vec![cell("cwd", DEFAULT_CWD, true)])
@@ -284,24 +276,14 @@ thread_local! {
 }
 
 pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
-    stage(ui, theme, StageVariant::Tight, |ui| {
-        egui::Frame::new()
-            .fill(theme.bg_app().to_egui())
-            .corner_radius(theme.corner_radius.value())
-            .inner_margin(egui::Margin::same(STAGE_PAD.value() as i8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.vertical_centered(|ui| {
-                    STATE.with(|s| window(ui, theme, &mut s.borrow_mut()));
-                });
-            });
-    });
+    window_stage(ui, theme);
 
     meta(
         ui,
         theme,
         &[
-            ("frame", "up to 680 × 452 (adaptive)"),
+            ("frame width", "preset-window-width"),
+            ("frame height", "preset-window-height"),
             ("L1 tabs", "40px, accent underline"),
             ("list", "196px, fill + 2px bar"),
             ("toolbar", "44px, Edit on the right"),
@@ -332,21 +314,65 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
     );
 }
 
-fn window(ui: &mut egui::Ui, theme: &Theme, st: &mut WinState) {
-    let bw = theme.border_width.value();
-    let win_w = WIN_MAX_W.value().min(ui.available_width());
+/// 정본 창은 고정 폭(flex: none)이라 무대가 좁으면 창을 줄이지 않고 무대를 가로로 스크롤한다.
+/// 앞선 넓은 예제가 열의 Ui를 넓혀도 보이는 폭은 갤러리 본문 열 폭에서 무대 틀(여백·테두리)을 뺀 값이다.
+/// 그린 창의 사각형과, 가로로 스크롤했으면 그 보이는 영역을 돌려준다.
+fn window_stage(ui: &mut egui::Ui, theme: &Theme) -> (egui::Rect, Option<egui::Rect>) {
+    let column = LogicalPx(spec::body_column_width(ui));
+    let outer = LogicalPx(ui.available_width());
+    let mut layout = None;
+    stage(ui, theme, StageVariant::Tight, |ui| {
+        egui::Frame::new()
+            .fill(theme.bg_app().to_egui())
+            .corner_radius(theme.corner_radius.value())
+            .inner_margin(egui::Margin::same(STAGE_PAD.value() as i8))
+            .show(ui, |ui| {
+                let viewport =
+                    (column - (outer - LogicalPx(ui.available_width()))).max(LogicalPx(0.0));
+                ui.set_width(viewport.value());
+                layout = Some(if viewport >= theme.preset_window_width() {
+                    let window = ui
+                        .vertical_centered(|ui| {
+                            STATE.with(|s| window(ui, theme, &mut s.borrow_mut()))
+                        })
+                        .inner;
+                    (window, None)
+                } else {
+                    let out = egui::ScrollArea::horizontal()
+                        .id_salt("preset-view-window")
+                        .max_width(viewport.value())
+                        .drag_to_scroll(false)
+                        .show(ui, |ui| {
+                            STATE.with(|s| window(ui, theme, &mut s.borrow_mut()))
+                        });
+                    (out.inner, Some(out.inner_rect))
+                });
+            });
+    });
+    layout.expect("stage는 내용을 한 번 그린다")
+}
+
+fn window(ui: &mut egui::Ui, theme: &Theme, st: &mut WinState) -> egui::Rect {
+    let bw = theme.border_width;
+    // 창 크기는 앱 PresetView의 처음 크기(preset-window-width × preset-window-height)이고 줄이지 않는다.
+    let win_w = theme.preset_window_width();
     egui::Frame::new()
         .fill(theme.bg_panel().to_egui())
-        .stroke(egui::Stroke::new(bw, theme.border_strong().to_egui()))
+        .stroke(egui::Stroke::new(
+            bw.value(),
+            theme.border_strong().to_egui(),
+        ))
         .corner_radius(theme.corner_radius.value())
         .shadow(theme.shadow_modal().to_egui())
         .show(ui, |ui| {
             let w = win_w - bw * 2.0;
-            let h = WIN_H.value() - bw * 2.0;
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
-            let title = egui::Rect::from_min_size(rect.min, egui::vec2(w, TITLE_H.value()));
+            let h = theme.preset_window_height() - bw * 2.0;
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(w.value(), h.value()), egui::Sense::hover());
+            let title = egui::Rect::from_min_size(rect.min, egui::vec2(w.value(), TITLE_H.value()));
             title_bar(ui, theme, title);
-            let l1 = egui::Rect::from_min_size(title.left_bottom(), egui::vec2(w, L1_H.value()));
+            let l1 =
+                egui::Rect::from_min_size(title.left_bottom(), egui::vec2(w.value(), L1_H.value()));
             l1_tabs(ui, theme, l1, st);
             let body = egui::Rect::from_min_max(l1.left_bottom(), rect.max);
             let list =
@@ -354,7 +380,10 @@ fn window(ui: &mut egui::Ui, theme: &Theme, st: &mut WinState) {
             preset_list(ui, theme, list, st);
             let detail = egui::Rect::from_min_max(list.right_top(), body.max);
             detail_column(ui, theme, detail, st);
-        });
+            rect
+        })
+        .inner
+        .expand(bw.value())
 }
 
 /// 아래 테두리 hairline 을 그린다.
@@ -473,7 +502,7 @@ fn preset_list(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect, st: &mut WinS
         &count.to_uppercase(),
         0.0,
         egui::TextFormat {
-            font_id: egui::FontId::monospace(micro.value()),
+            font_id: tasty_ui_widgets::label_font(micro.value()),
             color: theme.text_muted().to_egui(),
             extra_letter_spacing: micro.value() * HEAD_TRACKING_EM,
             ..Default::default()
@@ -645,30 +674,144 @@ fn detail_column(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect, st: &mut Wi
     draw_scope_body(ui, theme, preview.shrink(theme.spacing_md.value()), &scope);
 }
 
-/// 편집 중 이름 입력 — 시안 `<input>`: 150 × 26, border-default, radius, surface-raised,
-/// 13px, 좌우 8.
+/// 이름 칸은 본체와 같은 공용 입력을 쓴다.
 fn name_input(ui: &mut egui::Ui, theme: &Theme, buf: &mut String) {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(NAME_INPUT_W.value(), NAME_INPUT_H.value()),
-        egui::Sense::hover(),
-    );
-    let radius = theme.corner_radius.value();
-    ui.painter()
-        .rect_filled(rect, radius, theme.surface_raised().to_egui());
-    ui.painter().rect_stroke(
-        rect,
-        radius,
-        egui::Stroke::new(theme.border_width.value(), theme.border_default().to_egui()),
-        egui::StrokeKind::Inside,
-    );
-    let inner = rect.shrink2(egui::vec2(theme.spacing_sm.value(), 0.0));
-    let mut field = child(ui, inner, egui::Layout::left_to_right(egui::Align::Center));
-    field.add(
-        egui::TextEdit::singleline(buf)
-            .frame(false)
-            .margin(egui::Margin::ZERO)
-            .desired_width(inner.width())
-            .font(egui::FontId::proportional(theme.font_size_body.value()))
-            .text_color(theme.text_primary().to_egui()),
-    );
+    tasty_ui_widgets::Input::new()
+        .id(ui.make_persistent_id(NAME_INPUT_ID))
+        .text_covers_padding(true)
+        .width(theme.preset_rename_text_width().value() + 2.0 * theme.input_padding_x().value())
+        .show(ui, theme, buf);
+}
+
+/// 편집 중 이름 입력의 TextEdit id 소금.
+const NAME_INPUT_ID: &str = "preset_view_name_input";
+
+#[cfg(test)]
+mod tests {
+    use tasty_type_appearance::theme::Theme;
+
+    /// 이름 칸을 그리고 칸 크기 사각형들을 돌려준다. `focus`면 그 TextEdit에 포커스를 준 뒤 그린다.
+    fn name_field_rects(theme: &Theme, focus: bool) -> Vec<egui::epaint::RectShape> {
+        let p = crate::catalog::components::painted::paint(|ui| {
+            if focus {
+                let id = ui.make_persistent_id(super::NAME_INPUT_ID);
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+            let mut buf = "Dev".to_owned();
+            super::name_input(ui, theme, &mut buf);
+        });
+        let size = egui::vec2(174.0, 28.0);
+        p.shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) if r.rect.size() == size => Some(r.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 편집 중 이름 칸은 Input 칸 모양이다: input-bg 채움과 input-border 테두리, 링 없음.
+    #[test]
+    fn the_name_field_reads_the_input_field_tokens() {
+        for theme in [
+            tasty_themes::mocha_fallback(),
+            crate::host_shell::latte_theme(),
+        ] {
+            assert_ne!(theme.input_border(), theme.border_default());
+            let field = name_field_rects(&theme, false);
+            let fill = field
+                .iter()
+                .find(|r| r.fill != egui::Color32::TRANSPARENT)
+                .expect("채움");
+            let edges: Vec<_> = field.iter().filter(|r| r.stroke.width > 0.0).collect();
+            assert_eq!(fill.fill, theme.input_bg().to_egui(), "채움");
+            assert_eq!(edges.len(), 1, "쉴 때는 테두리 하나: {edges:?}");
+            assert_eq!(
+                edges[0].stroke.color,
+                theme.input_border().to_egui(),
+                "테두리"
+            );
+        }
+    }
+
+    /// 포커스면 Input 포커스 모양이다: 안쪽 input-border-focus 테두리와 그 바깥에 붙은 같은 색 링.
+    #[test]
+    fn the_focused_name_field_takes_the_input_focus_edge_and_ring() {
+        for theme in [
+            tasty_themes::mocha_fallback(),
+            crate::host_shell::latte_theme(),
+        ] {
+            assert_ne!(theme.input_border(), theme.input_border_focus());
+            let focus = theme.input_border_focus().to_egui();
+            let field = name_field_rects(&theme, true);
+            let stroke = |kind| {
+                field
+                    .iter()
+                    .filter(|r| r.stroke.width > 0.0 && r.stroke_kind == kind)
+                    .map(|r| r.stroke.color)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                stroke(egui::StrokeKind::Inside),
+                vec![focus],
+                "포커스 테두리"
+            );
+            assert_eq!(stroke(egui::StrokeKind::Outside), vec![focus], "바깥 링");
+        }
+    }
+
+    /// 본문 열 폭 `col_w`에서 표본 무대를 한 번 그린다.
+    fn layout_in_column(col_w: f32) -> (egui::Rect, Option<egui::Rect>) {
+        let theme = tasty_themes::mocha_fallback();
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(col_w + 400.0, 3000.0),
+            )),
+            ..Default::default()
+        };
+        let mut got = None;
+        // 배치만 재고 그린 출력(도형·플랫폼 출력)은 쓰지 않는다.
+        let _unused_output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_max_width(col_w);
+                    ui.data_mut(|d| {
+                        d.insert_temp(crate::catalog::spec::body_column_width_id(), col_w)
+                    });
+                    got = Some(super::window_stage(ui, &theme));
+                });
+            });
+        });
+        got.expect("표본을 그렸다")
+    }
+
+    fn window_size() -> egui::Vec2 {
+        let theme = tasty_themes::mocha_fallback();
+        egui::vec2(
+            theme.preset_window_width().value(),
+            theme.preset_window_height().value(),
+        )
+    }
+
+    /// 넓은 열에서는 창이 preset-window-width × preset-window-height이고 스크롤하지 않는다.
+    #[test]
+    fn a_wide_column_draws_the_window_at_the_token_size() {
+        let (window, scrolled) = layout_in_column(2000.0);
+        assert_eq!(window.size(), window_size(), "{window:?}");
+        assert!(scrolled.is_none(), "넓은 열에서 스크롤했다: {scrolled:?}");
+    }
+
+    /// 좁은 열에서는 창을 줄이지 않고 무대가 가로로 스크롤한다.
+    #[test]
+    fn a_narrow_column_scrolls_the_stage_instead_of_shrinking_the_window() {
+        let (window, scrolled) = layout_in_column(700.0);
+        assert_eq!(window.size(), window_size(), "{window:?}");
+        let view = scrolled.expect("좁은 열에서는 가로 스크롤한다");
+        assert!(
+            view.width() < window.width(),
+            "보이는 영역 {view:?}가 창 {window:?}보다 좁아야 한다"
+        );
+    }
 }

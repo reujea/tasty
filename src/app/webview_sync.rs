@@ -1,12 +1,23 @@
 //! App synchronizes native WebView effects against the originating runtime resources.
 //! Native windows, geometry caches and input handles remain owned by MainView.
+pub(crate) mod bed_focus;
 mod construction;
+#[cfg(test)]
+mod edge_tests;
+mod explicit_rebuild;
 mod lazy;
 mod navigation;
+mod page_geometry;
+mod pending_work;
+mod reveal_wake;
+mod settings;
 use construction::create_missing_webviews;
 pub(crate) use lazy::announce_lazy_webviews;
-use lazy::{ScriptsWithoutWebview, scripts_without_webview};
 use navigation::{apply_agent_history_step, apply_user_nav};
+use page_geometry::{apply_native_holes, edge_reserved, page_bounds};
+pub(crate) use pending_work::awaits_webview_work;
+pub(crate) use settings::resolve_webview_settings;
+use settings::{reapply_changed_settings, webview_surface_kind};
 
 use crate::plugin::PluginManager;
 use crate::plugin_bridge::remote_surface::RemoteSurface;
@@ -19,14 +30,36 @@ use crate::view::main::redraw::{
     take_hidden_webview_focus_targets, webview_release_candidate_is_live,
 };
 use crate::view::ui::View;
-use tasty_model::html_script::BannerPhase;
+use tasty_html_script::BannerPhase;
 
 mod script_gate;
 use script_gate::attach_script_gate;
+pub(crate) mod key_give;
+pub(crate) mod key_release;
 mod overlay_host_settle;
 mod overlay_settle;
 pub(crate) use overlay_host_settle::settle_overlay_host;
 use overlay_settle::{apply_reveal, settle_overlay};
+
+/// 그 surface 의 WebView 와 binding 이 지금 runtime surface 와 맞는지. 옛 HTTP 세션을 유지하며 교체를 기다리는
+/// WebView 는 surface 신원만 본다(`NativeWebviewBinding::current_surface`), 나머지는 세션까지 본다(`current`). 동기화가
+/// 맞지 않는 WebView 를 지우고, native 누름 알림 소비(`webview_keys::consume_native_focus_requests`,
+/// `NativeInputConsumer::native_press`)가 그 surface 의 누름을 건너뛴다.
+pub(crate) fn webview_binding_current(
+    webviews: &std::collections::HashMap<u32, crate::webview::PlatformWebView>,
+    runtime: &std::collections::HashMap<u32, super::html_runtime::NativeWebviewBinding>,
+    engine: &EngineRef<'_>,
+    surface: u32,
+) -> bool {
+    webviews.contains_key(&surface)
+        && runtime.get(&surface).is_some_and(|binding| {
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            if webviews.get(&surface).is_some_and(|wv| wv.retaining_http()) {
+                return binding.current_surface(engine);
+            }
+            binding.current(engine)
+        })
+}
 
 pub(crate) fn synchronize(
     view: &mut MainView,
@@ -52,6 +85,15 @@ pub(crate) fn synchronize(
             }
         }
         for sid in replaced {
+            // 새 문서는 옛 문서가 낸 대기열 항목을 받지 않는다(옛 binding 의 누름·키는 새 binding 과 구별되지 않는다).
+            // 옛 문서가 붙잡은 키는 페이지로 다시 넣지 않고 끝낸다.
+            let retired = view.webview_key_bridge.retire_page(sid);
+            view.state.webview_key_give.forget(sid);
+            if let Some(wv) = view.webviews.get(&sid) {
+                for key in retired {
+                    wv.finish_forwarded_key(key, false);
+                }
+            }
             if let Some(binding) =
                 super::html_runtime::NativeWebviewBinding::capture(&engine.as_ref(), sid)
             {
@@ -59,31 +101,39 @@ pub(crate) fn synchronize(
             }
         }
     }
-    let stale: Vec<_> = view
-        .webviews
-        .keys()
-        .copied()
-        .filter(|surface| {
-            !view.webview_runtime.get(surface).is_some_and(|binding| {
-                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-                if view
-                    .webviews
-                    .get(surface)
-                    .is_some_and(|wv| wv.retaining_http())
-                {
-                    return binding.current_surface(&engine.as_ref());
-                }
-                binding.current(&engine.as_ref())
-            })
-        })
+    let rebuild = explicit_rebuild::take_rebuild_targets(view, &engine.as_ref());
+    let mut bound = view.current_bindings(&engine.as_ref());
+    // 다시 만들 view 는 binding 이 맞지 않은 view 와 같이 버린다(대상을 뺀 게시 → Drop → 대기열 정리).
+    for sid in &rebuild {
+        bound.remove(sid);
+    }
+    let stale: Vec<_> = (view.webviews.keys().copied())
+        .filter(|sid| !bound.contains(sid))
         .collect();
+    let (state, bridge, wvs) = (
+        &mut view.state,
+        &view.webview_key_bridge,
+        &mut view.webviews,
+    );
+    key_release::drop_stale_views(state, engine.core, bridge, &bound, wvs, &stale);
     for surface in stale {
-        forget_webview(view, surface, proofs);
+        view.webview_runtime.remove(&surface);
+        view.webview_loaded_urls.remove(&surface);
+        view.webview_applied_settings.remove(&surface);
+        view.webview_create_attempts.remove(&surface);
+        proofs.invalidate(&view.state.webview_identity, surface);
+    }
+    // 옛 view 의 숨김 보류 시각·경고를 새 view 가 이어받지 않는다.
+    for sid in rebuild {
+        tracing::info!(
+            "WebView surface {sid}: rebuilding for an explicit reload of the loaded document"
+        );
+        view.webview_reveal_pending.remove(&sid);
     }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     view.http_preparing.retain(|_, pending| pending.current());
     sync_webviews(view, &engine.as_ref(), plugins, proofs);
-    if view.base.state.dirty && view.base.surface_ready() {
+    if view.base.state.dirty && view.base.ready_to_draw() {
         view.base.winit.request_redraw();
     }
 }
@@ -93,6 +143,8 @@ pub(crate) fn synchronize(
 /// 구멍을 바꾼 뒤 이 창 페이지의 입력을 막고 바뀐 shape를 GDK에 전달한다. GTK 대기열은 모든 창의
 /// 페이지를 막은 뒤 `App::halted_webview_paint_deadline`에서만 비운다(Linux).
 pub(crate) fn sync_halted_clipping(view: &mut MainView, engine: &EngineRef<'_>) {
+    #[cfg(target_os = "macos")]
+    view.webview_key_bridge.input_order.cancel();
     let scale_factor = view.base.gpu.scale_factor() as f64;
     let HtmlSurfaces {
         bounds: active_html,
@@ -130,22 +182,11 @@ struct HtmlSurfaces {
     all_ids: Vec<u32>,
 }
 
-/// surface에 옮길 탐색 상태. 실패한 HTTP 세션은 `failed`만 보고한다. 세션 refresh도 같은 값을
-/// 쓰므로, 남아 있는 view의 native 상태(`done` 등)와 프레임마다 번갈아 쓰이며 다시 그리지 않는다.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-fn mirrored_nav_state(
-    native: crate::webview::NavState,
-    session_failed: bool,
-) -> crate::webview::NavState {
-    if session_failed {
-        crate::webview::NavState::Failed
-    } else {
-        native
-    }
-}
+use navigation::mirrored_nav_state;
 
-/// native WebView를 둘 surface인지. 호스트 주소가 있는 surface와, 주소 띠로 문서를 연 빈 html
-/// surface다. 빈 html 탭은 사용자가 처음 주소를 열 때(사용자 탐색 큐에 들어올 때) 만들고 그 뒤로 둔다.
+/// native WebView를 둘 surface인지. 호스트 주소가 있는 surface와, 주소 띠(`address_band`)로 문서를 연
+/// 빈 surface다. 빈 탭은 사용자가 처음 주소를 열 때(사용자 탐색 큐에 들어올 때) 만들고 그 뒤로 둔다.
 fn hosts_webview(view: &MainView, surface: &dyn crate::model::Surface, sid: u32) -> bool {
     if let Some(remote) = surface.as_any().downcast_ref::<RemoteSurface>() {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -165,7 +206,10 @@ fn hosts_webview(view: &MainView, surface: &dyn crate::model::Surface, sid: u32)
         }
     }
     surface.webview_url().is_some()
-        || (surface.kind() == "html"
+        || (surface
+            .as_any()
+            .downcast_ref::<RemoteSurface>()
+            .is_some_and(|remote| remote.capabilities.address_band)
             && (view.webviews.contains_key(&sid)
                 || view.state.webview_user_nav.iter().any(|(s, _)| *s == sid)))
 }
@@ -189,14 +233,20 @@ fn collect_html_surfaces(
         std::collections::HashMap::new();
     let mut active_clips: std::collections::HashMap<u32, Vec<crate::model::PhysicalRect>> =
         std::collections::HashMap::new();
-    // 오른쪽 위 복원 안내 카드. native 창은 이 부분을 그리지 않고 포커스·bounds는 그대로 둔다.
-    let notice_cards: Vec<crate::model::PhysicalRect> = view
-        .state
-        .restore_notices
-        .card_rects()
-        .iter()
-        .map(|r| r.to_physical(scale_factor as f32))
-        .collect();
+    // 포커스를 받지 않는 팝업(복원 안내·단축키 도움말). native 창은 이 부분을 그리지 않고
+    // 표시·포커스·bounds는 그대로 둔다.
+    // 다시 여는 탭과 그 툴팁, 사이드바가 작업 영역 쪽으로 띄운 툴팁도 WebView 위에 서야 하므로 안내 카드와 같은 구멍을
+    // 낸다. 보이게 그린 패스에만 값이 있다.
+    let mut notice_cards =
+        crate::adapters::ui::sidebar::full::webview_notice_cards(&view.state, scale_factor as f32);
+    // Keep the keyed WebView alive. Clip only painted cards, leaving stack gaps interactive.
+    notice_cards.extend(
+        view.state
+            .toasts
+            .card_rects()
+            .iter()
+            .map(|r| r.to_physical(scale_factor as f32)),
+    );
     let mut all_html_ids: Vec<u32> = Vec::new();
     let window = view.base.gpu.size();
     let resize_band = view.window_resize_band();
@@ -267,7 +317,9 @@ fn collect_html_surfaces(
                             continue;
                         }
 
-                        if is_visible {
+                        // 최소화한 surface는 활성 표시 집합에서 빠져 native 창을 숨기고, 숨김 전 키 회수 대상이 된다.
+                        // 전체 등록(`all_html_ids`)에는 남아 페이지는 그대로 돈다.
+                        if is_visible && !engine.live.display_modes.is_minimized(sid) {
                             // 패널 바깥쪽 변에는 divider 드래그 영역만큼 여백을 둔다.
                             // egui chrome도 같은 여백 안쪽으로 내용을 자른다.
                             let [left, right, bottom] =
@@ -278,12 +330,15 @@ fn collect_html_surfaces(
                                 )
                                 .map(|v| v.value() as f64);
                             // 물리 사각형을 만든 뒤 플랫폼 API에 맞는 논리 좌표로 변환한다.
-                            let top = view.html_content_top(sid, scale_factor);
-                            let physical = crate::webview::PhysicalWebViewBounds {
-                                x: leaf_rect.x.value() as f64 + left,
-                                y: leaf_rect.y.value() as f64 + top,
-                                width: (leaf_rect.width.value() as f64 - left - right).max(1.0),
-                                height: (leaf_rect.height.value() as f64 - bottom - top).max(1.0),
+                            // 띠 kind는 포커스 띠 행 아래(정수 물리 px)에서 시작한다. 그리기 전 첫 프레임도 같다.
+                            // 띠 행이 본문을 다 쓰면 창을 드러내지 않는다(bounds 목록에서 빠진다).
+                            let Some(physical) = page_bounds(
+                                leaf_rect,
+                                [left, right, bottom],
+                                edge_reserved(surface, leaf_rect, scale_factor as f32),
+                                view.html_content_top(sid, scale_factor),
+                            ) else {
+                                continue;
                             };
                             let bounds = crate::webview::WebViewBounds::from_physical(
                                 physical,
@@ -350,6 +405,23 @@ fn apply_webview_requests(
     engine: &crate::runtime::engine_access::EngineRef<'_>,
 ) {
     for (sid, wv) in &view.webviews {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if let Some(cut) = wv.take_copy_feedback() {
+            tracing::debug!(surface_id = *sid, cut, "WebView clipboard feedback queued");
+            use crate::clipboard::copy::{CopyToast, copy_feedback};
+            copy_feedback(
+                &mut view.state.toasts,
+                Ok(()),
+                if cut {
+                    CopyToast::Cut
+                } else {
+                    CopyToast::Copied
+                },
+                Vec::new(),
+                crate::adapters::ui::ToastScope::Surface(*sid),
+            );
+            view.base.state.dirty = true;
+        }
         let reload = find_remote_surface(view, engine, *sid)
             .is_some_and(|rs| rs.with_html_script(|st| st.take_reload_request()));
         if reload {
@@ -446,7 +518,7 @@ fn plan_agent_history_step(
 
 /// 계획대로 출처 표지를 세운다. 에이전트 이동은 호스트 출처라 다음 문서는 이전 문서의 열람을
 /// 이어받지 않는다. 버리는 이동은 표지를 남기지 않는다.
-fn mark_agent_step(plan: AgentStepPlan, st: &mut tasty_model::html_script::HtmlScriptState) {
+fn mark_agent_step(plan: AgentStepPlan, st: &mut tasty_html_script::HtmlScriptState) {
     if plan == AgentStepPlan::Navigate {
         st.on_host_load_requested();
     }
@@ -508,24 +580,19 @@ fn load_initial_url(
 /// 페이지가 계속 숨겨져 있으면 surface별로 한 번 경고한다.
 /// 상태 변경이나 재로드는 하지 않는다.
 fn note_reveal_pending(view: &mut MainView, pending: &[(u32, crate::webview::NavState)]) {
-    let now = std::time::Instant::now();
-    for &(sid, nav) in pending {
-        let entry = view
-            .webview_reveal_pending
-            .entry(sid)
-            .or_insert((now, false));
-        if !entry.1 && now.duration_since(entry.0) >= REVEAL_PENDING_WARN_AFTER {
-            entry.1 = true;
+    reveal_wake::record_pending(
+        &mut view.webview_reveal_pending,
+        pending,
+        std::time::Instant::now(),
+        REVEAL_PENDING_WARN_AFTER,
+        |sid, nav| {
             tracing::warn!(
                 "WebView surface {sid}: still hidden {:?} after it became active \
                  (nav_state={nav:?}); the pane shows host chrome, not the page",
                 REVEAL_PENDING_WARN_AFTER
             );
-        }
-    }
-    // 드러났거나 사라진 surface 는 추적에서 뺀다 — 다시 보류되면 시계가 새로 시작한다.
-    view.webview_reveal_pending
-        .retain(|sid, _| pending.iter().any(|(p, _)| p == sid));
+        },
+    );
 }
 
 /// web content process가 끝난 WebView 중 호스트가 HTML 본문을 실은 페이지는 다음 동기화에서
@@ -583,39 +650,6 @@ fn resync_webview_urls(
     }
 }
 
-/// plugin 이 `webview.post_message` 로 쌓은 메시지 스크립트를 실린 문서에서 돌린다.
-/// URL 재동기화 뒤에 돌아 같은 프레임에 문서를 바꿨으면 새 문서가 받는다.
-/// WebView 가 아직 없으면 큐를 남겨 다음 프레임에 돌린다. 단 처음 보일 때 만드는 kind 는 버린다
-/// ([`lazy::scripts_without_webview`]).
-fn drain_pending_scripts(
-    view: &MainView,
-    engine: &crate::runtime::engine_access::EngineRef<'_>,
-    all_html_ids: &[u32],
-) {
-    for &sid in all_html_ids {
-        let Some(rs) = find_remote_surface(view, engine, sid) else {
-            continue;
-        };
-        let Some(wv) = view.webviews.get(&sid) else {
-            let lazy = crate::runtime::surface_registry::webview_kind::is_lazy_webview_kind(
-                rs.kind_static,
-            );
-            if scripts_without_webview(lazy) == ScriptsWithoutWebview::Drop {
-                let dropped = rs.take_scripts().len();
-                if dropped > 0 {
-                    tracing::debug!(
-                        "WebView surface {sid}: dropped {dropped} message(s) before its lazy webview exists"
-                    );
-                }
-            }
-            continue;
-        };
-        for script in rs.take_scripts() {
-            wv.eval_js(&script);
-        }
-    }
-}
-
 /// 드러난 WebView 영역을 기록한다. 탭 스트립 툴팁은 다음 프레임에 이 영역을 피해 배치한다.
 /// HashMap 순회 순서가 바뀌어도 같은 값으로 보도록 surface id 순으로 정렬한다.
 fn publish_native_content_rects(
@@ -640,10 +674,6 @@ fn publish_native_content_rects(
     }
 }
 
-/// native WebView에서 구멍을 뺀다. `input`은 host 입력 영역(분할선 hit 띠·창 리사이즈 밴드)으로
-/// 포인터만 빼고, `clip`은 복원 안내 카드로 그림과 포인터를 함께 뺀다. bounds·표시·포커스는
-/// 바꾸지 않는다. 둘 다 비면 원래 영역으로 돌아간다. `input`을 빼는 방법은 Linux에만 있고 다른
-/// OS는 `webview_edge_inset` 여백으로 피한다.
 /// 주소 띠가 키보드 포커스를 가진 동안 페이지 창 전체를 입력에서 뺄지. X 는 포커스 창의 자손 위에
 /// 포인터가 있으면 키를 그 자손에 보내므로, Linux 에서는 포인터가 페이지 위에 있어도 키가 호스트
 /// 창으로 오도록 띠 편집 동안 페이지가 포인터를 받지 않게 한다. 편집이 끝나면 다음 동기화에서 되돌린다.
@@ -658,54 +688,15 @@ fn page_input_yields_to_band(_view: &MainView, _sid: u32) -> bool {
     false
 }
 
-fn apply_native_holes(
-    wv: &crate::webview::PlatformWebView,
-    input: &[crate::model::PhysicalRect],
-    clip: &[crate::model::PhysicalRect],
-    scale_factor: f64,
-) {
-    // 구멍은 이미 정수 픽셀 경계다(`webview_edges`). 반올림은 부동소수 오차만 없앤다.
-    let ints = |rects: &[crate::model::PhysicalRect]| -> Vec<[i32; 4]> {
-        rects
-            .iter()
-            .map(|r| [r.x, r.y, r.width, r.height].map(|v| v.value().round() as i32))
-            .collect()
-    };
-    wv.set_native_holes(&ints(input), &ints(clip), scale_factor);
-}
-
-/// Synchronize native WebView instances with the current state.
-/// 살아있는 webview 마다 현재 설정을 해석해, 마지막 적용값과 다를 때만 backend 에 재적용한다
-/// (변경 없으면 backend 호출 0 — 매 프레임 호출 회피).
-fn reapply_changed_settings(
-    view: &mut MainView,
-    engine: &crate::runtime::engine_access::EngineRef<'_>,
-) {
-    let live_sids: Vec<u32> = view.webviews.keys().copied().collect();
-    for sid in live_sids {
-        let resolved = resolve_webview_settings(view, engine, sid);
-        if view.webview_applied_settings.get(&sid) == Some(&resolved) {
-            continue;
-        }
-        if let Some(wv) = view.webviews.get(&sid) {
-            tracing::debug!("WebView surface {sid}: requesting settings {resolved:?}");
-            resolved.apply(wv);
-        }
-        view.webview_applied_settings.insert(sid, resolved);
-    }
-}
-
 /// WebView와 그 surface의 적재·설정·생성 기록을 지운다. 다음 생성은 처음 만드는 것과 같다.
+/// native view 는 닫힌 surface 와 같은 정리(`key_release::retain_webview_state`)로 지워, 그 surface 의 입력 대기열
+/// 항목과 키 포커스 주기 기록도 함께 닫는다.
 fn forget_webview(
     view: &mut MainView,
     surface: u32,
     proofs: &super::html_runtime::NavigationProofs,
 ) {
-    view.webviews.remove(&surface);
-    view.webview_runtime.remove(&surface);
-    view.webview_loaded_urls.remove(&surface);
-    view.webview_applied_settings.remove(&surface);
-    view.webview_create_attempts.remove(&surface);
+    key_release::retain_webview_state(view, |sid| sid != surface);
     proofs.invalidate(&view.state.webview_identity, surface);
 }
 
@@ -727,37 +718,54 @@ fn sync_webviews(
     } = collect_html_surfaces(view, engine, scale_factor);
     lazy::release_hidden_webviews(view, engine, &active_html, proofs);
     create_missing_webviews(view, engine, &all_html_ids, &active_html, scale_factor);
+    // 아래 표시 판정보다 먼저 둔다. 이 프레임에 드러나는 WebView도 새 상태로 드러난다.
+    bed_focus::sync(view, engine);
     resync_webview_urls(view, engine, &all_html_ids);
-    drain_pending_scripts(view, engine, &all_html_ids);
+    lazy::drain_pending_scripts(view, engine, &all_html_ids);
     update_html_script_banners(view, engine, &all_html_ids);
 
     // When any egui overlay (context menu, popup, dialog) is open,
     // hide all WebViews so they don't cover the overlay.
     // Native views are always above the wgpu render surface in OS z-order.
     let overlay_open = view.state.has_egui_overlay_open();
-    // native 편집 키는 host 큐보다 먼저 실행되므로 키보드를 가져가는 overlay·전체화면 무대 상태를 bridge에 알린다.
-    view.webview_key_bridge.set_overlay_open(
-        view.state.keyboard_overlay_open() || view.state.fullscreen_stage_active(),
-    );
 
     // 호스트 키 설정 또는 plugin 명령·override의 revision이 바뀔 때만
     // native 콜백이 사용할 단축키 스냅샷을 다시 만든다.
     let plugin_epoch =
         plugin_manager.map(|m| (m.command_registry.revision(), m.config.shortcut_revision()));
-    if view.webview_policy_src.as_ref() != Some(&engine.runtime.settings.keybindings)
+    let categories_enabled = engine.runtime.settings.general.workspace_categories_enabled;
+    if view.webview_policy_src.as_ref().map(|(kb, cat)| (kb, *cat))
+        != Some((&engine.runtime.settings.keybindings, categories_enabled))
         || view.webview_policy_plugin_epoch != plugin_epoch
     {
         let kb = &engine.runtime.settings.keybindings;
         let plugin_combos = plugin_manager
-            .map(|m| crate::plugin_bridge::key_dispatch::all_command_bindings(m, kb))
+            .map(|m| crate::plugin_bridge::key_dispatch::webview_command_bindings(m, kb))
             .unwrap_or_default();
         view.webview_key_bridge.set_policy(
-            crate::adapters::ui::input::shortcuts::webview_shortcut_policy(kb, plugin_combos),
+            crate::adapters::ui::input::shortcuts::webview_shortcut_policy(
+                kb,
+                plugin_combos,
+                categories_enabled,
+            ),
         );
-        view.webview_policy_src = Some(kb.clone());
+        view.webview_policy_src = Some((kb.clone(), categories_enabled));
         view.webview_policy_plugin_epoch = plugin_epoch;
     }
-    // 주소창 포커스 단축키는 주소 띠가 있는 html 페이지에서만 가져가고 다른 WebView 페이지에는 남긴다.
+    // plugin surface에서는 그 plugin의 명령만 실행되므로 bridge가 surface별로 실행 범위를 판정한다.
+    view.webview_key_bridge.set_surface_owners(
+        view.webviews
+            .keys()
+            .filter_map(|&sid| {
+                let surface = engine.find_surface_by_id(sid)?;
+                let remote = surface
+                    .as_any()
+                    .downcast_ref::<crate::plugin_bridge::remote_surface::RemoteSurface>()?;
+                Some((sid, remote.plugin_id.clone()))
+            })
+            .collect(),
+    );
+    // 주소창 포커스 단축키는 주소 띠가 있는 페이지에서만 가져가고 다른 WebView 페이지에는 남긴다.
     // mirror 주소 띠는 읽기 전용이므로 편집 단축키 대상에서 제외한다.
     view.webview_key_bridge.set_address_surfaces(
         view.webviews
@@ -766,41 +774,19 @@ fn sync_webviews(
             .filter(|&sid| {
                 engine
                     .find_surface_by_id(sid)
-                    .is_some_and(|s| s.kind() == "html")
+                    .and_then(|s| s.as_any().downcast_ref::<RemoteSurface>())
+                    .is_some_and(|remote| remote.capabilities.address_band)
                     && !engine.is_mirror_surface(sid)
             })
             .collect(),
     );
 
-    // overlay를 열면 WebView 키보드 포커스를 호스트 창으로 돌린다. 숨기기만으로는
-    // 포커스가 해제되지 않는다. 닫을 때 자동으로 native 자식에 포커스를 돌려주지는 않는다.
-    // 다른 앱의 포커스를 바꾸지 않도록 이 창이 OS 포커스를 가질 때만 처리한다.
-    if overlay_open {
-        if !view.webview_overlay_focus_released
-            && host_window_has_os_focus(view.base.state.focused, || {
-                view.webviews.values().any(|wv| wv.holds_keyboard_focus())
-            })
-        {
-            for wv in view.webviews.values() {
-                wv.release_keyboard_focus();
-            }
-            view.webview_overlay_focus_released = true;
-        }
-    } else {
-        view.webview_overlay_focus_released = false;
-    }
-
     // 주소 띠가 키보드 포커스를 새로 얻으면 그 surface의 페이지에서 포커스를 회수해 키가 페이지로
     // 가지 않게 한다. 띠가 포커스를 가진 동안에만 OS 포커스를 조회한다.
-    let webviews = &view.webviews;
-    if let Some(sid) = view.state.html_address.sync_page_focus(|sid| {
-        webviews
-            .get(&sid)
-            .is_some_and(|wv| wv.holds_keyboard_focus())
-    }) && let Some(wv) = view.webviews.get(&sid)
-    {
-        wv.release_keyboard_focus();
-    }
+    #[cfg(target_os = "linux")]
+    key_release::note_focus_returned_by_stray_keys(&mut view.state, &view.webview_key_bridge);
+    let webviews: Vec<_> = view.webviews.iter().map(|(sid, wv)| (*sid, wv)).collect();
+    key_release::release_page_under_band(&mut view.state, &webviews);
 
     // 탭·workspace 전환으로 활성 탭에서 빠진 webview도 숨기기 전에 포커스를 회수한다.
     // Linux·Windows의 webview는 별도 OS 창이라 숨겨도 포커스가 부모로 돌아오지 않을 수 있다.
@@ -821,11 +807,7 @@ fn sync_webviews(
             })
         },
     );
-    for sid in release {
-        if let Some(wv) = view.webviews.get(&sid) {
-            wv.release_keyboard_focus();
-        }
-    }
+    key_release::release_hidden_pages(&mut view.state, &webviews, release);
     view.webview_prev_active = now_active;
 
     // 대상 팝업이 떠 있으면 backend 가 낼 수 있는 모드를 정하고 적용한다. 지원하지 않거나 실패하면
@@ -913,6 +895,24 @@ fn sync_webviews(
         }
         planned.extend(reveal.then_some(*sid));
     }
+    let webviews: Vec<_> = view.webviews.iter().map(|(sid, wv)| (*sid, wv)).collect();
+    let runtime = &view.webview_runtime;
+    let bound = |sid| webview_binding_current(&view.webviews, runtime, engine, sid);
+    let (_, notice_moved_focus, held_release) = key_release::release_after_native_focus_notices(
+        &mut view.state,
+        engine.core,
+        &view.webview_key_bridge,
+        &bound,
+        overlay_mode,
+        overlay_open,
+        &webviews,
+    );
+    let (state, bridge) = (&mut view.state, &view.webview_key_bridge);
+    let published = key_release::publish_key_holder(state, engine.core, bridge, &bound);
+    // 이 프레임은 알림 전 포커스로 그렸다. 알림이 옮긴 포커스는 다음 프레임이 그린다.
+    if notice_moved_focus {
+        view.mark_dirty();
+    }
     // 대상 팝업 아래 페이지는 오버레이 창에 같은 모드·페이지의 그림이 올라간 프레임에만 드러난다.
     let revealed = apply_reveal(
         view,
@@ -922,7 +922,47 @@ fn sync_webviews(
         planned,
         scale_factor,
     );
+    // 표시를 적용한 뒤 게시 키 쥘 곳 WebView 에 OS 키 포커스를 준다. 회수가 모두 이 앞이라 두 자식이 다투지 않는다.
+    let webviews: Vec<_> = view.webviews.iter().map(|(sid, wv)| (*sid, wv)).collect();
+    #[cfg(target_os = "linux")]
+    {
+        let cards = view.state.toasts.card_rects();
+        let cut = published.filter(|sid| {
+            if cards.is_empty() || !revealed.contains(sid) {
+                return false;
+            }
+            let Some(page) = active_physical.get(sid) else {
+                return false;
+            };
+            let Some((x, y)) = view
+                .webviews
+                .get(sid)
+                .and_then(|wv| wv.pointer_routed_position())
+            else {
+                return false;
+            };
+            let x = crate::model::PhysicalPx(page.x.value().round() + x as f32);
+            let y = crate::model::PhysicalPx(page.y.value().round() + y as f32);
+            cards
+                .iter()
+                .any(|card| card.to_physical(scale_factor as f32).contains(x, y))
+        });
+        view.state.webview_key_give.observe_pointer_cut(cut);
+    }
+    let held_give = key_give::give_webview_key_focus(
+        &mut view.state.webview_key_give,
+        &view.webview_key_bridge,
+        published,
+        &revealed,
+        &webviews,
+    );
+    key_give::settle_key_focus_due(&mut view.state, held_release, held_give);
+    #[cfg(target_os = "macos")]
+    if !view.state.webview_key_focus_due {
+        view.webview_key_bridge.input_order.focus_synchronized();
+    }
     let any_visible = !revealed.is_empty();
+    reapply_changed_settings(view, engine, &revealed);
     publish_native_content_rects(view, &active_physical, revealed);
     note_reveal_pending(view, &reveal_pending);
     // 키 폴링 tick 의 게이트(`app::webview_keys`) — 드러난 webview 가 없으면
@@ -930,18 +970,8 @@ fn sync_webviews(
     view.webview_any_visible = any_visible;
 
     // Remove webviews for closed Html surfaces
-    view.webviews.retain(|sid, _| all_html_ids.contains(sid));
-    view.webview_runtime
-        .retain(|sid, _| all_html_ids.contains(sid));
-    view.webview_applied_settings
-        .retain(|sid, _| all_html_ids.contains(sid));
-    view.webview_loaded_urls
-        .retain(|sid, _| all_html_ids.contains(sid));
-    // 시도 횟수도 같이 지운다 — surface 를 닫았다 열면 예산이 새로 생긴다.
-    view.webview_create_attempts
-        .retain(|sid, _| all_html_ids.contains(sid));
+    key_release::retain_webview_state(view, |sid| all_html_ids.contains(&sid));
 
-    reapply_changed_settings(view, engine);
     apply_webview_requests(view, engine);
 
     // native nav_state 를 RemoteSurface 로 mirror — egui 렌더 경로(egui_panels →
@@ -1045,27 +1075,6 @@ fn find_remote_surface<'e>(
         .downcast_ref::<crate::plugin_bridge::remote_surface::RemoteSurface>()
 }
 
-/// webview surface 의 kind.
-fn webview_surface_kind(
-    view: &MainView,
-    engine: &crate::runtime::engine_access::EngineRef<'_>,
-    surface_id: u32,
-) -> Option<&'static str> {
-    find_surface_anywhere(view, engine, surface_id).map(|s| s.kind())
-}
-
-/// surface kind를 등록한 plugin의 WebView 설정을 읽는다. 기본값은 그 plugin의 선언을 따른다.
-/// html의 문서 단위 스크립트 허용은 이 값을 전역 sandbox로 받아 backend 게이트가 적용한다(docs/surfaces/html/index.md).
-fn resolve_webview_settings(
-    view: &MainView,
-    engine: &crate::runtime::engine_access::EngineRef<'_>,
-    surface_id: u32,
-) -> crate::webview::HtmlWebViewSettings {
-    let source = webview_surface_kind(view, engine, surface_id)
-        .and_then(crate::runtime::surface_registry::webview_kind::webview_settings_source);
-    crate::webview::HtmlWebViewSettings::resolve(source.as_ref(), &engine.runtime.settings)
-}
-
 /// Find the URL for an Html panel by surface ID.
 fn find_webview_url(
     view: &MainView,
@@ -1120,7 +1129,7 @@ fn note_user_selection(view: &mut MainView, engine: &crate::runtime::engine_acce
     };
     if let Some(sid) = selected
         && let Some(rs) = find_remote_surface(view, engine, sid)
-        && rs.kind_static == "html"
+        && (rs.capabilities.script_gate || rs.capabilities.inset_notices)
     {
         tracing::debug!("html script banner: surface {sid} selected by the user");
         rs.with_html_script(|st| st.on_user_view());
@@ -1132,7 +1141,7 @@ fn update_html_script_banner(
     engine: &crate::runtime::engine_access::EngineRef<'_>,
     sid: u32,
 ) -> Option<BannerPhase> {
-    let rs = find_remote_surface(view, engine, sid).filter(|rs| rs.kind_static == "html")?;
+    let rs = find_remote_surface(view, engine, sid).filter(|rs| rs.capabilities.script_gate)?;
     let phase = rs.with_html_script(|st| st.update_banner());
     let before = view
         .html_script_phases
@@ -1237,6 +1246,32 @@ mod toast_cover_tests {
         ));
         // 카드 아래 변이 WebView 위 변에 닿는다.
         assert!(!covered_by_any(&webview, &[rect(700.0, 20.0, 200.0, 40.0)]));
+    }
+
+    /// T-W2-6b: Given 키를 쥔 페이지 L 과 겹치는 passive 덮개가 포커스 노드가 됐다, When 동기화가 표시 술어를 회수
+    /// 전에 관측하고(`hidden_under_toast`, 순서는 `source_guards::webview_key_release_order`) 그 뒤 W2 가 L 을 회수하면,
+    /// Then 그 프레임의 표시는 관측한 값이라 L 이 보인다. 회수로 키를 놓은 L 은 다음 프레임 관측에서 숨는다.
+    #[test]
+    fn a_passive_cover_overlapping_the_page_keeps_this_frame_display() {
+        let page = rect(600.0, 60.0, 680.0, 640.0);
+        let cover = [rect(800.0, 200.0, 300.0, 200.0)];
+        let holds = std::cell::Cell::new(true);
+        let observed = hidden_under_toast(Some(&page), &cover, || holds.get());
+        // W2 회수(`release_webview_key_focus`)가 이 관측 뒤에 L 의 OS 키 포커스를 놓는다.
+        holds.set(false);
+        assert!(crate::state::webview_overlay::reveal_wanted(
+            OverlayMode::Opaque,
+            true,
+            true,
+            observed
+        ));
+        let next = hidden_under_toast(Some(&page), &cover, || holds.get());
+        assert!(!crate::state::webview_overlay::reveal_wanted(
+            OverlayMode::Opaque,
+            true,
+            true,
+            next
+        ));
     }
 
     #[test]
@@ -1404,8 +1439,8 @@ mod nav_origin_tests {
     }
 
     /// 사용자가 스크립트 없는 문서 A를 보고 있는 surface.
-    fn viewed_state() -> tasty_model::html_script::HtmlScriptState {
-        let mut st = tasty_model::html_script::HtmlScriptState::new(true);
+    fn viewed_state() -> tasty_html_script::HtmlScriptState {
+        let mut st = tasty_html_script::HtmlScriptState::new(true);
         st.on_load_started();
         st.on_main_response(A, None);
         st.on_committed(Some(A));
@@ -1417,8 +1452,8 @@ mod nav_origin_tests {
     }
 
     /// 표지를 세운 뒤 이동이 스크립트가 있는 문서 B를 commit한다.
-    fn commit_scripted(st: &mut tasty_model::html_script::HtmlScriptState) {
-        use tasty_model::html_script::{Fingerprint, ScriptDetection, ScriptScan};
+    fn commit_scripted(st: &mut tasty_html_script::HtmlScriptState) {
+        use tasty_html_script::{Fingerprint, ScriptDetection, ScriptScan};
         const B: &str = "file:///docs/b.html";
         st.on_load_started();
         st.on_main_response(
@@ -1477,7 +1512,7 @@ mod nav_origin_tests {
             mark_agent_step(plan_agent_history_step(step, &start), &mut st);
             assert_eq!(st, before, "{step:?}");
         }
-        let mut st = tasty_model::html_script::HtmlScriptState::new(true);
+        let mut st = tasty_html_script::HtmlScriptState::new(true);
         let before = st.clone();
         mark_agent_step(
             plan_agent_history_step(WebViewHistoryStep::Reload, &shown(None, false, false)),

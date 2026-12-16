@@ -1,17 +1,21 @@
 name: Supply Chain Check
 
 # 의존성·설정 변경은 push와 PR에서, 새 보안 공지는 주간 실행에서 확인한다.
-# push만 Cargo.lock/deny.toml 경로로 제한하며 PR에는 경로 필터를 두지 않는다.
+# push만 Cargo.lock/deny.toml, workspace에서 제외한 tasty-plugin-sdk-wasm의
+# Cargo.toml/Cargo.lock, 이 워크플로 파일 경로로 제한하며 PR에는 경로 필터를 두지 않는다.
 # deny.toml의 advisories, licenses, bans, sources 규칙을 적용한다.
 
 on:
   push:
-    branches: [main]
+    branches: [develop, release, main]
     paths:
       - Cargo.lock
       - deny.toml
+      - crates/tasty-plugin-sdk-wasm/Cargo.toml
+      - crates/tasty-plugin-sdk-wasm/Cargo.lock
+      - .github/workflows/supply-chain-check.yml
   pull_request:
-    branches: [main]
+    branches: [develop, release, main]
   schedule:
     # 매주 월요일 09:00 UTC에 보안 공지를 확인한다.
     - cron: "0 9 * * 1"
@@ -23,11 +27,20 @@ concurrency:
 
 jobs:
   cargo-deny:
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: [X64-check]
     # 실측 최대 0.4분 × 3. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: false
+
+      # 빌드 캐시(루트 target)를 남기고 나머지 미추적·무시 파일을 지운다. 그날 첫 잡이거나 디스크 여유가 부족하면 target도 지운다.
+      # 기준: docs/dev-guide/ci-gates.md#러너의-빌드-캐시
+      - name: prepare the working tree (build cache)
+        id: prepare
+        shell: bash
+        run: bash scripts/ci-prepare-workspace.sh
 
       - name: Setup PATH
         run: |
@@ -41,5 +54,11 @@ jobs:
           fi
           cargo-deny --version
 
-      - name: cargo deny check
-        run: cargo deny check
+      - name: cargo deny --workspace check
+        run: cargo deny --workspace check
+
+      # workspace에서 제외한 크레이트는 자체 Cargo.lock을 쓰므로 --workspace에 잡히지 않는다.
+      # 앞 단계가 실패해도 이 그래프의 결과를 따로 확인한다.
+      - name: cargo deny check (tasty-plugin-sdk-wasm, workspace exclude)
+        if: ${{ (success() || failure()) && steps.prepare.outcome == 'success' }}
+        run: cargo deny --manifest-path crates/tasty-plugin-sdk-wasm/Cargo.toml check

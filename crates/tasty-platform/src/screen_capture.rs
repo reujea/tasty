@@ -1,6 +1,5 @@
 //! OS 도구로 화면을 캡처한다. macOS는 screencapture -i, Linux는 grim/slurp 또는
-//! gnome-screenshot/scrot/import를 사용하며 Windows는 PowerShell로 가상 화면 전체를 캡처한다.
-//! Windows 경로는 대화형 영역 선택이 아니다.
+//! gnome-screenshot/scrot/import를 사용하며 Windows는 PowerShell로 가상 화면에서 선택한 영역을 캡처한다.
 //!
 //! 결과는 파일 존재·종료 상태·도구의 취소 메시지를 함께 보고 분류한다. 도구가 취소를
 //! 구별 가능한 신호로 알리지 않는 결과(정상 종료인데 파일이 없음 등)는 [`CaptureError::NoOutput`]
@@ -60,7 +59,7 @@ impl std::error::Error for CaptureError {
 ///
 /// 블로킹(자식 프로세스 대기) — 반드시 백그라운드 스레드에서 호출해야 한다(메인
 /// 루프를 막지 않기 위해). 호출부: `App::poll_screenshot_captures`.
-pub fn capture_interactive() -> Result<PathBuf, CaptureError> {
+pub fn capture_interactive(#[cfg(windows)] style: &str) -> Result<PathBuf, CaptureError> {
     // 권한 조회는 캡처 **직전**에 한다 — 부팅 시점 값을 캐시해두면 그 사이 사용자가
     // 시스템 설정에서 권한을 바꾼 경우를 잘못 판정한다. 비-macOS 는 항상 true.
     if !crate::macos_permissions::screen_recording_authorized() {
@@ -69,6 +68,9 @@ pub fn capture_interactive() -> Result<PathBuf, CaptureError> {
 
     let path = next_screenshot_path().map_err(CaptureError::Storage)?;
 
+    #[cfg(windows)]
+    capture_to_path(&path, style)?;
+    #[cfg(not(windows))]
     capture_to_path(&path)?;
     Ok(path)
 }
@@ -169,22 +171,18 @@ fn capture_to_path(path: &Path) -> Result<(), CaptureError> {
 }
 
 #[cfg(target_os = "windows")]
-fn capture_to_path(path: &Path) -> Result<(), CaptureError> {
-    // PowerShell 인용 규칙: 단일따옴표 문자열 안의 `'` 는 `''` 로 이스케이프.
-    let path_escaped = path.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
-         $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; \
-         $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; \
-         $g = [System.Drawing.Graphics]::FromImage($bmp); \
-         $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); \
-         $bmp.Save('{path_escaped}', [System.Drawing.Imaging.ImageFormat]::Png); \
-         $g.Dispose(); $bmp.Dispose()"
-    );
+fn capture_to_path(path: &Path, style: &str) -> Result<(), CaptureError> {
     let mut cmd = Command::new("powershell");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-STA",
+        "-Command",
+        include_str!("screen_capture/region.ps1"),
+    ])
+    .env("TASTY_CAPTURE_PATH", path)
+    .env("TASTY_CAPTURE_STYLE", style);
     tasty_utils::process::hide_console(&mut cmd);
-    // 전체 화면 캡처라 선택 UI와 취소가 없다. 파일이 없거나 비정상 종료면 실패다.
     let output = match cmd.output() {
         Ok(output) => output,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -196,6 +194,9 @@ fn capture_to_path(path: &Path) -> Result<(), CaptureError> {
             ));
         }
     };
+    if output.status.code() == Some(20) {
+        return Err(CaptureError::Cancelled);
+    }
     if !output.status.success() {
         discard_partial(path);
         return Err(CaptureError::Tool(anyhow::anyhow!(
@@ -433,6 +434,49 @@ mod linux_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn region_picker_maps_only_the_visible_selection_to_image_pixels() {
+        // Compile the production picker without starting its screen capture or UI.
+        let (picker, _) = include_str!("screen_capture/region.ps1")
+            .split_once("$style =")
+            .expect("picker entry point");
+        let checks = r#"
+function Point($x, $y) { [Drawing.Point]::new($x,$y) }
+function Size($w, $h) { [Drawing.Size]::new($w,$h) }
+function Check($actual,$x,$y,$w,$h) {
+    if ($actual -ne [Drawing.Rectangle]::new($x,$y,$w,$h)) {
+        throw "Unexpected rectangle $actual, expected $x $y $w $h"
+    }
+}
+Check ([RegionPicker]::Fit((Size 400 300),(Size 100 100))) 150 100 100 100
+$image = Size 5760 2160
+$box = [RegionPicker]::Fit((Size 1440 900),$image)
+Check $box 0 180 1440 540
+$box.Offset(-1440,-300)
+Check ([RegionPicker]::Crop($box,$image,(Point 44 700),(Point -1500 -200),4)) 0 0 5760 2160
+Check ([RegionPicker]::Crop($box,$image,(Point -100 300),(Point -120 -80),4)) 5280 160 80 1520
+foreach ($dpi in 96,120,144,192) {
+    $min = [RegionPicker]::ToPixels(4,$dpi)
+    if ($min -ne $dpi/24) { throw "Wrong minimum at $dpi DPI" }
+    $a = Point -200 0
+    Check ([RegionPicker]::Crop($box,$image,$a,(Point (-200+$min) $min),$min)) 4960 480 ($min*4) ($min*4)
+    Check ([RegionPicker]::Crop($box,$image,$a,(Point (-201+$min) $min),$min)) 0 0 0 0
+    Check ([RegionPicker]::Crop($box,$image,$a,(Point (-200+$min) ($min-1)),$min)) 0 0 0 0
+}
+"#;
+        let result = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command"])
+            .arg(format!("{picker}{checks}"))
+            .output()
+            .expect("Windows PowerShell");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
 
     #[test]
     fn capture_interactive_dir_is_under_tasty_home() {

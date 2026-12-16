@@ -20,10 +20,11 @@ pub(super) fn apply(
     else {
         return;
     };
+    let syntax = sess.transport.path_syntax;
     let entries = entries.map(|entries| {
         entries
             .into_iter()
-            .map(|entry| remote_entry::from_remote(dir.as_deref(), entry))
+            .map(|entry| remote_entry::from_remote(syntax, dir.as_deref(), entry))
             .collect()
     });
     apply_result(
@@ -92,17 +93,12 @@ fn apply_result(
     {
         return;
     }
-    // 아직 열린 picker가 같은 요청을 기다릴 때만 반영한다.
-    let Some(picker) = host.state.dialogs.file_picker.as_mut() else {
+    // 아직 열린 picker 중 같은 요청을 기다리는 것에만 반영한다.
+    let Some(picker) = crate::adapters::ui::popup::file_picker::instances::waiting_for_listing(
+        host.state, request_id,
+    ) else {
         return;
     };
-    let is_pending = matches!(
-        &picker.load,
-        crate::state::FpLoadState::Loading { request_id: rid, .. } if *rid == request_id
-    );
-    if !is_pending {
-        return;
-    }
     if ok {
         let es = entries.unwrap_or_default();
         if let Some(d) = dir {
@@ -114,8 +110,10 @@ fn apply_result(
             crate::state::FpLoadState::Loaded
         };
         picker.entries = es;
+        // 열 때 위치가 없어 호스트 글자를 정하지 못한 피커만 채운다. 위치 값이 게시되면 그리는 프레임이
+        // 그 값으로 바꾼다.
         if picker.remote_host.is_none() {
-            picker.remote_host = Some(sess.state.remote_label.clone());
+            picker.remote_host = Some(sess.state.host_text());
         }
         if truncated {
             host.toast(

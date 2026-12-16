@@ -3,14 +3,14 @@
 디자인 정본의 DTCG 토큰을 저장하고 Rust 상수와 Theme 접근자를 생성한다.
 배율 적용과 색 접근 규칙은 `src/lib.rs`의 크레이트 문서를 따른다.
 
-디자인 정본은 공개 레포 [tasty-page](https://github.com/zilhak/tasty-page)의 `main`에 있는 `vendor/`다.
+디자인 정본은 공개 레포 [tasty-page](https://github.com/tasty-terminal/tasty-page)의 `develop`에 있는 `vendor/`다.
 `dtcg/SOURCE`에는 앱이 따르는 tasty-page 커밋 해시(40자) 한 줄을 적는다.
 
 ## 토큰 갱신 절차
 
-1. tasty-page `main`의 커밋 X에서 `vendor/tokens/tasty.tokens.json`을 가져와
-   `dtcg/tasty.tokens.json`을 교체하고 `dtcg/SOURCE`에 X를 적는다. 이 JSON은 디자인 측 CSS에서
-   생성하므로 누락된 토큰이나 값을 직접 채우지 않는다.
+1. tasty-page `develop`의 커밋 X에서 `vendor/tokens/tasty.tokens.json`과 `vendor/tokens/ground-ink-rules.json`을
+   가져와 `dtcg/` 아래 같은 이름의 파일을 교체하고 `dtcg/SOURCE`에 X를 적는다. 두 JSON은 디자인 측에서
+   생성하므로 누락된 토큰·칸이나 값을 직접 채우지 않는다.
 2. 커밋 X로 둔 tasty-page 체크아웃에서 JSON과 토큰 CSS를 비교한다. 이름·값·별칭·Latte 값을
    양방향으로 비교하고 차이가 있으면 1로 끝난다.
 
@@ -21,12 +21,15 @@
    차이가 있으면 갱신을 중단하고 디자인 측에 JSON 재생성을 요청한다.
    요청 절차는 [디자인 변경 워크플로](../../docs/dev-guide/design-change-workflow.md)를 따른다.
 3. 생성기를 실행한다: `cargo run -p tasty-design-tokens --bin generate`
+   `ground-ink-rules.json`에서는 파생 잉크의 대비 칸 표(`tasty-type-appearance`의 `generated_ink_grounds.rs`)를
+   만든다. 칸의 토큰을 읽을 접근자가 없거나 잉크 접근자가 대상·대상 밖 목록에 없으면 생성이 실패한다.
+   그때는 `src/dtcg/ink_grounds.rs`의 대응 표와 목록을 고친다.
 4. `cargo test -p tasty-design-tokens`로 검증한다.
-   - 토큰 census(1494 = 144/245/1105)가 바뀌면 추가·삭제 항목을 확인하고
+   - 토큰 census(1835 = 171/274/1390)가 바뀌면 추가·삭제 항목을 확인하고
      `tests/freshness.rs`의 스냅샷도 갱신한다.
    - `sizing_parity`나 `color_drift`가 실패하면 디자인 변경 내용을 확인한다.
      검사를 통과시키려고 값을 임의로 맞추지 않는다.
-5. JSON, `dtcg/SOURCE`, 재생성된 토큰 상수와 `tasty-type-appearance` 접근자, 필요한 시험 변경을
+5. 두 JSON, `dtcg/SOURCE`, 재생성된 토큰 상수와 `tasty-type-appearance` 접근자, 필요한 시험 변경을
    같은 커밋으로 저장한다.
 
 ## JSON 재생성

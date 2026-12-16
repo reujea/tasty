@@ -7,10 +7,9 @@ use tasty_ui_widgets::{
     remote_row_title, selectable_text,
 };
 
-use super::{WIDTH, attach_header, tab_bar};
+use super::{add_bar_region, attach_header, list_region, remote_window, tab_bar};
 use crate::catalog::icons;
 use crate::catalog::spec::{self, StageVariant, TokenChip};
-use crate::catalog::widgets::dialog as kit;
 
 struct PasskeySample {
     name: &'static str,
@@ -32,7 +31,7 @@ const PASSKEYS: &[PasskeySample] = &[
     PasskeySample {
         name: "deploy-key-with-a-very-long-name",
         kind: "path",
-        value: "/Users/hyunjun/Library/Application Support/tasty/keys/deploy/ci-runner/id_ed25519_deploy",
+        value: "/Users/someone/Library/Application Support/tasty/keys/deploy/ci-runner/id_ed25519_deploy",
         revealed: true,
     },
     PasskeySample {
@@ -97,6 +96,11 @@ pub fn draw_passkeys(ui: &mut egui::Ui, theme: &Theme) {
         ],
         &[
             TokenChip::new(
+                "accent-warning",
+                "unknown kind",
+                theme.accent_warning_raised().to_egui(),
+            ),
+            TokenChip::new(
                 "accent-primary",
                 "revealed glyph",
                 theme.accent_primary().to_egui(),
@@ -109,12 +113,12 @@ pub fn draw_passkeys(ui: &mut egui::Ui, theme: &Theme) {
 }
 
 /// 시안 `RemoteFrame tab="passkeys"` — 머리 · 탭 · add-bar · 목록.
-fn passkeys_frame(ui: &mut egui::Ui, theme: &Theme) {
-    kit::frame_card(ui, theme, WIDTH, kit::panel_fill(theme), |ui| {
+pub(in crate::catalog::components) fn passkeys_frame(ui: &mut egui::Ui, theme: &Theme) {
+    remote_window(ui, theme, |ui| {
         attach_header(ui, theme);
         tab_bar(ui, theme, 2);
 
-        kit::region_sym(ui, theme.spacing_md, theme.spacing_sm, |ui| {
+        add_bar_region(ui, theme, |ui| {
             ui.horizontal(|ui| {
                 Button::new("Add passkey")
                     .variant(ButtonVariant::Secondary)
@@ -126,7 +130,7 @@ fn passkeys_frame(ui: &mut egui::Ui, theme: &Theme) {
             });
         });
 
-        kit::region_sym(ui, theme.spacing_md, LogicalPx(0.0), |ui| {
+        list_region(ui, theme, |ui| {
             for k in PASSKEYS {
                 passkey_row(ui, theme, k);
             }
@@ -136,7 +140,7 @@ fn passkeys_frame(ui: &mut egui::Ui, theme: &Theme) {
 
 fn passkey_row(ui: &mut egui::Ui, theme: &Theme, k: &PasskeySample) {
     let kind_chip = if KNOWN_PASSKEY_KINDS.contains(&k.kind) {
-        RemoteRowChip::Tag(k.kind)
+        RemoteRowChip::TagMono(k.kind)
     } else {
         RemoteRowChip::Warn {
             text: k.kind,
@@ -154,10 +158,10 @@ fn passkey_row(ui: &mut egui::Ui, theme: &Theme, k: &PasskeySample) {
                 ui,
                 &format!("{} · {}", k.kind, value),
                 theme.text_muted(),
-                theme.font_size_caption.value(),
+                theme.font_size_caption,
                 true,
                 false,
-                TextWrap::Truncate(w),
+                TextWrap::Truncate(LogicalPx(w)),
             );
         },
         |ui| {

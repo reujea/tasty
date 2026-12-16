@@ -14,17 +14,21 @@ pub mod file_persistence;
 pub mod handle_channel;
 pub mod host_actions;
 pub mod host_cmd;
+pub mod install_approval;
 pub mod keybinding_bundle;
 pub mod known_plugins;
 pub mod listener;
 pub mod manager;
+pub mod manifest_error;
 pub mod official;
+pub mod package_files;
 pub mod process;
 pub mod protocol;
 pub mod reaper;
 pub mod registry_state;
 pub mod reserved_removal;
 pub mod settings_registry;
+pub mod start_phase;
 #[cfg(test)]
 mod test_fake_plugin;
 #[cfg(test)]
@@ -40,7 +44,11 @@ pub use builtin::{
 };
 pub use discovery::{discover, plugin_root};
 pub use listener::HostListener;
-pub use manager::{EguiMeshFrame, PluginManager, PopupInstance, next_popup_z_seq};
+pub use manager::{
+    EguiMeshFrame, FailedPopupOpen, PluginCopiedText, PluginCopyTarget, PluginEditOutcome,
+    PluginEditRequest, PluginEditResult, PluginManager, PluginStartRecord, PopupInstance,
+    next_popup_z_seq,
+};
 pub use process::PluginProcess;
 pub use registry_state::PluginsConfig;
 pub use settings_registry::{SettingsPageEntry, SettingsPageRegistry};

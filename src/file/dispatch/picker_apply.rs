@@ -38,8 +38,7 @@ pub(crate) fn apply_identify_result(
     if handlers.is_empty()
         && policy.dispatch_origin == crate::file::dispatch::FileDispatchOrigin::Agent
     {
-        // 외부 IPC 요청은 사용자 화면에 picker를 띄우지 않는다. 사용자 입력을 증명하지 못한 plugin 중계 요청은
-        // 사용자 클릭일 수 있어 fallback picker를 연다.
+        // 사용자 입력을 확인할 수 없는 요청에는 선택창을 열지 않는다.
         tracing::warn!(target = %target.display(), "no file handler matches this file; not executed");
         crate::file::dispatch::fail_run(
             run,
@@ -51,10 +50,16 @@ pub(crate) fn apply_identify_result(
     if handlers.is_empty() {
         // 매칭이 없으면 전체 핸들러를 일회성 선택지로 보여준다. detector 연결을 저장하지 않는다.
         let fallback = engine.runtime.file_handler.all_handlers();
-        crate::file::dispatch::open_picker(state, engine, target, detector, fallback, true, policy);
-        if let Some(picker) = state.dialogs.file_handler_picker.as_mut() {
-            picker.origin_surface_id = origin_surface_id;
-        }
+        crate::file::dispatch::open_picker(
+            state,
+            engine,
+            target,
+            detector,
+            fallback,
+            true,
+            crate::file::dispatch::PickerOrigin::of(origin_surface_id),
+            policy,
+        );
         return;
     }
     let first = handlers.into_iter().next().expect("non-empty checked");
@@ -143,45 +148,24 @@ mod origin_tests;
 mod run_tests;
 
 #[cfg(test)]
+#[path = "picker_apply_place_tests.rs"]
+mod place_tests;
+
+#[cfg(test)]
 pub(super) mod tests {
     use std::sync::{Arc, Mutex};
 
     use std::path::PathBuf;
 
     use super::*;
-    use crate::app::services::builder::AppServicesBuilder;
 
-    /// 직접 쓰지 않는 port도 AppServices 생성에 필요하므로 검사 대역을 주입한다.
+    /// 직접 쓰지 않는 port도 AppServices 생성에 필요하므로 CLI 시험과 같은 검사 대역을 쓴다.
     pub(in crate::file::dispatch) fn build_test_core()
     -> (AppServices, crate::runtime::engine_session::EngineSession) {
-        use crate::adapters::test::{
-            fake_clock::FakeClock, mock_clipboard::MockClipboard, tmp_home::TmpHome,
-        };
-        use crate::ports::notification_sound::NoopPlayer;
-
         let waker: tasty_terminal::Waker = Arc::new(|| {});
         let engine_session =
             crate::runtime::engine_session::EngineSession::new(80, 24, waker).expect("engine");
-
-        let preset_store: Arc<Mutex<tasty_presets::PresetStore>> =
-            Arc::new(Mutex::new(tasty_presets::PresetStore::load_default()));
-        let memory: Arc<Mutex<dyn tasty_memory::MemoryStorage>> =
-            Arc::new(Mutex::new(tasty_memory::testing::InMemoryStorage::new()));
-        let themes: Arc<dyn tasty_themes::ThemeStorage> = Arc::new(tasty_themes::ThemeStore::new());
-
-        let core = AppServicesBuilder::new()
-            .with_clock(Arc::new(FakeClock::default()))
-            .with_clipboard(Arc::new(MockClipboard::default()))
-            .with_home(Arc::new(TmpHome::new(
-                tempfile::tempdir().expect("tmp").keep(),
-            )))
-            .with_sound_player(Arc::new(NoopPlayer))
-            .with_memory(memory)
-            .with_themes(themes)
-            .with_preset_store(preset_store)
-            .with_settings_storage(Arc::new(tasty_settings::FileSettingsStorage))
-            .build()
-            .expect("test AppServices");
+        let core = crate::adapters::ipc::handler::cli_entry_tests::test_core();
         (core, engine_session)
     }
 
@@ -217,13 +201,11 @@ pub(super) mod tests {
                 dispatch_origin: crate::file::dispatch::FileDispatchOrigin::User,
                 ignore_size_limit: false,
                 run: None,
+                result_place: Default::default(),
             },
         );
 
-        let picker = state
-            .dialogs
-            .file_handler_picker
-            .as_ref()
+        let picker = crate::adapters::ui::popup::file_handler_picker::opened_picker(&mut state)
             .expect("picker popup should open with fallback candidates, not stay empty");
         assert!(
             !picker.candidates.is_empty(),
@@ -268,6 +250,7 @@ pub(super) mod tests {
                 dispatch_origin: crate::file::dispatch::FileDispatchOrigin::Agent,
                 ignore_size_limit: false,
                 run: None,
+                result_place: Default::default(),
             },
         );
 

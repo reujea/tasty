@@ -27,8 +27,28 @@ impl App {
                 _ => None,
             };
             if let Some(kind) = kind {
+                // 창을 지정한 포인터 주입의 좌표는 그 창 전체 기준만 받는다. 메인 창이어도 `surface_id` 를 함께 주면
+                // 거절한다.
+                if matches!(kind, EguiInjection::Pointer)
+                    && cmd
+                        .request
+                        .params
+                        .get("surface_id")
+                        .is_some_and(|v| !v.is_null())
+                {
+                    return super::debug_egui_window::reject_surface_with_window(cmd);
+                }
+                // 메인 창이면 ID 를 생략한 주입과 같은 진입(입력 몫 끊기)을 거친다. 보조 창만 큐에 바로 넣는다.
+                if let Some((window, wid)) = self.debug_main_window_by_id(&cmd.request.params) {
+                    return self.ipc_step_main_window(cmd, window, Some(wid));
+                }
                 return self.ipc_handle_debug_egui_to_window(cmd, kind);
             }
+        }
+        // 붙여넣기·복사·잘라내기 주입은 창을 지정하지 않아도 App이 메인 창을 고른다.
+        #[cfg(feature = "gui")]
+        if cmd.request.method == "debug.inject_egui_clipboard" {
+            return self.ipc_handle_debug_egui_clipboard(cmd);
         }
         // 보조 창까지 나열하려면 App 의 창 목록이 필요하다.
         #[cfg(feature = "gui")]
@@ -40,6 +60,16 @@ impl App {
         if cmd.request.method == "debug.toast" {
             return self.ipc_handle_debug_toast(cmd);
         }
+        // WebView는 창마다 view가 가진다. 그림과 문서 값을 파일로 남긴다.
+        #[cfg(feature = "gui")]
+        if cmd.request.method == "debug.webview.snapshot" {
+            return self.ipc_handle_debug_webview_snapshot(cmd);
+        }
+        // 다운로드 대기 상태는 App 의 attach 세션과 함께 움직인다.
+        #[cfg(feature = "gui")]
+        if cmd.request.method.starts_with("debug.remote_download.") {
+            return self.ipc_handle_debug_remote_download(cmd);
+        }
         // 설정에 한정하지 않고 현재 활성 모달을 닫는다.
         #[cfg(feature = "gui")]
         if cmd.request.method == "debug.modal.close_request" {
@@ -48,8 +78,8 @@ impl App {
         // 임의 Lua 실행은 debug 전용이며 헤드리스와 같은 함수를 사용한다.
         if cmd.request.method == "debug.lua.eval" {
             let id = cmd.request.id.clone().unwrap_or(serde_json::Value::Null);
-            let response =
-                crate::app::services::lua_eval(self.lua_engine.as_ref(), id, &cmd.request.params);
+            let lua = crate::app::dispatch::lua_commands::lua_send!(self);
+            let response = crate::app::services::lua_eval(lua.as_ref(), id, &cmd.request.params);
             send_response(&cmd.response_tx, response);
             return IpcStep::Handled;
         }
@@ -77,14 +107,19 @@ impl App {
         if cmd.request.method.starts_with("debug.popup.") {
             let id = cmd.request.id.clone().unwrap_or(serde_json::Value::Null);
             let response = match cmd.request.method.as_str() {
-                "debug.popup.list" => {
-                    host_ipc::handler::popup::handle_list(self.plugin_manager.as_ref(), id)
-                }
-                "debug.popup.open" => host_ipc::handler::popup::handle_open(
-                    self.plugin_manager.as_mut(),
+                "debug.popup.list" => host_ipc::handler::popup::handle_list(
+                    self.plugin_manager.as_ref(),
                     id,
-                    &cmd.request.params,
+                    |instance| {
+                        self.engines().sessions().find_map(|(state, _)| {
+                            match state.popups.plugin_scope(instance)? {
+                                crate::adapters::ui::popup::PopupScope::Surface(sid) => Some(*sid),
+                                _ => None,
+                            }
+                        })
+                    },
                 ),
+                "debug.popup.open" => self.debug_popup_open(&cmd.request.params, id),
                 // 공통 닫기 큐를 거쳐 자식 파일 피커도 정리한다.
                 "debug.popup.close" => {
                     match params::read_int::<u64>(&cmd.request.params, "instance_id") {
@@ -119,11 +154,14 @@ impl App {
         }
         // 배너는 매니저와 소유 창 상태를 함께 갱신한다.
         #[cfg(feature = "gui")]
-        if cmd.request.method.starts_with("debug.plugin_banner.") {
+        if matches!(
+            cmd.request.method.as_str(),
+            "debug.banner.open" | "debug.banner.close_instance"
+        ) {
             let id = cmd.request.id.clone().unwrap_or(serde_json::Value::Null);
             let params = &cmd.request.params;
             let response = match cmd.request.method.as_str() {
-                "debug.plugin_banner.open" => {
+                "debug.banner.open" => {
                     // 범위 밖 값을 잘라 다른 surface ID로 바꾸지 않는다.
                     let sid = match params::read_u32(params, "surface_id") {
                         Ok(v) => v,
@@ -139,7 +177,11 @@ impl App {
                         (Some(bid), Some(sid)) => {
                             let bid = bid.to_string();
                             // debug 요청은 소유자 검사를 생략하되 실제 소유 플러그인으로 연다.
-                            match self.open_plugin_banner(None, &bid, sid) {
+                            match self.open_plugin_banner(
+                                None,
+                                &bid,
+                                tasty_plugin_protocol::BannerTarget::Surface(sid),
+                            ) {
                                 Ok(iid) => host_ipc::protocol::JsonRpcResponse::success(
                                     id,
                                     serde_json::json!({ "instance_id": iid }),
@@ -153,24 +195,22 @@ impl App {
                         ),
                     }
                 }
-                "debug.plugin_banner.close" => match params::read_int::<u64>(params, "instance_id")
-                {
-                    Err(msg) => host_ipc::protocol::JsonRpcResponse::invalid_params(id, &msg),
-                    Ok(Some(iid)) => {
-                        let closed = self.close_plugin_banner(
-                            iid,
-                            tasty_plugin_protocol::BannerCloseReason::PluginRequest,
-                        );
-                        host_ipc::protocol::JsonRpcResponse::success(
+                "debug.banner.close_instance" => {
+                    match params::read_int::<u64>(params, "instance_id") {
+                        Err(msg) => host_ipc::protocol::JsonRpcResponse::invalid_params(id, &msg),
+                        Ok(Some(iid)) => {
+                            let closed = self.debug_close_banner(iid);
+                            host_ipc::protocol::JsonRpcResponse::success(
+                                id,
+                                serde_json::json!({ "closed": closed }),
+                            )
+                        }
+                        Ok(None) => host_ipc::protocol::JsonRpcResponse::invalid_params(
                             id,
-                            serde_json::json!({ "closed": closed }),
-                        )
+                            "Missing 'instance_id'",
+                        ),
                     }
-                    Ok(None) => host_ipc::protocol::JsonRpcResponse::invalid_params(
-                        id,
-                        "Missing 'instance_id'",
-                    ),
-                },
+                }
                 other => host_ipc::protocol::JsonRpcResponse::method_not_found(id, other),
             };
             send_response(&cmd.response_tx, response);
@@ -363,6 +403,66 @@ impl App {
         )
     }
 
+    /// 창 범위 팝업은 `window_id`(창이 하나면 생략 가능)의 창에 결속한다. 고를 창이 없으면 열지 않는다.
+    #[cfg(feature = "gui")]
+    fn debug_popup_open(
+        &mut self,
+        params: &serde_json::Value,
+        id: serde_json::Value,
+    ) -> host_ipc::protocol::JsonRpcResponse {
+        use crate::plugin_bridge::popup_scope;
+        let asked = params::read_int::<u32>(params, "surface_id").ok().flatten();
+        let asked_exists = asked.is_some_and(|sid| self.find_main_with_surface(sid).is_some());
+        let plugin_id = params
+            .get("plugin_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let popup_id = params
+            .get("popup_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let window_decl = self
+            .plugin_manager
+            .as_ref()
+            .and_then(|m| popup_scope::declared_popup_scope(m, plugin_id, popup_id))
+            == Some(crate::plugin::manifest::PopupScopeDecl::Window);
+        let window = if window_decl {
+            match self.pick_debug_window(params) {
+                Ok(w) => Some(w),
+                Err((code, msg)) => {
+                    return host_ipc::protocol::JsonRpcResponse::error(id, code, msg);
+                }
+            }
+        } else {
+            None
+        };
+        let response = host_ipc::handler::popup::handle_open(
+            self.plugin_manager.as_mut(),
+            id,
+            params,
+            |sid| asked == Some(sid) && asked_exists,
+        );
+        // 열었으면 (plugin, popup) 마다 하나인 인스턴스를 매니저에서 찾는다. 응답 본문은 다시 읽지 않는다.
+        let opened = response
+            .error
+            .is_none()
+            .then(|| {
+                self.plugin_manager
+                    .as_ref()?
+                    .find_open_popup_instance(plugin_id, popup_id)
+            })
+            .flatten();
+        if let (Some(w), Some(instance_id), Some(mgr)) = (
+            window.or_else(|| asked.and_then(|sid| self.find_main_with_surface(sid))),
+            opened,
+            self.plugin_manager.as_mut(),
+        ) && let Some(main) = self.view.views.get_mut(&w).and_then(|v| v.as_main_mut())
+        {
+            popup_scope::mount_opened_popup(&mut main.state, mgr, instance_id, asked);
+        }
+        response
+    }
+
     /// MainView ID를 해석한다. 캡처와 달리 모달·preset은 대상이 아니다.
     /// ID가 없을 때 포커스를 쓰지 않고 MainView가 하나인 경우만 선택한다.
     fn pick_debug_window(
@@ -375,7 +475,7 @@ impl App {
             .view
             .views
             .iter()
-            .filter(|(_, w)| w.as_main().is_some())
+            .filter(|(_, w)| crate::view::main::role::RoleScope::Workspace.admits(w.window_role()))
             .map(|(id, _)| *id)
             .collect();
         match requested {

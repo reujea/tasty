@@ -4,9 +4,13 @@
 //! 부작용을 내지 않도록 로그 파일·memory.db·저널·설정 저장·플러그인·테마·IPC·트레이를 만들지 않고,
 //! 창과 GPU만 만들어 기존 부팅 오류 화면을 보여 준다. 종료는 실패 코드 1이다.
 //! App을 만들지 못했을 때도 같은 화면으로 실행을 막는다.
+//!
+//! 화면의 복사는 다른 창처럼 공통 복사 함수로 쓰고 토스트로 결과를 보인다. App 루프가 없으므로
+//! egui repaint 요청과 네이티브 Wayland 선택의 큐는 이 루프가 직접 처리한다.
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -21,9 +25,7 @@ const EXIT_CODE: u8 = 1;
 
 /// "이미 사용 중인 홈" 문구. body에 사용 중인 홈의 실제 경로를 넣고, 같은 내용을 로그에도 남긴다.
 pub(crate) fn error_info(home: &Path) -> BootErrorInfo {
-    let title = crate::i18n::t("boot.home_in_use.title").to_string();
-    let body = crate::i18n::t_fmt("boot.home_in_use.body", &home.display().to_string());
-    let hint = crate::i18n::t("boot.home_in_use.hint").to_string();
+    let (title, body, hint) = crate::boot::home_lock::home_in_use_text(home);
     tracing::error!("boot refused: data home in use\n{title}\n{body}\n{hint}");
     BootErrorInfo { title, body, hint }
 }
@@ -54,6 +56,9 @@ pub(crate) fn run_screen_on(
         instance: Arc::new(crate::app::new_gpu_instance()),
         window: None,
         gpu: None,
+        clipboard: None,
+        toasts: crate::adapters::ui::ToastManager::new(),
+        repaint_at: None,
     };
     event_loop.run_app(&mut screen)?;
     Ok(std::process::ExitCode::from(EXIT_CODE))
@@ -65,6 +70,12 @@ struct HomeInUseScreen {
     instance: Arc<wgpu::Instance>,
     window: Option<Arc<Window>>,
     gpu: Option<GpuState>,
+    /// Made on the first copy, with the event loop's display so a native Wayland start writes the
+    /// system selection.
+    clipboard: Option<crate::clipboard::terminal::TerminalClipboard>,
+    toasts: crate::adapters::ui::ToastManager,
+    /// A delayed egui repaint (a toast fading out) not yet due.
+    repaint_at: Option<Instant>,
 }
 
 impl HomeInUseScreen {
@@ -75,14 +86,17 @@ impl HomeInUseScreen {
         tracing::error!("boot error shown without a window: {shown}");
     }
 
-    fn create_gpu(&self, window: &Arc<Window>) -> anyhow::Result<GpuState> {
+    fn create_gpu(&mut self, window: &Arc<Window>) -> anyhow::Result<GpuState> {
         // 설정 파일은 읽기만 한다. 정규화 결과를 저장하는 일반 부팅과 달리 쓰지 않는다.
+        // 읽지 못하면 기본값이라 토스트 수명도 기본 수명이다.
         let settings = crate::settings::Settings::load();
+        self.toasts
+            .set_lifetime_ms(settings.overlay.toast_duration_ms);
         let theme_runtime = tasty_themes::ThemeRuntime {
             ui_zoom: settings.appearance.ui_scale_factor(),
             ..settings.theme_runtime()
         };
-        pollster::block_on(async {
+        let mut gpu = pollster::block_on(async {
             let adapter = Arc::new(crate::app::select_gpu_adapter(&self.instance, window).await?);
             GpuState::new_shared(
                 &self.instance,
@@ -94,14 +108,33 @@ impl HomeInUseScreen {
                 self.proxy.clone(),
             )
             .await
-        })
+        })?;
+        // 입력칸의 편집 바인딩은 읽은 설정을 따른다. 읽지 못하면 기본 바인딩이다.
+        gpu.set_edit_bindings(Some(
+            crate::adapters::ui::input::edit_key::EditBindings::from_settings(
+                &settings.keybindings,
+            ),
+        ));
+        Ok(gpu)
     }
 
     fn render(&mut self, event_loop: &ActiveEventLoop) {
         let (Some(gpu), Some(window)) = (&mut self.gpu, &self.window) else {
             return;
         };
-        match gpu.render_boot_error(window, &self.info) {
+        let result = gpu.render_boot_error(window, &self.info, &mut self.toasts);
+        if gpu.has_egui_copy() {
+            let clipboard = self.clipboard.get_or_insert_with(|| {
+                crate::clipboard::terminal::TerminalClipboard::new(
+                    window,
+                    Some(event_loop.owned_display_handle()),
+                )
+            });
+            if crate::clipboard::copy::copy_egui_text(gpu, clipboard, &mut self.toasts) {
+                window.request_redraw();
+            }
+        }
+        match result {
             Ok(true) => event_loop.exit(),
             Ok(false) => {}
             Err(e) => tracing::warn!("home-in-use screen render failed: {e}"),
@@ -166,11 +199,51 @@ impl ApplicationHandler<AppEvent> for HomeInUseScreen {
             _ => {}
         }
         if let (Some(gpu), Some(window)) = (&mut self.gpu, &self.window) {
-            gpu.handle_egui_event(window, &event);
+            gpu.handle_egui_event_with_edit_keys(window, &event);
             // RedrawRequested에서 다시 요청하면 유휴 상태에도 렌더가 계속 반복된다.
             if !matches!(event, WindowEvent::RedrawRequested) {
                 window.request_redraw();
             }
         }
+    }
+
+    /// egui's repaint requests (a toast fading) come as events, as in App.
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
+        match event {
+            AppEvent::EguiRepaint { .. } => {
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            AppEvent::EguiRepaintAfter { at, .. } => {
+                self.repaint_at = Some(self.repaint_at.map_or(at, |cur| cur.min(at)));
+            }
+            _ => {}
+        }
+    }
+
+    /// Draws a delayed repaint once due and keeps the Wayland selection's queue running, then
+    /// sleeps until the next of the two.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let sending = self
+            .clipboard
+            .as_mut()
+            .is_some_and(|clipboard| clipboard.pump_selection());
+        let now = Instant::now();
+        if self.repaint_at.is_some_and(|at| at <= now) {
+            self.repaint_at = None;
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
+        let poll_at = sending.then(|| now + crate::app::timers::PENDING_MENU_POLL_INTERVAL);
+        let wake = match (self.repaint_at, poll_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        event_loop.set_control_flow(match wake {
+            Some(at) => winit::event_loop::ControlFlow::WaitUntil(at),
+            None => winit::event_loop::ControlFlow::Wait,
+        });
     }
 }

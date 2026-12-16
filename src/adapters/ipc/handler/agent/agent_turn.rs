@@ -14,7 +14,11 @@ use crate::runtime::engine_access::EngineMut;
 
 use super::{reply_task, task_id_param, workspace_id_param};
 
-fn required_str<'a>(params: &'a Value, key: &str, id: &Value) -> Result<&'a str, JsonRpcResponse> {
+pub(super) fn required_str<'a>(
+    params: &'a Value,
+    key: &str,
+    id: &Value,
+) -> Result<&'a str, JsonRpcResponse> {
     params.get(key).and_then(|v| v.as_str()).ok_or_else(|| {
         JsonRpcResponse::invalid_params(id.clone(), format!("Missing required '{key}'"))
     })
@@ -35,7 +39,7 @@ fn start_prompt(params: &Value) -> StartPrompt {
 }
 
 /// 세션 토큰의 agent id(`<provider>_s<surface>`)에서 세션 surface 를 읽는다.
-fn session_surface(agent_id: &str) -> Option<u32> {
+pub(super) fn session_surface(agent_id: &str) -> Option<u32> {
     let (_, surface) = agent_id.rsplit_once("_s")?;
     surface.parse().ok()
 }
@@ -197,6 +201,16 @@ mod tests {
         assert_eq!(
             start_prompt(&json!({ "prompt_seen": true, "attempt_marker": "ab" })),
             StartPrompt::Seen(Some("ab".into()))
+        );
+    }
+
+    /// 작업 실행기가 붙이는 회차 표지와 플러그인 계약의 표지가 같다. `tasty-agent`는 계층 규칙상
+    /// protocol에 의존하지 않아 값을 따로 두므로, 둘을 다 의존하는 여기서 대조한다.
+    #[test]
+    fn the_host_marker_prefix_is_the_protocol_contract() {
+        assert_eq!(
+            tasty_agent::task::agent::ATTEMPT_MARKER_PREFIX,
+            tasty_plugin_protocol::task_turn::ATTEMPT_MARKER_PREFIX
         );
     }
 

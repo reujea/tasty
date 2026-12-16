@@ -52,6 +52,19 @@ pub struct TitlebarProps<'a> {
     // 이유: 이 필드를 읽는 곳이 Windows 캡션 버튼의 글리프 토글뿐이다(위).
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub maximized: bool,
+    /// 창 버튼이 키보드 포커스 표시를 갖는 창이다(Linux 설정창). 참이면 포커스를 받은 버튼에 포커스 링을 그리고,
+    /// 이름 툴팁을 디자인 시스템 Tooltip으로 버튼 아래 오른쪽 끝 맞춤에 hover와 포커스 때 띄운다.
+    /// 메인 창은 키 입력이 터미널로 가서 거짓이고, 그때 창 버튼은 포인터만 받아 Tab 순회에 들지 않는다. 드래그 영역은
+    /// 두 창 모두 포인터만 받는다(설정창 정본도 Tab 정지점은 닫기 버튼뿐이다).
+    pub keyboard_focus: bool,
+    /// 빈 영역 드래그가 시작된 패스에 왼쪽 버튼만 눌려 있을 때만 창 이동으로 보고한다(Linux 설정창, 디자인 정본은
+    /// 왼쪽 드래그만 이동이다). 거짓이면 어느 버튼의 드래그든 이동이다(메인 창).
+    pub primary_drag_only: bool,
+    /// 이번 패스의 키 주인이 팝업이다(Linux 설정창). 참이면 창 버튼이 Tab 포커스를 받지 않아, 팝업이 닫힌 뒤
+    /// Space·Enter가 그 포커스로 버튼을 누르지 않는다.
+    // 이유: 참으로 넘기는 곳이 Linux 설정창뿐이고, 이 값을 읽는 Linux DE 버튼도 Linux 빌드에만 그려진다.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub popup_owns_keys: bool,
 }
 
 /// titlebar view 가 보고하는 사용자 의도. wrapper 가 winit window 조작 / app 이벤트로 변환.
@@ -81,9 +94,14 @@ pub struct TitlebarDrawResult {
     pub resize_priority_hovered: bool,
     /// 이번 프레임의 닫기 버튼 영역. 저장이 멈춘 동안에도 이 버튼은 포인터를 받는다.
     pub close_rect: Option<egui::Rect>,
+    /// 이번 프레임 타이틀바 패널의 배치 영역(논리 좌표). 아래 변은 작업 영역의 위 변이다.
+    pub panel_rect: egui::Rect,
 }
 
-/// 상단 바와 창 버튼을 그린다. 버튼·macOS 네이티브 버튼 영역은 드래그에서 제외한다.
+/// 제목 줄 빈 영역(창 이동)의 egui id 이름. 창 가장자리 판정이 이 영역을 위젯으로 보지 않게 한다.
+pub const DRAG_AREA_ID: &str = "tasty_titlebar_drag";
+
+/// 타이틀바와 창 버튼을 그린다. 버튼·macOS 네이티브 버튼 영역은 드래그에서 제외한다.
 pub fn draw_titlebar_view(ctx: &egui::Context, props: &TitlebarProps) -> TitlebarDrawResult {
     let th = props.theme;
     let mut actions = Vec::new();
@@ -96,7 +114,7 @@ pub fn draw_titlebar_view(ctx: &egui::Context, props: &TitlebarProps) -> Titleba
         th.titlebar_bg_inactive()
     };
 
-    egui::TopBottomPanel::top("tasty_titlebar")
+    let panel = egui::TopBottomPanel::top("tasty_titlebar")
         .exact_height(props.height)
         .frame(egui::Frame::new().fill(bg.to_egui()))
         .show_separator_line(false)
@@ -148,12 +166,17 @@ pub fn draw_titlebar_view(ctx: &egui::Context, props: &TitlebarProps) -> Titleba
                 );
                 let resp = ui.interact(
                     drag_rect,
-                    egui::Id::new("tasty_titlebar_drag"),
-                    egui::Sense::click_and_drag(),
+                    egui::Id::new(DRAG_AREA_ID),
+                    egui::Sense::CLICK.union(egui::Sense::DRAG),
                 );
+                let drag_started = if props.primary_drag_only {
+                    resp.drag_started() && only_primary_down(ui)
+                } else {
+                    resp.drag_started()
+                };
                 if resp.double_clicked() {
                     actions.push(TitlebarAction::ToggleMaximize);
-                } else if resp.drag_started() {
+                } else if drag_started {
                     actions.push(TitlebarAction::StartDrag);
                 }
             }
@@ -172,7 +195,20 @@ pub fn draw_titlebar_view(ctx: &egui::Context, props: &TitlebarProps) -> Titleba
         actions,
         resize_priority_hovered,
         close_rect,
+        panel_rect: panel.response.rect,
     }
+}
+
+/// 지금 왼쪽 버튼만 눌려 있는지. egui는 드래그 후보를 만든 누름의 버튼을 공개하지 않으므로, 설정창 제목 줄은
+/// 드래그가 시작된 패스에 다른 버튼(오른쪽·가운데·추가 버튼)이 하나라도 눌려 있으면 이동하지 않는다.
+fn only_primary_down(ui: &egui::Ui) -> bool {
+    use egui::PointerButton as B;
+    ui.input(|i| {
+        i.pointer.button_down(B::Primary)
+            && [B::Secondary, B::Middle, B::Extra1, B::Extra2]
+                .into_iter()
+                .all(|b| !i.pointer.button_down(b))
+    })
 }
 
 /// DE 가변 버튼 클러스터를 측면에 그리고, 차지한 strip 폭(logical px)을 반환한다.
@@ -215,9 +251,29 @@ fn draw_window_buttons(
             WindowButton::Maximize => crate::i18n::t("titlebar.maximize"),
             WindowButton::Close => crate::i18n::t("titlebar.close"),
         };
-        let resp = ui
-            .interact(btn_rect, id, egui::Sense::click())
-            .on_hover_text(label);
+        let sense = if props.keyboard_focus && !props.popup_owns_keys {
+            egui::Sense::click()
+        } else {
+            egui::Sense::CLICK
+        };
+        let resp = ui.interact(btn_rect, id, sense);
+        let resp = if props.keyboard_focus {
+            let shown = tasty_ui_widgets::tooltip_hover_delay_elapsed(
+                ui.ctx(),
+                th,
+                resp.id,
+                resp.hovered(),
+            ) || resp.has_focus();
+            if shown {
+                tasty_ui_widgets::Tooltip::new(label)
+                    .id_source(("tasty_titlebar_btn_tooltip", resp.id))
+                    .below_end(ui.ctx(), th, btn_rect)
+                    .show(ui, th, btn_rect);
+            }
+            resp
+        } else {
+            resp.on_hover_text(label)
+        };
         *hovered |= resp.hovered();
 
         let is_close = matches!(button, WindowButton::Close);
@@ -251,7 +307,25 @@ fn draw_window_buttons(
             th.titlebar_fg_inactive()
         };
         let stroke = egui::Stroke::new(th.border_width.value(), fg.to_egui());
-        draw_button_glyph(ui.painter(), center, d, &button, stroke);
+        draw_button_glyph(
+            ui.painter(),
+            center,
+            th.titlebar_window_glyph_size().value() * 0.5,
+            &button,
+            stroke,
+        );
+        if props.keyboard_focus && resp.has_focus() {
+            // 버튼 둘레에서 focus-ring-offset만큼 띄운 focus-ring-width 링. 띄움은 버튼처럼 UI 배율 밖이고 링 굵기
+            // (focus_ring_width)는 배율을 받는다.
+            // epaint 원 획은 반지름 바깥으로 그리므로 반지름은 링의 안쪽 변이다.
+            let ring = th.focus_ring_width.value();
+            let offset = th.focus_ring_offset.value();
+            ui.painter().circle_stroke(
+                center,
+                d * 0.5 + offset,
+                egui::Stroke::new(ring, th.border_focus().to_egui()),
+            );
+        }
 
         if resp.clicked() {
             actions.push(match button {
@@ -267,15 +341,15 @@ fn draw_window_buttons(
     strip_w
 }
 
-/// 버튼 글리프(min=가로선, max=사각형, close=×)를 중심 기준으로 그린다.
+/// 버튼 글리프(min=가로선, max=사각형, close=×)를 중심 기준으로 그린다. `g`는 중심에서 각 변까지의 거리로
+/// titlebar-window-glyph-size의 절반이다.
 fn draw_button_glyph(
     painter: &egui::Painter,
     center: egui::Pos2,
-    d: f32,
+    g: f32,
     button: &WindowButton,
     stroke: egui::Stroke,
 ) {
-    let g = d * 0.22; // 글리프 반경(중심에서의 extent)
     match button {
         WindowButton::Minimize => {
             painter.line_segment(
@@ -306,5 +380,102 @@ fn draw_button_glyph(
                 stroke,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `props` 타이틀바만 그린 패스를 12번 돌리며 첫 패스 뒤마다 Tab을 넣고, 패스마다 egui 포커스를 모은다.
+    fn focus_per_tab(props: &TitlebarProps) -> Vec<Option<egui::Id>> {
+        let ctx = egui::Context::default();
+        (0..12)
+            .map(|k| {
+                let events = if k == 0 {
+                    Vec::new()
+                } else {
+                    vec![egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::default(),
+                    }]
+                };
+                drop(ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 400.0),
+                        )),
+                        focused: true,
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        drop(draw_titlebar_view(ctx, props));
+                    },
+                ));
+                ctx.memory(|m| m.focused())
+            })
+            .collect()
+    }
+
+    /// 메인 창 타이틀바(keyboard_focus 거짓)는 키보드 정지점이 아니다. 드래그 영역과 창 버튼이 모두 그려진 줄에 Tab을
+    /// 여러 번 넣어도 egui 포커스가 생기지 않는다. 키 입력은 터미널로 간다.
+    #[test]
+    fn tab_never_stops_on_the_main_window_titlebar() {
+        let theme = tasty_themes::mocha_fallback();
+        let props = TitlebarProps {
+            theme: &theme,
+            active: true,
+            height: theme.titlebar_height.value(),
+            left_inset: 0.0,
+            controls: Some(TitlebarControls {
+                buttons: vec![
+                    WindowButton::Minimize,
+                    WindowButton::Maximize,
+                    WindowButton::Close,
+                ],
+                side: ControlSide::Right,
+            }),
+            maximized: false,
+            keyboard_focus: false,
+            primary_drag_only: false,
+            popup_owns_keys: false,
+        };
+        for (k, focused) in focus_per_tab(&props).into_iter().enumerate() {
+            assert_eq!(focused, None, "pass {k}");
+        }
+    }
+
+    /// 설정창 타이틀바(keyboard_focus 참, 닫기 버튼 하나)에서 Tab이 멈추는 곳은 닫기 버튼뿐이다. 링이 없는 드래그
+    /// 영역에는 멈추지 않는다(정본 settings-titlebar-linux). 설정창 제목 줄은 Linux에만 있다.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tab_stops_only_on_the_settings_titlebar_close_button() {
+        let theme = tasty_themes::mocha_fallback();
+        let props = TitlebarProps {
+            theme: &theme,
+            active: true,
+            height: theme.titlebar_height.value(),
+            left_inset: 0.0,
+            controls: Some(super::super::close_only_controls()),
+            maximized: false,
+            keyboard_focus: true,
+            primary_drag_only: true,
+            popup_owns_keys: false,
+        };
+        let stops = focus_per_tab(&props);
+        let drag = egui::Id::new(DRAG_AREA_ID);
+        assert!(!stops.contains(&Some(drag)), "{stops:?}");
+        // 정지점이 하나뿐이면 egui Tab은 그 버튼과 포커스 없음을 번갈아 오간다.
+        let held: Vec<_> = stops.iter().flatten().collect();
+        assert!(!held.is_empty(), "Tab reaches the close button: {stops:?}");
+        assert!(
+            held.windows(2).all(|w| w[0] == w[1]),
+            "one stop only: {stops:?}"
+        );
     }
 }

@@ -60,6 +60,7 @@ Port / Proto / Address / Process / Workspace / Tab / State.
 - 헤더 우측 컬럼 아이콘 버튼을 누르면 컬럼 목록 팝업이 열리고, 컬럼별 체크박스로 표시/숨김을 토글한다 (예: System scope 에서 의미가 옅은 Workspace / Tab 숨김).
 - **Port 는 식별 / 기본 정렬 컬럼이라 항상 표시**(체크박스 잠금) — 전부 숨김이 구조적으로 불가능하다.
 - 표시 상태는 `egui::Memory` 에 영속하여 팝업을 닫았다 열어도 유지된다. (per-column 값 필터가 아니라 컬럼 전체의 표시/숨김이다.)
+- 키: 체크박스는 Tab 순서에서 컬럼 버튼 바로 뒤, Refresh 앞에 든다. 잠긴 Port 체크박스와 팝업 영역 자체는 건너뛴다. 첫 Escape 는 팝업만 닫고 포커스를 컬럼 버튼으로 돌리며, 다음 Escape 가 창을 닫는다. 순서와 두 단계는 `port_scanner.rs` 시험 `tab_walks_the_header_and_the_column_chooser_in_screen_order`·`the_first_escape_closes_the_chooser_onto_columns_and_the_second_closes_the_scanner` 가 잰다.
 
 ### 상태 필터 (state filter, 기본 LISTEN-only)
 
@@ -82,13 +83,14 @@ Port / Proto / Address / Process / Workspace / Tab / State.
 ### 헤더 / footer 구성
 
 - **헤더**: leading 포트 아이콘 + 제목 + accent Tag(`{listening} listening` / `scanning…`) + 검색 입력 + 컬럼 chooser 아이콘 버튼 + Refresh 아이콘 버튼(상시 노출, 현재 scope 재스캔) + close(`×`).
+  - 오른쪽 묶음(검색 입력 · 컬럼 chooser · Refresh · close)은 크기를 지키며 먼저 오른쪽 끝에 놓이고, 화면 순서대로 Tab 이 지난다. 왼쪽 묶음(아이콘 · 제목 · Tag)은 남은 폭에 잘려 좁은 창에서 끝이 잘린다(말줄임 없음). 시험 `the_narrow_header_keeps_the_right_cluster_and_clips_the_left_group`.
 - **필터 행**: 좌측 `Show all (system-wide)` 체크박스 + 우측 상태 필터 funnel 버튼.
 - **footer**: 카운터(`{shown} of {total} ports`) + `Copy address`(행 미선택 시 disabled) + `Close`. popup 하단 고정.
 
 ### 행 선택 / 주소 복사
 
 - 행을 클릭하면 선택(강조)되고, 같은 행을 다시 클릭하면 해제된다(`selected_port`, `egui::Memory` 영속). 셀 글자(주소·프로세스명 등) 위에서도 동일하게 행 선택이 잡힌다 — 대신 셀 텍스트를 드래그로 선택·복사할 수는 없다([`tasty-ui-widgets` — 본체·갤러리 공유 UI primitive](../../architecture/ui-widgets-crate.md), 대체는 아래 `Copy address`).
-- footer `Copy address` 는 선택 행의 `host:port`(IPv6 는 `[..]` bracket)를 클립보드에 복사한다(egui platform-output copy → `handle_platform_output`).
+- footer `Copy address` 는 선택 행의 `host:port`(IPv6 는 `[..]` bracket)를 클립보드에 복사한다(egui 복사 출력 → [텍스트 복사의 공통 경로](../clipboard/index.md#텍스트-복사의-공통-경로)). 성공하면 창 범위 `toast.copied` 토스트가 뜬다.
 
 ## 인터페이스
 
@@ -148,7 +150,7 @@ Port / Proto / Address / Process / Workspace / Tab / State.
 - **팝업 프레임**: 660×520 (디자인 원본), headless.
 - **헤더 행**: leading 포트 아이콘 + 제목 "Listening ports" + accent Tag(`{listening} listening` / `scanning…`) + 단일 라인 검색 입력 + 컬럼 chooser 아이콘 버튼 + Refresh 아이콘 버튼(상시 노출) + close(`×`).
 - **필터 행**: 좌측 `Show all (system-wide)`(ko `전체 보기`) 체크박스 — scope 토글 (Tasty ↔ System) + 우측 상태 필터 funnel 버튼.
-- **즐겨찾기 섹션**: 필터 행과 테이블 사이, 항상 노출(높이 제한 — 캡션 22px + 리스트 최대 112px). 좌측 "Favorites"(+개수) / 우측 "system-wide". 0개면 흐린 별(37%) + 안내 문구 1행. 1개 이상이면 행마다 별(항상 on, 클릭 시 제거) · `{addr}:{port}`(mono) · `{process} · {pid}`(+workspace) 또는 "not running" · 우측 상태 배지(LISTEN → running+pulse, 그 외 매칭 → waiting, 매칭 없음 → idle+`NONE`). 5행 초과 시 스크롤.
+- **즐겨찾기 섹션**: 필터 행과 테이블 사이, 항상 노출(높이 제한 — 캡션 22px + 리스트 최대 112px). 좌측 "Favorites"(+개수) / 우측 "system-wide". 0개면 흐린 별(`glyph-dim`, 투명도 배수 없음) + 안내 문구 1행. 1개 이상이면 행마다 별(항상 on, 클릭 시 제거) · `{addr}:{port}`(mono) · `{process} · {pid}`(+workspace) 또는 "not running" · 우측 상태 배지(LISTEN → running+pulse, 그 외 매칭 → waiting, 매칭 없음 → idle+`NONE`). 5행 초과 시 스크롤.
 - **컬럼 chooser 팝업**: 헤더 컬럼 아이콘 버튼 클릭 시 열린다. 컬럼별 체크박스로 표시/숨김 토글. Port 는 잠금(항상 표시). leading fav 컬럼은 chooser 대상이 아니다(항상 표시).
 - **테이블 (leading fav 컬럼 + 최대 7컬럼)**: 별(28px, 헤더 라벨 없음, 클릭 시 즐겨찾기 토글) + Port / Proto / Address / Process / Workspace / Tab / State (chooser 로 숨긴 컬럼은 제외).
   - 각 컬럼 최소폭 보유 — 보이는 컬럼 최소폭 합 > 본문 폭이면 본문이 **가로 스크롤**(말줄임 대신). sticky 헤더는 본문과 수평 동기 이동.

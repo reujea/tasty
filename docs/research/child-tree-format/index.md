@@ -1,6 +1,6 @@
 # 그래프 형식 측정
 
-AI 에이전트가 child 트리와 DAG를 어떤 텍스트 형식으로 받을 때 정확하고 싸게 읽는지 측정한다. AI가 읽는 그래프 텍스트의 기본 형식을 트리와 DAG에 하나로 통일할 때 쓸 근거 자료다. 측정 결과는 권고이며 기본 형식을 정하지 않는다. 확정은 사용자가 한다. 이 측정은 제품 동작을 바꾸지 않는다. 기존 `--format json`과 `--format dot` 출력과 사람이 보는 그래프 화면과는 무관하다. 폴더 이름은 측정이 트리만 다루던 때의 경로를 유지한다.
+AI 에이전트가 child 트리와 DAG를 어떤 텍스트 형식으로 받을 때 정확하고 싸게 읽는지 측정한다. AI가 읽는 그래프 텍스트의 기본 형식을 트리와 DAG에 하나로 통일할 때 쓸 근거 자료다. 측정 결과는 권고이며 기본 형식을 정하지 않는다. 확정은 사용자가 한다. 기본 형식은 사용자가 부모 ID 표로 정했다([정한 형식](#정한-형식)). 이 측정은 제품 동작을 바꾸지 않는다. 기존 `--format json`과 `--format dot` 출력과 사람이 보는 그래프 화면과는 무관하다. 폴더 이름은 측정이 트리만 다루던 때의 경로를 유지한다.
 
 - [설계와 판정 규칙](rules.md): 형식, 그래프, 질문, 프롬프트, 채점, 호출 명령, 규모 축소, 판정식
 
@@ -48,6 +48,8 @@ AI 에이전트가 child 트리와 DAG를 어떤 텍스트 형식으로 받을 �
 | 공개 패턴 검사 | `python3 -B scripts/child-tree-format/check_anonymity.py --public-only` | 0 위반 없음, 1 위반, 2 판정 불가 |
 | 요약 생성과 대조 | `python3 -B scripts/child-tree-format/summarize.py`, 대조는 `--check`를 더한다 | 0 같음, 1 다름, 2 판정 불가 |
 
+`check_rules.py --raw`와 `runner.py run`은 규칙 커밋이 통합 브랜치의 조상인지 확인한다. 비교 ref는 `--main-ref`로 주며, 생략하면 로컬 `develop`, 없으면 `origin/develop`을 쓴다. 둘 다 없으면 `--main-ref`를 요구하며 판정 불가로 멈춘다. HEAD로 대신 비교하지 않는다. shallow 이력에서 조상임을 확인하지 못하면 조상이 아니라고 판정하지 않고 판정 불가로 멈춘다(`git fetch --unshallow` 뒤 다시 실행). 전체 이력에서 조상이 아니면 그때 실패로 판정한다.
+
 `selftest.py`는 수동으로 실행한다. CI가 돌리지 않으므로 스크립트를 고친 뒤에는 직접 실행한다.
 
 스냅샷 원본, 대응표, 금지어 파일은 커밋하지 않으므로 `capture_snapshot.py`와 `anonymize.py`의 재실행은 원본을 가진 컴퓨터에서만 된다. `generate_inputs.py`는 추적한 `data/trees/real.json`을 입력으로 삼으므로 어디서든 같은 바이트를 만든다.
@@ -59,7 +61,7 @@ AI 에이전트가 child 트리와 DAG를 어떤 텍스트 형식으로 받을 �
 3. 수준 제안: `usage_level.py --pilot data/raw/pilot.jsonl --windows <창 값 JSON>`
 4. 승인 기록: `runner.py approve --level <수준> --windows <창 값 JSON> --approved-u '{"claude": <u>, "codex": <u>}'`
 5. 본 실행: `runner.py run --phase main --level <수준> --claude-utilization-unit <fraction|percent>`. 끊기면 같은 명령이 원자료에서 이어서 실행한다.
-6. 중단 뒤: `runner.py resume --phase main --level <수준> --usage <제안 JSON> [--approved-by <이름>]`. 재개와 거절은 조건 값과 함께 `data/raw/level-changes.jsonl`에 남는다. 종류는 `level_change`, `abort`, `resume`, `resume_refused`, `run_options`, `usage_note`다. 본 실행의 재개에 `--level`이 없으면 종료 코드 2로 멈춘다. 시험의 재개(`--phase pilot`)는 수준이 없다.
+6. 중단 뒤: `runner.py resume --phase main --level <수준> --usage <제안 JSON> [--approved-by <이름>]`. 재개와 거절은 조건 값과 함께 `data/raw/level-changes.jsonl`에 남는다. 종류는 `level_change`, `abort`, `resume`, `resume_refused`, `run_options`, `usage_note`, `warning_passed`다. 본 실행의 재개에 `--level`이 없으면 종료 코드 2로 멈춘다. 시험의 재개(`--phase pilot`)는 수준이 없다. 7일 창의 `allowed_warning`을 넘어 계속하려면 `usage_level.py --allow-warning`으로 만든 제안과 `resume --allow-warning <근거> --approved-by <이름>`을 쓴다. 다른 정지는 이 옵션으로 풀리지 않고, 재개 뒤의 7일 창 경고는 멈추지 않는 대신 `warning_passed`로 남는다. 경위는 [규칙 변경 기록](rules.md#규칙-변경-기록)에 있다.
 7. 요약: `summarize.py`, 대조는 `check_rules.py --raw`.
 
 W는 입력 + 캐시 생성 + 출력 토큰이고 캐시 읽기를 넣지 않는다. 옵션으로 바꿀 수 없다. 소규모 시험의 호출당 토큰 P도 같은 식으로 재므로 P/W를 그대로 비교할 수 있다. Claude 기록은 메시지 ID로, Codex 기록은 누적 토큰 수와 시각으로 중복을 지운다. 기록 폴더는 컴퓨터마다 다르므로 인자로 받고 추적 파일에 적지 않는다. 표준 출력에는 숫자와 창 이름만 나온다.
@@ -91,21 +93,43 @@ Claude 호출은 이벤트에서 7일 값을 읽어 자동으로 비교한다. �
 - 모델별 창 이름은 CLI 이벤트의 이름과 같아야 그 값과 비교한다. 다르면 `claude` 값과 비교하므로 더 빨리 중단하는 쪽으로 틀린다.
 - 모델별 창의 `u'`는 사람이 준 값이다. W가 그 창의 모델만 세는 값이므로 `measure_w.py --model-window`로 잰다.
 
-### 소규모 시험에서 확인할 것
+### 소규모 시험에서 확인한 것
 
-아래는 실제 CLI 출력을 보지 못하고 가짜 CLI로만 시험한 항목이다. 소규모 시험의 실제 값으로 확인한다.
+원자료는 `data/raw/pilot.jsonl`의 호출 6건이다. 정답률은 판정과 규칙 변경의 근거로 쓰지 않는다.
 
-- Claude 사용량 이벤트의 `utilization` 단위. 러너는 단위를 추측하지 않고 인자로 받는다.
-- 도구 위반으로 칠 응답 항목 종류.
-- Codex 사용량 창을 읽는 경로.
-- 사용량 한도 오류의 실제 문구. `cli_events.py`의 문구 목록은 실제 오류 응답으로 대조하지 않았다.
-- 모델별 7일 창이 이벤트에 나타나는 이름과 형태.
+- Claude 사용량 이벤트의 `utilization`은 0~1 값이다. 러너에 `--claude-utilization-unit fraction`을 준다.
+- 나온 응답 항목은 Claude `thinking`, `text`, Codex `agent_message`이고 도구 위반은 0건이다.
+- `codex exec` 이벤트에는 사용량 창이 없다. 실행 담당은 `codex app-server`의 `account/rateLimits/read`로 값을 읽어 `note-usage`로 남긴다.
+- Claude 이벤트의 창은 `seven_day` 하나였고 Codex도 7일 창 하나였다. 모델별 창과 5시간 창은 나타나지 않았다.
+- `shell_tool`을 끈 Codex는 샌드박스를 끄지 않고 동작했다. 읽기 전용 문장을 더하지 않으므로 프롬프트 바이트가 스케줄과 같다.
+
+아래는 시험에서 값을 얻지 못한 항목이다.
+
+- 사용량 한도 오류의 실제 문구. 오류가 나지 않아 `cli_events.py`의 문구 목록은 실제 응답으로 대조하지 않았다.
+- Codex `error` 이벤트의 재연결 문구. 나타나지 않았다. `Reconnecting...` 같은 일시적 알림도 지금은 호출 실패로 친다.
 - 실제 CLI 프로세스의 명령줄에 실행 파일 경로가 나타나는지. 잠금 파일의 살아 있는 호출 확인이 이 경로를 찾는다.
-- Codex `error` 이벤트의 재연결 문구. `Reconnecting...` 같은 일시적 알림도 지금은 호출 실패로 친다. 실제 출력에서 호출이 이어지는 경우가 보이면 `cli_events.py`를 고친다.
+- Codex 입력에 전역 사용자 지침이 포함되는지. 입력 토큰만으로 단정할 수 없어 미확인이다.
+
+시험에서 확인한 한계는 다음과 같다.
+
+- Codex 이벤트에 모델 이름이 없어 `model_reported`가 비고, 응답한 모델이 요청과 같은지 확인할 수 없다.
+- Codex `cache_write_input_tokens`는 허용 필드에 없어 저장하지 않는다. 시험 2건에서 값은 0이었다.
+- Codex `cached_input_tokens`가 호출마다 달라 `input_tokens`에서 뺀 수량도 입력 크기만으로 정해지지 않는다.
+- 사용량 표시는 1% 단위라 시험 6건의 변화는 보이지 않았다. 다른 작업이 함께 돌아 호출별 사용량으로 나눌 수 없다.
+- 호출 직전의 Claude 창은 호출 없이 읽지 못했다. 시작 값은 첫 Claude 호출의 이벤트 값이다.
+- 모델별 사용량 가중을 알 수 없어 토큰으로 낸 P는 높은 쪽과 낮은 쪽 모델을 같게 센다. CLI 추정 비용은 시험에서 호출당 약 22배 차이가 났다.
 
 규칙 1의 `A_best`를 가진 형식이 여럿이면 `U_best`로 그중 가장 큰 값을 쓴다. 어느 형식을 최고로 부르느냐에 따라 후보 집합이 달라지지 않게 하려는 구현 선택이고, 판정 규칙 구간을 고치지 않는다. 이 선택은 [규칙 변경 기록](rules.md#규칙-변경-기록)에 있고, 요약의 `decision`과 `tables.txt`가 `best_tied`와 쓴 `u_best`를 보여 준다.
 
 순서를 확인할 때는 [순서 확인](rules.md#순서-확인) 절대로 `rules.md`와 함께 판정을 옮긴 코드의 이력을 읽는다: `git log -p --reverse <규칙 첫 커밋>..origin/main -- docs/research/child-tree-format/rules.md scripts/child-tree-format/summarize.py scripts/child-tree-format/score.py`.
+
+## 본 실행 상태
+
+본 실행은 계획 144회를 다 채우지 못하고 122회에서 사용자 결정으로 중단했다. 끊긴 호출 1건은 `data/raw/main-starts.jsonl`에 시작 줄만 있다. 요약과 권고는 없다.
+
+## 정한 형식
+
+child 트리와 DAG의 기본 텍스트 형식은 사용자가 부모 ID 표로 정했다. 110회 부분 채점에서 네 형식 정답률이 98.7~99.8%로 비슷했고, 가장 작은 형식을 사용자가 골랐다. 중단된 측정의 부분 자료이고 공식 요약이 없으므로, 이 측정이 형식을 증명한 것은 아니다. 제품 형식의 규칙은 [부모 ID 표](../../dev-guide/cli-structure.md#부모-id-표-formatparent_tablers)에 있다.
 
 ## 인용
 

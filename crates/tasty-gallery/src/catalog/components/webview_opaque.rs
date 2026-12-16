@@ -1,6 +1,8 @@
 //! 불투명 모드 native WebView 페이지 위에 뜬 팝업 예제. 장면마다 투명(현재 그대로)·불투명·
 //! 숨김(현재 대체 동작) 세 열을 Mocha·Latte 두 줄로 놓는다. 불투명 열의 점선 사각형은 host 가
-//! 페이지 위에 칠할 수 있는 상자(팝업·드롭다운)를 가리키며 상자 바깥 2px 에 그린다.
+//! 페이지 위에 칠할 수 있는 상자(팝업·드롭다운)를 가리키며 상자 바깥 2px 에
+//! specimen-annotation-border 로 그린다. B 장면의 기각 열은 상자를 불투명으로 두지만 점선은
+//! 그리지 않는다(점선 절반이 scrim 위에 놓인다).
 
 use tasty_egui_theme::overlay_edge::BoxEdge;
 use tasty_type_appearance::theme::Theme;
@@ -31,6 +33,9 @@ const SCENE_B_PALETTE_TOP: LogicalPx = LogicalPx(36.0);
 /// C 장면 사이드바 너비와 메뉴 왼쪽 거리.
 const SCENE_C_SIDEBAR_W: LogicalPx = LogicalPx(150.0);
 const SCENE_C_MENU_LEFT: LogicalPx = LogicalPx(12.0);
+/// C 장면 메뉴 아래 변과 틀 아래 변의 거리 — 디자인 `opaque-over-page.jsx` SceneC 의 Host
+/// `bottom: 52`. 메뉴 둘레 점선이 Tools 버튼(surface-active) 위를 지나지 않는다.
+const SCENE_C_MENU_BOTTOM: LogicalPx = LogicalPx(52.0);
 /// D 장면 피커 위치와 크기.
 const SCENE_D_CARD_X: LogicalPx = LogicalPx(60.0);
 const SCENE_D_CARD_Y: LogicalPx = LogicalPx(24.0);
@@ -231,7 +236,10 @@ fn scrim(ui: &egui::Ui, th: &Theme, rect: egui::Rect) {
 /// host 가 칠할 수 있는 상자 표시 — 불투명 열에서만 그린다.
 fn host_outline(ui: &egui::Ui, th: &Theme, boxed: egui::Rect) {
     let r = boxed.expand((z(HOST_OUTLINE_OFFSET) + th.border_width).value());
-    let stroke = egui::Stroke::new(th.border_width.value(), th.accent_warning().to_egui());
+    let stroke = egui::Stroke::new(
+        th.border_width.value(),
+        th.specimen_annotation_border().to_egui(),
+    );
     let dash = th.spacing_xs.value();
     let p = ui.ctx().layer_painter(ui.layer_id());
     for (a, b) in [
@@ -321,7 +329,7 @@ fn scene_b(ui: &mut egui::Ui, th: &Theme, mode: Mode) {
         let boxed = place(ui, pos, |ui| {
             command_palette::palette_card(ui, th, mode.edge())
         });
-        if mode.edge().opaque {
+        if mode == Mode::Opaque {
             host_outline(ui, th, boxed);
         }
     });
@@ -359,15 +367,19 @@ fn scene_c(ui: &mut egui::Ui, th: &Theme, mode: Mode) {
             egui::FontId::proportional(th.font_size_caption.value()),
             th.text_on_active().to_egui(),
         );
-        // 메뉴는 버튼 위, 왼쪽 정렬이다. 높이는 직전 프레임에 잰 값을 쓴다.
+        // 메뉴는 버튼 위, 왼쪽 정렬이다. 메뉴 하단을 기준점에 두려면 높이가 필요하므로 직전
+        // 패스에 잰 높이를 쓰고, 높이를 모르거나 달라졌으면 이 패스를 버리고 다시 그리게 한다.
         let id = ui.id().with("tools_h");
-        let prev_h: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+        let prev_h: Option<f32> = ui.data(|d| d.get_temp(id));
         let pos = egui::pos2(
             rect.left() + z(SCENE_C_MENU_LEFT).value(),
-            btn.top() - th.spacing_xs.value() - prev_h,
+            rect.bottom() - z(SCENE_C_MENU_BOTTOM).value() - prev_h.unwrap_or(0.0),
         );
         let boxed = place(ui, pos, |ui| tools_menu::tools_card(ui, th, mode.edge()));
-        ui.data_mut(|d| d.insert_temp(id, boxed.height()));
+        if prev_h != Some(boxed.height()) {
+            ui.data_mut(|d| d.insert_temp(id, boxed.height()));
+            ui.ctx().request_discard("webview opaque tools menu height");
+        }
         if mode == Mode::Opaque {
             host_outline(ui, th, boxed);
         }
@@ -411,6 +423,78 @@ fn grid(ui: &mut egui::Ui, _theme: &Theme, cols: &[Mode], scene: fn(&mut egui::U
             for mode in cols {
                 spec::cluster(ui, base, &format!("{name} · {}", mode.label()), |ui| {
                     scene(ui, &th, *mode)
+                });
+            }
+        });
+    }
+}
+
+/// Four outcomes in the design's toast-over-page specimen.
+pub(crate) fn draw_page_toasts(ui: &mut egui::Ui, _: &Theme) {
+    use crate::catalog::toast_card::ToastKind;
+    use tasty_ui_widgets::{
+        ToastEntryView, ToastScopeView, ToastStackBottom, ToastViewProps,
+        draw_toast_scopes_over_pages,
+    };
+    let mocha = tasty_themes::mocha_fallback();
+    let latte = crate::host_shell::latte_theme();
+    for (label, stack, mode) in [
+        ("Page taking keys", false, Mode::Opaque),
+        ("Stack", true, Mode::Opaque),
+        ("Page without keys", false, Mode::Hidden),
+        ("No cutout", false, Mode::Transparent),
+    ] {
+        spec::stage(ui, &mocha, StageVariant::Wrap, |ui| {
+            for (name, base) in [("Mocha", &mocha), ("Latte", &latte)] {
+                spec::cluster(ui, base, &format!("{name} · {label}"), |ui| {
+                    let th = Theme::with_colors_and_zoom(base.to_colors(), base.is_light, 0.5);
+                    let (frame, _) =
+                        ui.allocate_exact_size(egui::vec2(200.0, 110.0), egui::Sense::hover());
+                    let mut body = frame;
+                    body.min.y += th.tab_bar_height.value();
+                    let painter = ui.painter_at(frame);
+                    painter.rect_filled(frame, 0.0, th.bg_sidebar().to_egui());
+                    painter.text(
+                        frame.left_top(),
+                        egui::Align2::LEFT_TOP,
+                        "release-notes.md",
+                        egui::FontId::proportional(th.font_size_caption.value()),
+                        th.text_primary().to_egui(),
+                    );
+                    ground(ui, &th, body, mode);
+                    let entries = ["toast.copied", "toast.cut"]
+                        .into_iter()
+                        .take(if stack { 2 } else { 1 })
+                        .enumerate()
+                        .map(|(i, k)| ToastEntryView {
+                            id: i as u64,
+                            kind: ToastKind::Success,
+                            message: crate::i18n::t(k).into(),
+                            hint: vec![],
+                            alpha: 1.0,
+                        })
+                        .collect();
+                    let scopes = [ToastScopeView {
+                        scope_rect: body,
+                        bottom: ToastStackBottom::ScopeMargin,
+                        entries,
+                    }];
+                    let cards = draw_toast_scopes_over_pages(
+                        &painter,
+                        &ToastViewProps {
+                            theme: &th,
+                            scopes: &scopes,
+                        },
+                        |_, _| (mode == Mode::Opaque).then_some(true),
+                    );
+                    if mode == Mode::Transparent {
+                        ground(ui, &th, body, mode);
+                    }
+                    if mode != Mode::Hidden {
+                        for (_, rect) in cards {
+                            host_outline(ui, &th, rect);
+                        }
+                    }
                 });
             }
         });
@@ -533,4 +617,195 @@ pub fn draw_file_picker(ui: &mut egui::Ui, theme: &Theme) {
         "A dropdown opened from an opaque-mode shell is opaque-mode even if its own rect ends over \
          a terminal, so the parent and child never disagree.",
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use tasty_type_appearance::theme::Theme;
+
+    use super::{
+        HOST_OUTLINE_OFFSET, Mode, SCENE_C_MENU_BOTTOM, scene_a, scene_b, scene_c, scene_d, z,
+        zoomed,
+    };
+    use crate::catalog::components::painted::{Painted, paint, paint_first_frame};
+
+    type Scene = fn(&mut egui::Ui, &Theme, Mode);
+
+    fn themes() -> [(&'static str, Theme); 2] {
+        [
+            ("Mocha", zoomed(&tasty_themes::mocha_fallback())),
+            ("Latte", zoomed(&crate::host_shell::latte_theme())),
+        ]
+    }
+
+    /// 선분 끝점 쌍. `color` 가 있으면 그 색 선분만.
+    fn segment_points(p: &Painted, color: Option<egui::Color32>) -> Vec<[egui::Pos2; 2]> {
+        p.shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::LineSegment { points, stroke }
+                    if color.is_none_or(|c| stroke.color == c) =>
+                {
+                    Some(*points)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `color` 로 그은 선분 수.
+    fn segments(p: &Painted, color: egui::Color32) -> usize {
+        p.shapes
+            .iter()
+            .filter(
+                |s| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.color == color),
+            )
+            .count()
+    }
+
+    /// 불투명 열의 상자 표시는 specimen-annotation-border 점선이고, 다른 열과 B 장면의 기각 열에는
+    /// 그 표시가 없다.
+    #[test]
+    fn host_outline_is_annotation_ink_only_in_the_opaque_column() {
+        let scenes: [(&str, Scene, &[Mode]); 4] = [
+            ("A", scene_a, &[Mode::Transparent, Mode::Hidden]),
+            (
+                "B",
+                scene_b,
+                &[Mode::Transparent, Mode::Hidden, Mode::Blotch],
+            ),
+            ("C", scene_c, &[Mode::Transparent, Mode::Hidden]),
+            ("D", scene_d, &[Mode::Transparent, Mode::Hidden]),
+        ];
+        for (name, th) in themes() {
+            let ink = th.specimen_annotation_border().to_egui();
+            let warning = th.accent_warning().to_egui();
+            assert_ne!(
+                ink, warning,
+                "{name}: the tokens must differ to tell them apart"
+            );
+            for (scene_name, scene, unmarked) in scenes {
+                let opaque = paint(|ui| scene(ui, &th, Mode::Opaque));
+                assert!(
+                    segments(&opaque, ink) >= 4,
+                    "{name} {scene_name}: the opaque column draws the dashed host rect in \
+                     specimen-annotation-border"
+                );
+                assert_eq!(
+                    segments(&opaque, warning),
+                    0,
+                    "{name} {scene_name}: no accent-warning mark"
+                );
+                let mark = segment_points(&opaque, Some(ink));
+                for mode in unmarked {
+                    let p = paint(|ui| scene(ui, &th, *mode));
+                    assert_eq!(
+                        segments(&p, ink),
+                        0,
+                        "{name} {scene_name} {}: no host rect mark",
+                        mode.label()
+                    );
+                    assert_eq!(
+                        segments(&p, warning),
+                        0,
+                        "{name} {scene_name} {}: no accent-warning mark",
+                        mode.label()
+                    );
+                    // 색과 무관하게, 불투명 열 점선 조각과 같은 자리의 선분이 없다.
+                    let near = |a: egui::Pos2, b: egui::Pos2| a.distance(b) < 0.5;
+                    let redrawn = segment_points(&p, None).into_iter().filter(|[a, b]| {
+                        mark.iter().any(|[c, d]| {
+                            (near(*a, *c) && near(*b, *d)) || (near(*a, *d) && near(*b, *c))
+                        })
+                    });
+                    assert_eq!(
+                        redrawn.count(),
+                        0,
+                        "{name} {scene_name} {}: no host rect mark in any colour",
+                        mode.label()
+                    );
+                }
+            }
+        }
+    }
+
+    /// C 장면 surface-active 버튼의 글자는 text-on-active 로 그리고, 메뉴 둘레 점선은 그 버튼 위를
+    /// 지나지 않는다. Mocha 는 두 글자 토큰 값이 같아 text-primary 와 가르는 것은 Latte 줄이다.
+    #[test]
+    fn tools_button_reads_text_on_active_and_keeps_the_mark_off_it() {
+        let latte = crate::host_shell::latte_theme();
+        assert_ne!(latte.text_on_active(), latte.text_primary());
+        for (name, th) in themes() {
+            let p = paint(|ui| scene_c(ui, &th, Mode::Opaque));
+            let label = p
+                .texts
+                .iter()
+                .find(|t| t.text == crate::i18n::t("sidebar.tools_button"))
+                .expect("Tools button label");
+            assert_eq!(
+                p.fill_under(label.rect),
+                th.surface_active().to_egui(),
+                "{name}: the label sits on surface-active"
+            );
+            assert_eq!(label.color, th.text_on_active().to_egui(), "{name}");
+            let button = p.rect_filled_around(th.surface_active().to_egui(), label.rect);
+            let ink = th.specimen_annotation_border().to_egui();
+            for s in &p.shapes {
+                if let egui::Shape::LineSegment { points, stroke } = s
+                    && stroke.color == ink
+                {
+                    let half = stroke.width * 0.5;
+                    let seg = egui::Rect::from_two_pos(points[0], points[1]).expand(half);
+                    assert!(
+                        !seg.intersects(button),
+                        "{name}: the host rect mark {seg:?} runs over the surface-active button \
+                         {button:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 메뉴 높이를 기억하지 못한 첫 프레임에도 메뉴 하단이 틀 아래 SCENE_C_MENU_BOTTOM 자리에
+    /// 있고, 메뉴 둘레 점선이 surface-active Tools 버튼 위를 지나지 않는다.
+    #[test]
+    fn tools_menu_sits_on_its_bottom_anchor_from_the_first_frame() {
+        for (name, th) in themes() {
+            let p = paint_first_frame(|ui| scene_c(ui, &th, Mode::Opaque));
+            let label = p
+                .texts
+                .iter()
+                .find(|t| t.text == crate::i18n::t("sidebar.tools_button"))
+                .expect("Tools button label");
+            let button = p.rect_filled_around(th.surface_active().to_egui(), label.rect);
+            let ink = th.specimen_annotation_border().to_egui();
+            let mark: Vec<egui::Rect> = p
+                .shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::LineSegment { points, stroke } if stroke.color == ink => {
+                        Some(egui::Rect::from_two_pos(points[0], points[1]))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(mark.len() >= 4, "{name}: the opaque column draws the mark");
+            // 버튼 아래 변은 틀 아래에서 spacing_sm 위다.
+            let frame_bottom = button.bottom() + th.spacing_sm.value();
+            let anchor = frame_bottom - z(SCENE_C_MENU_BOTTOM).value();
+            let mark_bottom = mark.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max);
+            let menu_bottom = mark_bottom - (z(HOST_OUTLINE_OFFSET) + th.border_width).value();
+            assert!(
+                (menu_bottom - anchor).abs() < 0.5,
+                "{name}: first frame menu bottom {menu_bottom} is not on the anchor {anchor}"
+            );
+            for seg in &mark {
+                assert!(
+                    !seg.expand(th.border_width.value() * 0.5).intersects(button),
+                    "{name}: first frame mark {seg:?} runs over the surface-active button \
+                     {button:?}"
+                );
+            }
+        }
+    }
 }

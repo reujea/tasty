@@ -1,4 +1,4 @@
-//! 한 engine이 소유하는 실제 Terminal·PTY 원본 컬렉션.
+//! 한 engine이 소유하는 실제 Terminal·PTY 원본 컬렉션. surface kind 객체는 `CoreState` 트리 잎 칸에 있다.
 //! CoreState의 논리 세션 사실(workspace 트리·설정 등)과 구별해 한곳에 모은다.
 
 use crate::runtime::surface_registry::SurfaceKindRegistry;
@@ -8,10 +8,12 @@ use tasty_terminal::Waker;
 use crate::runtime::child_terminal::ChildTerminalRegistry;
 use crate::runtime::terminal_store::TerminalStore;
 
-/// Kind instances retire before terminal/Pty owners. Shared service references do not cancel tasks.
+/// Kind instances retire before terminal/Pty owners: `EngineSession`'s Drop moves them into
+/// `retiring_objects`, declared before the terminal store. Shared service references do not cancel
+/// tasks.
 pub(crate) struct EngineRuntime {
     #[cfg(feature = "gui")]
-    pub(crate) dag_reads: super::dag_query::DagReadQueue,
+    pub(crate) workflow_reads: super::workflow_query::WorkflowReadQueue,
     /// Actual registered native window/backend readiness; parked/headless engines cannot render HTTP.
     #[cfg(feature = "gui")]
     pub(crate) http_viewer_available: bool,
@@ -54,8 +56,19 @@ pub(crate) struct EngineRuntime {
     /// memory.db 요청 핸들. 제품은 호스트의 memory writer로 보내고 시험 구성은 바로 실행한다.
     pub(crate) memory_access: tasty_memory::writer::MemoryAccess,
 
-    /// Sole owner of materialized/deferred kind instances. CoreState leaves contain descriptors only.
-    pub(crate) surfaces: std::collections::HashMap<u32, Box<dyn crate::model::Surface>>,
+    /// engine 해제 중에만 쓰는 칸. `EngineSession`의 Drop이 잎 칸의 kind 객체를 여기로 옮겨, 객체가
+    /// 이 자리(이전 객체 맵의 자리)의 순서로 해제되게 한다. kind 객체의 소유자는 `CoreState` 잎 칸이다.
+    pub(crate) retiring_objects: Vec<Box<dyn crate::model::Surface>>,
+    /// 트리에 잎이 없지만 engine 철거까지 살려 둘 kind 객체. 매핑 밖이라 attach 호출이 해제할 live 문서
+    /// mirror(`RemoteSurface`, plugin 쪽 surface가 있다)와, 포획이 꺼내지 않은 채 닫힌 잎에 남은 객체가
+    /// 온다. 이전 객체 맵에 남던 자리라, engine 철거와 종료 순회가 잎 칸 다음에 읽는다.
+    pub(crate) orphan_objects: Vec<Box<dyn crate::model::Surface>>,
+    /// 트리에 잎이 없지만 이 engine의 attach 세션 매핑(`remote_to_local` 값)에 든 id의 mirror 객체. 원격
+    /// 구조 delta가 잎만 빼고 descriptor를 남긴 생존자 등이다. 이전 객체 맵에 남던 자리라 engine 조회
+    /// (`surface_object`)·종료 순회·engine 철거가 잎 칸 다음에 읽는다. 뒤 attach 호출에서 그 id 잎이
+    /// 생기면 잎 칸으로 옮기고, 그 id가 매핑에서 빠지거나 세션 정리가 이 engine에서 그 workspace를 지울 때
+    /// 해제한다. 정리가 이 engine에서 workspace를 찾지 못하면 engine 철거까지 남는다(이전 맵과 같다).
+    pub(crate) unplaced_mirror_objects: Vec<Box<dyn crate::model::Surface>>,
     /// 실제 Terminal과 scrollback 저장 ID. 레이아웃 트리의 TerminalSurface는 ID만 참조한다.
     pub(crate) terminals: TerminalStore,
     pub(crate) pending_submits: Vec<super::pending_submit::PendingSubmit>,
@@ -67,9 +80,10 @@ pub(crate) struct EngineRuntime {
     /// Local display content while the source PTY is hard-occupied. No remote transport ownership.
     #[cfg(feature = "gui")]
     pub(crate) readonly_views: std::collections::HashMap<u32, tasty_terminal::Terminal>,
-    /// 사본을 만들 때 읽은 원본의 내용 기준점. 같으면 사본을 다시 만들지 않는다.
+    /// 사본에 마지막으로 적용한 원본의 기준. 같으면 사본을 다시 만들지 않는다.
     #[cfg(feature = "gui")]
-    pub(crate) readonly_sources: std::collections::HashMap<u32, tasty_terminal::ContentCut>,
+    pub(crate) readonly_sources:
+        std::collections::HashMap<u32, crate::remote::readonly::ReadonlySource>,
 }
 
 impl EngineRuntime {
@@ -98,7 +112,7 @@ impl EngineRuntime {
     ) -> Self {
         Self {
             #[cfg(feature = "gui")]
-            dag_reads: Default::default(),
+            workflow_reads: Default::default(),
             #[cfg(feature = "gui")]
             http_viewer_available: false,
             settings,
@@ -129,7 +143,9 @@ impl EngineRuntime {
             port_favorites: crate::core::shared_list::Replica::new(registries.port_favorites),
             memory_access,
 
-            surfaces: Default::default(),
+            retiring_objects: Vec::new(),
+            orphan_objects: Vec::new(),
+            unplaced_mirror_objects: Vec::new(),
             pending_submits: Vec::new(),
             terminals: TerminalStore::new(counters.pty_counter()),
             pending_scrollback_inject: Default::default(),

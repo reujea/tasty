@@ -80,7 +80,7 @@ fn node_dim_opacity_follows_the_token_in_both_modes() {
     let build = |light: bool| Theme::with_colors(mocha_fallback_colors(), light);
     for (mode, light) in [(ThemeMode::Mocha, false), (ThemeMode::Latte, true)] {
         let token: f32 = set
-            .resolve("component.dag-node-dim-opacity", mode)
+            .resolve("component.workflow-node-dim-opacity", mode)
             .expect("token must resolve")
             .parse()
             .expect("opacity must be a number");
@@ -388,7 +388,11 @@ fn surface_bed_pair_and_latte_remaps_match_the_design_values() {
             );
         }
         assert_eq!(th.accent_data_strong(), hex(data_strong), "{name} data");
-        assert_eq!(th.dag_edge_binding(), hex(data_strong), "{name} binding");
+        assert_eq!(
+            th.workflow_edge_binding(),
+            hex(data_strong),
+            "{name} binding"
+        );
         assert_eq!(
             th.search_match_active_unfocused_fg(),
             hex(match_fg),
@@ -454,7 +458,7 @@ fn assert_ink_on_raised(name: &str, th: &Theme) {
     );
 }
 
-/// 생성기는 strokeStyle을 상수로 만들지 않으므로 앱이 잘라낸 항목 이름에 이탤릭을 직접 건다.
+/// 생성기는 fontStyle을 상수로 만들지 않으므로 앱이 잘라낸 항목 이름에 이탤릭을 직접 건다.
 /// 디자인이 값을 바꾸면 그 코드(`tasty_ui_widgets::italicize_name`)도 함께 바꾼다.
 #[test]
 fn cut_pending_font_style_is_the_italic_the_app_applies() {
@@ -466,4 +470,48 @@ fn cut_pending_font_style_is_the_italic_the_app_applies() {
             "italic"
         );
     }
+}
+
+/// 빈 내용을 대신하는 줄도 같은 이유로 앱이 이탤릭을 직접 건다(`tasty_ui_widgets::italicize_name`).
+#[test]
+fn font_style_absent_is_the_italic_the_app_applies() {
+    let set = dtcg::parse(DTCG_JSON).expect("vendor json must parse");
+    for mode in [ThemeMode::Mocha, ThemeMode::Latte] {
+        assert_eq!(
+            set.resolve("semantic.font-style-absent", mode)
+                .expect("token must resolve"),
+            "italic"
+        );
+    }
+}
+
+/// 선택 위 매치의 새 역할. 키가 없는 선택 위 현재 매치 바탕은 다크 테마에서 그 테마의 현재 매치 바탕이고,
+/// 라이트 테마에서 그 테마의 yellow 80%를 transparent와 섞은 값이다.
+#[test]
+fn selected_match_roles_match_the_design_values() {
+    let build = |toml: &str, light: bool| {
+        let file = ThemeFile::parse(toml).expect("embedded theme must parse");
+        let (partial, _) = file.to_partial();
+        let mut colors = mocha_fallback_colors();
+        colors.apply_partial(&partial);
+        Theme::with_colors(colors, light)
+    };
+    let mocha = build(MOCHA_TOML_TEXT, false);
+    let latte = build(LATTE_TOML_TEXT, true);
+    assert_eq!(mocha.search_match_selected_fg(), hex("#11111b"));
+    assert_eq!(latte.search_match_selected_fg(), hex("#000000"));
+    assert_eq!(
+        mocha.search_match_active_selected_bg(),
+        mocha.search_match_active_bg
+    );
+    assert_eq!(latte.search_match_active_selected_bg(), hex("#df8e1dcc"));
+
+    // 사용자 테마: Mocha 쪽은 자기 현재 매치 바탕, Latte 쪽은 자기 yellow 80% + transparent(알파 128 × 80%).
+    let mut colors = mocha_fallback_colors();
+    colors.search_match_active_bg = hex("#abcdef80");
+    colors.yellow = hex("#12345680");
+    let dark = Theme::with_colors(colors.clone(), false);
+    assert_eq!(dark.search_match_active_selected_bg(), hex("#abcdef80"));
+    let light = Theme::with_colors(colors, true);
+    assert_eq!(light.search_match_active_selected_bg(), hex("#12345666"));
 }

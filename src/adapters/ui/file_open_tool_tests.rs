@@ -66,7 +66,8 @@ fn local_outcome_opens_the_file_with_the_file_handler() {
     let request = stored(&state);
     assert!(matches!(request.location, FilePickerLocation::Local { .. }));
     assert_eq!(
-        state.dialogs.file_picker.as_ref().map(|d| d.request_id),
+        crate::adapters::ui::popup::file_picker::instances::current(&mut state)
+            .map(|d| d.request_id),
         Some(request.request_id)
     );
     state.take_pending_intents();
@@ -99,10 +100,7 @@ fn remote_outcome_opens_the_remote_file_from_the_mirror_surface() {
         panic!("expected remote location, got {:?}", request.location);
     };
     assert_eq!(
-        state
-            .dialogs
-            .file_picker
-            .as_ref()
+        crate::adapters::ui::popup::file_picker::instances::current(&mut state)
             .and_then(|d| d.mirror_ws_id),
         Some(mirror_ws_id)
     );
@@ -137,6 +135,7 @@ fn closed_origin_surface_falls_back_to_another_surface_of_the_mirror() {
             surface_id: Some(987_654),
             dir: None,
         },
+        pane: None,
     });
     apply_outcome(&mut state, &engine, &confirmed(request_id, &["/srv/a.md"]));
     let files = dispatched_files(&state.take_pending_intents());
@@ -159,6 +158,7 @@ fn closed_mirror_workspace_opens_nothing() {
             surface_id: Some(987_654),
             dir: None,
         },
+        pane: None,
     });
     apply_outcome(&mut state, &engine, &confirmed(request_id, &["/srv/a.md"]));
     assert!(state.take_pending_intents().is_empty());
@@ -192,8 +192,9 @@ fn late_outcome_of_a_previous_request_is_ignored() {
     let engine = engine_session.borrow_mut();
     open(&mut state, &engine.read());
     let first = stored(&state).request_id;
-    state.dialogs.file_picker.as_mut().unwrap().result =
-        Some(crate::state::FilePickerResult::Cancelled);
+    crate::adapters::ui::popup::file_picker::instances::current_mut(&mut state)
+        .unwrap()
+        .result = Some(crate::state::FilePickerResult::Cancelled);
     let (cancelled, _) = crate::app::dispatch::file_picker::take_outcome(&mut state).unwrap();
     apply_outcome(&mut state, &engine, &cancelled);
     open(&mut state, &engine.read());
@@ -224,11 +225,12 @@ fn outcome_for_another_caller_leaves_the_tools_request() {
         .dialogs
         .file_picker_callers
         .new_tab
-        .as_ref()
+        .last()
         .unwrap()
         .request_id;
-    state.dialogs.file_picker.as_mut().unwrap().result =
-        Some(crate::state::FilePickerResult::Cancelled);
+    crate::adapters::ui::popup::file_picker::instances::current_mut(&mut state)
+        .unwrap()
+        .result = Some(crate::state::FilePickerResult::Cancelled);
     let (cancelled, _) = crate::app::dispatch::file_picker::take_outcome(&mut state).unwrap();
     crate::adapters::ui::new_tab_picker::apply_outcome(&mut state, &engine, &cancelled);
     open(&mut state, &engine.read());
@@ -248,4 +250,21 @@ fn outcome_for_another_caller_leaves_the_tools_request() {
         "취소된 다른 호출자의 늦은 결과는 실행하지 않는다"
     );
     assert_eq!(stored(&state).request_id, tools);
+}
+
+/// 도구 메뉴의 파일 열기 피커는 창 범위로 연다. 포커스 surface 는 시작 위치만 정한다.
+#[test]
+fn the_tools_menu_picker_opens_in_the_window() {
+    let (mut state, mut engine_session) = crate::state::tests::two_pane_fixture();
+    {
+        let engine = engine_session.borrow_mut();
+        open(&mut state, &engine.read());
+    }
+    crate::intent::popup::apply_pending(&mut state, &mut engine_session);
+    assert_eq!(
+        state
+            .popups
+            .open_scope(crate::adapters::ui::popup::file_picker::FILE_PICKER_POPUP_ID),
+        Some(&crate::model::popup_kind::PopupScope::Window)
+    );
 }

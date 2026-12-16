@@ -1,6 +1,6 @@
 //! 수식키 글리프(cmdKey · optionKey · shiftKey)가 쓰이는 두 자리 — 키캡 칩과
 //! Settings 의 수식키 표시 스타일 드롭다운. 시안 `icons.jsx` 의 "Modifier symbols in use".
-//! 아래에 `option` 토큰의 OS 별 표기(시안 `overlays-windows-b12.jsx` 의 "Win · Super as option")를 둔다.
+//! 아래에 `extra` 토큰의 OS 별 표기(시안 `overlays-windows-b12.jsx` 의 "Win · Super as option")를 둔다.
 
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
@@ -23,14 +23,20 @@ const STAGE_GAP: LogicalPx = LogicalPx(30.0);
 /// OS 별 표기 표의 OS 이름 칸 — 시안 `gridTemplateColumns: "72px 140px 1fr"` 의 72.
 const OS_LABEL_W: LogicalPx = LogicalPx(72.0);
 
-/// `option` 토큰의 OS 별 표기 — (OS, 녹화 슬롯에 보이는 조합, 키캡 낱말). 시안 `wOS`.
+/// `extra` 토큰의 OS 별 표기 — (OS, 녹화 슬롯에 보이는 조합, 키캡 낱말). 시안 `wOS`.
 /// Windows·Linux 는 아이콘 없이 낱말이고 Linux 는 데스크톱과 관계없이 Super 다. macOS 줄은 시안의
 /// 기호 대신 글자 표시 스타일로 적는다 — 기호는 위 키캡처럼 벡터 글리프로만 그린다.
-const OPTION_BY_OS: [(&str, &str, &str); 3] = [
-    ("macOS", "Ctrl+Option+K", "Option"),
-    ("Windows", "Ctrl+Win+K", "Win"),
-    ("Linux", "Super+Shift+1", "Super"),
-];
+fn extra_by_os() -> [(&'static str, &'static str, &'static str); 3] {
+    [
+        (
+            "macOS",
+            "Ctrl+Option+K",
+            crate::i18n::t("settings.keybindings.alt_key_option"),
+        ),
+        ("Windows", "Ctrl+Win+K", "Win"),
+        ("Linux", "Super+Shift+1", "Super"),
+    ]
+}
 
 pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
     stage(ui, theme, StageVariant::Wrap, |ui| {
@@ -44,7 +50,10 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
                 kbd_parts(
                     ui,
                     theme,
-                    &[KbdKey::Text("Cmd"), KbdKey::Text("Option")],
+                    &[
+                        KbdKey::Text(crate::i18n::t("settings.keybindings.alt_key_cmd")),
+                        KbdKey::Text(crate::i18n::t("settings.keybindings.alt_key_option")),
+                    ],
                     tasty_ui_widgets::Ground::Panel,
                 );
                 ui.label(
@@ -88,10 +97,10 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
     });
 
     stage(ui, theme, StageVariant::Wrap, |ui| {
-        cluster(ui, theme, "option per OS — Win · Super as words", |ui| {
+        cluster(ui, theme, "extra per OS — Win · Super as words", |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = theme.spacing_sm.value();
-                for (os, combo, word) in OPTION_BY_OS {
+                for (os, combo, word) in extra_by_os() {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = theme.spacing_sm.value();
                         ui.allocate_ui(egui::vec2(OS_LABEL_W.value(), 0.0), |ui| {
@@ -123,7 +132,7 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
     note(
         ui,
         theme,
-        "option is Option (display setting: text or glyph) on macOS, Win on Windows and Super on \
+        "On macOS, extra is Option when Alt is Command and Command when Alt is Option. It is Win on Windows and Super on \
          Linux on every desktop, KDE included. Words, no logo glyph. The display-style dropdown \
          stays macOS-only. The OS-reserved and OS key name captions are in Keybindings › Plugins.",
     );
@@ -153,8 +162,14 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
             ),
             TokenChip::new(
                 "surface-raised",
-                "cap / trigger fill",
+                "cap fill",
                 theme.surface_raised().to_egui(),
+            ),
+            TokenChip::new("select-bg", "trigger fill", theme.select_bg().to_egui()),
+            TokenChip::new(
+                "select-border",
+                "trigger border",
+                theme.select_border().to_egui(),
             ),
             TokenChip::new(
                 "border-strong",
@@ -224,11 +239,12 @@ fn trigger(ui: &mut egui::Ui, theme: &Theme, glyph: MockGlyph) {
         theme.item_height_interactive.value(),
     );
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    // 닫힌 드롭다운 트리거는 Select의 rest 모양이다.
     ui.painter().rect(
         rect,
         theme.corner_radius.value(),
-        theme.surface_raised().to_egui(),
-        egui::Stroke::new(theme.border_width.value(), theme.border_default().to_egui()),
+        theme.select_bg().to_egui(),
+        egui::Stroke::new(theme.border_width.value(), theme.select_border().to_egui()),
         egui::StrokeKind::Inside,
     );
     let ink = theme.text_primary().to_egui();
@@ -322,5 +338,27 @@ fn option_row(
             egui::vec2(ch, ch),
         );
         CHECK.image(ch, ink).paint_at(ui, r);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::components::painted::paint;
+
+    /// 닫힌 아이콘 드롭다운 트리거는 Select rest 토큰(select-bg 채움, select-border 테두리)으로 그린다.
+    #[test]
+    fn the_closed_trigger_reads_the_select_rest_tokens() {
+        for theme in [
+            tasty_themes::mocha_fallback(),
+            crate::host_shell::latte_theme(),
+        ] {
+            assert_ne!(theme.select_border(), theme.border_default());
+            let p = paint(|ui| trigger(ui, &theme, CMD_KEY));
+            let frames = p.stroked_rects();
+            assert_eq!(frames.len(), 1, "트리거 틀 하나: {frames:?}");
+            assert_eq!(frames[0].1, theme.select_bg().to_egui(), "채움");
+            assert_eq!(frames[0].2, theme.select_border().to_egui(), "테두리");
+        }
     }
 }

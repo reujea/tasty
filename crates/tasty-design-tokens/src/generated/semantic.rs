@@ -13,6 +13,12 @@ pub const ATTENTION_RANK_COMPLETION: f32 = 10.0;
 /// `semantic.attention-rank-needs-input` = 30
 pub const ATTENTION_RANK_NEEDS_INPUT: f32 = 30.0;
 
+/// `semantic.avatar-chip-glyph-size` → `{primitive.size-8}` = 8px
+pub const AVATAR_CHIP_GLYPH_SIZE: LogicalPx = super::primitive::SIZE_8;
+
+/// `semantic.avatar-chip-size` → `{primitive.size-12}` = 12px
+pub const AVATAR_CHIP_SIZE: LogicalPx = super::primitive::SIZE_12;
+
 /// `semantic.border-dash` → `{primitive.size-4}` = 4px
 pub const BORDER_DASH: LogicalPx = super::primitive::SIZE_4;
 
@@ -22,6 +28,9 @@ pub const BORDER_DASH_GAP: LogicalPx = super::primitive::SIZE_4;
 /// `semantic.border-width` → `{primitive.size-1}` = 1px
 pub const BORDER_WIDTH: LogicalPx = super::primitive::SIZE_1;
 
+/// `semantic.chip-height` → `{primitive.size-22}` = 22px
+pub const CHIP_HEIGHT: LogicalPx = super::primitive::SIZE_22;
+
 /// `semantic.control-height` → `{primitive.size-28}` = 28px
 pub const CONTROL_HEIGHT: LogicalPx = super::primitive::SIZE_28;
 
@@ -30,6 +39,12 @@ pub const CONTROL_HEIGHT_TAB: LogicalPx = super::primitive::SIZE_24;
 
 /// `semantic.control-height-tree` → `{primitive.size-22}` = 22px
 pub const CONTROL_HEIGHT_TREE: LogicalPx = super::primitive::SIZE_22;
+
+/// `semantic.count-display-max` = 99
+pub const COUNT_DISPLAY_MAX: f32 = 99.0;
+
+/// `semantic.dropdown-max-height` → `{primitive.size-220}` = 220px
+pub const DROPDOWN_MAX_HEIGHT: LogicalPx = super::primitive::SIZE_220;
 
 /// `semantic.field-width-color` → `{primitive.size-110}` = 110px
 pub const FIELD_WIDTH_COLOR: LogicalPx = super::primitive::SIZE_110;
@@ -43,8 +58,14 @@ pub const FIELD_WIDTH_MD: LogicalPx = super::primitive::SIZE_160;
 /// `semantic.field-width-range` → `{primitive.size-180}` = 180px
 pub const FIELD_WIDTH_RANGE: LogicalPx = super::primitive::SIZE_180;
 
+/// `semantic.field-width-xl` → `{primitive.size-320}` = 320px
+pub const FIELD_WIDTH_XL: LogicalPx = super::primitive::SIZE_320;
+
 /// `semantic.field-width-xs` → `{primitive.size-90}` = 90px
 pub const FIELD_WIDTH_XS: LogicalPx = super::primitive::SIZE_90;
+
+/// `semantic.focus-ring-offset` → `{primitive.size-1}` = 1px
+pub const FOCUS_RING_OFFSET: LogicalPx = super::primitive::SIZE_1;
 
 /// `semantic.focus-ring-width` → `{primitive.size-2}` = 2px
 pub const FOCUS_RING_WIDTH: LogicalPx = super::primitive::SIZE_2;
@@ -55,11 +76,17 @@ pub const FONT_SIZE_BODY: LogicalPx = super::primitive::FONT_SIZE_13;
 /// `semantic.font-size-brand-display` → `{primitive.font-size-30}` = 30px
 pub const FONT_SIZE_BRAND_DISPLAY: LogicalPx = super::primitive::FONT_SIZE_30;
 
+/// `semantic.font-size-brand-lockup` → `{primitive.font-size-38}` = 38px
+pub const FONT_SIZE_BRAND_LOCKUP: LogicalPx = super::primitive::FONT_SIZE_38;
+
 /// `semantic.font-size-brand-wordmark` → `{primitive.font-size-17}` = 17px
 pub const FONT_SIZE_BRAND_WORDMARK: LogicalPx = super::primitive::FONT_SIZE_17;
 
 /// `semantic.font-size-caption` → `{primitive.font-size-11}` = 11px
 pub const FONT_SIZE_CAPTION: LogicalPx = super::primitive::FONT_SIZE_11;
+
+/// `semantic.font-size-counter` → `{primitive.font-size-12}` = 12px
+pub const FONT_SIZE_COUNTER: LogicalPx = super::primitive::FONT_SIZE_12;
 
 /// `semantic.font-size-heading` → `{primitive.font-size-13}` = 13px
 pub const FONT_SIZE_HEADING: LogicalPx = super::primitive::FONT_SIZE_13;
@@ -103,11 +130,17 @@ pub const ICON_SIZE_MD: LogicalPx = super::primitive::SIZE_16;
 /// `semantic.icon-size-sm` → `{primitive.size-14}` = 14px
 pub const ICON_SIZE_SM: LogicalPx = super::primitive::SIZE_14;
 
+/// `semantic.icon-size-window-caption` → `{primitive.size-10}` = 10px
+pub const ICON_SIZE_WINDOW_CAPTION: LogicalPx = super::primitive::SIZE_10;
+
 /// `semantic.icon-size-xs` → `{primitive.size-12}` = 12px
 pub const ICON_SIZE_XS: LogicalPx = super::primitive::SIZE_12;
 
 /// `semantic.label-detail-gap` → `{primitive.size-2}` = 2px
 pub const LABEL_DETAIL_GAP: LogicalPx = super::primitive::SIZE_2;
+
+/// `semantic.letter-spacing-brand-lockup` → `{primitive.letter-spacing-n1px}` = -1px
+pub const LETTER_SPACING_BRAND_LOCKUP: LogicalPx = super::primitive::LETTER_SPACING_N1PX;
 
 /// `semantic.letter-spacing-ui` → `{primitive.letter-spacing-0}` = 0
 pub const LETTER_SPACING_UI: LogicalPx = super::primitive::LETTER_SPACING_0;
@@ -132,6 +165,9 @@ pub const MEASURE_SM: LogicalPx = super::primitive::SIZE_300;
 
 /// `semantic.measure-xl` → `{primitive.size-560}` = 560px
 pub const MEASURE_XL: LogicalPx = super::primitive::SIZE_560;
+
+/// `semantic.motion-busy-delay` → `{primitive.duration-200}` = 200ms (ms)
+pub const MOTION_BUSY_DELAY: f32 = super::primitive::DURATION_200;
 
 /// `semantic.motion-hold-reveal` → `{primitive.duration-500}` = 500ms (ms)
 pub const MOTION_HOLD_REVEAL: f32 = super::primitive::DURATION_500;
@@ -169,6 +205,9 @@ pub const RADIUS_PILL: LogicalPx = super::primitive::RADIUS_FULL;
 /// `semantic.radius-sm` → `{primitive.radius-2}` = 2px
 pub const RADIUS_SM: LogicalPx = super::primitive::RADIUS_2;
 
+/// `semantic.scrim-blur` → `{primitive.size-1}` = 1px
+pub const SCRIM_BLUR: LogicalPx = super::primitive::SIZE_1;
+
 /// `semantic.selection-edge-width` → `{primitive.size-2}` = 2px
 pub const SELECTION_EDGE_WIDTH: LogicalPx = super::primitive::SIZE_2;
 
@@ -192,6 +231,9 @@ pub const STATE_DIM_OPACITY: f32 = super::primitive::OPACITY_DISABLED;
 
 /// `semantic.state-disabled-opacity` → `{primitive.opacity-disabled}` = 0.5
 pub const STATE_DISABLED_OPACITY: f32 = super::primitive::OPACITY_DISABLED;
+
+/// `semantic.state-recessed-opacity` → `{primitive.opacity-recessed}` = 0.4
+pub const STATE_RECESSED_OPACITY: f32 = super::primitive::OPACITY_RECESSED;
 
 /// `semantic.status-bar-height` → `{primitive.size-24}` = 24px
 pub const STATUS_BAR_HEIGHT: LogicalPx = super::primitive::SIZE_24;
@@ -223,5 +265,5 @@ pub const UI_SCALE_LG: f32 = super::primitive::SCALE_120;
 /// `semantic.ui-scale-md` → `{primitive.scale-100}` = 1
 pub const UI_SCALE_MD: f32 = super::primitive::SCALE_100;
 
-/// `semantic.ui-scale-sm` → `{primitive.scale-80}` = 0.8
-pub const UI_SCALE_SM: f32 = super::primitive::SCALE_80;
+/// `semantic.ui-scale-sm` → `{primitive.scale-85}` = 0.85
+pub const UI_SCALE_SM: f32 = super::primitive::SCALE_85;

@@ -10,8 +10,26 @@
 #   dist/Tasty.app    — the application bundle
 #   dist/Tasty-{version}-macos-arm64.dmg — the disk image (Apple Silicon only)
 #   dist/tasty-headless-{version}-macos-arm64.tar.gz — gui feature 없는 헤드리스 빌드 (NO_DMG=1이면 생략)
+#
+# Requires: curl, tar — 번들 플러그인은 official-plugins.lock.toml의 산출물을 받는다(빌드하지 않는다).
 
 set -euo pipefail
+
+# 패키지 검사용 임시 폴더와 DMG 마운트 지점. 만든 즉시 등록하면 검사 실패나 중단에도 종료 trap이 지운다.
+# 마운트 지점은 먼저 분리한 뒤 빈 폴더만 지운다(읽기 전용 이미지 안을 지우려 하지 않는다).
+BUILD_TEMP_DIRS=()
+DMG_MOUNT=""
+remove_build_temp_dirs() {
+    local d
+    if [[ -n "$DMG_MOUNT" && -d "$DMG_MOUNT" ]]; then
+        hdiutil detach "$DMG_MOUNT" >/dev/null 2>&1 || true
+        rmdir "$DMG_MOUNT" 2>/dev/null || true
+    fi
+    for d in ${BUILD_TEMP_DIRS[@]+"${BUILD_TEMP_DIRS[@]}"}; do
+        rm -rf -- "${d:?}" || true
+    done
+}
+trap remove_build_temp_dirs EXIT
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
     echo "Error: This script must be run on macOS." >&2
@@ -44,7 +62,7 @@ fi
 
 VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
 APP_NAME="Tasty"
-BUNDLE_ID="com.zilhak.tasty"
+BUNDLE_ID="io.github.tasty-terminal.tasty"
 DIST_DIR="dist"
 APP_DIR="$DIST_DIR/$APP_NAME.app"
 DMG_NAME="$APP_NAME-$VERSION-macos-arm64.dmg"
@@ -55,31 +73,16 @@ if [[ "$PROFILE" != "debug" ]]; then
     export SIGN_KEY_PATH
 fi
 
+# 번들 플러그인은 여기서 빌드하지 않는다. 잠금 파일의 bundle = true 산출물을 받아 넣는다.
+# 받기가 실패하면 본체를 빌드하기 전에 멈춘다.
+# shellcheck source=scripts/lib/bundled-plugins.sh
+. "scripts/lib/bundled-plugins.sh"
+
+echo "==> Fetching locked official plugins (macos-arm64)..."
+fetch_bundled_plugins macos-arm64
+
 echo "==> Building tasty ($PROFILE) for $TARGET..."
 cargo build $CARGO_FLAGS --target "$TARGET"
-
-# 매니페스트가 있고 bundle=false가 아닌 plugin을 배포에 포함한다.
-PLUGIN_CRATES=()
-for d in crates/tasty-plugin-*; do
-    [ -f "$d/tasty-plugin.toml" ] || continue
-    if grep -Eq '^[[:space:]]*bundle[[:space:]]*=[[:space:]]*false' "$d/tasty-plugin.toml"; then
-        echo "==> Skipping $(basename "$d") (bundle = false)"
-        continue
-    fi
-    PLUGIN_CRATES+=("$(basename "$d")")
-done
-
-if [[ ${#PLUGIN_CRATES[@]} -eq 0 ]]; then
-    echo "Error: no plugin crates with tasty-plugin.toml found under crates/" >&2
-    exit 1
-fi
-
-echo "==> Building ${#PLUGIN_CRATES[@]} plugins ($PROFILE) for $TARGET..."
-PLUGIN_CARGO_ARGS=()
-for c in "${PLUGIN_CRATES[@]}"; do
-    PLUGIN_CARGO_ARGS+=("-p" "$c")
-done
-cargo build $CARGO_FLAGS --target "$TARGET" "${PLUGIN_CARGO_ARGS[@]}"
 
 # $1 = 바이너리 이름 (target/$TARGET/$PROFILE/<name> 아래에서 찾음), $2 = 출력 경로.
 stage_binary() {
@@ -92,10 +95,17 @@ stage_binary() {
     cp "$src" "$out"
 }
 
-if [[ "$PROFILE" != "debug" ]]; then
+# 매니페스트 서명은 이 함수 하나가 맡는다. 서명 주체가 바뀌면 이 함수만 바꾼다.
+# 받은 산출물에 .sig가 있으면 sign-bundle.sh가 실패한다(공식 플러그인은 서명 없이 온다).
+sign_bundled_plugins() {
     echo "==> Signing plugin manifests with $SIGN_KEY_PATH..."
-    ./scripts/sign-bundle.sh --key "$SIGN_KEY_PATH" --all-builtins
+    ./scripts/sign-bundle.sh --key "$SIGN_KEY_PATH" --dir "$BUNDLED_PLUGINS_DIR"
+}
+
+if [[ "$PROFILE" != "debug" ]]; then
+    sign_bundled_plugins
 fi
+normalize_bundled_plugin_modes
 
 echo "==> Assembling $APP_NAME.app..."
 rm -rf "$APP_DIR"
@@ -106,30 +116,7 @@ stage_binary tasty "$APP_DIR/Contents/MacOS/tasty"
 
 # plugin 디렉터리를 별도 코드 번들로 해석하지 않도록 Contents/MacOS 대신 Resources에 둔다.
 PLUGINS_DIR="$APP_DIR/Contents/Resources/plugins"
-mkdir -p "$PLUGINS_DIR"
-for c in "${PLUGIN_CRATES[@]}"; do
-    manifest="crates/$c/tasty-plugin.toml"
-    id=$(grep -m1 -E '^id[[:space:]]*=' "$manifest" | sed 's/.*"\([^"]*\)".*/\1/')
-    if [[ -z "$id" ]]; then
-        echo "Error: cannot parse id from $manifest" >&2
-        exit 1
-    fi
-    dest="$PLUGINS_DIR/$id"
-    mkdir -p "$dest"
-    stage_binary "$c" "$dest/$c"
-    cp "$manifest" "$dest/tasty-plugin.toml"
-    if [[ -f "crates/$c/tasty-plugin.toml.sig" ]]; then
-        cp "crates/$c/tasty-plugin.toml.sig" "$dest/tasty-plugin.toml.sig"
-    elif [[ "$PROFILE" != "debug" ]]; then
-        echo "Error: missing crates/$c/tasty-plugin.toml.sig (signing failed?)" >&2
-        exit 1
-    fi
-    if [[ -d "crates/$c/lang" ]]; then
-        rm -rf "$dest/lang"
-        cp -R "crates/$c/lang" "$dest/lang"
-    fi
-    echo "  staged $id"
-done
+stage_bundled_plugins "$PLUGINS_DIR"
 
 cp "assets/icons/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"
 
@@ -242,6 +229,7 @@ if ! codesign --verify --deep --strict "$APP_DIR"; then
     exit 1
 fi
 verify_notice_tree "$APP_DIR/Contents/Resources" "$APP_NAME.app" || exit 1
+verify_bundled_plugin_tree "$PLUGINS_DIR" "$APP_NAME.app" || exit 1
 PLIST_VER=$(plutil -extract CFBundleVersion raw "$APP_DIR/Contents/Info.plist")
 [[ "$PLIST_VER" == "$VERSION" ]] || {
     echo "Error: Info.plist version $PLIST_VER != Cargo.toml $VERSION" >&2
@@ -282,13 +270,16 @@ DMG_MOUNT=$(mktemp -d)
 hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$DMG_MOUNT" "$DIST_DIR/$DMG_NAME" >/dev/null
 dmg_notice_rc=0
 verify_notice_tree "$DMG_MOUNT/$APP_NAME.app/Contents/Resources" "$DMG_NAME" || dmg_notice_rc=$?
+if [[ "$dmg_notice_rc" -eq 0 ]]; then
+    verify_bundled_plugin_tree "$DMG_MOUNT/$APP_NAME.app/Contents/Resources/plugins" "$DMG_NAME" || dmg_notice_rc=$?
+fi
 hdiutil detach "$DMG_MOUNT" >/dev/null || echo "Warning: could not detach $DMG_MOUNT" >&2
 rmdir "$DMG_MOUNT" 2>/dev/null || true
 [[ "$dmg_notice_rc" -eq 0 ]] || exit 1
 
 # 헤드리스는 gui feature를 끈 빌드라 별도 target 디렉터리를 쓴다. 같은 target을 쓰면
 # 위 앱 번들에 넣은 바이너리 경로를 헤드리스 바이너리로 덮는다.
-# plugin은 헤드리스 호스트도 실행하므로 앱 번들에 넣은 서명된 번들을 그대로 복사한다.
+# plugin은 헤드리스 호스트도 실행하므로 앱 번들에 넣은 것과 같은 받아 서명한 번들을 복사한다.
 # .app이 아니므로 plugin은 실행 파일 옆 plugins/에 둔다.
 HEADLESS_TARGET_DIR="target/headless"
 HEADLESS_PKG_DIR="tasty-headless-macos-arm64"
@@ -301,7 +292,7 @@ echo "==> Assembling headless archive..."
 rm -rf "${HEADLESS_STAGE:?}"
 mkdir -p "$HEADLESS_STAGE/plugins"
 cp "$HEADLESS_TARGET_DIR/$TARGET/$PROFILE/tasty" "$HEADLESS_STAGE/tasty"
-cp -R "$PLUGINS_DIR/." "$HEADLESS_STAGE/plugins/"
+stage_bundled_plugins "$HEADLESS_STAGE/plugins"
 stage_notice "$HEADLESS_STAGE"
 codesign --force --sign "$SIGN_IDENTITY" "$HEADLESS_STAGE/tasty"
 
@@ -327,13 +318,52 @@ fi
 verify_notice_tree "$HEADLESS_STAGE" "$HEADLESS_PKG_DIR" || exit 1
 
 rm -f "$DIST_DIR/$HEADLESS_ARCHIVE_NAME"
-tar -czf "$DIST_DIR/$HEADLESS_ARCHIVE_NAME" -C "$DIST_DIR" "$HEADLESS_PKG_DIR"
+# macOS bsdtar는 확장 속성이 있는 파일에 AppleDouble(._*) 항목이나 LIBARCHIVE.xattr pax 헤더를 넣는다.
+# 다른 OS에서 풀면 ._ 파일이 남거나 GNU tar가 모르는 키워드로 경고하므로 macOS 메타데이터를 싣지 않는다.
+# --no-mac-metadata만으로는 com.apple.provenance 같은 속성이 pax 헤더로 남아 --no-xattrs도 준다.
+COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -czf "$DIST_DIR/$HEADLESS_ARCHIVE_NAME" -C "$DIST_DIR" "$HEADLESS_PKG_DIR"
 rm -rf "${HEADLESS_STAGE:?}"
+
+echo "==> Verifying $HEADLESS_ARCHIVE_NAME..."
 HEADLESS_LISTING=$(tar -tzf "$DIST_DIR/$HEADLESS_ARCHIVE_NAME")
 grep -q "$HEADLESS_PKG_DIR/plugins/" <<<"$HEADLESS_LISTING" || {
     echo "Error: plugins not in $HEADLESS_ARCHIVE_NAME" >&2
     exit 1
 }
+APPLEDOUBLE=$(grep -E '(^|/)\._' <<<"$HEADLESS_LISTING" || true)
+if [[ -n "$APPLEDOUBLE" ]]; then
+    echo "Error: $HEADLESS_ARCHIVE_NAME holds AppleDouble entries:" >&2
+    head -5 <<<"$APPLEDOUBLE" >&2
+    exit 1
+fi
+XATTR_HEADERS=$(gunzip -c "$DIST_DIR/$HEADLESS_ARCHIVE_NAME" | LC_ALL=C grep -a -c 'LIBARCHIVE\.xattr\.' || true)
+if [[ "$XATTR_HEADERS" != "0" ]]; then
+    echo "Error: $HEADLESS_ARCHIVE_NAME holds $XATTR_HEADERS LIBARCHIVE.xattr headers" >&2
+    exit 1
+fi
+verify_notice_listing "$HEADLESS_LISTING" "$HEADLESS_PKG_DIR/" "$HEADLESS_ARCHIVE_NAME" || exit 1
+verify_bundled_plugin_listing "$HEADLESS_LISTING" "$HEADLESS_PKG_DIR/plugins/" "$HEADLESS_ARCHIVE_NAME" || exit 1
+# 압축 전 검사와 별개로, 받는 사람이 푸는 트리에서 실행·서명·고지 바이트를 다시 확인한다.
+VERIFY_TMP=$(mktemp -d)
+BUILD_TEMP_DIRS+=("$VERIFY_TMP")
+tar -xzf "$DIST_DIR/$HEADLESS_ARCHIVE_NAME" -C "$VERIFY_TMP"
+headless_rc=0
+"$VERIFY_TMP/$HEADLESS_PKG_DIR/tasty" --version >/dev/null || {
+    echo "Error: tasty --version failed (from $HEADLESS_ARCHIVE_NAME)" >&2
+    headless_rc=1
+}
+if [[ "$headless_rc" -eq 0 ]] && ! codesign --verify --strict "$VERIFY_TMP/$HEADLESS_PKG_DIR/tasty"; then
+    echo "Error: tasty from $HEADLESS_ARCHIVE_NAME failed codesign --verify" >&2
+    headless_rc=1
+fi
+if [[ "$headless_rc" -eq 0 ]]; then
+    verify_notice_tree "$VERIFY_TMP/$HEADLESS_PKG_DIR" "$HEADLESS_ARCHIVE_NAME" || headless_rc=1
+fi
+if [[ "$headless_rc" -eq 0 ]]; then
+    verify_bundled_plugin_tree "$VERIFY_TMP/$HEADLESS_PKG_DIR/plugins" "$HEADLESS_ARCHIVE_NAME" || headless_rc=1
+fi
+rm -rf "$VERIFY_TMP"
+[[ "$headless_rc" -eq 0 ]] || exit 1
 
 SHASUMS_FILE="SHA256SUMS-macos.txt"
 (cd "$DIST_DIR" && shasum -a 256 "$DMG_NAME" "$HEADLESS_ARCHIVE_NAME" > "$SHASUMS_FILE")

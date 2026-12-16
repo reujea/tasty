@@ -4,30 +4,48 @@ mod agent_origin;
 pub(crate) mod attempts;
 mod bulk;
 mod connection;
+mod copy_waits;
 mod dispatch;
+mod documents;
 mod forward;
+mod git_query;
+mod graph_hop;
+pub(crate) mod graph_reconnect;
 mod home_probe;
 mod html;
 pub(crate) mod into_gui;
+mod location;
+mod markdown_deadline;
+mod mirror_objects;
+mod mirror_visibility;
 mod navigation;
+mod notification_sounds;
 pub(crate) mod op_runs;
 mod output;
 pub(crate) mod pending;
 mod projection;
 mod resize_sync;
 mod resources;
+pub(crate) mod round_intake;
 mod survivors;
 mod terminal_read;
+
+mod file_download;
+pub(crate) mod saved_row;
 mod user_waits;
 mod wire;
 pub(crate) mod workspace_close;
 
 #[cfg(test)]
 pub(crate) mod tests;
+// 이 시험은 X11 이벤트 루프로 App 을 만들어 Linux 에서만 컴파일한다(auto_attach::test_rig 와 같다).
+#[cfg(all(test, target_os = "linux"))]
+mod session_object_lifecycle_tests;
+// 이 재수출을 쓰는 App 시험은 X11 이벤트 루프가 필요해 Linux 에서만 컴파일한다.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use connection::adopt_reconnected_transport;
 
-/// 번들 git-viewer 매니페스트의 ID와 일치해야 한다.
-const GIT_VIEWER_PLUGIN_ID: &str = "com.tasty.git-viewer";
-const GIT_VIEWER_QUERY_RESULT_EVENT: &str = "git_viewer.query_result";
+use git_query::deliver_git_query_result;
 
 pub(crate) use bulk::{BULK_REJECT_PREFIX, BulkEndpoint, upload_file_over_bulk};
 pub(super) use connection::find_parked_with_workspace;

@@ -27,6 +27,8 @@ fn ctx_on(memory: Arc<Mutex<dyn MemoryStorage>>) -> RunnerContext {
         agent_turns: Default::default(),
         completion: Arc::new(crate::completion::fixture::Resolver::default()),
         report_limits: Default::default(),
+        budget: Default::default(),
+        host_dispatch_timeout: crate::runner_host::HOST_DISPATCH_TIMEOUT,
     }
 }
 
@@ -51,6 +53,7 @@ fn fixture(faults: Faults) -> Fixture {
         let mut guard = memory.lock().unwrap();
         TaskStore::new(&mut *guard, HOST_OWNER, &ctx.agent_seq)
             .create(TaskCreateOpts {
+                created_by_surface: None,
                 workspace_id: 1,
                 name: "gpu".into(),
                 command: TaskCommand::Run {
@@ -153,12 +156,16 @@ fn state(f: &Fixture) -> TaskState {
 fn run_to_end(f: &mut Fixture, mut now: u64) {
     let none = AtomicU32::new(0);
     let deadline = Instant::now() + WAIT;
-    while !(state(f).is_terminal() && holders(f) == 0) {
-        assert!(Instant::now() < deadline, "끝나지 않았다: {:?}", state(f));
-        now += 100;
-        tick(f, now, &none);
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let mut started = false;
+    let done = tasty_utils::test_wait::holds_by_every(deadline, Duration::ZERO, |last| {
+        if !last && std::mem::replace(&mut started, true) {
+            now += 100;
+            tick(f, now, &none);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        state(f).is_terminal() && holders(f) == 0
+    });
+    assert!(done, "끝나지 않았다: {:?}", state(f));
 }
 
 /// handle 저장이 실제로는 확정됐는데 결과 불명으로 끝나고(`units_after_writing` 은 본문 오류 뒤에도

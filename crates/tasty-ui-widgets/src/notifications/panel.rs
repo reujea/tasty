@@ -61,7 +61,7 @@ pub fn notification_panel(
     {
         actions.push(NotificationAction::ReadAll);
     }
-    let badge = badges_size(ui, th, counts, false);
+    let badge = badges_size(ui, th, counts);
     let start = egui::pos2(
         toolbar.left() + th.notification_item_pad_x().value(),
         toolbar.center().y - badge.y * 0.5,
@@ -73,7 +73,6 @@ pub fn notification_panel(
             egui::Rect::from_min_size(start, badge),
             counts,
             labels.levels,
-            false,
         );
     } else {
         ui.painter().text(
@@ -113,7 +112,17 @@ pub fn notification_panel(
         .unwrap_or(LogicalPx(ui.available_width()));
     let plans: Vec<_> = rows
         .iter()
-        .map(|row| item::plan(ui, th, row, width, state.expanded == Some(row.id), wide))
+        .map(|row| {
+            item::plan(
+                ui,
+                th,
+                row,
+                labels,
+                width,
+                state.expanded == Some(row.id),
+                wide,
+            )
+        })
         .collect();
     let mut heights: Vec<_> = rows
         .iter()
@@ -145,6 +154,7 @@ pub fn notification_panel(
                 ui,
                 th,
                 row,
+                labels,
                 viewport_width,
                 state.expanded == Some(row.id),
                 wide,

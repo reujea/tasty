@@ -324,3 +324,28 @@ fn path_fallback_and_missing_or_nonexecutable_entries_keep_os_errors() {
     let cmd = command(&package(&alias, "/bin/sh")).unwrap();
     assert_eq!(cmd.get_current_dir(), Some(alias.as_path()));
 }
+
+#[test]
+fn launch_anchor_is_distinct_from_the_installation_directory() {
+    use tasty_utils::path_resolve::{
+        LAUNCH_DIR_ENV, LaunchDir, pop_launch_dir_override, push_launch_dir_override,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let install = dir.path().join("installed");
+    for anchor in [Some(dir.path()), None] {
+        push_launch_dir_override(anchor.map_or_else(
+            || LaunchDir::Unavailable("missing".into()),
+            |p| LaunchDir::Known(p.to_owned()),
+        ));
+        let cmd = super::command(&package(&install, "entry")).unwrap();
+        pop_launch_dir_override();
+        assert_eq!(cmd.get_current_dir(), Some(install.as_path()));
+        assert_eq!(
+            cmd.get_envs()
+                .find(|(k, _)| *k == LAUNCH_DIR_ENV)
+                .unwrap()
+                .1,
+            anchor.map(Path::as_os_str)
+        );
+    }
+}

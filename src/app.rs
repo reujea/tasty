@@ -14,19 +14,24 @@ pub(crate) mod attach_poll;
 #[cfg(feature = "gui")]
 pub(crate) mod auto_attach;
 #[cfg(feature = "gui")]
+pub(crate) mod auxiliary_toasts;
+#[cfg(feature = "gui")]
 pub(crate) mod boot_machine;
 #[cfg(feature = "gui")]
 pub(crate) mod busy;
 pub(crate) mod command;
 pub(crate) mod creation_intent;
-#[cfg(feature = "gui")]
-pub(crate) mod dag_reads;
 #[cfg(all(debug_assertions, feature = "gui"))]
 pub(crate) mod debug_info;
 #[cfg(feature = "gui")]
 pub(crate) mod dispatch;
 #[cfg(feature = "gui")]
 pub(crate) mod dispatch_domain;
+#[cfg(feature = "gui")]
+pub(crate) mod edit_key_replay;
+#[cfg(feature = "gui")]
+pub(crate) mod workflow_reads;
+// 실제 X11 키를 App 입구로 넣는 앱 입력 하네스 시험. winit X11 이벤트 루프가 필요하다.
 #[cfg(feature = "gui")]
 mod egui_repaint;
 #[cfg(feature = "gui")]
@@ -38,6 +43,10 @@ pub(crate) mod file_consumers;
 #[cfg(feature = "gui")]
 mod file_dispatch;
 pub(crate) mod file_writer;
+#[cfg(feature = "gui")]
+pub(crate) mod first_run;
+#[cfg(feature = "gui")]
+pub(crate) mod font_rejection;
 #[cfg(feature = "gui")]
 pub(crate) mod global_hooks;
 #[cfg(feature = "gui")]
@@ -52,6 +61,8 @@ pub(crate) mod image_upload;
 pub(crate) mod ipc;
 pub(crate) mod ipc_round;
 pub(crate) mod journal;
+#[cfg(all(test, target_os = "linux", feature = "gui"))]
+mod key_bubble_tests;
 #[cfg(feature = "gui")]
 pub(crate) mod local_reads;
 #[cfg(all(debug_assertions, feature = "gui"))]
@@ -60,18 +71,27 @@ mod memory_changes;
 #[cfg(feature = "gui")]
 pub(crate) mod modal;
 #[cfg(feature = "gui")]
+mod native_owner;
+#[cfg(feature = "gui")]
 mod offview_window_events;
 #[cfg(feature = "gui")]
 pub(crate) mod persistence;
+#[cfg(feature = "gui")]
+mod plugin_edit_holds;
 pub(crate) mod plugin_events;
 pub(crate) mod plugin_failure_notice;
 pub(crate) mod plugin_file_lifecycle;
 #[cfg(feature = "gui")]
 pub(crate) mod plugin_glue;
 pub(crate) mod plugin_lifecycle;
+#[cfg(feature = "gui")]
+mod plugin_popup_edit;
+pub(crate) mod plugin_settings_conform;
+pub(crate) mod plugin_settings_notice;
 pub(crate) mod preset_commands;
 pub(crate) mod process_exit;
 pub(crate) mod publication_input;
+pub(crate) mod queue_notice_writer;
 #[cfg(feature = "gui")]
 mod recovery_notices;
 pub(crate) mod request_gate;
@@ -79,6 +99,8 @@ pub(crate) mod request_gate;
 pub(crate) mod request_owner;
 #[cfg(feature = "gui")]
 pub(crate) mod screenshot_capture;
+#[cfg(feature = "gui")]
+pub(crate) mod screenshot_queue;
 pub(crate) mod services;
 pub(crate) mod settings_change;
 #[cfg(feature = "gui")]
@@ -97,6 +119,8 @@ pub(crate) mod storage_notice;
 pub(crate) mod stream_round;
 #[cfg(feature = "gui")]
 pub(crate) mod sweeps;
+#[cfg(feature = "gui")]
+mod text_selection;
 pub(crate) mod timer_report;
 pub(crate) mod timers;
 #[cfg(feature = "gui")]
@@ -150,6 +174,15 @@ impl std::fmt::Display for NoGpuAdapter {
 impl std::error::Error for NoGpuAdapter {}
 
 pub(crate) struct App {
+    #[cfg(feature = "gui")]
+    native_owner: native_owner::NativeOwner,
+    #[cfg(feature = "gui")]
+    native_calls: native_owner::ipc::WindowCalls,
+    #[cfg(feature = "gui")]
+    window_resolutions: Vec<journal::commands::session_route::WindowResolution>,
+    #[cfg(feature = "gui")]
+    pub(crate) journal: native_owner::DomainField<journal::JournalApplication>,
+    #[cfg(not(feature = "gui"))]
     pub(crate) journal: journal::JournalApplication,
     pub(crate) preset_io: preset_capture::PendingPresetFiles,
     #[cfg(feature = "gui")]
@@ -158,12 +191,15 @@ pub(crate) struct App {
     pub(crate) settings_edit_owner: Option<settings_edit::SettingsEditOwner>,
     #[cfg(feature = "gui")]
     pub(crate) port_scans: port_scans::PortScans,
+    /// 플러그인 입력칸에 보낸 편집 키의 창별 보류.
+    #[cfg(feature = "gui")]
+    pub(crate) plugin_edit_holds: plugin_edit_holds::PluginEditHolds,
     #[cfg(feature = "gui")]
     pub(crate) explorer_files: explorer_files::ExplorerFiles,
     #[cfg(feature = "gui")]
     pub(crate) local_reads: local_reads::LocalReads,
     #[cfg(feature = "gui")]
-    pub(crate) dag_reads: dag_reads::DagReads,
+    pub(crate) workflow_reads: workflow_reads::WorkflowReads,
     #[cfg(feature = "gui")]
     pub(crate) tutorial_progress: tutorial_progress::TutorialProgress,
     /// state.db writer가 결과를 냈을 때 메인 루프를 깨운다. 부팅이 writer를 시작할 때 넘긴다.
@@ -173,12 +209,25 @@ pub(crate) struct App {
     /// 받을 workspace가 아직 없어 전달을 미룬 복원·저장 알림.
     #[cfg(feature = "gui")]
     pub(crate) pending_recovery_notices: Vec<journal::notices::RecoveryNotice>,
+    /// 사용자에게 알린 거절된 글꼴 값. 프로세스 수명 동안 유지한다.
+    #[cfg(feature = "gui")]
+    pub(crate) font_rejections: font_rejection::FontRejectionNotices,
     /// 마지막으로 띄운 오른쪽 위 복원 안내 id.
     #[cfg(feature = "gui")]
     pub(crate) next_restore_notice_id: u64,
     pub(crate) publication_inputs: publication_input::PublicationInputs,
     /// 요청 게이트의 저장 결과를 기다리는 IPC 명령·plugin 호출. 접수 순서대로 하나씩 진행한다.
     pub(crate) gate_queue: request_gate::GateQueue,
+    /// 연결되지 않은 저장된 원격 행을 쓰려는 요청. 연결되거나 상한이 지나면 진행한다.
+    #[cfg(feature = "gui")]
+    pub(crate) row_waits: auto_attach::row_use::RowWaits,
+    /// 요청 게이트나 원격 행 연결을 기다리다 IPC 회차에서 재개한 플러그인 호출이 있었다.
+    /// 같은 회차의 플러그인 처리 뒤 redraw 판단이 가져간다.
+    #[cfg(feature = "gui")]
+    pub(crate) plugin_calls_resumed: bool,
+    #[cfg(feature = "gui")]
+    pub(crate) services: native_owner::DomainField<AppServices>,
+    #[cfg(not(feature = "gui"))]
     pub(crate) services: AppServices,
     pub(crate) state: state::AppState,
     pub(crate) hub: Hub,
@@ -205,6 +254,10 @@ pub(crate) struct App {
     #[cfg(feature = "gui")]
     pub(crate) pending_window: Option<window_lifecycle::PendingWindow>,
     #[cfg(feature = "gui")]
+    pub(crate) setup_probe: Option<first_run::probe::FirstRunProbe>,
+    #[cfg(feature = "gui")]
+    pub(crate) setup_screen: Option<first_run::Screen>,
+    #[cfg(feature = "gui")]
     pub(crate) shell_setup_gpu: Option<GpuState>,
     #[cfg(feature = "gui")]
     pub(crate) shell_setup_window: Option<Arc<Window>>,
@@ -212,8 +265,17 @@ pub(crate) struct App {
     pub(crate) boot_error_gpu: Option<GpuState>,
     #[cfg(feature = "gui")]
     pub(crate) boot_error_window: Option<Arc<Window>>,
+    /// The clipboard of the shell setup or boot error screen shown now. Its copies go through the
+    /// copy door (`App::copy_boot_screen_text`).
+    #[cfg(feature = "gui")]
+    pub(crate) boot_screen_clipboard: Option<crate::clipboard::terminal::TerminalClipboard>,
+    /// The toast stack of the shell setup or boot error screen shown now, made anew on entering a
+    /// screen (`App::reset_boot_screen_feedback`).
+    #[cfg(feature = "gui")]
+    pub(crate) boot_screen_toasts: crate::adapters::ui::ToastManager,
     /// System tray / status item. Must be kept alive for the tray to remain visible.
-    /// `None` when the platform tray is unavailable (graceful degradation, docs/architecture/shutdown-sequence.md).
+    /// `None` until a tray has been created: before the attempt, when boot skipped it, or when creation
+    /// failed (graceful degradation, docs/design/policies/system-tray.md, docs/architecture/shutdown-sequence.md).
     #[cfg(all(
         any(windows, target_os = "macos", target_os = "linux"),
         feature = "gui"
@@ -262,7 +324,7 @@ pub(crate) struct App {
     /// 그 전에 닫힌 창은 닫기 경로에서 제거한다.
     #[cfg(feature = "gui")]
     pub(crate) pending_focus_hint_clear: std::collections::HashSet<WindowId>,
-    /// 다음에 만드는 창에 넣을 실행기 활성화 토큰(외부 활성화 요청에 창이 없을 때).
+    /// 다음에 만드는 창에 넣을 실행기 활성화 토큰(외부 활성화가 새 창을 실제로 만들 때).
     #[cfg(feature = "gui")]
     pub(crate) next_window_activation:
         Option<crate::boot::single_instance::evidence::LaunchEvidence>,
@@ -272,6 +334,9 @@ pub(crate) struct App {
         Option<crate::boot::single_instance::ExternalActivation>,
     #[cfg(feature = "gui")]
     pub(crate) remote: tasty_remote::outbound::Remote,
+    /// attach mirror가 받는 원격 프로그램의 OSC 52 쓰기 진행. mirror surface별이다.
+    #[cfg(feature = "gui")]
+    pub(crate) attach_copies: crate::remote::copy_progress::CopyProgress,
     /// 스크린샷→클립보드 캡처 워커 스레드 → 메인 루프 결과 채널.
     #[cfg(feature = "gui")]
     pub(crate) screenshot_workers: screenshot_capture::ScreenshotWorkers,
@@ -281,6 +346,9 @@ pub(crate) struct App {
     #[cfg(feature = "gui")]
     pub(crate) screenshot_capture_rx:
         std::sync::mpsc::Receiver<screenshot_capture::ScreenshotCaptureOutcome>,
+    /// 연속 캡처 대기열과 히스토리. 앱 전체에 하나이고 프로세스 수명이다.
+    #[cfg(feature = "gui")]
+    pub(crate) screenshot_queue: screenshot_queue::ScreenshotQueue,
     /// 이미지 파일 저장처럼 이벤트 루프를 멈추는 작업을 실행하는 worker.
     #[cfg(feature = "gui")]
     pub(crate) image_jobs: image_jobs::ImageWorker<image_jobs::ImageJobDone>,
@@ -296,7 +364,7 @@ pub(crate) struct App {
     pub(crate) transfer_progress_rx: std::sync::mpsc::Receiver<image_upload::TransferProgressMsg>,
     /// 창마다 Instance를 만들지 않도록 공유한다. 모든 surface보다 오래 유지한다.
     #[cfg(feature = "gui")]
-    pub(crate) gpu_instance: Arc<wgpu::Instance>,
+    pub(crate) gpu_instance: Arc<std::sync::OnceLock<wgpu::Instance>>,
     /// 첫 창의 surface로 선택한 어댑터를 다른 창에서도 재사용한다.
     #[cfg(feature = "gui")]
     pub(crate) gpu_adapter: Option<Arc<wgpu::Adapter>>,
@@ -323,6 +391,11 @@ impl App {
     ) -> anyhow::Result<Self> {
         let (stream_inbound_tx, stream_inbound_rx) = std::sync::mpsc::channel();
         let (screenshot_capture_tx, screenshot_capture_rx) = std::sync::mpsc::channel();
+        // 홈 쓰기 잠금을 얻은 프로세스만 이전 프로세스가 남긴 대기열 파일을 지운다.
+        let screenshot_queue = screenshot_queue::ScreenshotQueue::open(
+            screenshot_queue::ScreenshotQueue::default_root(),
+            journal_writer_lock.is_some(),
+        );
         let (image_upload_tx, image_upload_rx) = std::sync::mpsc::channel();
         let (transfer_progress_tx, transfer_progress_rx) = std::sync::mpsc::channel();
         let mut timers = tasty_timer::TimerHub::new();
@@ -331,10 +404,14 @@ impl App {
             let proxy = proxy.clone();
             move || proxy.send_event(AppEvent::TimerTick).is_ok()
         });
+        let native_owner = native_owner::NativeOwner::start()?;
+        let memory_wake = Arc::clone(&native_owner.wake);
         let journal = journal::JournalApplication::new_with_writer_lock(
             {
                 let proxy = proxy.clone();
+                let wake = Arc::clone(&native_owner.wake);
                 Arc::new(move || {
+                    wake.journal_ready();
                     if proxy.send_event(AppEvent::JournalReady).is_err() {
                         tracing::trace!("journal wake after GUI shutdown");
                     }
@@ -343,16 +420,22 @@ impl App {
             journal_writer_lock,
         )?;
         let journal_metrics = journal.metrics_handle();
-        Ok(Self {
-            journal,
+        let mut app = Self {
+            native_owner,
+            native_calls: Default::default(),
+            window_resolutions: Vec::new(),
+            journal: journal.into(),
             pending_server_attaches: Vec::new(),
             preset_io: Default::default(),
             remote_io: Default::default(),
             pending_recovery_notices: Vec::new(),
             #[cfg(feature = "gui")]
+            font_rejections: Default::default(),
+            #[cfg(feature = "gui")]
             next_restore_notice_id: 0,
             settings_edit_owner: None,
             port_scans: Default::default(),
+            plugin_edit_holds: Default::default(),
             #[cfg(feature = "gui")]
             explorer_files: Default::default(),
             tutorial_progress: Default::default(),
@@ -364,11 +447,11 @@ impl App {
                     }
                 })
             },
-            dag_reads: dag_reads::DagReads::new({
+            workflow_reads: workflow_reads::WorkflowReads::new({
                 let proxy = proxy.clone();
                 Arc::new(move || {
                     if proxy.send_event(AppEvent::TimerTick).is_err() {
-                        tracing::debug!("DAG read wake after shutdown");
+                        tracing::debug!("Workflow read wake after shutdown");
                     }
                 })
             }),
@@ -382,15 +465,21 @@ impl App {
             }),
             publication_inputs: Default::default(),
             gate_queue: Default::default(),
+            #[cfg(feature = "gui")]
+            row_waits: Default::default(),
+            #[cfg(feature = "gui")]
+            plugin_calls_resumed: false,
             services: crate::boot::wiring::build_production_core(memory, {
                 let proxy = proxy.clone();
                 Arc::new(move || {
+                    memory_wake.ipc_ready();
                     if proxy.send_event(AppEvent::TimerTick).is_err() {
                         tracing::debug!("memory writer wake after shutdown");
                     }
                 })
             })?
-            .with_journal_metrics(journal_metrics),
+            .with_journal_metrics(journal_metrics)
+            .into(),
             state: state::AppState {
                 #[cfg(debug_assertions)]
                 input_simulation_enabled,
@@ -406,10 +495,14 @@ impl App {
             engines: engine_registry::EngineRegistry::default(),
             boot: None,
             pending_window: None,
+            setup_probe: None,
+            setup_screen: None,
             shell_setup_gpu: None,
             shell_setup_window: None,
             boot_error_gpu: None,
             boot_error_window: None,
+            boot_screen_clipboard: None,
+            boot_screen_toasts: crate::adapters::ui::ToastManager::new(),
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             tray_icon: None,
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -446,9 +539,11 @@ impl App {
             next_window_activation: None,
             pending_external_activation: None,
             remote: tasty_remote::outbound::Remote::new(),
+            attach_copies: Default::default(),
             screenshot_workers: Default::default(),
             screenshot_capture_tx,
             screenshot_capture_rx,
+            screenshot_queue,
             image_jobs: image_jobs::ImageWorker::new({
                 let proxy = proxy.clone();
                 Arc::new(move || {
@@ -461,23 +556,27 @@ impl App {
             image_upload_rx,
             transfer_progress_tx,
             transfer_progress_rx,
-            gpu_instance: Arc::new(new_gpu_instance()),
+            gpu_instance: Default::default(),
             gpu_adapter: None,
             shared_lists_announced: [0, 0],
-        })
+        };
+        app.hold_marked_targets();
+        Ok(app)
     }
 
-    /// GUI 자원 없이 mpsc waker로 시작한다.
+    /// GUI 자원 없이 mpsc waker로 시작한다. `writer_lock`은 부팅 첫머리에서 선점한 저널 writer 잠금이다.
     #[cfg(not(feature = "gui"))]
     pub(crate) fn new_headless(
         journal_wake: std::sync::Arc<dyn Fn() + Send + Sync>,
         port_file: Option<String>,
         memory: Option<std::sync::Arc<std::sync::Mutex<tasty_memory::MemoryStore>>>,
+        writer_lock: Option<tasty_event_store::WriterLock>,
     ) -> anyhow::Result<Self> {
         let (stream_inbound_tx, stream_inbound_rx) = std::sync::mpsc::channel();
         let mut timers = tasty_timer::TimerHub::new();
         timers::register_steady_state(&mut timers, std::time::Instant::now());
-        let journal = journal::JournalApplication::new(journal_wake.clone())?;
+        let journal =
+            journal::JournalApplication::new_with_writer_lock(journal_wake.clone(), writer_lock)?;
         let journal_metrics = journal.metrics_handle();
         Ok(Self {
             journal,
@@ -485,6 +584,10 @@ impl App {
             preset_io: Default::default(),
             publication_inputs: Default::default(),
             gate_queue: Default::default(),
+            #[cfg(feature = "gui")]
+            row_waits: Default::default(),
+            #[cfg(feature = "gui")]
+            plugin_calls_resumed: false,
             services: crate::boot::wiring::build_production_core_headless(memory, journal_wake)?
                 .with_journal_metrics(journal_metrics),
             state: state::AppState::default(),
@@ -516,12 +619,32 @@ impl App {
             .unwrap_or_default()
     }
 
+    /// The clipboard a window's copies go through (`crate::clipboard::copy`). On a native Wayland
+    /// start it shares the connection's selection owner with the window's GPU state.
+    #[cfg(feature = "gui")]
+    pub(crate) fn window_clipboard(
+        &self,
+        window: &Window,
+    ) -> crate::clipboard::terminal::TerminalClipboard {
+        crate::clipboard::terminal::TerminalClipboard::new(window, self.view.display_owner.clone())
+    }
+
     /// 창별 GPU 상태를 만들되 instance와 첫 창에서 선택한 adapter는 공유한다.
     #[cfg(feature = "gui")]
     pub(crate) fn create_gpu_state(
         &mut self,
         window: Arc<Window>,
         appearance: &crate::settings::AppearanceSettings,
+    ) -> anyhow::Result<GpuState> {
+        self.create_gpu_with_font(window, appearance, None)
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn create_gpu_with_font(
+        &mut self,
+        window: Arc<Window>,
+        appearance: &crate::settings::AppearanceSettings,
+        font: Option<crate::gpu::BootFont>,
     ) -> anyhow::Result<GpuState> {
         let instance = Arc::clone(&self.gpu_instance);
         // 첫 창은 CoreState보다 먼저 만들어질 수 있어 없으면 기본 휠 거리를 사용한다.
@@ -540,27 +663,46 @@ impl App {
                 .unwrap_or_default()
         };
         let proxy = self.view.proxy.clone();
-        pollster::block_on(async move {
-            if self.gpu_adapter.is_none() {
-                let adapter = select_gpu_adapter(&instance, &window).await?;
-                self.gpu_adapter = Some(Arc::new(adapter));
-            }
-            let adapter = Arc::clone(
-                self.gpu_adapter
-                    .as_ref()
-                    .expect("gpu_adapter set above when None"),
-            );
-            GpuState::new_shared(
-                &instance,
-                &adapter,
-                window,
-                appearance,
-                theme_runtime,
-                wheel_line_scroll,
-                proxy,
-            )
-            .await
-        })
+        let display_owner = self.view.display_owner.clone();
+        let window_for_clipboard = window.clone();
+        let build = |selected: &mut Option<Arc<wgpu::Adapter>>| {
+            let mut gpu = pollster::block_on(async move {
+                if selected.is_none() {
+                    #[cfg(debug_assertions)]
+                    if let Some(ms) = std::env::var("TASTY_DEBUG_INITIAL_DEVICE_STALL_MS")
+                        .ok()
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .filter(|&ms| ms > 0)
+                    {
+                        tracing::warn!(target: "tasty::stall", ms, "debug stall injected before initial device");
+                        std::thread::sleep(std::time::Duration::from_millis(ms.min(60_000)));
+                    }
+                    let adapter =
+                        select_gpu_adapter(instance.get_or_init(new_gpu_instance), &window).await?;
+                    *selected = Some(Arc::new(adapter));
+                }
+                let adapter =
+                    Arc::clone(selected.as_ref().expect("gpu_adapter set above when None"));
+                GpuState::new_with_font(
+                    instance.get().expect("selected GPU has an instance"),
+                    &adapter,
+                    window,
+                    appearance,
+                    theme_runtime,
+                    wheel_line_scroll,
+                    proxy,
+                    font,
+                )
+                .await
+            })?;
+            gpu.attach_text_selection(&window_for_clipboard, display_owner);
+            Ok(gpu)
+        };
+        if self.hub.ipc_server.is_some() || self.state.boot.is_some() {
+            self.with_native_resources(|_, selected| build(selected))
+        } else {
+            build(&mut self.gpu_adapter)
+        }
     }
 }
 
@@ -601,6 +743,8 @@ pub(crate) async fn select_gpu_adapter(
 
 pub(crate) mod anomaly_settings;
 pub(crate) mod attach_heartbeat;
+pub(crate) mod budget_settings;
+pub(crate) mod session_budget;
 pub(crate) mod task_completion;
 pub(crate) mod task_report;
 pub(crate) mod terminal_input;
@@ -614,6 +758,8 @@ pub(crate) mod frame_effect;
 #[cfg(feature = "gui")]
 mod view_frame;
 
+#[cfg(feature = "gui")]
+mod plugin_copied_texts;
 #[cfg(feature = "gui")]
 mod plugin_surface_dirty;
 #[cfg(feature = "gui")]

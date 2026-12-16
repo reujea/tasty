@@ -56,7 +56,7 @@ fn has_execution_owner(fields: &str) -> bool {
 #[test]
 fn core_state_does_not_regain_the_moved_resource_families() {
     let source =
-        std::fs::read_to_string(repo_root().join("crates/tasty-core/src/state.rs")).unwrap();
+        std::fs::read_to_string(repo_root().join("crates/tasty-core/src/tree/state.rs")).unwrap();
     assert!(!has_execution_owner(&fields(&source, "CoreState")));
     // Other unnamed service handles and Surface instances remain outside this guard's claim.
 }
@@ -177,7 +177,9 @@ fn content_and_physical_resources_are_owned_separately_without_an_external_watch
     assert!(!mask_non_code(&pty).contains("fn take_child"));
     assert!(!root.join("src/core/pty_registry.rs").exists());
     let store = std::fs::read_to_string(root.join("src/runtime/terminal_store.rs")).unwrap();
-    assert!(fields(&store, "TerminalStore").contains("(Terminal, Option<Pty>)"));
+    assert!(fields(&store, "TerminalStore").contains("HashMap<SurfaceId, TerminalEntry>"));
+    let entry = fields(&store, "TerminalEntry");
+    assert!(entry.contains("terminal: Terminal,") && entry.contains("pty: Option<Pty>,"));
 }
 
 #[test]

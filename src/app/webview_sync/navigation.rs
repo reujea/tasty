@@ -1,9 +1,23 @@
 //! Navigation effects retain user/host origin and fetch a fresh remote entry on explicit Reload.
 use super::*;
 
+/// surface에 옮길 탐색 상태. 실패한 HTTP 세션은 `failed`만 보고한다. 세션 refresh도 같은 값을
+/// 쓰므로, 남아 있는 view의 native 상태(`done` 등)와 프레임마다 번갈아 쓰이며 다시 그리지 않는다.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(super) fn mirrored_nav_state(
+    native: crate::webview::NavState,
+    session_failed: bool,
+) -> crate::webview::NavState {
+    if session_failed {
+        crate::webview::NavState::Failed
+    } else {
+        native
+    }
+}
+
 fn reload_received_entry(
     remote: &RemoteSurface,
-    mark_origin: fn(&mut tasty_model::html_script::HtmlScriptState),
+    mark_origin: fn(&mut tasty_html_script::HtmlScriptState),
 ) {
     perform_received_reload(remote, mark_origin);
 }
@@ -12,7 +26,7 @@ fn reload_with_native(
     remote: &RemoteSurface,
     view: &MainView,
     sid: u32,
-    mark_origin: fn(&mut tasty_model::html_script::HtmlScriptState),
+    mark_origin: fn(&mut tasty_html_script::HtmlScriptState),
 ) {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if remote.http_session.is_some() {
@@ -42,7 +56,7 @@ fn reload_with_native(
 }
 fn perform_received_reload(
     remote: &RemoteSurface,
-    mark_origin: fn(&mut tasty_model::html_script::HtmlScriptState),
+    mark_origin: fn(&mut tasty_html_script::HtmlScriptState),
 ) {
     if remote
         .lock_html_mirror()
@@ -71,7 +85,7 @@ pub(super) fn apply_user_nav(
                 rs,
                 view,
                 sid,
-                tasty_model::html_script::HtmlScriptState::on_user_load_requested,
+                tasty_html_script::HtmlScriptState::on_user_load_requested,
             );
         }
         return;
@@ -114,7 +128,7 @@ pub(super) fn apply_agent_history_step(
                 rs,
                 view,
                 sid,
-                tasty_model::html_script::HtmlScriptState::on_host_load_requested,
+                tasty_html_script::HtmlScriptState::on_host_load_requested,
             );
         }
         return;
@@ -147,10 +161,10 @@ pub(super) fn apply_agent_history_step(
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
-    use tasty_ipc::html_transfer::TransferId;
-    use tasty_model::html_script::{
+    use tasty_html_script::{
         BannerPhase, Fingerprint, HtmlScriptState, ScriptDetection, ScriptScan,
     };
+    use tasty_ipc::html_transfer::TransferId;
 
     fn remote() -> RemoteSurface {
         let (sender, _frames) = tasty_remote::connection::channel();
@@ -168,7 +182,13 @@ mod tests {
                 .len(),
             1
         );
-        let mut remote = RemoteSurface::new(7, "html", "com.tasty.html".into(), "html".into());
+        let mut remote = RemoteSurface::new(7, "html", "com.tasty.html".into(), "html".into())
+            .with_capabilities(
+                crate::runtime::surface_registry::KindCapabilities::undeclared(
+                    "html",
+                    "com.tasty.html",
+                ),
+            );
         remote.html_mirror = Some(Arc::new(Mutex::new(mirror)));
         remote.with_html_script(|state| {
             *state = HtmlScriptState::new(true);

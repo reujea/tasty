@@ -133,7 +133,7 @@ fn an_unknown_scope_is_named_back() {
     let (rc, text) = run(d.path(), true, true, &["test", "bogus"], &[]);
     assert_eq!(rc, 2, "{text}");
     assert!(
-        text.contains("범위는 all·unit·gates·gui·windows·pkg 중 하나다: "),
+        text.contains("범위는 all·unit·gates·gui·windows·pkg·lint·headless 중 하나다: "),
         "{text}"
     );
     assert!(text.contains("하나다: bogus"), "풀린 값이 없다:\n{text}");

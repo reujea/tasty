@@ -4,41 +4,33 @@
 //!
 //! - 대상 레이어(`OverlayFrame::targets`)의 shape 를 `end_pass` 전에 복제한다. 메인 surface 에는 원래대로
 //!   모두 그리므로 화면 캡처 결과는 바뀌지 않는다.
-//! - host·plugin 팝업 그룹 순서는 메인 pass 와 같은 `host_popup_should_render_on_top` 결정을 쓴다.
+//! - 메인 창에서 정한 레이어 순서를 따른다. 플러그인 본문도 셸의 그리기 목록에 포함된다.
 //! - 각 shape 와 plugin mesh 의 clip 을 드러낼 WebView 영역과 교차해 오버레이 창은 페이지 위만 칠한다.
 //!   페이지 밖의 scrim·그림자·mesh 는 메인 surface 에만 있어 두 번 합성되지 않는다.
 //! - present 한 그림의 모드·페이지를 남긴다. WebView 동기화는 그것이 맞을 때만 페이지를 드러낸다.
 
 use egui::epaint::ClippedShape;
 
-use crate::state::webview_overlay::{OverlayTarget, TargetKind};
+use crate::state::webview_overlay::OverlayTarget;
 
-/// 대상 레이어를 그릴 순서로 정렬한다. egui 레이어 순서(뒤→앞)를 따르되 host 팝업과 plugin 팝업은
-/// 그룹 단위로 `host_on_top` 에 맞춘다. 드롭다운은 언제나 맨 위다(egui 팝업은 부모보다 앞).
+/// Clone the main window order, including dropdowns registered by a popup.
 pub(super) fn ordered_layers(
     targets: &[OverlayTarget],
     egui_order: &[egui::LayerId],
-    host_on_top: bool,
 ) -> Vec<egui::LayerId> {
-    let rank = |kind: TargetKind| match (kind, host_on_top) {
-        (TargetKind::PluginPopup, false) | (TargetKind::HostPopup, true) => 1,
-        (TargetKind::PluginPopup, true) | (TargetKind::HostPopup, false) => 0,
-        (TargetKind::Dropdown, _) => 2,
-    };
-    let pos = |layer: egui::LayerId| {
-        egui_order
-            .iter()
-            .position(|l| *l == layer)
-            .unwrap_or(usize::MAX)
-    };
-    let mut layers: Vec<(usize, usize, egui::LayerId)> = Vec::new();
-    for t in targets {
-        if !layers.iter().any(|(_, _, l)| *l == t.layer) {
-            layers.push((rank(t.kind), pos(t.layer), t.layer));
+    let mut layers = Vec::new();
+    for target in targets {
+        if !layers.contains(&target.layer) {
+            layers.push(target.layer);
         }
     }
-    layers.sort_by_key(|(rank, pos, _)| (*rank, *pos));
-    layers.into_iter().map(|(_, _, l)| l).collect()
+    layers.sort_by_key(|layer| {
+        egui_order
+            .iter()
+            .position(|l| l == layer)
+            .unwrap_or(usize::MAX)
+    });
+    layers
 }
 
 /// 대상 레이어의 shape 를 순서대로 복제한다. `end_pass` 가 그래픽 레이어를 비우기 전에 불러야 한다.
@@ -77,14 +69,13 @@ pub(super) fn restrict_to_pages(
 pub(super) fn overlay_shapes(
     ctx: &egui::Context,
     targets: &[OverlayTarget],
-    host_on_top: bool,
     pages: &[egui::Rect],
 ) -> Vec<ClippedShape> {
     if pages.is_empty() || targets.is_empty() {
         return Vec::new();
     }
     let egui_order: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
-    let layers = ordered_layers(targets, &egui_order, host_on_top);
+    let layers = ordered_layers(targets, &egui_order);
     restrict_to_pages(clone_layers(ctx, &layers), pages)
 }
 
@@ -102,8 +93,6 @@ impl super::GpuState {
         &mut self,
         state: &mut crate::state::MainViewState,
         pixels_per_point: f32,
-        plugin_manager: Option<crate::app::plugin_display::PluginDisplay<'_>>,
-        host_on_top: bool,
     ) {
         let Some(mut job) = state.webview_overlay.paint_job.take() else {
             return;
@@ -111,14 +100,7 @@ impl super::GpuState {
         let shapes = std::mem::take(&mut job.shapes);
         // 숨긴 host 에 그린 그림은 화면에 없으므로 페이지가 아니라 host 를 보일 근거로만 남긴다.
         let shown = self.overlay_shown();
-        match self.render_webview_overlay(
-            shapes,
-            &job.pages,
-            pixels_per_point,
-            state.plugin_mesh_popup_regions.as_slice(),
-            plugin_manager,
-            host_on_top,
-        ) {
+        match self.render_webview_overlay(shapes, pixels_per_point) {
             Ok(true) => {
                 let size = [self.size.width, self.size.height];
                 if shown {
@@ -129,6 +111,14 @@ impl super::GpuState {
             }
             Ok(false) => {}
             Err(e) => {
+                #[cfg(windows)]
+                {
+                    self.detach_overlay_surface();
+                    state.webview_overlay.host =
+                        crate::state::webview_overlay::OverlayHostSlot::FailedThisEpisode;
+                    tracing::warn!("WebView overlay bitmap failed, falling back to opaque: {e}");
+                }
+                #[cfg(not(windows))]
                 if state.webview_overlay.health.record_failure() {
                     tracing::warn!(
                         "WebView overlay surface failed, hiding pages under popups: {e}"
@@ -139,18 +129,13 @@ impl super::GpuState {
     }
 
     /// 오버레이 창을 투명으로 지우고 오버레이 paint job 과 plugin mesh 팝업을 그린다. 메인 pass 와 같은
-    /// 그룹 순서를 쓰고 mesh 도 `pages` 안만 칠한다. shape 가 없어도 지운 프레임을 올린다(유효한 빈 그림).
+    /// 인스턴스 순서를 따르고 본문도 페이지에 속한 픽셀만 칠한다. shape 가 없어도 지운 프레임을 올린다(유효한 빈 그림).
     /// 창이 없거나 host 를 숨겼고 준비 중도 아니면 `Ok(false)` 라 기록이 남지 않는다. surface 를 잃었고 다시 설정해도 얻지 못하면 창을 버리고 `Err` 를
     /// 돌려준다. 호출자는 그 프레임부터 `Hide` 로 돌아간다.
-    #[allow(clippy::too_many_arguments)] // reason: 오버레이 pass 한 번에 필요한 프레임 입력 그대로
     pub(super) fn render_webview_overlay(
         &mut self,
         shapes: Vec<ClippedShape>,
-        pages: &[egui::Rect],
         pixels_per_point: f32,
-        mesh_popup_regions: &[(u64, crate::model::PhysicalRect)],
-        plugin_manager: Option<crate::app::plugin_display::PluginDisplay<'_>>,
-        host_on_top: bool,
     ) -> Result<bool, String> {
         let Some(overlay) = self.overlay_surface.as_ref().filter(|o| o.paintable()) else {
             return Ok(false);
@@ -162,26 +147,52 @@ impl super::GpuState {
                 [self.size.width, self.size.height]
             ));
         }
-        let output = match overlay.surface.get_current_texture() {
-            Ok(o) => o,
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                overlay.surface.configure(&self.device, &overlay.config);
-                match overlay.surface.get_current_texture() {
-                    Ok(o) => o,
-                    Err(e) => {
-                        self.overlay_surface = None;
-                        return Err(format!("overlay surface lost: {e}"));
-                    }
-                }
+        #[cfg(windows)]
+        let view = {
+            let overlay = self
+                .overlay_surface
+                .as_mut()
+                .ok_or("missing overlay host")?;
+            if overlay.surface.is_none() {
+                overlay.surface = Some(super::overlay_bitmap::OverlayBitmap::new(
+                    &self.device,
+                    &overlay.config,
+                )?);
             }
-            Err(e) => {
-                self.overlay_surface = None;
-                return Err(format!("overlay surface failed: {e}"));
-            }
+            overlay
+                .surface
+                .as_ref()
+                .ok_or("missing overlay bitmap")?
+                .texture
+                .create_view(&Default::default())
         };
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        #[cfg(not(windows))]
+        let (output, view) = {
+            let acquire_start = std::time::Instant::now();
+            let acquired = match overlay.surface.get_current_texture() {
+                Ok(o) => Ok(o),
+                Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                    overlay.surface.configure(&self.device, &overlay.config);
+                    overlay
+                        .surface
+                        .get_current_texture()
+                        .map_err(|e| format!("overlay surface lost: {e}"))
+                }
+                Err(e) => Err(format!("overlay surface failed: {e}")),
+            };
+            self.overlay_acquire_ms += acquire_start.elapsed().as_secs_f64() * 1000.0;
+            let output = match acquired {
+                Ok(o) => o,
+                Err(e) => {
+                    self.overlay_surface = None;
+                    return Err(e);
+                }
+            };
+            let view = output
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            (output, view)
+        };
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -216,12 +227,21 @@ impl super::GpuState {
             &egui::TexturesDelta::default(),
             &paint_jobs,
             &screen_descriptor,
-            mesh_popup_regions,
-            plugin_manager,
-            host_on_top,
-            Some(pages),
         );
+        #[cfg(not(windows))]
         output.present();
+        #[cfg(windows)]
+        {
+            let overlay = self
+                .overlay_surface
+                .as_ref()
+                .ok_or("missing overlay host")?;
+            overlay
+                .surface
+                .as_ref()
+                .ok_or("missing overlay bitmap")?
+                .present(self, overlay.host.as_ref())?;
+        }
         Ok(true)
     }
 }
@@ -229,6 +249,7 @@ impl super::GpuState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::webview_overlay::TargetKind;
 
     fn er(x: f32, y: f32, w: f32, h: f32) -> egui::Rect {
         egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
@@ -250,22 +271,19 @@ mod tests {
     }
 
     #[test]
-    fn the_group_rule_orders_host_and_plugin_popups() {
+    fn overlay_dropdowns_keep_their_position_between_or_above_popups() {
         let host = fg("host");
         let plugin = fg("plugin");
         let drop = fg("drop");
-        let order = [drop, plugin, host];
+        let order = [plugin, drop, host];
         let targets = [
             target(TargetKind::Dropdown, drop),
             target(TargetKind::HostPopup, host),
             target(TargetKind::PluginPopup, plugin),
         ];
+        assert_eq!(ordered_layers(&targets, &order), vec![plugin, drop, host]);
         assert_eq!(
-            ordered_layers(&targets, &order, true),
-            vec![plugin, host, drop]
-        );
-        assert_eq!(
-            ordered_layers(&targets, &order, false),
+            ordered_layers(&targets, &[host, plugin, drop]),
             vec![host, plugin, drop]
         );
     }
@@ -322,7 +340,6 @@ mod tests {
             cloned = overlay_shapes(
                 ctx,
                 &[target(TargetKind::HostPopup, popup)],
-                false,
                 &[er(0.0, 0.0, 400.0, 600.0)],
             );
         });

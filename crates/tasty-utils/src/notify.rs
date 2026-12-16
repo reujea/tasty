@@ -1,7 +1,9 @@
-//! child 완료 알림을 caller별 로그에 한 줄씩 덧붙인다. reader는 tail -F 등으로 읽는다.
-//! 경로는 TASTY_PARENT_HOME을 우선하고 없으면 tasty_home 아래 notify/<surface>.log를 쓴다.
-//! writer와 reader에 같은 부모 경로를 전달해야 한다. 부모 정보를 TASTY_HOME과 분리해
-//! 자식의 debug/release 데이터 경로 선택을 덮어쓰지 않는다.
+//! surface별 notify 로그에 한 줄씩 덧붙인다. reader는 tail -F 등으로 읽는다.
+//! 플러그인이 쓰는 child 완료 줄은 TASTY_PARENT_HOME을 우선하고 없으면 tasty_home 아래
+//! notify/<surface>.log를 쓴다. writer와 reader에 같은 부모 경로를 전달해야 한다. 부모 정보를
+//! TASTY_HOME과 분리해 자식의 debug/release 데이터 경로 선택을 덮어쓰지 않는다.
+//! 호스트가 쓰는 큐 도착 줄은 자기 환경의 TASTY_PARENT_HOME을 읽지 않고 데이터 루트를 인자로
+//! 받는다(append_notice_under). 바깥 Tasty에서 띄운 호스트가 바깥 로그에 쓰지 않게 한다.
 //!
 //! 로그에는 호스트 세대 ID가 없다. 재시작 시 surface 번호가 다시 쓰이므로 호스트는
 //! 부팅 때 notify 디렉터리를 정리한다. 같은 데이터 루트를 두 호스트가 공유하면 서로의
@@ -22,7 +24,7 @@
 //! 이때 append와 겹칠 수 있고, reader가 모든 비우기를 알아내지는 못한다. 잠금·메타 갱신
 //! 실패는 로그에 남긴다. 공유 잠금 획득과 파일 I/O에는 별도 시간 제한이 없다.
 //!
-//! 데이터 파일은 완료 알림만 담고 보존 메타를 섞지 않는다. reader 절차와 한계는
+//! 데이터 파일은 알림 줄(완료 줄과 큐 줄)만 담고 보존 메타를 섞지 않는다. reader 절차와 한계는
 //! docs/dev-guide/external-interaction.md#재개하는-reader--caller_surfacelogmeta 참조.
 
 use std::io::{self, Write};
@@ -55,6 +57,11 @@ fn resolve_home(
         }
     }
     fallback()
+}
+
+/// 데이터 루트를 직접 받아 notify 로그 경로를 만든다. 환경변수를 읽지 않는다.
+pub fn notify_log_path_under(home: &Path, surface: u32) -> PathBuf {
+    notify_log_path_in(home, surface)
 }
 
 /// 순수 경로 조립(파일시스템 접근 없음) — 단위 테스트 대상.
@@ -90,14 +97,58 @@ fn format_retention_start(value: u64) -> String {
     format!("{RETENTION_START_KEY}={value:<RETENTION_START_WIDTH$}\n")
 }
 
-/// 완료 로그에 개행을 붙여 쓴다. 필요한 디렉터리를 만들며 I/O 실패는 호출자에게 반환한다.
-pub fn append_notify_line(caller_surface: u32, line: &str) -> io::Result<()> {
-    let path = notify_log_path(caller_surface)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "tasty_home() unavailable"))?;
-    append_line_to(&path, line, NOTIFY_LOG_CAP_BYTES)
+/// child 알림 한 줄의 타입. 줄 맨 앞의 번역하지 않는 ASCII 표지로 남아 reader 가 언어와 무관하게 거를 수 있다.
+/// 상태 변경·결과 저장은 `Info`, 출력이 없다는 알림은 `Warning`, 오류가 섞이면 무조건 `Error` 다.
+/// 호스트가 받는 surface의 메시지 큐에 안 읽은 메시지가 있다고 알리는 줄은 `Queue` 다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeType {
+    Info,
+    Warning,
+    Error,
+    Queue,
 }
 
-/// 경로와 크기 기준을 받아 완료 알림을 기록한다.
+impl NoticeType {
+    /// 줄 맨 앞에 붙는 표지. 뒤에 공백 하나가 이어진다.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Info => "[info]",
+            Self::Warning => "[warning]",
+            Self::Error => "[error]",
+            Self::Queue => "[queue]",
+        }
+    }
+}
+
+/// 타입 표지를 붙인 로그 줄. 쓰기와 시험이 같은 형식을 쓰도록 한 곳에서 만든다.
+pub fn notice_line(ty: NoticeType, line: &str) -> String {
+    format!("{} {line}", ty.tag())
+}
+
+/// 완료 로그에 타입 표지와 개행을 붙여 쓴다. 필요한 디렉터리를 만들며 I/O 실패는 호출자에게 반환한다.
+/// 타입 없이 쓰는 함수는 두지 않는다. 모든 writer 가 줄마다 타입을 정해야 컴파일된다.
+pub fn append_notice(caller_surface: u32, ty: NoticeType, line: &str) -> io::Result<()> {
+    let path = notify_log_path(caller_surface)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "tasty_home() unavailable"))?;
+    append_line_to(&path, &notice_line(ty, line), NOTIFY_LOG_CAP_BYTES)
+}
+
+/// 데이터 루트를 인자로 받아 쓴다. 호출 프로세스의 TASTY_PARENT_HOME을 읽지 않는다.
+/// 크기 기준·잠금은 [`append_notice`]와 같다.
+pub fn append_notice_under(
+    home: &Path,
+    surface: u32,
+    ty: NoticeType,
+    line: &str,
+) -> io::Result<()> {
+    append_line_to(
+        &notify_log_path_in(home, surface),
+        &notice_line(ty, line),
+        NOTIFY_LOG_CAP_BYTES,
+    )
+}
+
+/// 경로와 크기 기준을 받아 알림 줄을 기록한다.
 /// 여러 writer가 같은 로그를 쓰므로 항상 append 모드로 열고 한 줄을 먼저 조립한다.
 /// write_all은 부분 쓰기를 재시도할 수 있어 한 번의 OS write나 줄 단위 원자성을
 /// 보장하지는 않는다. 크기 확인·비우기는 별도 핸들에서 수행하며 잠금 실패 시의
@@ -124,7 +175,16 @@ fn append_line_to(path: &Path, line: &str, cap: u64) -> io::Result<()> {
     let mut record = String::with_capacity(line.len() + 1);
     record.push_str(line);
     record.push('\n');
-    file.write_all(record.as_bytes())
+    #[cfg(test)]
+    let unlocked_from = _shared
+        .is_none()
+        .then(|| unaccounted::append_window_open(path));
+    let written = file.write_all(record.as_bytes());
+    #[cfg(test)]
+    if let Some(from) = unlocked_from {
+        unaccounted::record_unlocked_append(path, from, record.len() as u64);
+    }
+    written
 }
 
 /// 메타 파일을 연다. 실패해도 완료 알림 쓰기는 진행하지만 잠금과 누계 갱신은 생략한다.
@@ -201,7 +261,7 @@ impl<'a> MetaLock<'a> {
                             meta_path.display(),
                             EXCLUSIVE_LOCK_BUDGET
                         );
-                        return Exclusive::Unavailable;
+                        return Exclusive::TimedOut;
                     }
                     std::thread::sleep(EXCLUSIVE_LOCK_RETRY);
                 }
@@ -210,7 +270,7 @@ impl<'a> MetaLock<'a> {
                         "notify meta {} exclusive lock failed: {e}",
                         meta_path.display()
                     );
-                    return Exclusive::Unavailable;
+                    return Exclusive::Failed;
                 }
             }
         }
@@ -222,8 +282,11 @@ enum Exclusive<'a> {
     Locked(MetaLock<'a>),
     /// 기다리는 동안 다른 writer가 이미 비워 요청이 해소됐다.
     NotNeeded,
-    /// 잠금을 얻지 못했다. 잠금 없이 비울 수 있으나 누계는 올리지 않는다.
-    Unavailable,
+    /// 예산 동안 다른 보유자 때문에 잠금을 얻지 못했다. 잠금 없이 비울 수 있으나 누계는
+    /// 올리지 않는다.
+    TimedOut,
+    /// 잠금 시도가 경합이 아닌 오류로 실패했다. 처리는 `TimedOut`과 같다.
+    Failed,
 }
 
 impl Drop for MetaLock<'_> {
@@ -242,31 +305,338 @@ fn truncate_and_account(path: &Path, cap: u64, meta: Option<&std::fs::File>, met
             .map(|m| m.len() >= cap)
             .unwrap_or(false)
     };
-    let exclusive = match meta.map(|m| MetaLock::exclusive(m, meta_path, over_cap)) {
+    let outcome = meta.map(|m| MetaLock::exclusive(m, meta_path, over_cap));
+    #[cfg(test)]
+    let cause = match &outcome {
+        Some(Exclusive::TimedOut) => unaccounted::Cause::LockBudget,
+        Some(Exclusive::Failed) => unaccounted::Cause::LockError,
+        None => unaccounted::Cause::MetaOpen,
+        Some(Exclusive::Locked(_) | Exclusive::NotNeeded) => unaccounted::Cause::MetaUpdate,
+    };
+    let exclusive = match outcome {
         Some(Exclusive::Locked(lock)) => Some(lock),
         Some(Exclusive::NotNeeded) => return,
-        Some(Exclusive::Unavailable) | None => None,
+        Some(Exclusive::TimedOut | Exclusive::Failed) | None => None,
     };
-    let Some(discarded) = truncate_over_cap(path, cap) else {
+    #[cfg(test)]
+    let lockless = exclusive.is_none();
+    #[cfg(test)]
+    unaccounted::truncation_begin(path, lockless);
+    let truncated = truncate_over_cap(path, cap);
+    // 잠금 없는 비우기는 끝 표지 전에 기록한다. reader는 끝 표지를 본 뒤의 계수로 unknown을
+    // 설명하므로, 끝난 비우기는 그 시점에 이미 세어져 있어야 한다.
+    #[cfg(test)]
+    if lockless && truncated.is_some() {
+        unaccounted::record(path, cause);
+    }
+    #[cfg(test)]
+    unaccounted::truncation_end(path, lockless);
+    let Some(discarded) = truncated else {
         return;
+    };
+    #[cfg(test)]
+    let meta_before = match (&exclusive, meta) {
+        (Some(_), Some(m)) => unaccounted::meta_text(m),
+        _ => None,
     };
     let retention_start = match (&exclusive, meta) {
         (Some(_), Some(m)) => advance_retention_start(m, discarded, meta_path),
         _ => None,
     };
-    // 완료 로그에 메타 줄을 섞지 않고 진단 로그에 비운 양을 남긴다.
+    // 알림 로그에 메타 줄을 섞지 않고 진단 로그에 비우기 직전에 관측한 길이를 남긴다. 실제로 지운
+    // 양은 길이 측정과 set_len(0) 사이에 끼어든 쓰기·비우기만큼 다를 수 있다(`truncate_over_cap`).
     match retention_start {
         Some(start) => tracing::warn!(
-            "notify log {} hit the {cap}-byte cap — discarded {discarded} bytes of completion lines, \
-             including anything a lagging reader had not read yet (retention_start is now {start})",
+            "notify log {} hit the {cap}-byte cap — emptied it after observing {discarded} bytes of \
+             notify lines, including anything a lagging reader had not read yet; retention_start is \
+             now {start}. The bytes actually removed can differ if another writer appended or \
+             truncated without the metadata lock in the meantime",
             path.display()
         ),
-        None => tracing::warn!(
-            "notify log {} hit the {cap}-byte cap — discarded {discarded} bytes of completion lines, \
-             including anything a lagging reader had not read yet (retention_start NOT advanced — \
-             this truncation may be missed by a resuming reader)",
-            path.display()
-        ),
+        None => {
+            // 배타 잠금 아래의 갱신 실패는 잠금을 놓기 전에 기록한다. 메타 내용이 그대로면 누계만
+            // 빠진 비우기이고, 바뀌었거나 읽지 못했으면 누계가 어느 쪽으로든 망가졌을 수 있다.
+            #[cfg(test)]
+            if !lockless {
+                let unchanged =
+                    meta_before.is_some() && meta_before == meta.and_then(unaccounted::meta_text);
+                unaccounted::record(
+                    path,
+                    if unchanged {
+                        unaccounted::Cause::MetaUpdateUnchanged
+                    } else {
+                        unaccounted::Cause::MetaUpdate
+                    },
+                );
+            }
+            // 비-test 빌드에서는 갱신 실패 뒤 메타가 그대로인지 읽지 않는다. 실패 원인은
+            // advance_retention_start가 따로 경고로 남긴다.
+            let (state, caveat) = if exclusive.is_some() {
+                (
+                    "the retention_start update failed, so its final value is uncertain — a \
+                     resuming reader may miss this truncation or misjudge its loss",
+                    "if another writer appended or truncated without the metadata lock in the \
+                     meantime",
+                )
+            } else {
+                (
+                    "it was emptied without the exclusive metadata lock, so this writer skipped the \
+                     retention_start update — a resuming reader may miss this truncation",
+                    "because any other writer could append or truncate between the length check and \
+                     the truncation",
+                )
+            };
+            tracing::warn!(
+                "notify log {} hit the {cap}-byte cap — emptied it after observing {discarded} bytes \
+                 of notify lines, including anything a lagging reader had not read yet; {state}. The \
+                 bytes actually removed can differ {caveat}",
+                path.display()
+            )
+        }
+    }
+}
+
+/// 시험 전용 계수. 계약이 허용한 저하(누계 밖 비우기, 공유 잠금 없는 append)를 로그 경로별로
+/// 센다. 동시에 도는 시험은 서로 다른 임시 폴더를 쓰므로 경로로 나누면 섞이지 않는다.
+#[cfg(test)]
+mod unaccounted {
+    use std::cell::Cell;
+    use std::collections::{BTreeSet, HashMap};
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+
+    #[derive(Clone, Copy, Debug)]
+    pub(super) enum Cause {
+        /// 배타 잠금 예산 초과 뒤 잠금 없이 비웠다.
+        LockBudget,
+        /// 배타 잠금 시도가 오류로 끝난 뒤 잠금 없이 비웠다.
+        LockError,
+        /// 메타를 열지 못해 잠금 없이 비웠다.
+        MetaOpen,
+        /// 배타 잠금 아래 비웠으나 누계 갱신에 실패했고 메타 내용이 바뀌었거나 확인하지 못했다.
+        MetaUpdate,
+        /// 배타 잠금 아래 비웠으나 누계 갱신에 실패했고 메타 내용은 그대로다.
+        MetaUpdateUnchanged,
+    }
+
+    #[derive(Clone, Copy, Debug, Default)]
+    pub(super) struct Counts {
+        pub(super) lock_budget: u64,
+        pub(super) lock_error: u64,
+        pub(super) meta_open: u64,
+        pub(super) meta_update: u64,
+        pub(super) meta_update_unchanged: u64,
+        /// 공유 잠금 없이 append 경로에 들어간 호출 수.
+        pub(super) unlocked_append: u64,
+        /// 그중 배타 비우기 시도의 손실 구간(`truncate_over_cap`의 길이 측정 ~ 끝)과 시간이 겹친
+        /// 호출 수. 그 시도가 비우기에 성공했는지는 보지 않는다. `take`에서만 채운다.
+        pub(super) unlocked_append_in_window: u64,
+        /// 그중 비우기에 성공한 배타 시도와 겹쳐 쓴 바이트가 누계 밖에서 지워졌을 수 있는 호출
+        /// 수와 그 바이트 합. `take`에서만 채운다.
+        pub(super) unlocked_append_overlap: u64,
+        pub(super) unlocked_append_overlap_bytes: u64,
+        /// 배타 잠금 없이 `truncate_over_cap`을 부른 횟수(시작·끝). reader가 자기 읽기와 겹친
+        /// 잠금 없는 비우기 시도를 알아내는 데 쓴다.
+        pub(super) lockless_started: u64,
+        pub(super) lockless_finished: u64,
+    }
+
+    impl Counts {
+        /// 누계에 반영되지 않은 비우기 횟수.
+        pub(super) fn truncations(&self) -> u64 {
+            self.lock_budget
+                + self.lock_error
+                + self.meta_open
+                + self.meta_update
+                + self.meta_update_unchanged
+        }
+    }
+
+    /// 공유 잠금 없는 append 한 건. 쓰는 동안 열려 있었거나 시작된 배타 시도의 순번을 담는다.
+    struct UnlockedAppend {
+        bytes: u64,
+        attempts: Vec<usize>,
+    }
+
+    #[derive(Default)]
+    struct State {
+        counts: Counts,
+        /// 배타 비우기 시도마다 비우기에 성공했는가. 순번은 이 목록의 위치다.
+        attempts: Vec<bool>,
+        open: BTreeSet<usize>,
+        appends: Vec<UnlockedAppend>,
+    }
+
+    /// 쓰기 직전에 뜬 배타 시도 상태. `record_unlocked_append`가 쓰기 뒤 상태와 합친다.
+    pub(super) struct AppendWindow {
+        open: Vec<usize>,
+        started: usize,
+    }
+
+    type Hook = Box<dyn FnOnce() + Send>;
+
+    fn table() -> MutexGuard<'static, HashMap<PathBuf, State>> {
+        static TABLE: OnceLock<Mutex<HashMap<PathBuf, State>>> = OnceLock::new();
+        TABLE
+            .get_or_init(Default::default)
+            .lock()
+            .expect("시험 계수 잠금")
+    }
+
+    fn hooks() -> MutexGuard<'static, HashMap<PathBuf, Hook>> {
+        static HOOKS: OnceLock<Mutex<HashMap<PathBuf, Hook>>> = OnceLock::new();
+        HOOKS
+            .get_or_init(Default::default)
+            .lock()
+            .expect("시험 훅 잠금")
+    }
+
+    thread_local! {
+        /// 이 스레드가 지금 배타 잠금 아래 `truncate_over_cap`을 부르는 중인가.
+        /// `truncate_over_cap`은 잠금 여부를 받지 않으므로 바로 앞의 `truncation_begin`이 세운다.
+        static UNDER_EXCLUSIVE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn update<T>(path: &Path, f: impl FnOnce(&mut State) -> T) -> T {
+        f(table().entry(path.to_path_buf()).or_default())
+    }
+
+    pub(super) fn record(path: &Path, cause: Cause) {
+        update(path, |s| {
+            let c = &mut s.counts;
+            match cause {
+                Cause::LockBudget => c.lock_budget += 1,
+                Cause::LockError => c.lock_error += 1,
+                Cause::MetaOpen => c.meta_open += 1,
+                Cause::MetaUpdate => c.meta_update += 1,
+                Cause::MetaUpdateUnchanged => c.meta_update_unchanged += 1,
+            }
+        });
+    }
+
+    /// 공유 잠금 없는 쓰기 직전에 부른다.
+    pub(super) fn append_window_open(path: &Path) -> AppendWindow {
+        update(path, |s| AppendWindow {
+            open: s.open.iter().copied().collect(),
+            started: s.attempts.len(),
+        })
+    }
+
+    /// 공유 잠금 없는 append 한 건을 기록한다. `from`은 쓰기 직전에 뜬 상태다. 그때 열려 있던
+    /// 배타 시도와 그 뒤 쓰기 완료까지 시작된 배타 시도를 이 append와 겹친 시도로 남긴다.
+    /// 겹친 시도 중 비우기에 성공한 것이 있는지는 모든 시도가 끝난 뒤 `take`가 판정한다.
+    ///
+    /// 겹침 판정은 실제 손실보다 넓다. append 쪽 창은 `from`을 뜬 뒤 `write_all`을 시작하기 전과
+    /// 쓰기 완료 뒤 이 기록 전의 틈을 포함한다. 그래서 성공한 시도와 시간만 겹치고 실제로는 그
+    /// 시도의 길이 측정 전에 끝난 append도 센다. 그 바이트는 `set_len(0)`으로 지워지지만 측정
+    /// 길이에 들어가 누계 갱신이 성공하면 누계 밖 손실이 아니다. 겹친 것으로 센 그런 append의
+    /// 바이트만큼은, 무관한 다른 누계 밖 손실이 있어도 동등식 하한이 통과시킬 수 있다.
+    /// 배타 시도의 창도 `set_len(0)` 성공 뒤 `attempt_end`가 열린 순번을 지우기 전까지 이어진다.
+    /// 그 틈에 시작했거나 끝난 append는 비우기 뒤에 써서 파일에 남아도 겹친 것으로 센다.
+    /// 기준 미달이나 `set_len` 실패로 끝난 시도와만 겹친 append는 세지 않는다.
+    pub(super) fn record_unlocked_append(path: &Path, from: AppendWindow, bytes: u64) {
+        update(path, |s| {
+            s.counts.unlocked_append += 1;
+            let mut attempts = from.open;
+            attempts.extend(from.started..s.attempts.len());
+            s.appends.push(UnlockedAppend { bytes, attempts });
+        });
+    }
+
+    pub(super) fn truncation_begin(path: &Path, lockless: bool) {
+        if lockless {
+            update(path, |s| s.counts.lockless_started += 1);
+        } else {
+            UNDER_EXCLUSIVE.with(|u| u.set(true));
+        }
+    }
+
+    pub(super) fn truncation_end(path: &Path, lockless: bool) {
+        if lockless {
+            update(path, |s| s.counts.lockless_finished += 1);
+        } else {
+            UNDER_EXCLUSIVE.with(|u| u.set(false));
+        }
+    }
+
+    /// `truncate_over_cap`이 길이를 재기 직전에 부른다. 배타 잠금 아래 호출이면 시도를 열고
+    /// 순번을 돌려준다. 잠금 없는 호출(과 직접 부른 단위 시험)은 기록하지 않는다.
+    pub(super) fn attempt_begin(path: &Path) -> Option<usize> {
+        if !UNDER_EXCLUSIVE.with(Cell::get) {
+            return None;
+        }
+        Some(update(path, |s| {
+            let seq = s.attempts.len();
+            s.attempts.push(false);
+            s.open.insert(seq);
+            seq
+        }))
+    }
+
+    /// 시도가 끝난 자리(기준 미달, `set_len` 실패, 성공)에서 부른다.
+    pub(super) fn attempt_end(path: &Path, attempt: Option<usize>, succeeded: bool) {
+        let Some(seq) = attempt else {
+            return;
+        };
+        update(path, |s| {
+            s.open.remove(&seq);
+            s.attempts[seq] = succeeded;
+        });
+    }
+
+    /// 다음 `truncate_over_cap`이 이 경로의 길이를 잰 직후 `hook`을 한 번 부르게 한다.
+    /// 시험이 손실 구간 안에 다른 쓰기를 끼워 넣는 순서 제어에 쓴다.
+    pub(super) fn on_length_measured(path: &Path, hook: impl FnOnce() + Send + 'static) {
+        hooks().insert(path.to_path_buf(), Box::new(hook));
+    }
+
+    /// 걸어 둔 훅이 있으면 표 잠금 밖에서 부른다.
+    pub(super) fn after_length_measured(path: &Path) {
+        let hook = hooks().remove(path);
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// 배타 잠금을 쥔 핸들로 메타 내용을 읽는다. 읽지 못하면 None.
+    pub(super) fn meta_text(meta: &std::fs::File) -> Option<String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut handle = meta;
+        handle.seek(SeekFrom::Start(0)).ok()?;
+        let mut text = String::new();
+        handle.read_to_string(&mut text).ok()?;
+        Some(text)
+    }
+
+    /// 지금까지의 계수. 겹침 필드(`unlocked_append_in_window`·`_overlap`·`_overlap_bytes`)는
+    /// 채우지 않는다.
+    pub(super) fn peek(path: &Path) -> Counts {
+        table().get(path).map(|s| s.counts).unwrap_or_default()
+    }
+
+    /// 계수를 꺼내고 지운다. 모든 writer가 끝난 뒤에 부른다. 그때 열린 배타 시도가 남아 있으면
+    /// 끝 표지가 빠진 것이라 실패한다.
+    pub(super) fn take(path: &Path) -> Counts {
+        let Some(s) = table().remove(path) else {
+            return Counts::default();
+        };
+        assert!(
+            s.open.is_empty(),
+            "끝나지 않은 배타 비우기 시도 {:?} — attempt_end 누락",
+            s.open
+        );
+        let mut c = s.counts;
+        for append in &s.appends {
+            if append.attempts.is_empty() {
+                continue;
+            }
+            c.unlocked_append_in_window += 1;
+            if append.attempts.iter().any(|&seq| s.attempts[seq]) {
+                c.unlocked_append_overlap += 1;
+                c.unlocked_append_overlap_bytes += append.bytes;
+            }
+        }
+        c
     }
 }
 
@@ -306,15 +676,25 @@ fn truncate_over_cap(path: &Path, cap: u64) -> Option<u64> {
     let opened = std::fs::OpenOptions::new().write(true).open(path);
     // 이후 append가 I/O 오류를 반환할 수 있으므로 여기서는 중복 보고하지 않는다.
     let file = opened.ok()?;
+    #[cfg(test)]
+    let attempt = unaccounted::attempt_begin(path);
     let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    #[cfg(test)]
+    unaccounted::after_length_measured(path);
     if len < cap {
+        #[cfg(test)]
+        unaccounted::attempt_end(path, attempt, false);
         return None;
     }
     if let Err(e) = file.set_len(0) {
+        #[cfg(test)]
+        unaccounted::attempt_end(path, attempt, false);
         // 비우기 실패를 기록하되 append는 계속한다. 파일이 기준보다 커질 수 있다.
         tracing::warn!("notify log truncate failed for {}: {e}", path.display());
         return None;
     }
+    #[cfg(test)]
+    unaccounted::attempt_end(path, attempt, true);
     Some(len)
 }
 
@@ -365,6 +745,40 @@ mod tests {
         assert_eq!(
             notify_log_path_in(home, 42),
             PathBuf::from("/home/u/.tasty/notify/42.log")
+        );
+    }
+
+    /// 세 타입은 서로 다른 고정 표지로 줄 맨 앞에 붙는다.
+    #[test]
+    fn every_notice_type_starts_the_line_with_its_own_tag() {
+        assert_eq!(
+            notice_line(NoticeType::Info, "surface 3: x"),
+            "[info] surface 3: x"
+        );
+        assert_eq!(
+            notice_line(NoticeType::Warning, "surface 3: x"),
+            "[warning] surface 3: x"
+        );
+        assert_eq!(
+            notice_line(NoticeType::Error, "surface 3: x"),
+            "[error] surface 3: x"
+        );
+        assert_eq!(
+            notice_line(NoticeType::Queue, "surface 3: x"),
+            "[queue] surface 3: x"
+        );
+    }
+
+    /// 데이터 루트를 받는 쓰기는 그 루트의 notify/<surface>.log에 표지 붙은 줄을 남긴다.
+    #[test]
+    fn append_under_writes_to_the_given_home_with_its_tag() {
+        let tmp = tempfile::tempdir().unwrap();
+        append_notice_under(tmp.path(), 5, NoticeType::Queue, "surface 5: 1").unwrap();
+        let path = notify_log_path_under(tmp.path(), 5);
+        assert_eq!(path, tmp.path().join("notify").join("5.log"));
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "[queue] surface 5: 1\n"
         );
     }
 
@@ -490,20 +904,54 @@ mod tests {
     struct Resume {
         lines: Vec<String>,
         next_offset: u64,
+        /// 이 읽기가 공유 잠금 아래 읽은 누계.
+        retention_start: u64,
         truncated: bool,
         /// None은 논리 위치가 현재 끝보다 커서 집계되지 않은 비우기를 감지한 경우다.
         skipped: Option<u64>,
+        /// 메타의 공유 잠금을 쥐고 읽었는가. 메타가 아직 없으면 거짓이다.
+        locked: bool,
+        /// 읽기 도중에 본 저하 계수. unknown을 설명할 비우기의 구간을 정한다. 메타가 있어 공유
+        /// 잠금을 얻은 경우(`locked`)에만 그 읽기가 관측한 상태까지의 기록이라는 보장이 있다.
+        counts: unaccounted::Counts,
     }
 
     fn resume(log: &Path, next_offset: u64) -> Resume {
+        try_resume(log, next_offset).expect("재개 읽기 실패")
+    }
+
+    fn read_or_absent<T: Default>(r: io::Result<T>) -> io::Result<T> {
+        match r {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+            other => other,
+        }
+    }
+
+    /// 아직 없는 메타·로그만 빈 것으로 읽고 그 밖의 열기·읽기·잠금 오류는 돌려준다. 오류를
+    /// 빈 내용으로 삼키면 비우기 없이도 논리 위치가 끝보다 커져 unknown이 나온다.
+    fn try_resume(log: &Path, next_offset: u64) -> io::Result<Resume> {
         let meta_path = notify_meta_path(log);
-        // 공유 잠금 아래에서 누계와 로그를 함께 읽는다 — 비우기가 그 사이에 끼지 않는다.
-        let meta = std::fs::OpenOptions::new().read(true).open(&meta_path).ok();
-        let _guard = meta.as_ref().and_then(|m| MetaLock::shared(m, &meta_path));
-        let base = std::fs::read_to_string(&meta_path)
-            .map(|t| parse_retention_start(&t))
-            .unwrap_or(0);
-        let bytes = std::fs::read(log).unwrap_or_default();
+        // 공유 잠금 아래에서 누계와 로그를 함께 읽는다 — 배타 비우기가 그 사이에 끼지 않는다.
+        let meta = read_or_absent(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .open(&meta_path)
+                .map(Some),
+        )?;
+        let guard = match &meta {
+            Some(m) => {
+                m.lock_shared()?;
+                Some(MetaLock(m))
+            }
+            None => None,
+        };
+        let base = parse_retention_start(&read_or_absent(std::fs::read_to_string(&meta_path))?);
+        let bytes = read_or_absent(std::fs::read(log))?;
+        // 메타가 있어 공유 잠금을 얻었다면 그 잠금을 쥔 동안 계수를 뜨는 것이다. 배타 비우기와 그
+        // 기록은 이 잠금과 겹치지 않으므로, 이 값은 이 읽기가 관측한 파일 상태까지의 배타 비우기
+        // 기록을 정확히 담는다. 메타가 없으면(guard None) 잠금 없이 같은 자리에서 뜰 뿐이라 이
+        // 보장이 없다(`a_partial_trailing_line_is_left_for_the_next_resume`가 이 분기다).
+        let counts = unaccounted::peek(log);
         let len = bytes.len() as u64;
         let (physical, truncated, skipped) = if next_offset < base {
             (0, true, Some(base - next_offset))
@@ -519,12 +967,15 @@ mod tests {
             .lines()
             .map(str::to_owned)
             .collect();
-        Resume {
+        Ok(Resume {
             lines,
             next_offset: base + physical + consumed as u64,
+            retention_start: base,
             truncated,
             skipped,
-        }
+            locked: guard.is_some(),
+            counts,
+        })
     }
 
     // 한 번도 안 비웠으면 누계는 0 이고, 논리 오프셋은 파일 안 위치와 같다.
@@ -717,6 +1168,13 @@ mod tests {
         assert!(after.truncated);
         assert_eq!(after.skipped, None, "누계 밖 비우기는 '모른다' 여야 한다");
         assert_eq!(after.lines, ["after-cap"]);
+        let c = unaccounted::take(&log);
+        assert_eq!(
+            (c.lock_budget, c.truncations(), c.unlocked_append),
+            (1, 1, 0),
+            "예산 초과로 누계 없이 비운 한 번만 세야 한다: {c:?}"
+        );
+        assert_eq!((c.lockless_started, c.lockless_finished), (1, 1), "{c:?}");
     }
 
     // 운영 가이드와 같은 잠금 시간 예산·재시도 간격을 사용하는지 확인한다.
@@ -738,7 +1196,174 @@ mod tests {
         );
     }
 
+    /// 끝날 때(panic 포함) 끝난 writer 수를 하나 올린다.
+    struct WriterDone<'a>(&'a std::sync::atomic::AtomicUsize);
+
+    impl Drop for WriterDone<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// writer가 모두 끝난 뒤 재개 읽기를 이만큼 버리면 읽기 오류로 본다. writer가 끝나면 새
+    /// 비우기가 없으므로 계속 버려지는 것은 읽기 오류뿐이다.
+    const MAX_REJECTED_AFTER_WRITERS: usize = 1_000;
+
+    /// 동시 writer 시험의 reader와 판정. 동시 writer 시험들이 같은 판정을 쓴다.
+    /// 읽을 때마다 같은 줄을 두 번 받지 않았는지와 unknown 배정을 단언하고, `finish`가 받은
+    /// 바이트 + 잃은 바이트를 쓴 바이트와 대조한다.
+    struct ResumeJudge<'a> {
+        log: &'a Path,
+        offset: u64,
+        /// 직전 채택 읽기의 next_offset - retention_start(파일 안 위치).
+        position: u64,
+        read_bytes: u64,
+        skipped_bytes: u64,
+        unknown: u64,
+        rejected: usize,
+        seen: std::collections::HashSet<String>,
+        /// 직전에 채택한 읽기가 공유 잠금 아래에서 본 누계 밖 비우기 수. unknown은 그 뒤로 이번
+        /// 읽기까지 사이에 기록된 비우기가 있어야 설명된다. 연속한 채택 읽기의 구간은 겹치지
+        /// 않으므로 한 비우기가 두 unknown을 설명하는 일은 없다.
+        seen_truncations: u64,
+    }
+
+    impl<'a> ResumeJudge<'a> {
+        fn new(log: &'a Path) -> Self {
+            Self {
+                log,
+                offset: 0,
+                position: 0,
+                read_bytes: 0,
+                skipped_bytes: 0,
+                unknown: 0,
+                rejected: 0,
+                seen: Default::default(),
+                seen_truncations: 0,
+            }
+        }
+
+        /// 재개 읽기를 한 번 한다. 채택하면 받은 줄과 손실을 반영하고, 버리면 그 사유를 돌려준다.
+        fn read_once(&mut self) -> Result<(), String> {
+            let before = unaccounted::peek(self.log);
+            let attempt = try_resume(self.log, self.offset);
+            let after = unaccounted::peek(self.log);
+            // 잠금 없는 비우기는 공유 잠금으로 막을 수 없다. 그 시도와 겹쳤을 수 있는 읽기,
+            // 실패한 읽기, 잠금 없이 읽은 결과는 소비하지 않고 같은 위치에서 다시 읽는다.
+            let overlapped = before.lockless_started != before.lockless_finished
+                || after.lockless_started != before.lockless_started;
+            let r = match attempt {
+                Ok(r) if r.locked && !overlapped => r,
+                other => {
+                    self.rejected += 1;
+                    return Err(match &other {
+                        Ok(r) => {
+                            format!(
+                                "locked={} overlapped={overlapped}. 계수 {after:?}",
+                                r.locked
+                            )
+                        }
+                        Err(e) => format!("error {e}. 계수 {after:?}"),
+                    });
+                }
+            };
+            for l in &r.lines {
+                self.read_bytes += l.len() as u64 + 1;
+                assert!(
+                    self.seen.insert(l.clone()),
+                    "같은 줄을 두 번 받았다: {l} (계수 {after:?})"
+                );
+            }
+            match r.skipped {
+                Some(n) => self.skipped_bytes += n,
+                None => {
+                    self.unknown += 1;
+                    assert!(
+                        r.counts.truncations() > self.seen_truncations,
+                        "unknown {} 번째를 설명할 누계 밖 비우기가 직전 읽기 이후에 없다\
+                         (직전 읽기까지 {} 건). 계수 {:?}",
+                        self.unknown,
+                        self.seen_truncations,
+                        r.counts
+                    );
+                }
+            }
+            self.seen_truncations = r.counts.truncations();
+            self.offset = r.next_offset;
+            self.position = r.next_offset - r.retention_start;
+            Ok(())
+        }
+
+        /// `finished`가 참이 될 때까지 따라 읽고, 참을 본 뒤의 채택 읽기 한 번으로 끝낸다.
+        fn read_until(&mut self, finished: impl Fn() -> bool) {
+            let mut rejected_after_writers = 0usize;
+            loop {
+                let finished = finished();
+                if let Err(why) = self.read_once() {
+                    // writer가 도는 동안은 잠금 없는 비우기가 계속 겹칠 수 있다.
+                    if finished {
+                        rejected_after_writers += 1;
+                        assert!(
+                            rejected_after_writers < MAX_REJECTED_AFTER_WRITERS,
+                            "writer가 끝난 뒤 재개 읽기를 {rejected_after_writers} 번 버렸다\
+                             (마지막: {why})"
+                        );
+                    }
+                    std::thread::sleep(EXCLUSIVE_LOCK_RETRY);
+                    continue;
+                }
+                if finished {
+                    break;
+                }
+                // reader가 공유 잠금을 계속 차지해 배타 획득을 막지 않도록 사이에 쉰다.
+                std::thread::sleep(EXCLUSIVE_LOCK_RETRY);
+            }
+        }
+
+        /// 모든 writer가 끝난 뒤 쓴 바이트와 대조한다. 계수를 꺼내 돌려준다.
+        fn finish(self, written: u64) -> unaccounted::Counts {
+            let c = unaccounted::take(self.log);
+            let (read_bytes, skipped_bytes, unknown, rejected) = (
+                self.read_bytes,
+                self.skipped_bytes,
+                self.unknown,
+                self.rejected,
+            );
+            let received = read_bytes + skipped_bytes;
+            assert!(
+                unknown <= c.truncations(),
+                "누계 밖 비우기 {} 번으로 설명되지 않는 unknown {unknown} 번. 계수 {c:?}, 버린 읽기 \
+                 {rejected}",
+                c.truncations()
+            );
+            // 메타 내용이 바뀌었거나 갱신 전후 내용을 읽지 못해 변경 여부를 모르는 갱신 실패는 누계를
+            // 어느 쪽으로든 망가뜨렸을 수 있어 바이트 합을 판정하지 않는다. 누계 밖 비우기는 받은 +
+            // 잃은 을 쓴 값보다 작게만 만든다. 공유 잠금 없는 append는 비우기에 성공한 배타 시도와
+            // 겹친 것의 바이트만 누계 밖에서 지워질 수 있다(겹침 판정의 한계는 `record_unlocked_append`).
+            if c.meta_update == 0 {
+                if c.truncations() == 0 {
+                    let floor = written - c.unlocked_append_overlap_bytes;
+                    assert!(
+                        (floor..=written).contains(&received),
+                        "받은 {read_bytes} + 잃은 {skipped_bytes} 가 쓴 {written} 과 다르다(허용 하한 \
+                         {floor}). 계수 {c:?}, 버린 읽기 {rejected}"
+                    );
+                } else {
+                    assert!(
+                        received <= written,
+                        "받은 {read_bytes} + 잃은 {skipped_bytes} 가 쓴 {written} 보다 크다. 계수 \
+                         {c:?}, 버린 읽기 {rejected}"
+                    );
+                }
+            }
+            c
+        }
+    }
+
     // 동시 쓰기와 재개 읽기에서 받은 바이트 + 기록된 손실 = 쓴 바이트인지 확인한다.
+    // 이 부하에서 계약이 허용한 저하(배타 잠금 예산 초과 등)가 0번이라고 가정하지 않는다.
+    // 저하는 `unaccounted` 계수로 설명돼야 한다. 줄마다 9바이트인 append가 write 호출 한 번으로
+    // 끝난다는 환경 가정에 기대며, 부분 쓰기가 일어났는지는 검출하지 않는다.
     #[test]
     fn under_concurrent_writers_read_plus_skipped_equals_written() {
         let tmp = tempfile::tempdir().unwrap();
@@ -746,50 +1371,201 @@ mod tests {
         const CAP: u64 = 512;
         const WRITERS: usize = 6;
         const ROUNDS: usize = 1_500;
+        // writer보다 먼저 메타를 만들어 reader가 처음부터 공유 잠금 아래에서 읽게 한다.
+        open_meta(&notify_meta_path(&log)).expect("메타 준비");
         let done = std::sync::atomic::AtomicUsize::new(0);
-        let (mut read_bytes, mut skipped_bytes, mut unknown) = (0u64, 0u64, 0usize);
-        let mut seen = std::collections::HashSet::new();
+        let mut judge = ResumeJudge::new(&log);
         std::thread::scope(|scope| {
             for w in 0..WRITERS {
                 let log = &log;
                 let done = &done;
                 scope.spawn(move || {
+                    // panic으로 끝나도 끝난 writer로 센다. 그래야 reader가 멈추고 scope가 그 panic을
+                    // 시험 실패로 넘긴다.
+                    let _finished = WriterDone(done);
                     for i in 0..ROUNDS {
                         append_line_to(log, &format!("w{w}-{i:05}"), CAP).unwrap();
                     }
-                    done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 });
             }
-            let mut offset = 0u64;
-            loop {
-                let finished = done.load(std::sync::atomic::Ordering::SeqCst) == WRITERS;
-                let r = resume(&log, offset);
-                for l in &r.lines {
-                    read_bytes += l.len() as u64 + 1;
-                    assert!(seen.insert(l.clone()), "같은 줄을 두 번 받았다: {l}");
-                }
-                match r.skipped {
-                    Some(n) => skipped_bytes += n,
-                    None => unknown += 1,
-                }
-                offset = r.next_offset;
-                if finished {
-                    break;
-                }
-                // reader가 공유 잠금을 계속 차지해 배타 획득을 막지 않도록 사이에 쉰다.
-                // 잠금 예산 초과 시 누계 미갱신은 별도 시험에서 확인한다.
-                std::thread::sleep(EXCLUSIVE_LOCK_RETRY);
-            }
+            judge.read_until(|| done.load(std::sync::atomic::Ordering::SeqCst) == WRITERS);
         });
         let written: u64 = (0..WRITERS)
             .flat_map(|w| (0..ROUNDS).map(move |i| format!("w{w}-{i:05}").len() as u64 + 1))
             .sum();
-        assert_eq!(unknown, 0, "누계에 안 잡힌 비우기를 {unknown} 번 봤다");
-        assert_eq!(
-            read_bytes + skipped_bytes,
-            written,
-            "받은 {read_bytes} + 잃은 {skipped_bytes} 가 쓴 {written} 과 다르다"
+        judge.finish(written);
+    }
+
+    /// 강제 writer의 완료를 기다리는 상한. 무한 대기를 막을 뿐이다. writer는 배타 잠금 예산
+    /// (200ms)만 기다린 뒤 잠금 없이 비우고 끝난다.
+    const FORCED_WRITER_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    // 동시 writer 사이에서 배타 잠금 예산 초과로 잠금 없이 비우는 저하를 순서로 만들고, 그 비우기가
+    // reader의 unknown을 매번 설명하는지 동시 writer 시험과 같은 판정으로 확인한다. 저하를 자연
+    // 경합에 맡기면 그 판정이 저하가 섞인 실행에서 도는 일이 드물다.
+    #[test]
+    fn a_forced_lock_budget_truncation_among_concurrent_writers_is_explained() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("forced.log");
+        let meta_path = notify_meta_path(&log);
+        const CAP: u64 = 512;
+        const WRITERS: usize = 4;
+        const ROUNDS: usize = 300;
+        const CYCLES: u64 = 3;
+        open_meta(&meta_path).expect("메타 준비");
+        let mut judge = ResumeJudge::new(&log);
+        let mut written = 0u64;
+        for cycle in 0..CYCLES {
+            // 1. 동시 단계. 정상 배타 비우기가 섞인다.
+            let done = std::sync::atomic::AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for w in 0..WRITERS {
+                    let log = &log;
+                    let done = &done;
+                    scope.spawn(move || {
+                        let _finished = WriterDone(done);
+                        for i in 0..ROUNDS {
+                            append_line_to(log, &format!("c{cycle}-w{w}-{i:04}"), CAP).unwrap();
+                        }
+                    });
+                }
+                judge.read_until(|| done.load(std::sync::atomic::Ordering::SeqCst) == WRITERS);
+            });
+            written += (0..WRITERS)
+                .flat_map(|w| {
+                    (0..ROUNDS).map(move |i| format!("c{cycle}-w{w}-{i:04}").len() as u64 + 1)
+                })
+                .sum::<u64>();
+
+            // 2. 기준 이상까지 채운다. 크기 검사가 append 앞이라 이 단계에서는 비우기가 없다.
+            let mut fill = 0;
+            while std::fs::metadata(&log).unwrap().len() < CAP {
+                let line = format!("c{cycle}-fill-{fill:04}");
+                append_line_to(&log, &line, CAP).unwrap();
+                written += line.len() as u64 + 1;
+                fill += 1;
+            }
+            judge.read_until(|| true);
+            let forced = format!("c{cycle}-forced");
+            let forced_bytes = forced.len() as u64 + 1;
+            // 비운 뒤 남는 한 줄이 직전 읽기 위치보다 짧아야 재개가 unknown으로 간다. 같거나 길면
+            // 정상 재개로 처리된다.
+            assert!(
+                judge.position > forced_bytes,
+                "전제: 직전 읽기 위치 {} 가 강제 writer의 줄 {forced_bytes} 보다 커야 한다",
+                judge.position
+            );
+
+            // 3. reader처럼 공유 잠금을 쥔 채, 강제 writer가 배타 잠금 예산을 넘겨 잠금 없이 비우고
+            // 끝날 때까지 놓지 않는다. 다른 writer가 없으므로 기다리는 동안 크기가 줄지 않아
+            // NotNeeded가 되지 않고, 공유 잠금 때문에 정상 비우기도 끼지 못한다.
+            let before = unaccounted::peek(&log);
+            let holder = std::fs::File::open(&meta_path).unwrap();
+            holder.lock_shared().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let writer_log = log.clone();
+            let writer_line = forced.clone();
+            // 떼어 낸 스레드다 — 되돌린 코드에서 writer가 막혀도 시험이 join 하느라 멈추지 않게 한다.
+            std::thread::spawn(move || {
+                let r = append_line_to(&writer_log, &writer_line, CAP);
+                // 수신 쪽이 이미 시간 초과로 떠났으면 보낼 곳이 없다 — 그 결과는 버린다.
+                tx.send(r.is_ok()).ok();
+            });
+            let finished = rx.recv_timeout(FORCED_WRITER_LIMIT);
+            holder.unlock().unwrap();
+            assert_eq!(
+                finished,
+                Ok(true),
+                "공유 잠금을 쥔 동안 cap 을 넘긴 append 가 끝나지 않았다"
+            );
+            written += forced_bytes;
+            // 4. 누계는 2와 같고 파일은 한 줄이라 재개가 unknown이며, 3의 비우기가 그것을 설명한다.
+            let unknown_before = judge.unknown;
+            judge.read_until(|| true);
+            assert_eq!(
+                judge.unknown,
+                unknown_before + 1,
+                "회차 {cycle}: 강제 비우기 뒤 재개가 unknown이 아니다"
+            );
+            // 배정 판정을 먼저 거친다. 잠금 없는 비우기의 기록이 빠지면 위 읽기가 unknown을 설명할
+            // 비우기가 없다는 실패로 먼저 드러난다.
+            let after = unaccounted::peek(&log);
+            assert_eq!(
+                (
+                    after.lock_budget,
+                    after.lockless_started,
+                    after.lockless_finished
+                ),
+                (
+                    before.lock_budget + 1,
+                    before.lockless_started + 1,
+                    before.lockless_finished + 1
+                ),
+                "회차 {cycle}: 예산 초과로 잠금 없이 비운 한 번이 기록돼야 한다. 전 {before:?} 후 {after:?}"
+            );
+        }
+        let unknown = judge.unknown;
+        let c = judge.finish(written);
+        assert!(
+            c.lock_budget >= CYCLES && unknown >= CYCLES,
+            "강제한 저하 {CYCLES} 회가 모두 판정을 거쳐야 한다: unknown {unknown}, 계수 {c:?}"
         );
+    }
+
+    // 공유 잠금 없는 append는 비우기에 성공한 배타 시도와 겹쳤을 때만 동등식 하한에서 빠진다.
+    // 기준 미달로 끝난 시도와만 겹친 append는 시간이 겹쳐도 세지 않는다.
+    #[test]
+    fn an_unlocked_append_counts_as_overlap_only_with_a_truncation_that_succeeded() {
+        const CAP: u64 = 64;
+        let inner = "inner-line";
+        let inner_bytes = inner.len() as u64 + 1;
+        for succeeds in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let log = tmp.path().join("overlap.log");
+            // 로그 옆 메타 자리를 폴더로 막아 이 로그의 append가 메타를 열지 못해 공유 잠금 없이
+            // 쓰게 한다.
+            std::fs::create_dir(notify_meta_path(&log)).unwrap();
+            // 바깥 비우기는 별도 메타 파일의 배타 잠금 아래 기존 표지를 거친다.
+            let outer_meta_path = tmp.path().join("outer.meta");
+            let outer_meta = open_meta(&outer_meta_path).unwrap();
+            let initial = if succeeds { CAP } else { CAP - 1 };
+            std::fs::write(&log, vec![b'x'; initial as usize]).unwrap();
+            let hook_log = log.clone();
+            unaccounted::on_length_measured(&log, move || {
+                // 바깥 기준보다 큰 기준이라 이 append는 스스로 비우지 않는다.
+                append_line_to(&hook_log, inner, 1 << 20).unwrap();
+            });
+            truncate_and_account(&log, CAP, Some(&outer_meta), &outer_meta_path);
+            let c = unaccounted::take(&log);
+            assert_eq!(
+                (
+                    c.unlocked_append,
+                    c.unlocked_append_in_window,
+                    c.truncations()
+                ),
+                (1, 1, 0),
+                "succeeds={succeeds}: 배타 시도 구간 안의 잠금 없는 append 한 건이어야 한다: {c:?}"
+            );
+            let retention =
+                parse_retention_start(&std::fs::read_to_string(&outer_meta_path).unwrap());
+            let len = std::fs::metadata(&log).unwrap().len();
+            if succeeds {
+                assert_eq!(
+                    (c.unlocked_append_overlap, c.unlocked_append_overlap_bytes),
+                    (1, inner_bytes),
+                    "{c:?}"
+                );
+                // 길이를 잰 뒤에 쓴 줄은 비우기로 사라졌고 누계에는 들지 않았다.
+                assert_eq!((len, retention), (0, CAP));
+            } else {
+                assert_eq!(
+                    (c.unlocked_append_overlap, c.unlocked_append_overlap_bytes),
+                    (0, 0),
+                    "기준 미달로 끝난 시도와만 겹친 append를 셌다: {c:?}"
+                );
+                assert_eq!((len, retention), (initial + inner_bytes, 0));
+            }
+        }
     }
 
     #[test]

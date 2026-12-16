@@ -7,8 +7,6 @@
 //! 글(`kind = "text"`)은 저장값이나 기본 글을 보여 주기만 하고 쓰지 않는다. `editable` 이면 여러 줄
 //! 입력으로 그리고 고친 글을 저장한다.
 
-use std::collections::HashMap;
-
 use crate::i18n::t;
 use crate::settings::{PluginSettingValue, Settings};
 use tasty_plugin_manifest::{SettingsEntry, SettingsItemDecl, SettingsPageContribute};
@@ -18,7 +16,9 @@ use tasty_ui_widgets::{
     settings_row_caption, settings_stack_row, settings_text_row,
 };
 
+use super::super::plugin_rules::{PageRelations, RelationState};
 use super::appearance::{SurfaceFontTarget, draw_surface_font_section};
+use super::font_rows::PreviewFonts;
 
 /// 페이지에 그릴 한 줄.
 #[derive(Debug, Clone, Copy)]
@@ -72,13 +72,14 @@ fn page_rows<'a>(
 
 /// plugin이 선언한 FontOverride·Toggle·Select·Number·Text 항목과 묶음 머리를 공통 위젯으로 그린다.
 /// 글꼴은 plugin_font_overrides, 나머지는 plugin 설정 저장소의 storage_key를 사용한다.
-pub(super) fn draw_plugin_settings_page(
+pub(in crate::view::settings::ui) fn draw_plugin_settings_page(
     ui: &mut egui::Ui,
     settings: &mut Settings,
     font_families: &mut Option<Vec<String>>,
-    preview_font_loaded: &mut HashMap<String, String>,
+    preview_fonts: &mut PreviewFonts,
     plugin_id: &str,
     page: &SettingsPageContribute,
+    relation: &RelationState,
 ) {
     // 한 페이지의 행과 묶음 머리는 같은 라벨 열을 쓴다. 숨긴 행도 넣어 묶음을 접고 펴도 열이 안 움직인다.
     // 글꼴 override 는 자기 격자를 따로 그린다.
@@ -95,6 +96,7 @@ pub(super) fn draw_plugin_settings_page(
         })
         .collect();
     let col = settings_label_column(ui, &crate::theme::theme(), &row_labels);
+    let relations = relation.page(settings, plugin_id, page);
     for row in page_rows(settings, plugin_id, page) {
         match row {
             PageRow::Header { decl, first } => {
@@ -103,11 +105,11 @@ pub(super) fn draw_plugin_settings_page(
             PageRow::Item(item) => draw_plugin_item(
                 ui,
                 settings,
-                font_families,
-                preview_font_loaded,
+                (font_families, preview_fonts),
                 plugin_id,
                 col,
                 item,
+                &relations,
             ),
         }
     }
@@ -151,80 +153,36 @@ fn draw_group_header(
 fn draw_plugin_item(
     ui: &mut egui::Ui,
     settings: &mut Settings,
-    font_families: &mut Option<Vec<String>>,
-    preview_font_loaded: &mut HashMap<String, String>,
+    (font_families, preview_fonts): (&mut Option<Vec<String>>, &mut PreviewFonts),
     plugin_id: &str,
     col: LogicalPx,
     item: &SettingsItemDecl,
+    relations: &PageRelations<'_>,
 ) {
+    if let Some(rule) = item.integer_rule() {
+        super::plugin::draw_plugin_integer(ui, settings, col, plugin_id, item, rule);
+        return;
+    }
     match item {
         SettingsItemDecl::FontOverride { storage_key, .. } => {
             draw_surface_font_section(
                 ui,
                 settings,
                 font_families,
-                preview_font_loaded,
+                preview_fonts,
                 SurfaceFontTarget::Plugin {
                     storage_key: storage_key.as_str(),
                 },
             );
         }
-        SettingsItemDecl::Toggle {
-            label_key,
-            storage_key,
-            default,
-            caption_key,
-            ..
-        } => {
-            draw_plugin_toggle(
-                ui,
-                settings,
-                col,
-                plugin_id,
-                (label_key, caption_key.as_deref()),
-                storage_key,
-                *default,
-            );
+        SettingsItemDecl::Toggle { .. } => {
+            super::plugin::draw_plugin_toggle(ui, settings, col, plugin_id, item, relations);
         }
-        SettingsItemDecl::Select {
-            label_key,
-            storage_key,
-            options,
-            default,
-            ..
-        } => {
-            draw_plugin_select(
-                ui,
-                settings,
-                col,
-                plugin_id,
-                label_key,
-                storage_key,
-                options,
-                default,
-            );
+        SettingsItemDecl::Select { .. } => {
+            super::plugin::draw_plugin_select(ui, settings, col, plugin_id, item, relations);
         }
-        SettingsItemDecl::Number {
-            label_key,
-            storage_key,
-            default,
-            min,
-            max,
-            suffix_key,
-            ..
-        } => {
-            draw_plugin_number(
-                ui,
-                settings,
-                col,
-                plugin_id,
-                label_key,
-                storage_key,
-                *default,
-                *min,
-                *max,
-                suffix_key.as_deref(),
-            );
+        SettingsItemDecl::Number { .. } => {
+            super::plugin::draw_plugin_number(ui, settings, col, plugin_id, item);
         }
         SettingsItemDecl::Text {
             label_key,
@@ -324,165 +282,6 @@ fn draw_plugin_text_edit(
     });
     if changed {
         settings.set_plugin_setting(plugin_id, storage_key, PluginSettingValue::Text(buf));
-    }
-}
-
-/// plugin 설정 한 행. 페이지가 정한 라벨 열과 설정 행 격자를 쓴다.
-fn plugin_setting_row(
-    ui: &mut egui::Ui,
-    col: LogicalPx,
-    label: &str,
-    control: impl FnOnce(&mut egui::Ui),
-) {
-    plugin_setting_row_with(ui, col, SettingsRow::new(label), control);
-}
-
-/// [`plugin_setting_row`] 에 caption 같은 행 옵션을 더한 판.
-fn plugin_setting_row_with(
-    ui: &mut egui::Ui,
-    col: LogicalPx,
-    row: SettingsRow<'_>,
-    control: impl FnOnce(&mut egui::Ui),
-) {
-    let th = crate::theme::theme();
-    ui.add_space(th.spacing_sm.value());
-    row.show(ui, &th, col, control);
-}
-
-/// `Toggle` → 디자인 Switch (host `tasty_ui_widgets::switch`). bool read/write.
-fn draw_plugin_toggle(
-    ui: &mut egui::Ui,
-    settings: &mut Settings,
-    col: LogicalPx,
-    plugin_id: &str,
-    (label_key, caption_key): (&str, Option<&str>),
-    storage_key: &str,
-    default: bool,
-) {
-    let cur = match settings.plugin_setting(plugin_id, storage_key) {
-        Some(crate::settings::PluginSettingValue::Bool(b)) => *b,
-        _ => default,
-    };
-    let mut val = cur;
-    let th = crate::theme::theme();
-    let mut row = SettingsRow::new(t(label_key));
-    if let Some(key) = caption_key {
-        row = row.caption(t(key));
-    }
-    plugin_setting_row_with(ui, col, row, |ui| {
-        tasty_ui_widgets::switch(ui, &th, &mut val, None, true);
-    });
-    if val != cur {
-        settings.set_plugin_setting(
-            plugin_id,
-            storage_key,
-            crate::settings::PluginSettingValue::Bool(val),
-        );
-    }
-}
-
-/// `Select` → 디자인 Select (host `tasty_ui_widgets::select`). options label_key 를
-/// `t()` 로 표시하고 선택 `value`(String) read/write.
-#[allow(clippy::too_many_arguments)] // 이유: 매니페스트 Select 선언의 필드 하나당 인자 하나 — 형제 draw_plugin_* 와 같은 모양
-fn draw_plugin_select(
-    ui: &mut egui::Ui,
-    settings: &mut Settings,
-    col: LogicalPx,
-    plugin_id: &str,
-    label_key: &str,
-    storage_key: &str,
-    options: &[tasty_plugin_manifest::SelectOptionDecl],
-    default: &str,
-) {
-    let cur = match settings.plugin_setting(plugin_id, storage_key) {
-        Some(crate::settings::PluginSettingValue::Text(s)) => s.clone(),
-        _ => default.to_string(),
-    };
-    let mut idx = options.iter().position(|o| o.value == cur).unwrap_or(0);
-    let labels: Vec<String> = options
-        .iter()
-        .map(|o| t(&o.label_key).to_string())
-        .collect();
-    let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
-    let th = crate::theme::theme();
-    let salt = format!("plugin_select_{plugin_id}_{storage_key}");
-    let mut changed = false;
-    plugin_setting_row(ui, col, t(label_key), |ui| {
-        changed = tasty_ui_widgets::select(
-            ui,
-            &th,
-            &salt,
-            &mut idx,
-            &label_refs,
-            th.field_width_md.value(),
-            true,
-        );
-    });
-    if changed && idx < options.len() {
-        let new_val = options[idx].value.clone();
-        if new_val != cur {
-            settings.set_plugin_setting(
-                plugin_id,
-                storage_key,
-                crate::settings::PluginSettingValue::Text(new_val),
-            );
-        }
-    }
-}
-
-/// plugin 숫자 설정을 공통 숫자 입력으로 편집한다.
-#[allow(clippy::too_many_arguments)]
-fn draw_plugin_number(
-    ui: &mut egui::Ui,
-    settings: &mut Settings,
-    col: LogicalPx,
-    plugin_id: &str,
-    label_key: &str,
-    storage_key: &str,
-    default: f64,
-    min: Option<f64>,
-    max: Option<f64>,
-    suffix_key: Option<&str>,
-) {
-    let cur = match settings.plugin_setting(plugin_id, storage_key) {
-        Some(crate::settings::PluginSettingValue::Number(n)) => *n,
-        _ => default,
-    };
-    let th = crate::theme::theme();
-    let suffix = suffix_key.map(t);
-    let spec = super::number::NumberSpec {
-        min,
-        max,
-        step: None,
-        // plugin 이 정수 범위를 선언했는지 알 길이 없으므로 현재 값의 모양을 따른다.
-        decimals: usize::from(cur.fract() != 0.0),
-        suffix,
-        suffix_mono: false,
-        unit: None,
-        no_limit: None,
-        range_note: None,
-        align: egui::Align::RIGHT,
-        enabled: true,
-    };
-
-    let mut val = cur;
-    let mut committed = false;
-    plugin_setting_row(ui, col, t(label_key), |ui| {
-        committed = super::number::number_field(
-            ui,
-            &th,
-            ("plugin_number", plugin_id, storage_key),
-            &spec,
-            &mut val,
-        );
-    });
-
-    if committed {
-        settings.set_plugin_setting(
-            plugin_id,
-            storage_key,
-            crate::settings::PluginSettingValue::Number(val),
-        );
     }
 }
 

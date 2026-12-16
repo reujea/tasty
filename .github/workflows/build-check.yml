@@ -1,9 +1,15 @@
 name: Build Check
 
-# 패키지 빌드를 검사하고 산출물은 삭제한다.
-# self-hosted 러너의 부하를 제한하기 위해 수동으로만 실행한다.
+# 패키지 빌드를 검사하고, 만든 패키지를 7일 동안 아티팩트로 남긴 뒤 dist는 삭제한다.
+# 같은 커밋의 태그 실행(release.yml)이 그 아티팩트를 받아 다시 빌드하지 않고 Release에 올린다. 기준: docs/dev-guide/release.md#build-check-패키지-재사용
+# self-hosted 러너의 부하를 제한하기 위해 평상시 push·PR에서는 돌지 않는다. 수동 실행과 release 브랜치 push에서만 돈다.
+# release push는 릴리스 후보다. 머리 커밋이 무엇이든(버전 커밋 포함) 패키징 결함을 태그 전에 드러내려고 여기서 돈다.
+# 태그 push는 브랜치 push가 아니라 이 워크플로를 부르지 않으므로 release.yml과 러너를 겹쳐 잡지 않는다. 기준: docs/dev-guide/release.md#릴리스-단계
+# ARM64(Linux·Windows) 패키지는 여기서 빌드하지 않고 release.yml에서만 빌드한다. 기준: docs/dev-guide/ci-gates.md#arm64-잡은-릴리스에서만
 
 on:
+  push:
+    branches: [release]
   workflow_dispatch:
 
 # 같은 ref의 이전 실행을 취소해 러너가 중복 작업을 하지 않게 한다.
@@ -14,13 +20,30 @@ concurrency:
 jobs:
   build-macos:
     runs-on: [self-hosted, macOS]
-    # 업무용 맥과 러너를 함께 쓴다. 부하가 높으면 40분으로 끝나지 않는다. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 180
+    # 실측 최대 19.2분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    timeout-minutes: 100
     steps:
+      # 패키지는 처음부터 빌드한다. 이전 실행의 target을 지우도록 정리를 끄지 않는다. 기준: docs/dev-guide/ci-gates.md#러너의-빌드-캐시
       - uses: actions/checkout@v4
+        with:
+          clean: true
 
       - name: Build DMG + headless tar.gz
         run: bash scripts/build-macos-dmg.sh
+
+      # release.yml의 같은 이름 잡이 올리는 파일만 dist/release-packages로 옮기고 체크섬을 확인한다.
+      - name: Stage packages for the tag run
+        id: stage
+        run: bash scripts/release-reuse-packages.sh stage build-macos dist
+
+      - name: Keep packages for the tag run
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.stage.outputs.artifact }}
+          path: dist/release-packages
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
       - name: Clean up dist
         if: always()
@@ -28,13 +51,32 @@ jobs:
 
   build-windows:
     runs-on: [self-hosted, Windows]
-    # release build-windows 대리 실측 최대 11.4분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 60
+    # 실측 최대 35.8분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    timeout-minutes: 180
+    defaults:
+      run:
+        working-directory: windows-package
     steps:
+      # 패키징 체크아웃만 정리하여 같은 러너의 검사 target을 보존한다.
       - uses: actions/checkout@v4
+        with:
+          clean: true
+          path: windows-package
+
+      # Cargo는 상위 폴더의 .cargo 설정도 읽으므로 실제 빌드는 러너 임시 폴더에서 한다.
+      - name: Prepare packaging worktree
+        id: package-tree
+        shell: pwsh
+        run: |
+          $worktree = Join-Path $env:RUNNER_TEMP "tasty-pkg-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $worktree -ErrorAction Stop | Out-Null
+          git worktree add --detach $worktree HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "path=$worktree" >> $env:GITHUB_OUTPUT
 
       - name: PowerShell syntax check
         shell: pwsh
+        working-directory: ${{ steps.package-tree.outputs.path }}
         run: |
           $errors = $null
           [System.Management.Automation.PSParser]::Tokenize(
@@ -49,6 +91,7 @@ jobs:
 
       - name: PSScriptAnalyzer
         shell: pwsh
+        working-directory: ${{ steps.package-tree.outputs.path }}
         run: |
           if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
             Install-Module -Name PSScriptAnalyzer -Force -SkipPublisherCheck -Scope CurrentUser
@@ -62,36 +105,52 @@ jobs:
 
       - name: Build ZIP, MSI and headless ZIP (x64)
         shell: pwsh
+        working-directory: ${{ steps.package-tree.outputs.path }}
         run: ./scripts/build-windows.ps1 -Arch x64
 
-      - name: Clean up dist
-        if: always()
+      # release.yml의 같은 이름 잡이 올리는 파일만 dist/release-packages로 옮기고 체크섬을 확인한다.
+      # shell: bash는 잡의 PATH에서 bash를 찾는다. WSL bash가 잡히지 않도록 git 옆의 Git Bash를 직접 부른다.
+      - name: Stage packages for the tag run
+        id: stage
         shell: pwsh
-        run: Remove-Item -Recurse -Force dist -ErrorAction SilentlyContinue
+        working-directory: ${{ steps.package-tree.outputs.path }}
+        run: |
+          $gitRoot = Split-Path (Split-Path (Get-Command git -ErrorAction Stop).Source -Parent) -Parent
+          $bash = @(
+            (Join-Path $gitRoot 'bin\bash.exe'),
+            (Join-Path (Split-Path $gitRoot -Parent) 'bin\bash.exe'),
+            'C:\Program Files\Git\bin\bash.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $bash) { throw "Git Bash not found next to $gitRoot" }
+          & $bash scripts/release-reuse-packages.sh stage build-windows dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-  # ARM64 산출물은 x64 Windows 러너에서 교차 빌드하고 PE 머신 타입으로 아키텍처를 확인한다.
-  build-windows-arm64:
-    runs-on: [self-hosted, Windows]
-    # release build-windows 대리 실측 최대 11.4분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
+      - name: Keep packages for the tag run
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.stage.outputs.artifact }}
+          path: ${{ steps.package-tree.outputs.path }}/dist/release-packages
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
-      - name: Build ZIP, MSI and headless ZIP (arm64)
+      - name: Clean up packaging worktree
+        if: ${{ always() && steps.package-tree.outcome == 'success' }}
+        continue-on-error: true
         shell: pwsh
-        run: ./scripts/build-windows.ps1 -Arch arm64
-
-      - name: Clean up dist
-        if: always()
-        shell: pwsh
-        run: Remove-Item -Recurse -Force dist -ErrorAction SilentlyContinue
+        env:
+          PACKAGE_WORKTREE: ${{ steps.package-tree.outputs.path }}
+        run: git worktree remove --force -- $env:PACKAGE_WORKTREE
 
   build-linux-x64:
     runs-on: [self-hosted, Linux, X64]
-    # release build-linux-x64 대리 실측 최대 9.3분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 50
+    # 실측 최대 19.9분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
+    timeout-minutes: 100
     steps:
+      # 패키지는 처음부터 빌드한다. 이전 실행의 target을 지우도록 정리를 끄지 않는다. 기준: docs/dev-guide/ci-gates.md#러너의-빌드-캐시
       - uses: actions/checkout@v4
+        with:
+          clean: true
 
       - name: Setup PATH
         run: |
@@ -101,24 +160,19 @@ jobs:
       - name: Build tar.gz + deb + rpm + AppImage + headless tar.gz
         run: bash scripts/build-linux.sh
 
-      - name: Clean up dist
-        if: always()
-        run: rm -rf dist
+      # release.yml의 같은 이름 잡이 올리는 파일만 dist/release-packages로 옮기고 체크섬을 확인한다.
+      - name: Stage packages for the tag run
+        id: stage
+        run: bash scripts/release-reuse-packages.sh stage build-linux-x64 dist
 
-  build-linux-arm64:
-    runs-on: [self-hosted, Linux, ARM64]
-    # release build-linux-arm64 대리 실측 최대 7.2분 × 5. 기준: docs/dev-guide/ci-gates.md#잡-시간-상한
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup PATH
-        run: |
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      - name: Build tar.gz + deb + rpm + AppImage + headless tar.gz
-        run: bash scripts/build-linux.sh
+      - name: Keep packages for the tag run
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.stage.outputs.artifact }}
+          path: dist/release-packages
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
       - name: Clean up dist
         if: always()

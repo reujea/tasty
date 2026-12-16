@@ -33,10 +33,6 @@ pub enum DebugCommands {
         /// Raw bridge mode: stdin/stdout passthrough (detach with Ctrl+\).
         #[arg(long)]
         raw: bool,
-        /// Forcibly detach an occupied surface/workspace (server-side; does not
-        /// attach).
-        #[arg(long)]
-        force_detach: bool,
     },
     /// Show debug info from the running tasty instance
     Info,
@@ -165,6 +161,10 @@ pub enum DebugCommands {
         #[arg(long)]
         hint: Vec<String>,
     },
+    /// Reproduce remote file "Download and run" on an attach mirror from the CLI:
+    /// the user's start, over-1-MiB confirmation and cancel (debug builds only).
+    #[command(subcommand)]
+    RemoteDownload(RemoteDownloadDebugCommands),
     /// Banner inspection and direct fire/close (debug builds only).
     /// Fires a banner without the user-action path (banners only fire from user
     /// actions in release), for visual verification of the overlay.
@@ -213,6 +213,23 @@ pub enum DebugCommands {
         /// Surface id.
         #[arg(long)]
         surface: u32,
+    },
+    /// Give an empty surface the reason it became empty because of a plugin (debug builds only).
+    /// Reproduces the response and model state before any user path sets a reason. The surface must
+    /// already be empty; the reason is not saved.
+    SetEmptyReason {
+        /// Surface id of an empty surface.
+        #[arg(long)]
+        surface: u32,
+        /// Reason code: plugin_disabled, plugin_removed or plugin_disconnected.
+        #[arg(long)]
+        cause: String,
+        /// Id of the plugin the reason names.
+        #[arg(long)]
+        plugin_id: String,
+        /// Display name of that plugin.
+        #[arg(long)]
+        plugin_name: String,
     },
     /// Dump the current selection of the focused window (debug builds only).
     Selection,
@@ -279,10 +296,6 @@ pub enum DebugCommands {
     /// (input reproduction has no release surface).
     #[command(subcommand)]
     Inject(InjectDebugCommands),
-    /// Plugin-contributed banner force-open/close, bypassing the owning plugin.
-    /// Debug builds only — `debug banner` is the host built-in banner instead.
-    #[command(subcommand)]
-    PluginBanner(PluginBannerDebugCommands),
     /// Reproduce a user navigation on an html surface: open an address as if
     /// typed into the address bar, or go back, forward, reload or stop.
     /// Debug builds only — it stands in for user navigation.
@@ -305,6 +318,18 @@ pub enum DebugCommands {
         /// One of off, hide, opaque, transparent. Omit to only read the state.
         #[arg(long, value_parser = ["off", "hide", "opaque", "transparent"])]
         force: Option<String>,
+    },
+    /// Write the native WebView picture of a surface to <path>.png and its
+    /// document values (the --tasty-bed-focused property, background, scroll)
+    /// to <path>.json. Both are written asynchronously; wait for the files.
+    /// Needs no screen recording permission. Debug builds on macOS only.
+    WebviewSnapshot {
+        /// Target surface ID (defaults to TASTY_SURFACE_ID).
+        #[arg(long)]
+        surface: Option<u32>,
+        /// Absolute path without extension.
+        #[arg(long)]
+        path: String,
     },
     /// Open a streaming channel and verify the server→client push path: send N
     /// data frames and expect each one echoed back (debug builds only).
@@ -367,7 +392,7 @@ pub enum HostPopupDebugCommands {
         #[arg(long)]
         popup_id: String,
         /// Open it scoped to the active workspace instead of the window, so the
-        /// scope visibility gate can be exercised (e.g. "dag_list").
+        /// scope visibility gate can be exercised (e.g. "workflow_list").
         #[arg(long)]
         workspace_scope: bool,
         /// Open it scoped to the focused surface instead of the window, so the
@@ -423,12 +448,12 @@ pub enum ModifierHintDebugCommands {
         /// Hold the ctrl axis.
         #[arg(long)]
         ctrl: bool,
-        /// Hold the `alt` token — the physical key differs by platform: Command on macOS, Alt elsewhere.
+        /// Hold the `alt` modifier using the current key mapping.
         #[arg(long)]
         alt: bool,
-        /// Hold the `option` token — the physical key differs by platform: Option on macOS, Win on Windows, Super elsewhere.
+        /// Hold the `extra` modifier using the current key mapping.
         #[arg(long)]
-        option: bool,
+        extra: bool,
         /// Hold the shift axis.
         #[arg(long)]
         shift: bool,
@@ -442,7 +467,49 @@ pub enum ModifierHintDebugCommands {
 
 #[cfg(debug_assertions)]
 #[derive(Subcommand)]
+pub enum RemoteDownloadDebugCommands {
+    /// Start downloading one remote file of a mirror workspace and open it locally when done
+    Start {
+        /// Local id of the mirror workspace
+        #[arg(long)]
+        workspace: u32,
+        /// File path on the remote host
+        #[arg(long)]
+        path: String,
+    },
+    /// Answer yes to the one-time question for a file over 1 MiB
+    Confirm {
+        /// Id returned by start
+        #[arg(long)]
+        id: u64,
+    },
+    /// Stop a download and remove what was received
+    Cancel {
+        /// Id returned by start
+        #[arg(long)]
+        id: u64,
+    },
+}
+
+#[cfg(debug_assertions)]
+#[derive(Subcommand)]
 pub enum BannerDebugCommands {
+    /// Force-open a plugin-contributed banner on a surface, skipping the
+    /// ownership check that a real plugin caller would go through.
+    Open {
+        /// Banner id declared by the owning plugin.
+        #[arg(long)]
+        banner_id: String,
+        /// Target surface id (defaults to the current surface).
+        #[arg(long)]
+        surface: Option<u32>,
+    },
+    /// Close a host or plugin banner instance by id.
+    CloseInstance {
+        /// Banner instance id shown by `banner list`.
+        #[arg(long)]
+        instance_id: u64,
+    },
     /// List built-in banner definitions + current shown/queued state
     List,
     /// Fire a banner by id into a scope
@@ -450,7 +517,10 @@ pub enum BannerDebugCommands {
         /// Banner id (e.g. "mouse-capture")
         #[arg(long)]
         banner_id: String,
-        /// Target scope token: view | workspace:<i> | pane:<id> | tab:<pane>:<i> | surface:<id>
+        /// Origin of the operation that triggered the banner
+        #[arg(long,default_value="user",value_parser=["user","agent","system"])]
+        origin: String,
+        /// Target scope token: view | workspace:<id> | pane:<id> | tab:<id> | surface:<id>
         #[arg(long)]
         scope: String,
     },
@@ -512,8 +582,8 @@ pub enum SettingsDebugCommands {
         /// appearance: theme|colors|general|display|tasty|terminal;
         /// keybindings: general|workspace|pane|tab|surface|clipboard|zoom|
         /// image|preset|plugins; general: general|notifications|accessibility;
-        /// terminal: general|input|mouse_capture|tui|performance; file_handler: extension_mapping|
-        /// detectors|handlers; misc: scripts|task_pipeline|tastyrc. Unknown keys keep the tab default.
+        /// terminal: general|input|mouse_capture|tui|performance|frame_rate; file_handler: extension_mapping|
+        /// detectors|handlers; misc: scripts|task_pipeline. Unknown keys keep the tab default.
         #[arg(long)]
         subtab: Option<String>,
     },
@@ -686,7 +756,8 @@ pub enum InjectDebugCommands {
         #[arg(long, conflicts_with = "surface")]
         window_id: Option<u64>,
     },
-    /// Inject a key event into the egui layer.
+    /// Inject a key event into the egui layer as egui-winit delivers a real key. With command held,
+    /// a pressed C, X or V becomes copy, cut or paste, and paste reads the egui-winit clipboard.
     EguiKey {
         /// egui key name (e.g. `Enter`, `Escape`, `ArrowDown`).
         #[arg(long)]
@@ -700,6 +771,10 @@ pub enum InjectDebugCommands {
             action = clap::ArgAction::Set
         )]
         pressed: bool,
+        /// Modifier keys egui treats as held from this key on (comma-separated
+        /// `shift`, `ctrl`, `alt`, `command`, or `none` to release; omit to keep the held ones).
+        #[arg(long, value_delimiter = ',')]
+        modifiers: Option<Vec<String>>,
         /// Target window, main or auxiliary (Settings, Preset, Plugins). Omit to send to the focused main window
         #[arg(long)]
         window_id: Option<u64>,
@@ -715,25 +790,17 @@ pub enum InjectDebugCommands {
         #[arg(long)]
         window_id: Option<u64>,
     },
-}
-
-#[cfg(debug_assertions)]
-#[derive(Subcommand)]
-pub enum PluginBannerDebugCommands {
-    /// Force-open a plugin-contributed banner on a surface, skipping the
-    /// ownership check that a real plugin caller would go through.
-    Open {
-        /// Banner id declared by the owning plugin.
+    /// Put one egui clipboard edit (paste with text, copy or cut) into a window's egui input,
+    /// skipping the key bindings that a real key goes through.
+    EguiClipboard {
+        /// Edit to put: paste, copy or cut.
+        #[arg(long, value_parser = ["paste", "copy", "cut"])]
+        op: String,
+        /// Text to paste. Required for paste and not empty; not used by copy or cut.
+        #[arg(long, required_if_eq("op", "paste"))]
+        text: Option<String>,
+        /// Target window, main or auxiliary (Settings, Preset, Plugins). Omit to send to the focused main window
         #[arg(long)]
-        banner_id: String,
-        /// Target surface id (defaults to the current surface).
-        #[arg(long)]
-        surface: Option<u32>,
-    },
-    /// Close a plugin banner instance by id.
-    Close {
-        /// Banner instance id returned by `plugin-banner open`.
-        #[arg(long)]
-        instance_id: u64,
+        window_id: Option<u64>,
     },
 }

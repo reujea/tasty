@@ -73,16 +73,25 @@ fn handler(action: HandlerAction) -> FileHandler {
     }
 }
 
-/// 식별 결과가 picker를 열면 요청 출처를 그대로 실은 OpenPopup 하나만 큐에 남는다.
-fn take_picker_open_request(state: &mut crate::state::RequestContext, agent: bool) {
+/// 식별 결과가 picker를 열면 요청 출처를 그대로 실은 열기 요청 하나만 큐에 남는다. 그 요청이 실은 선택 데이터를 돌려준다.
+fn take_picker_open_request(
+    state: &mut crate::state::RequestContext,
+    agent: bool,
+) -> crate::state::FileHandlerPickerData {
     let pending = state.take_pending_intents();
     assert_eq!(pending.len(), 1);
-    assert!(matches!(
-        &pending[0].body,
-        crate::intent::Intent::Ui(crate::intent::UiIntent::OpenPopup { id, .. })
-            if *id == crate::adapters::ui::popup::file_handler_picker::PICKER_POPUP_ID
-    ));
     assert_eq!(pending[0].origin.is_agent(), agent);
+    match &pending[0].body {
+        crate::intent::Intent::Ui(crate::intent::UiIntent::ReopenPopup(request))
+            if request.id == crate::adapters::ui::popup::file_handler_picker::PICKER_POPUP_ID =>
+        {
+            match request.payload.take() {
+                crate::adapters::ui::popup::PopupPayload::HandlerPicker(picker) => *picker,
+                other => panic!("unexpected payload {other:?}"),
+            }
+        }
+        other => panic!("unexpected intent {other:?}"),
+    }
 }
 
 #[test]
@@ -115,10 +124,10 @@ fn delayed_picker_selection_uses_origin_pane_after_active_workspace_changes() {
             dispatch_origin: FileDispatchOrigin::User,
             ignore_size_limit: false,
             run: None,
+            result_place: Default::default(),
         },
     );
-    let picker = state.dialogs.file_handler_picker.take().unwrap();
-    take_picker_open_request(&mut state, false);
+    let picker = take_picker_open_request(&mut state, false);
     state.set_active_workspace_index(&engine, 1);
     let before = engine
         .workspace_at(0)
@@ -139,6 +148,7 @@ fn delayed_picker_selection_uses_origin_pane_after_active_workspace_changes() {
             dispatch_origin: picker.dispatch_origin,
             ignore_size_limit: picker.ignore_size_limit,
             run: None,
+            result_place: Default::default(),
         },
     );
     take_creation(&mut state, pane, true);
@@ -180,6 +190,7 @@ fn a_dead_origin_cannot_execute_any_action_or_enqueue_a_new_tab() {
                 dispatch_origin: FileDispatchOrigin::Agent,
                 ignore_size_limit: false,
                 run: None,
+                result_place: Default::default(),
             }
         ));
         assert!(state.pending_intents.is_empty());
@@ -196,6 +207,7 @@ fn a_dead_origin_cannot_execute_any_action_or_enqueue_a_new_tab() {
             dispatch_origin: FileDispatchOrigin::Agent,
             ignore_size_limit: false,
             run: None,
+            result_place: Default::default(),
         }
     ));
     assert!(state.pending_intents.is_empty());
@@ -217,13 +229,14 @@ fn no_origin_queues_the_user_new_tab_request() {
             dispatch_origin: FileDispatchOrigin::User,
             ignore_size_limit: false,
             run: None,
+            result_place: Default::default(),
         }
     ));
     let pending = state.take_pending_intents();
     assert_eq!(pending.len(), 1);
     assert!(pending[0].origin.is_user());
     assert!(
-        matches!(&pending[0].body, crate::intent::Intent::NewTab { kind: Some(kind), params }
+        matches!(&pending[0].body, crate::intent::Intent::NewTab { kind: Some(kind), params, .. }
         if kind == "empty" && *params == serde_json::json!({}))
     );
 }
@@ -249,10 +262,10 @@ fn identify_and_picker_keep_origin_and_cancel_or_missing_target_do_not_dispatch(
             dispatch_origin: FileDispatchOrigin::User,
             ignore_size_limit: true,
             run: None,
+            result_place: Default::default(),
         },
     );
-    let picker = state.dialogs.file_handler_picker.take().unwrap();
-    take_picker_open_request(&mut state, false);
+    let picker = take_picker_open_request(&mut state, false);
     assert_eq!(picker.origin_surface_id, Some(sid));
     assert!(picker.ignore_size_limit);
     let recent_before = state.file_handler_recent.list().len();
@@ -267,6 +280,7 @@ fn identify_and_picker_keep_origin_and_cancel_or_missing_target_do_not_dispatch(
             dispatch_origin: picker.dispatch_origin,
             ignore_size_limit: picker.ignore_size_limit,
             run: None,
+            result_place: Default::default(),
         },
     );
     assert!(state.pending_intents.is_empty());
@@ -286,9 +300,10 @@ fn identify_and_picker_keep_origin_and_cancel_or_missing_target_do_not_dispatch(
             dispatch_origin: FileDispatchOrigin::User,
             ignore_size_limit: false,
             run: None,
+            result_place: Default::default(),
         },
     );
-    assert!(state.dialogs.file_handler_picker.is_none());
+    assert!(crate::adapters::ui::popup::file_handler_picker::opened_picker(&mut state).is_none());
     let h = engine
         .runtime
         .file_handler
@@ -307,6 +322,7 @@ fn identify_and_picker_keep_origin_and_cancel_or_missing_target_do_not_dispatch(
             dispatch_origin: FileDispatchOrigin::Agent,
             ignore_size_limit: false,
             run: None,
+            result_place: Default::default(),
         },
     );
     assert!(state.pending_intents.is_empty());
@@ -343,6 +359,7 @@ fn agent_origin_preserves_the_selected_tab_even_when_origin_is_inactive() {
                 dispatch_origin: FileDispatchOrigin::Agent,
                 ignore_size_limit: false,
                 run: None,
+                result_place: Default::default(),
             },
         );
         assert!(succeeded);
@@ -385,6 +402,7 @@ fn a_user_origin_requests_activation_in_the_original_pane() {
             dispatch_origin: FileDispatchOrigin::User,
             ignore_size_limit: false,
             run: None,
+            result_place: Default::default(),
         }
     ));
 
@@ -398,7 +416,7 @@ fn a_user_origin_requests_activation_in_the_original_pane() {
 }
 
 #[test]
-fn user_dispatch_and_remote_placeholder_open_the_picker_as_user_requests() {
+fn user_dispatch_opens_the_picker_as_a_user_request() {
     let (mut core, _) = build_test_core();
     let (mut state, mut engine_session) = fixture();
     let mut engine = engine_session.borrow_mut();
@@ -417,13 +435,8 @@ fn user_dispatch_and_remote_placeholder_open_the_picker_as_user_requests() {
             dispatch_origin: FileDispatchOrigin::User,
             ignore_size_limit: false,
             run: None,
+            result_place: Default::default(),
         },
-    );
-    take_picker_open_request(&mut state, false);
-
-    crate::file::dispatch::open_remote_placeholder_picker(
-        &mut state,
-        FileTarget::new("/remote/a.md"),
     );
     take_picker_open_request(&mut state, false);
 }
@@ -452,9 +465,13 @@ fn agent_dispatch_without_a_matching_handler_opens_no_picker() {
                     dispatch_origin: FileDispatchOrigin::Agent,
                     ignore_size_limit: false,
                     run: None,
+                    result_place: Default::default(),
                 },
             );
-            assert!(state.dialogs.file_handler_picker.is_none());
+            assert!(
+                crate::adapters::ui::popup::file_handler_picker::opened_picker(&mut state)
+                    .is_none()
+            );
             assert!(state.pending_intents.is_empty());
             assert!(state.pending_handler_ipc.is_empty());
         }
@@ -462,10 +479,8 @@ fn agent_dispatch_without_a_matching_handler_opens_no_picker() {
     assert_eq!(state.file_handler_recent.list().len(), recent_before);
 }
 
-/// 사용자 입력을 증명하지 못한 plugin 중계 요청은 사용자 클릭일 수 있어 무매칭이면 fallback picker를 연다.
-/// 확정해도 출처는 그대로라 결과 탭으로 선택을 옮기지 않는다.
 #[test]
-fn an_unverified_plugin_dispatch_without_a_matching_handler_opens_the_fallback_picker() {
+fn user_dispatch_without_a_matching_handler_opens_the_fallback_picker() {
     use tasty_plugin_protocol::host_port::FileHandlerRegistryPort;
     let (mut core, _) = build_test_core();
     let (mut state, mut engine_session) = fixture();
@@ -491,20 +506,16 @@ fn an_unverified_plugin_dispatch_without_a_matching_handler_opens_the_fallback_p
             detector,
             Some(sid),
             crate::file::dispatch::FileDispatchPolicy {
-                dispatch_origin: FileDispatchOrigin::PluginUnverified,
+                dispatch_origin: FileDispatchOrigin::User,
                 ignore_size_limit: false,
                 run: None,
+                result_place: Default::default(),
             },
         );
-        let picker = state
-            .dialogs
-            .file_handler_picker
-            .take()
-            .expect("unverified plugin dispatch opens the fallback picker");
+        let picker = take_picker_open_request(&mut state, false);
         assert!(picker.candidates_are_fallback);
-        assert_eq!(picker.dispatch_origin, FileDispatchOrigin::PluginUnverified);
+        assert_eq!(picker.dispatch_origin, FileDispatchOrigin::User);
         assert_eq!(picker.origin_surface_id, Some(sid));
-        take_picker_open_request(&mut state, true);
     }
 
     let pane_id = engine.find_pane_for_surface(sid).unwrap();
@@ -529,17 +540,18 @@ fn an_unverified_plugin_dispatch_without_a_matching_handler_opens_the_fallback_p
         FileHandlerPickerResult::Selected(picked.id),
         Some(sid),
         crate::file::dispatch::FileDispatchPolicy {
-            dispatch_origin: FileDispatchOrigin::PluginUnverified,
+            dispatch_origin: FileDispatchOrigin::User,
             ignore_size_limit: false,
             run: None,
+            result_place: Default::default(),
         },
     );
-    take_creation(&mut state, pane_id, false);
+    take_creation(&mut state, pane_id, true);
     let after = engine.find_pane_by_id(pane_id).unwrap();
     assert_eq!(after.tabs.len(), count, "생성은 App에 요청한다");
     assert_eq!(
         after.tabs[state.navigation.tab_index(after)].id,
         selected_id,
-        "증명하지 못한 요청의 결과는 사용자 선택을 옮기지 않는다"
+        "생성 요청만으로 선택을 옮기지 않는다"
     );
 }

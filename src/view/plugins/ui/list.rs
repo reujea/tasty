@@ -1,16 +1,30 @@
 use crate::i18n::t;
 use crate::theme;
+use tasty_type_geometry::length::LogicalPx;
 
 use super::{PluginsAction, PluginsSnapshot, PluginsUiState};
-use tasty_ui_widgets::tokens::{PLUGIN_LIST_ROW_HEIGHT, STRUCT_GAP_2};
+use tasty_ui_widgets::tokens::PLUGIN_LIST_ROW_HEIGHT;
 use tasty_ui_widgets::{
     PluginAvatarSize, PluginDetailBarView, PluginIdentityView, PluginInstallPathsView,
     PluginKeycapStyle, PluginMetaView, PluginUninstallConfirmView, TagVariant, margin_sym,
     paint_plugin_avatar, plugin_command_row, plugin_detail_bar, plugin_detail_bar_height,
     plugin_detail_description, plugin_detail_identity, plugin_detail_section,
     plugin_detail_section_gap, plugin_install_paths, plugin_uninstall_confirm_bar,
-    plugin_uninstall_confirm_bar_height, tag, vspace,
+    plugin_uninstall_confirm_bar_height, tag_mono, vspace,
 };
+
+/// Installed·Attention 목록 패널 틀. 정본 목록 상자는 위 여백이 `space-sm` 이고 패널은 그 여백을 첫 행 앞
+/// `vspace(spacing_sm)` 으로 둔다. 그래서 패널 기본 틀의 위 여백만 없앤다(좌우·아래는 기본 그대로).
+pub(super) fn list_panel_frame(ctx: &egui::Context) -> egui::Frame {
+    let mut frame = egui::Frame::side_top_panel(&ctx.style());
+    frame.inner_margin.top = 0;
+    frame
+}
+
+/// 목록 행 사이에 `vspace` 로 더할 길이: `plugins_list_row_gap` 에서 Ui 의 세로 item_spacing 을 뺀 나머지.
+pub(super) fn list_row_gap_rest(ui: &egui::Ui, th: &theme::Theme) -> LogicalPx {
+    th.plugins_list_row_gap() - LogicalPx(ui.spacing().item_spacing.y)
+}
 
 pub(super) fn draw_list_tab(
     ctx: &egui::Context,
@@ -44,8 +58,9 @@ pub(super) fn draw_list_tab(
         .collect();
 
     egui::SidePanel::left("plugins_list")
-        .exact_width(th.plugins_side_panel_width().value())
+        .exact_width(th.plugins_list_width().value())
         .resizable(false)
+        .frame(list_panel_frame(ctx))
         .show(ctx, |ui| {
             vspace(ui, th.spacing_sm);
             if snapshot.plugins.is_empty() {
@@ -145,7 +160,9 @@ pub(super) fn draw_list_tab(
                         if resp.clicked() {
                             ui_state.selected_id = Some(entry.id.clone());
                         }
-                        vspace(ui, STRUCT_GAP_2);
+                        // 행 사이는 정본 `plugins-list-row-gap` 이다. 세로 item_spacing 이 이미 들어가므로
+                        // 그 나머지만 더한다.
+                        vspace(ui, list_row_gap_rest(ui, &th));
                     }
                 });
         });
@@ -340,19 +357,7 @@ fn draw_detail_body(
     }
 
     // 디자인 상세는 절 사이에 구분선 없이 space-lg 만 띄운다.
-    // 순서: Permissions → Commands → Surface kinds(있을 때만) → 설치 경로.
-    plugin_detail_section_gap(ui, th);
-    plugin_detail_section(ui, th, t("plugins.permissions"), |ui| {
-        if entry.manifest_permissions.is_empty() {
-            ui.label(t("plugins.none"));
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                for token in &entry.manifest_permissions {
-                    tag(ui, th, token, TagVariant::Default, false);
-                }
-            });
-        }
-    });
+    // 순서: Commands(있을 때만) → Surface kinds(있을 때만) → 설치 경로.
 
     if !entry.commands.is_empty() {
         plugin_detail_section_gap(ui, th);
@@ -374,7 +379,7 @@ fn draw_detail_body(
         plugin_detail_section(ui, th, t("plugins.surface_kinds"), |ui| {
             ui.horizontal_wrapped(|ui| {
                 for kind in &entry.surface_kinds {
-                    tag(ui, th, kind, TagVariant::Default, false);
+                    tag_mono(ui, th, kind, TagVariant::Default, false);
                 }
             });
         });

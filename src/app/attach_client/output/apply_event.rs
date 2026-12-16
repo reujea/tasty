@@ -1,6 +1,20 @@
 //! Dispatch ordered mirror events while retaining the session and engine borrows.
 use super::*;
 
+fn apply_resize_redraw(
+    sess: &AttachClientSession,
+    host: &mut MirrorHost<'_, '_>,
+    remote_id: u32,
+    received: std::time::Instant,
+) {
+    if sess.transport.resize_redraw
+        && let Some(&local) = sess.state.remote_to_local.get(&remote_id)
+        && let Some(t) = host.engine.runtime.terminals.get_mut(local)
+    {
+        t.note_resize_redraw_at(received);
+    }
+}
+
 pub(super) fn apply_one_mirror_event(
     sess: &mut AttachClientSession,
     host: &mut MirrorHost<'_, '_>,
@@ -28,24 +42,58 @@ pub(super) fn apply_one_mirror_event(
                 .http_documents
                 .close_all(&sess.transport.frame_tx);
             sess.state.resize_sync.forget_pending();
+            // 버린 프레임에 다운로드 결과가 있었을 수 있다. 기다리지 않고 끝낸다.
+            crate::remote::file_download::client::client()
+                .lost_frames(&sess.transport.frame_tx.epoch());
             begin_resync(sess, host, frames);
         }
-        MirrorEvent::Data(remote_id, bytes) => {
-            if let Some(&local) = sess.state.remote_to_local.get(&remote_id)
+        MirrorEvent::Data(remote_id, bytes, received) => {
+            // 손실 표지 뒤의 출력은 버린 스트림의 것이다. 재동기화의 새 snapshot이 화면을 되살리고, 그
+            // 바이트의 클립보드·알림 효과는 내지 않는다.
+            if sess.state.resync_pending.is_none()
+                && let Some(&local) = sess.state.remote_to_local.get(&remote_id)
                 && let Some(t) = host.engine.runtime.terminals.get_mut(local)
             {
-                t.feed_bytes(&bytes);
+                if let Some(copies) = host.copies.as_deref_mut() {
+                    copies.feed(local, &bytes, std::time::Instant::now());
+                }
+                t.feed_bytes_at(&bytes, received);
+                // mirror 터미널은 PTY reader가 없어 파싱이 루프를 깨우지 않는다. 클립보드·알림 사건을
+                // 공용 처리로 바로 넘긴다.
+                if t.has_pending_events() {
+                    (host.engine.runtime.waker)();
+                }
             }
         }
         MirrorEvent::ResizeRejected(remote_id, cols, rows) => {
-            sess.state.resize_sync.on_rejected(remote_id, cols, rows);
+            // 숨은 mirror의 거절은 실패로 올리지 않는다. 보이게 되면 스윕이 다시 요청한다.
+            let drawn = sess
+                .state
+                .remote_to_local
+                .get(&remote_id)
+                .is_some_and(|&local| host.draws_mirror(local));
+            if drawn {
+                sess.state.resize_sync.on_rejected(remote_id, cols, rows);
+            } else {
+                sess.state
+                    .resize_sync
+                    .abandon_rejected(remote_id, cols, rows);
+            }
         }
-        MirrorEvent::Resize(remote_id, cols, rows) => {
+        MirrorEvent::ResizeRedraw(remote_id, received) => {
+            apply_resize_redraw(sess, host, remote_id, received);
+        }
+        MirrorEvent::Resize(remote_id, cols, rows, received) => {
             sess.state.resize_sync.on_resize(remote_id, cols, rows);
             if let Some(&local) = sess.state.remote_to_local.get(&remote_id)
                 && let Some(t) = host.engine.runtime.terminals.get_mut(local)
             {
-                t.resize(cols, rows);
+                // 서버가 정한 크기라 숨은 mirror에서도 grid를 바꾼다. 구 서버에서만 크기 응답으로
+                // 재그리기 구간을 연다.
+                if t.resize(cols, rows) && !sess.transport.resize_redraw {
+                    t.note_resize_redraw_at(received);
+                }
+                host.engine.runtime.terminals.settle_deferred_size(local);
             }
         }
         MirrorEvent::Activity(remote_id, busy) => {
@@ -53,9 +101,23 @@ pub(super) fn apply_one_mirror_event(
                 host.engine.set_mirror_surface_busy(local, busy);
             }
         }
+        MirrorEvent::NotificationSound(_) => {
+            // 서버는 알림을 만든 순간 한 번 보낸다. 받는 쪽의 소리 설정을 따른다. 손실 표지 뒤에 온
+            // 것은 버린 스트림의 소리라 재동기화가 끝날 때까지 내지 않는다.
+            if sess.state.resync_pending.is_none()
+                && host.engine.runtime.settings.notification.sound
+            {
+                sess.state.notification_sounds += 1;
+            }
+        }
         MirrorEvent::Cwd(remote_id, cwd) => {
             if let Some(&local) = sess.state.remote_to_local.get(&remote_id) {
                 host.engine.set_mirror_surface_cwd(local, cwd);
+            }
+        }
+        MirrorEvent::Foreground(remote_id, name) => {
+            if let Some(&local) = sess.state.remote_to_local.get(&remote_id) {
+                host.engine.set_mirror_surface_foreground(local, name);
             }
         }
         MirrorEvent::Attention(remote_id, kind) => {
@@ -68,7 +130,7 @@ pub(super) fn apply_one_mirror_event(
             }
         }
         MirrorEvent::StructuralFailed(op_id, reason) => {
-            sess.state.workspace_close.settle(op_id, false);
+            sess.state.settle_structural(op_id, false, false);
             let epoch = sess.transport.frame_tx.epoch();
             user_waits::structural_failed(&host.state.attach_pending, &epoch, op_id, &reason);
             agent_origin::apply_structural_failed(
@@ -78,9 +140,9 @@ pub(super) fn apply_one_mirror_event(
                 reason,
             );
         }
-        MirrorEvent::StructuralSucceeded(op_id, created, history_omitted) => {
+        MirrorEvent::StructuralSucceeded(op_id, created, history_omitted, workspace_closed) => {
             // 서버가 workspace를 닫았다고 회신한 연결만 닫힘으로 표시한다. 정리는 이벤트 적용 뒤 출력 루프가 한다.
-            sess.state.workspace_close.settle(op_id, true);
+            sess.state.settle_structural(op_id, true, workspace_closed);
             // 결과 정산이 receipt를 바꾸기 전에 원 요청 View를 확인한다.
             if history_omitted > 0
                 && let Some(view) = user_waits::unanswered_request_view(
@@ -144,8 +206,8 @@ pub(super) fn apply_one_mirror_event(
                     );
                     host.focus_surface(sess.state.local_workspace, focus);
                     host.state.reconcile_presentation(host.engine);
-                    destroy_mirror_markdown_surfaces(plugin_manager, removed.markdown);
-                    super::super::html::resources::destroy(plugin_manager, removed.html);
+                    let documents = removed.markdown.into_iter().chain(removed.html);
+                    super::super::documents::destroy(plugin_manager, documents);
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -159,10 +221,26 @@ pub(super) fn apply_one_mirror_event(
         MirrorEvent::AgentChild(msg) => {
             crate::remote::agent_children::client_receive(sess.state.local_workspace, msg)
         }
+        MirrorEvent::GraphHop(msg) => {
+            if let Some(peer) = crate::remote::graph_hop::mirrors::peer_of(
+                sess.state.local_workspace,
+                &sess.transport.frame_tx.epoch(),
+            ) {
+                crate::remote::graph_hop::receive(peer, msg);
+            }
+        }
         MirrorEvent::TerminalRead {
             request_id,
             outcome,
         } => crate::remote::terminal_read::client::receive(
+            &sess.transport.frame_tx.epoch(),
+            request_id,
+            outcome,
+        ),
+        MirrorEvent::FileDownload {
+            request_id,
+            outcome,
+        } => crate::remote::file_download::client::client().receive(
             &sess.transport.frame_tx.epoch(),
             request_id,
             outcome,
@@ -203,6 +281,7 @@ pub(super) fn apply_one_mirror_event(
             apply_git_query_result_event(
                 plugin_manager,
                 host.state,
+                sess.state.git_query_requesters.remove(&request_id),
                 MirrorResultEnvelope {
                     request_id,
                     ok,
@@ -251,13 +330,63 @@ pub(super) fn apply_one_mirror_event(
                 push_markdown_changed(plugin_manager, local);
             }
         }
-        MirrorEvent::Mesh(remote_id, generation, frame_seq, full, bytes) => {
+        event @ (MirrorEvent::MeshEditSupport(..) | MirrorEvent::MeshEditOutcome { .. }) => {
+            apply_edit(sess, host, event)
+        }
+        MirrorEvent::Mesh(remote_id, generation, frame_seq, full, bytes, cursor) => {
             if let Some(&local) = sess.state.remote_to_local.get(&remote_id) {
                 host.engine
                     .remote
                     .attach_mesh_frames
-                    .update(local, bytes, generation, frame_seq, full);
+                    .update(local, bytes, generation, frame_seq, full, cursor);
             }
         }
+    }
+}
+
+impl MirrorHost<'_, '_> {
+    /// 이 mirror를 창이 지금 그리는가. parked engine은 창이 없어 숨은 것이다.
+    /// 창 상태는 View가 마지막으로 읽은 값(`window_drawn`)을 쓴다.
+    fn draws_mirror(&self, local: u32) -> bool {
+        self.windowed
+            && self.state.window_drawn
+            && !self.state.fullscreen_stage_active()
+            && self.state.draws_surface(self.engine.core, local)
+    }
+}
+
+fn apply_edit(sess: &AttachClientSession, host: &mut MirrorHost<'_, '_>, event: MirrorEvent) {
+    if !sess.transport.mesh_edit_relay
+        || !sess.transport.frame_tx.epoch().is_active()
+        || sess.state.resync_pending.is_some()
+    {
+        return;
+    }
+    match event {
+        MirrorEvent::MeshEditSupport(remote, enabled) => {
+            if let Some(&local) = sess.state.remote_to_local.get(&remote) {
+                host.engine
+                    .remote
+                    .attach_mesh_frames
+                    .set_edit_support(local, enabled);
+            }
+        }
+        MirrorEvent::MeshEditOutcome {
+            surface_id,
+            edit_id,
+            acted,
+            index,
+            last,
+            copied,
+        } => {
+            if let Some(&local) = sess.state.remote_to_local.get(&surface_id)
+                && host.draws_mirror(local)
+                && let Some(slot) = host.engine.remote.attach_mesh_frames.edits.get(&local)
+            {
+                slot.receive(edit_id, acted, index, last, copied);
+                (host.engine.runtime.waker)();
+            }
+        }
+        _ => unreachable!("only mesh edit messages"),
     }
 }

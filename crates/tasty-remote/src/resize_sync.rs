@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
+use tasty_model::banner_kind::BannerOrigin;
 
 /// 요청을 보낸 뒤 응답을 기다리는 시간. 지나면 실패한 시도로 본다.
 pub const RESIZE_ACK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -24,17 +25,28 @@ enum Attempt {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Pending {
+    origin: BannerOrigin,
     started: Instant,
     target: (usize, usize),
     deadline: Instant,
     attempt: Attempt,
     /// 첫 시도가 거절됐다. 마감까지 기다렸다가 자동 재시도한다.
     rejected: bool,
+    /// 배너를 닫아 다시 시도 진행 표시에서 뺐다. 시도 종류(`attempt`)와 판정은 그대로다.
+    banner_dismissed: bool,
+}
+
+impl Pending {
+    /// 배너가 다시 시도 중으로 보일 대기인가.
+    fn shows_retry(&self) -> bool {
+        self.attempt == Attempt::Manual && !self.banner_dismissed
+    }
 }
 
 /// 마감이 지나 다시 보내야 하는 요청. 호출자가 전송한 뒤 [`ResizeSync::note_resent`]로 알린다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Resend {
+    pub origin: BannerOrigin,
     pub started: Instant,
     pub surface_id: u32,
     pub cols: usize,
@@ -85,32 +97,58 @@ impl ResizeSync {
 
     /// 크기 변경으로 요청을 큐에 넣었다. 같은 surface의 이전 대기는 이 요청으로 바뀐다.
     pub fn note_sent(&mut self, surface_id: u32, cols: usize, rows: usize, now: Instant) {
+        self.note_sent_from(surface_id, cols, rows, now, BannerOrigin::User);
+    }
+
+    pub fn note_sent_from(
+        &mut self,
+        surface_id: u32,
+        cols: usize,
+        rows: usize,
+        now: Instant,
+        origin: BannerOrigin,
+    ) {
         self.last_forwarded.insert(surface_id, (cols, rows));
-        self.wait(surface_id, (cols, rows), Attempt::First, now);
+        self.wait(surface_id, (cols, rows), Attempt::First, now, origin);
     }
 
     /// 마감으로 다시 보낸 요청을 큐에 넣었다.
     pub fn note_resent(&mut self, resend: Resend, now: Instant) {
         let target = (resend.cols, resend.rows);
         self.last_forwarded.insert(resend.surface_id, target);
-        self.wait(resend.surface_id, target, Attempt::AutoRetry, now);
+        self.wait(
+            resend.surface_id,
+            target,
+            Attempt::AutoRetry,
+            now,
+            resend.origin,
+        );
         if let Some(pending) = self.pending.get_mut(&resend.surface_id) {
             pending.started = resend.started;
         }
     }
 
-    fn wait(&mut self, surface_id: u32, target: (usize, usize), attempt: Attempt, now: Instant) {
+    fn wait(
+        &mut self,
+        surface_id: u32,
+        target: (usize, usize),
+        attempt: Attempt,
+        now: Instant,
+        origin: BannerOrigin,
+    ) {
         if !self.acks {
             return;
         }
         self.pending.insert(
             surface_id,
             Pending {
+                origin,
                 started: now,
                 target,
                 deadline: now + RESIZE_ACK_TIMEOUT,
                 attempt,
                 rejected: false,
+                banner_dismissed: false,
             },
         );
     }
@@ -141,8 +179,17 @@ impl ResizeSync {
             p.rejected = true;
         } else {
             let target = p.target;
+            let origin = p.origin;
             self.pending.remove(&surface_id);
-            self.failed.insert(surface_id, target);
+            self.record_failure(surface_id, target, origin);
+        }
+    }
+
+    fn record_failure(&mut self, id: u32, target: (usize, usize), origin: BannerOrigin) {
+        if origin == BannerOrigin::User {
+            self.failed.insert(id, target);
+        } else {
+            tracing::debug!(?origin, id, "resize failure banner requires a user action");
         }
     }
 
@@ -163,16 +210,61 @@ impl ResizeSync {
                 self.last_forwarded.remove(&surface_id);
                 resend.push(Resend {
                     started: p.started,
+                    origin: p.origin,
                     surface_id,
                     cols: p.target.0,
                     rows: p.target.1,
                 });
             } else {
-                self.failed.insert(surface_id, p.target);
+                self.record_failure(surface_id, p.target, p.origin);
             }
         }
         resend.sort_by_key(|r| r.surface_id);
         resend
+    }
+
+    /// 마감이 지난 대기를 재전송·실패 이동 없이 버린다. `hidden(surface)`가 참이면 시도 종류와 관계없이,
+    /// `retargeted(surface, 요청 크기)`가 참이면 자동 시도(첫 요청·자동 재전송)만 버린다. 숨은 mirror는
+    /// 보이게 될 때 새 요청을 받고, 목표가 바뀐 자동 요청은 다시 보내면 맞춰 둔 grid를 옛 크기로 되돌린다.
+    /// 배너의 다시 시도는 사용자가 고른 요청이라 목표가 바뀌어도 기존대로 판정한다.
+    /// 마감 전 대기와 이미 확정된 실패는 그대로 둔다. [`ResizeSync::take_due`]보다 먼저 부른다.
+    pub fn abandon_due(
+        &mut self,
+        now: Instant,
+        mut hidden: impl FnMut(u32) -> bool,
+        mut retargeted: impl FnMut(u32, (usize, usize)) -> bool,
+    ) {
+        let due: Vec<u32> = self
+            .pending
+            .iter()
+            .filter(|(id, p)| {
+                p.deadline <= now
+                    && (hidden(**id)
+                        || (p.attempt != Attempt::Manual && retargeted(**id, p.target)))
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for id in due {
+            self.abandon_pending(id);
+        }
+    }
+
+    /// 숨은 mirror가 받은 거절. 기다리던 크기의 거절이면 대기를 결과 없이 버린다. 다른 크기는 늦게 온
+    /// 이전 요청의 거절이라 최신 대기를 그대로 둔다([`ResizeSync::on_rejected`]와 같은 대조).
+    pub fn abandon_rejected(&mut self, surface_id: u32, cols: usize, rows: usize) {
+        if self
+            .pending
+            .get(&surface_id)
+            .is_some_and(|p| p.target == (cols, rows))
+        {
+            self.abandon_pending(surface_id);
+        }
+    }
+
+    /// 이 surface의 대기를 결과 없이 버리고 중복 전송 기록도 지운다. 확정된 실패는 그대로 둔다.
+    pub fn abandon_pending(&mut self, surface_id: u32) {
+        self.pending.remove(&surface_id);
+        self.last_forwarded.remove(&surface_id);
     }
 
     /// 배너의 다시 시도. 실패한 surface의 요청을 다시 보낼 목록으로 돌려주고 대기를 건다.
@@ -183,8 +275,15 @@ impl ResizeSync {
             .into_iter()
             .map(|(surface_id, (cols, rows))| {
                 self.last_forwarded.insert(surface_id, (cols, rows));
-                self.wait(surface_id, (cols, rows), Attempt::Manual, now);
+                self.wait(
+                    surface_id,
+                    (cols, rows),
+                    Attempt::Manual,
+                    now,
+                    BannerOrigin::User,
+                );
                 Resend {
+                    origin: BannerOrigin::User,
                     started: now,
                     surface_id,
                     cols,
@@ -195,14 +294,11 @@ impl ResizeSync {
     }
 
     /// 배너 닫기. 진행 중인 다시 시도는 계속 기다리되 배너에는 보이지 않는다.
-    /// 이후 새로 실패하면 다시 목록에 오른다.
+    /// 수동 재시도라는 판정(마감의 목표 대조 제외)은 남는다. 이후 새로 실패하면 다시 목록에 오른다.
     pub fn dismiss_failed(&mut self) {
         self.failed.clear();
         for p in self.pending.values_mut() {
-            if p.attempt == Attempt::Manual {
-                // 자동 재시도와 판정이 같고 배너의 다시 시도 표시에서만 빠진다.
-                p.attempt = Attempt::AutoRetry;
-            }
+            p.banner_dismissed = true;
         }
     }
 
@@ -220,7 +316,7 @@ impl ResizeSync {
             .chain(
                 self.pending
                     .iter()
-                    .filter(|(_, p)| p.attempt == Attempt::Manual)
+                    .filter(|(_, p)| p.shows_retry())
                     .map(|(&id, _)| id),
             )
             .collect();
@@ -231,7 +327,7 @@ impl ResizeSync {
 
     /// 배너의 다시 시도 응답을 기다리는 중인지.
     pub fn retrying(&self) -> bool {
-        self.pending.values().any(|p| p.attempt == Attempt::Manual)
+        self.pending.values().any(Pending::shows_retry)
     }
 
     /// 가장 이른 마감. 타이머가 이 시각에 루프를 깨운다.

@@ -171,6 +171,12 @@ fn show_card(
     });
 }
 
+/// 정본은 border-box라 창 크기 토큰이 테두리를 포함한 바깥 길이다. 프레임 카드는 받은 폭을 안쪽에
+/// 쓰므로 바깥 길이 `outer`에서 양쪽 테두리를 뺀 안쪽 길이를 넘긴다.
+pub fn border_box_inner(theme: &Theme, outer: LogicalPx) -> LogicalPx {
+    outer - theme.border_width * 2.0
+}
+
 /// 인라인 글리프 — `size` 정사각 영역을 할당해 `color` tint 로 그린다.
 pub fn icon(ui: &mut egui::Ui, glyph: MockGlyph, size: LogicalPx, color: egui::Color32) {
     let (rect, _) =

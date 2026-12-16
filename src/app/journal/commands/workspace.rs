@@ -16,10 +16,9 @@ pub(super) fn resolve(
     stream: &str,
 ) -> Result<Resolved, JsonRpcResponse> {
     match request.method.as_str() {
-        "workspace.update" | "intent.workspace-mapping" | "intent.workspace-rename" => {
-            update(request, session, stream)
-        }
+        "workspace.update" | "intent.workspace-rename" => update(request, session, stream),
         "workspace.move" => reorder(request, session),
+        "intent.remote-row" => Ok(remote_row(request, session)),
         _ => unreachable!("workspace command family"),
     }
 }
@@ -33,10 +32,6 @@ fn update(
     let input = &request.params;
     let id = serde_json::Value::Null;
     let bad = |message| JsonRpcResponse::invalid_params(id.clone(), message);
-    #[cfg(not(debug_assertions))]
-    if let Some(error) = legacy::reject_loopback_attach(input, &id) {
-        return Err(error);
-    }
     let named = params::optional_u32(input, "id", &id)?;
     let workspace_id = if let Some(named) = named {
         named
@@ -54,20 +49,6 @@ fn update(
     };
     // Validate auxiliary inputs before resolving the mutation, just like the public handler.
     let category = legacy::resolve_category_param(core, input).map_err(&bad)?;
-    let clear = input
-        .get("attach_clear")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let mapping = if request.method == "intent.workspace-mapping" {
-        Some(
-            serde_json::from_value(input["mapping"].clone())
-                .map_err(|error| bad(format!("invalid fixed mapping: {error}")))?,
-        )
-    } else if clear {
-        Some(None)
-    } else {
-        legacy::parse_attach_mapping(input).map_err(&bad)?.map(Some)
-    };
     let index = core
         .find_workspace_index_for_id(workspace_id)
         .ok_or_else(|| bad(format!("Workspace id {workspace_id} not found")))?;
@@ -85,6 +66,22 @@ fn update(
         .and_then(|v| v.as_str())
         .map(str::to_owned);
     if workspace.mirror {
+        // 저장된 원격 행은 이름·설명·카테고리를 journal에도 남긴다. 화면 값은 아래 continuation이 바꾼다.
+        let changes = saved_row(core, &display_order(core), workspace)
+            .map(|row| C::SetRemoteRow {
+                id: workspace_id,
+                row: tasty_core::RemoteRow {
+                    name: name.clone().unwrap_or_else(|| row.name.clone()),
+                    subtitle: subtitle.clone().unwrap_or_else(|| row.subtitle.clone()),
+                    description: description
+                        .clone()
+                        .unwrap_or_else(|| row.description.clone()),
+                    category: category.unwrap_or(row.category),
+                    ..row
+                },
+            })
+            .into_iter()
+            .collect();
         let token = core
             .mirror_projection_token(workspace_id)
             .expect("mirror projection has a lifetime");
@@ -96,11 +93,10 @@ fn update(
                 "subtitle": subtitle.as_ref().unwrap_or(&workspace.subtitle),
                 "description": description.as_ref().unwrap_or(&workspace.description),
                 "category": category.unwrap_or(workspace.category),
-                "attach_mapping": mapping.as_ref().unwrap_or(&workspace.attach_mapping),
             }),
         ));
         return Ok(Resolved {
-            changes: Vec::new(),
+            changes,
             response,
             display: Some(DisplayContinuation {
                 engine: session.id,
@@ -113,7 +109,6 @@ fn update(
                     subtitle,
                     description,
                     category,
-                    mapping,
                 },
             }),
         });
@@ -129,7 +124,6 @@ fn update(
             subtitle: subtitle.clone(),
             description: description.clone(),
             category: None,
-            mapping: None,
         },
     });
     let mut changes = vec![C::UpdateWorkspaceMeta {
@@ -142,12 +136,6 @@ fn update(
         changes.push(C::SetWorkspaceCategory {
             workspace_id,
             category,
-        });
-    }
-    if let Some(mapping) = mapping {
-        changes.push(C::SetWorkspaceAttachMapping {
-            workspace_id,
-            mapping,
         });
     }
     Ok(Resolved {
@@ -211,6 +199,12 @@ fn reorder(request: &JsonRpcRequest, session: &EngineSession) -> Result<Resolved
                 to_index,
             });
         }
+        // 저장된 원격 행은 새 화면 순서의 자리를 저장한다. 바뀌지 않은 행은 core가 이벤트를 만들지 않는다.
+        changes.extend(
+            core.mirror_workspaces()
+                .iter()
+                .filter_map(|workspace| remote_row_command(core, &order, workspace)),
+        );
         Some(DisplayContinuation {
             engine: session.id,
             mirrors: core
@@ -237,4 +231,76 @@ fn reorder(request: &JsonRpcRequest, session: &EngineSession) -> Result<Resolved
         )),
         display,
     })
+}
+
+/// 저장된 원격 행의 현재 값을 저장 명령으로 만든다. 자리는 합친 화면 순서 `order`에서 읽는다.
+pub(super) fn remote_row_command(
+    core: &crate::core::CoreState,
+    order: &[u32],
+    workspace: &crate::model::Workspace,
+) -> Option<C> {
+    Some(C::SetRemoteRow {
+        id: workspace.id,
+        row: saved_row(core, order, workspace)?,
+    })
+}
+
+fn display_order(core: &crate::core::CoreState) -> Vec<u32> {
+    core.workspaces()
+        .iter()
+        .map(|workspace| workspace.id)
+        .collect()
+}
+
+/// 화면 순서에서 행의 자리: 바로 앞 로컬 workspace와, 앞에 있는 저장 행의 수.
+fn row_place(core: &crate::core::CoreState, order: &[u32], id: u32) -> (Option<u32>, usize) {
+    let before = &order[..order.iter().position(|w| *w == id).unwrap_or(order.len())];
+    let local = |w: &u32| core.local_workspaces().iter().any(|l| l.id == *w);
+    let saved = |w: &u32| {
+        core.mirror_workspaces()
+            .iter()
+            .any(|m| m.id == *w && m.remote_row.is_some())
+    };
+    let after = before.iter().rev().find(|w| local(w)).copied();
+    (after, before.iter().filter(|w| saved(w)).count())
+}
+
+fn saved_row(
+    core: &crate::core::CoreState,
+    order: &[u32],
+    workspace: &crate::model::Workspace,
+) -> Option<tasty_core::RemoteRow> {
+    let (after, rank) = row_place(core, order, workspace.id);
+    Some(tasty_core::RemoteRow {
+        name: workspace.name.clone(),
+        subtitle: workspace.subtitle.clone(),
+        description: workspace.description.clone(),
+        category: workspace.category,
+        after,
+        rank,
+        binding: workspace.remote_row.clone()?,
+    })
+}
+
+fn remote_row(request: &JsonRpcRequest, session: &EngineSession) -> Resolved {
+    let core = &session.core_state;
+    let id = request.params["id"].as_u64().unwrap_or(u64::MAX) as u32;
+    let changes = if request.params["remove"].as_bool().unwrap_or(false) {
+        vec![C::RemoveRemoteRow { id }]
+    } else {
+        core.find_workspace_index_for_id(id)
+            .and_then(|index| {
+                remote_row_command(core, &display_order(core), core.workspace_at(index)?)
+            })
+            .into_iter()
+            .collect()
+    };
+    Resolved {
+        changes,
+        response: ResponsePlan::Fixed(JsonRpcResponse::success(
+            serde_json::Value::Null,
+            serde_json::json!({"id": id}),
+        )),
+        display: None,
+    }
 }

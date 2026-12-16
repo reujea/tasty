@@ -6,11 +6,10 @@ mod tests;
 use super::forward::RemoteTarget;
 use super::wire::send_control_frame;
 use crate::app::App;
-use crate::ipc::client::StreamConnection;
 use crate::ipc::stream;
-use crate::ipc::stream::{STREAM_PROTO, StreamControl, StreamTag};
-use std::net::TcpStream;
+use crate::ipc::stream::{StreamControl, StreamTag};
 use std::sync::atomic::{AtomicU64, Ordering};
+use tasty_ipc::client::{BulkConnection, BulkOpener};
 
 /// 원격은 client_id로도 구별하므로 업로드 ID는 프로세스 안에서 구별되면 된다.
 static NEXT_CAPTURE_UPLOAD_ID: AtomicU64 = AtomicU64::new(1);
@@ -97,46 +96,50 @@ fn bulk_chunk_frames(transfer_id: u64, bytes: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// bulk 채널이 붙을 곳과 소켓에 걸 무응답 제한. 제한은 전송을 시작할 때의 설정값이다.
-#[derive(Clone, Copy)]
+/// bulk 채널을 열 부모 attach 링크와 원격 workspace. 채널의 읽기·쓰기 제한과 Ping은 부모 링크를 열
+/// 때의 설정을 따른다.
+#[derive(Clone)]
 pub(crate) struct BulkEndpoint {
-    pub port: u16,
+    pub opener: BulkOpener,
     pub remote_ws: u32,
-    pub heartbeat_timeout: std::time::Duration,
 }
 
-/// 기존 workspace 점유에 연결된 bulk 채널을 연다. timeout 설정 실패는 경고만 남긴다.
+/// 기존 workspace attach 링크 아래에 bulk 채널을 연다. 부모 링크가 끝났으면 열지 않는다. 실패했을 때
+/// 시도가 이미 비활성이면 원인과 상관없이 취소 오류로 끝낸다.
 #[cfg(test)]
-fn open_bulk_connection(endpoint: BulkEndpoint) -> anyhow::Result<StreamConnection> {
+fn open_bulk_connection(endpoint: BulkEndpoint) -> anyhow::Result<BulkConnection> {
     open_bulk_connection_bound(endpoint, None)
 }
 fn open_bulk_connection_bound(
     endpoint: BulkEndpoint,
     attempt: Option<&tasty_remote::outbound::AttemptToken>,
-) -> anyhow::Result<StreamConnection> {
-    let BulkEndpoint {
-        port,
-        remote_ws,
-        heartbeat_timeout,
-    } = endpoint;
-    let sock = TcpStream::connect(("127.0.0.1", port))?;
+) -> anyhow::Result<BulkConnection> {
+    if let Some(attempt) = attempt
+        && !attempt.is_active()
+    {
+        anyhow::bail!(tasty_remote::outbound::ATTEMPT_RETIRED);
+    }
+    let fallback;
+    let cancel = match attempt {
+        Some(token) => token.link_cancel(),
+        None => {
+            fallback = tasty_ipc::remote_link::AttemptCancel::new();
+            &fallback
+        }
+    };
+    let mut conn = endpoint
+        .opener
+        .open(endpoint.remote_ws, cancel)
+        .map_err(|error| tasty_remote::outbound::retired_or(attempt, error))?;
     if let Some(attempt) = attempt {
-        attempt.register_socket(&sock)?;
+        attempt.register_closer(conn.closer())?;
     }
-    if let Err(e) = sock.set_read_timeout(Some(heartbeat_timeout)) {
-        tracing::warn!("bulk upload: failed to set read timeout: {e}");
-    }
-    if let Err(e) = sock.set_write_timeout(Some(heartbeat_timeout)) {
-        tracing::warn!("bulk upload: failed to set write timeout: {e}");
-    }
-    let (mut conn, _client_id) =
-        StreamConnection::open_bulk_with_timeout(sock, STREAM_PROTO, remote_ws, heartbeat_timeout)?;
     declare_bulk_loss_notify(&mut conn);
     Ok(conn)
 }
 
 /// 결과가 유실되면 기다리기만 하지 않도록 손실 통지를 요청한다. 구 서버는 무시할 수 있다.
-fn declare_bulk_loss_notify(conn: &mut StreamConnection) {
+fn declare_bulk_loss_notify(conn: &mut BulkConnection) {
     match serde_json::to_vec(&StreamControl::ClientLossNotify {}) {
         Ok(declare) => {
             if let Err(e) = conn.send(StreamTag::Control, &declare) {
@@ -149,7 +152,7 @@ fn declare_bulk_loss_notify(conn: &mut StreamConnection) {
 
 /// begin·청크·commit을 순서대로 보내고 시작 및 각 청크 뒤에 누적 전송 바이트를 알린다.
 fn send_bulk_payload(
-    conn: &mut StreamConnection,
+    conn: &mut BulkConnection,
     transfer_id: u64,
     file_name: &str,
     bytes: &[u8],
@@ -181,10 +184,10 @@ fn send_bulk_payload(
     Ok(())
 }
 
-/// 해당 transfer_id의 결과를 기다린다. Ping이나 다른 응답은 무시하므로 전체 대기 기한은 없다.
-/// 소켓 timeout이 설정됐다면 개별 읽기에 적용된다.
+/// 해당 transfer_id의 결과를 기다린다. 다른 응답은 무시하므로 전체 대기 기한은 없다. 채널의 읽기
+/// 제한이 개별 읽기에 걸린다.
 fn await_bulk_result(
-    conn: &mut StreamConnection,
+    conn: &mut BulkConnection,
     transfer_id: u64,
     epoch: &tasty_remote::connection::ConnectionEpoch,
 ) -> anyhow::Result<String> {

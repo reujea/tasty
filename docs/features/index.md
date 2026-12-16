@@ -20,22 +20,24 @@ Surface 종류(kind)마다의 명세는 제공 주체와 관계없이 [`surfaces
 | [terminal-search](terminal-search/index.md) — 터미널 검색 (스크롤백+화면) | 로컬 사용자 | 검색 바 popup |
 | [terminal-link](terminal-link/index.md) — 링크 hover·수식키 좌클릭·좌클릭 열기 끄기 · 우클릭 메뉴 | 로컬 사용자 | hover 하이라이트 |
 | [workspace-tabs](workspace-tabs/index.md) — 탭 스트립 (Pane 별 탭 바) | 로컬 사용자 | [화면](workspace-tabs/index.md#화면) · [구현](workspace-tabs/index.md#구현) |
-| [workspace-category](workspace-category/index.md) — 워크스페이스 카테고리 (사이드바 폴더) | AI Agent · 로컬 사용자 | [사이드바](sidebar/index.md#화면) 카테고리 섹션 (토글 on 시 그룹 렌더) · 레일 `---` 팝업 · 생성/이름변경/삭제 다이얼로그 |
+| [workspace-category](workspace-category/index.md) — 워크스페이스 카테고리 (사이드바 폴더) | AI Agent · 로컬 사용자 | [사이드바](sidebar/index.md#화면) 카테고리 섹션 (토글 on 시 그룹 렌더) · 생성/이름변경/삭제 다이얼로그 |
 | [window-chrome](window-chrome/index.md) — 윈도우 크롬 (CSD 타이틀바) | 로컬 사용자 | [화면](window-chrome/index.md#화면) |
 | [workspace-status-bar](workspace-status-bar/index.md) — 상태바 (작업영역 하단) | 로컬 사용자 | [화면](workspace-status-bar/index.md#화면) |
-| [sidebar](sidebar/index.md) — 사이드바 (MainView 좌측 패널) | 로컬 사용자 | [화면](sidebar/index.md#화면) · 드래그 삽입선과 재정렬 |
+| [sidebar](sidebar/index.md) — 사이드바 (MainView 좌측 또는 우측 패널) | 로컬 사용자 | [화면](sidebar/index.md#화면) · 드래그 삽입선과 재정렬 |
+| [top-bottom-bars](top-bottom-bars/index.md) — 상단바·하단바 (MainView 위·아래 변의 위젯 한 줄) | 로컬 사용자 | [화면](top-bottom-bars/index.md#화면) |
 | [tools-menu](tools-menu/index.md) — 도구 메뉴 (사이드바 도구 버튼) | 로컬 사용자 | [메뉴](tools-menu/index.md#화면) |
 | [settings](settings/index.md) — 설정 창 (사이드바 설정 버튼) | 로컬 사용자 | [창](settings/screens/settings.md) |
 | [plugin-system](plugin-system/index.md) — 플러그인 관리 (설치 패키지 활성/비활성 · 사이드바 플러그인 버튼) | 로컬 사용자 · AI Agent | [창](plugin-system/index.md#화면) |
 | [command-palette](command-palette/index.md) — 명령 팔레트 (도구 메뉴 항목) | 로컬 사용자 | [화면](command-palette/index.md#화면) |
 | [fullscreen-stage](../design/systems/fullscreen-stage.md#기능-명세--상태--인터페이스--acceptance-criteria) — 전체화면 무대 (창 전체를 독점하는 독립 표면 · 기획은 design 시스템 문서의 절) | 로컬 사용자 | 없음 (무대 자체가 화면) |
-| [tutorial](tutorial/index.md) — 튜토리얼 (화면 구조·분할 실습·명령 안내, 완료/재개 기록) | 로컬 사용자 | 마커+말풍선+주제 팝업 |
+| [tutorial](tutorial/index.md) — 튜토리얼 (화면 구조·분할 실습·업무 활용·심화 안내·플러그인 가이드, 완료/재개 기록) | 로컬 사용자 | 마커+말풍선+주제 팝업 |
 | [remote-profiles](remote-profiles/index.md) — 원격 접속 프로필 · 비동기 파일 저장·탐지 receipt·지연 Reveal 편집 보호 + Passkey (도구 메뉴 항목) | 로컬 사용자 · AI Agent | [창](remote-profiles/screens/remote-tool.md) |
-| [remote-attach](remote-attach/index.md) — 원격 attach (점유/mirror·workspace별 구조 통지·HTML 파일 entry) | 원격 · AI Agent · 로컬(force-detach) | [GUI mirror](remote-attach/index.md#화면) |
-| [remote-screenshot-clipboard](remote-screenshot-clipboard/index.md) — 원격 스크린샷 → 클립보드 (mirror 포커스 시 원격 clipboard 반영) | 로컬 사용자 | 없음 (토스트만) |
+| [machines](machines/index.md) — 머신 목록 (요청을 보낼 수 있는 머신 등록 · 접속 통로 · 한도와 사용량 조회) | 로컬 사용자 · AI Agent | 없음 (headless 전용) |
+| [remote-attach](remote-attach/index.md) — 원격 attach (저장된 프로필로 연결·점유/mirror·workspace별 구조 통지·HTML 파일 entry·원격 요청 채널 `workspace.overview`) | 원격 · AI Agent · 로컬(force-detach — GUI·IPC·CLI) | [GUI mirror](remote-attach/index.md#화면) |
+| [remote-screenshot-clipboard](remote-screenshot-clipboard/index.md) — 원격 스크린샷 → 클립보드 (mirror 포커스 시 원격 clipboard 반영, 네이티브 Wayland 는 이벤트 루프에서 게시) | 로컬 사용자 | 없음 (토스트만) |
 | [listening-ports](listening-ports/index.md) — 리스닝 포트 뷰어·비동기 즐겨찾기 저장 | 로컬 사용자 | [팝업](listening-ports/index.md#화면) |
 | [keybindings](keybindings/index.md) — 단축키 (KeybindingSettings 도메인, bundle Export 명령/receipt) | 로컬 사용자 | [설정 탭](settings/screens/settings.md) |
-| [clipboard](clipboard/index.md) — 클립보드 (복사/붙여넣기/선택·접근 실패 안내) | 로컬 사용자 | [뷰어 plugin](../plugins/clipboard-viewer/index.md) |
+| [clipboard](clipboard/index.md) — 클립보드 (복사/붙여넣기/선택·접근 실패 안내, 네이티브 Wayland 는 Tasty 의 data device 로 외부 앱과 주고받음) | 로컬 사용자 | [뷰어 plugin](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/docs/plugins/clipboard-viewer/index.md) |
 | [notifications](notifications/index.md) — 알림 (3레벨·전역 IPC 집계/읽음·창별 LNB 요약·패널) | 로컬 사용자 · AI Agent | sidebar · popup/fullscreen |
 | [surface-highlight](surface-highlight/index.md) — Surface 주의 환기 (공유 상태·3채널·completion) | AI Agent · 로컬 사용자 | 없음 (테두리/탭/배지) |
 | [file-handler](file-handler/index.md) — 파일 핸들러 (식별→디스패치, origin 소유권·탭 선택 보존) | 로컬 사용자 · AI Agent · plugin | [설정 탭](settings/screens/settings.md) · picker |
@@ -43,7 +45,7 @@ Surface 종류(kind)마다의 명세는 제공 주체와 관계없이 [`surfaces
 | [themes](themes/index.md) — 테마 추가/관리 (TOML) | 로컬 사용자 | [설정 탭](settings/screens/settings.md) |
 | [language-packs](language-packs/index.md) — 사용자 언어팩 발견·선택, host/plugin CLI 도움말 및 번역 오버라이드 | 로컬 사용자 | [설정 탭](settings/screens/settings.md) General › Language · 부팅 경고 토스트 |
 | [lua-hooks](lua-hooks/index.md) — Lua 스크립트(등록 + 단축키/이벤트 자동실행 트리거, host API) | 로컬 사용자 | [훅 (Surface / Global hooks)](hooks/index.md) |
-| [agent-collaboration](agent-collaboration/index.md) — 다중 에이전트 협업 (`agent.*`) · 결과 불명 뒤 종결 알림 복구 · 부모 Claude 완료 알림 mod | AI Agent | [DAG 그래프 surface](../surfaces/dag-graph/index.md) · [DAG 목록 popup](agent-collaboration/screens/dag-list-popup.md) |
+| [agent-collaboration](agent-collaboration/index.md) — 다중 에이전트 협업 (`agent.*`) · 결과 불명 뒤 종결 알림 복구 · 부모 Claude 완료 알림 mod | AI Agent | [workflow 그래프 surface](../surfaces/workflow-graph/index.md) · [workflow 목록 popup](agent-collaboration/screens/workflow-list-popup.md) |
 | [child-terminal](child-terminal/index.md) — 자식 터미널 관리 (`tasty terminal`, soft 점유) | AI Agent | 없음 (headless) |
 | [headless-pty](headless-pty/index.md) — Surface 없는 PTY (`tasty pty`, exit-code·승격) — Terminal/Pty 단일 소유 | AI Agent | 없음 (headless) |
 | [human-handoff](human-handoff/index.md) — 휴먼 핸드오프 (approval) | AI Agent · 로컬 사용자 | approval popup |

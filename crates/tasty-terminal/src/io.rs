@@ -78,7 +78,7 @@ impl TerminalState {
     /// enqueues identically but leaves the window alone. See
     /// `docs/design/policies/busy-indicator.md`.
     pub(crate) fn write_input(&mut self, bytes: Vec<u8>) {
-        self.last_input_at = std::time::Instant::now();
+        self.last_input_at = Some(std::time::Instant::now());
         self.enqueue_to_pty(bytes);
     }
 
@@ -117,6 +117,15 @@ impl TerminalState {
 
     pub(crate) fn apply_change(&mut self, change: Change) {
         self.mirror_pen(&change);
+        // 줄을 옮기는 스크롤과 화면 전체 소거. 부분 소거(ClearToEndOfScreen·ClearToEndOfLine)는 칸 안의 변경이다.
+        if matches!(
+            change,
+            Change::ScrollRegionUp { .. }
+                | Change::ScrollRegionDown { .. }
+                | Change::ClearScreen(_)
+        ) {
+            self.note_relayout();
+        }
 
         // Text is the one Change termwiz resolves against the whole grid instead
         // of the DECSTBM region, and it can scroll internally (auto-wrap past the
@@ -194,19 +203,39 @@ impl Terminal {
         state.sink = Some(OutputSink::external(sink).bind(state.connection.clone()));
         state.enqueued_count = 0;
         state.events.clear();
+        state.responses_retired = false;
     }
 
     /// A nonblocking external endpoint. Remote applies its own bounded admission synchronously;
     /// Terminal owns neither a second unbounded byte queue nor a forwarding worker.
-    pub fn bind_external_input(&mut self, send: crate::ExternalInput, reconnect: bool) {
+    /// `reconnect` is the instant the new connection began, before its reader could receive output;
+    /// the previous resize-redraw window closes there so none of the new connection's output joins it.
+    pub fn bind_external_input(
+        &mut self,
+        send: crate::ExternalInput,
+        reconnect: Option<std::time::Instant>,
+    ) {
         let mut state = self.lock_state();
-        if reconnect {
+        if let Some(began) = reconnect {
+            state.close_resize_window_at(began);
             state.connection.revoke();
             state.connection = crate::binding::ConnectionLease::new();
             state.enqueued_count = 0;
             state.events.clear();
+            state.responses_retired = false;
         }
         state.sink = Some(OutputSink::callback(send).bind(state.connection.clone()));
+    }
+
+    /// The mirror's stream broke: the bytes after this point are not a continuation of what the
+    /// parser saw. Start a new output stream identity, drop an unfinished escape sequence so the
+    /// next snapshot's first ESC cannot end it, and refuse delayed responses until a new
+    /// connection is bound.
+    pub fn break_stream(&mut self) {
+        let mut state = self.lock_state();
+        state.renew_output_stream();
+        state.parser = termwiz::escape::parser::Parser::new();
+        state.responses_retired = true;
     }
 
     /// Plumb the host's resolved theme palette so OSC 10/11/12/4 color *queries*
@@ -224,7 +253,10 @@ impl Terminal {
         bytes: &[u8],
     ) -> bool {
         let mut state = self.lock_state();
-        if state.connection.generation() != generation || !state.connection.is_active() {
+        if state.responses_retired
+            || state.connection.generation() != generation
+            || !state.connection.is_active()
+        {
             return false;
         }
         state.enqueue_to_pty(bytes.to_vec());
@@ -245,7 +277,34 @@ impl Terminal {
         sink.send(bytes)?;
         let progress = sink.progress().clone();
         state.enqueued_count += 1;
-        state.last_input_at = std::time::Instant::now();
+        state.last_input_at = Some(std::time::Instant::now());
+        Ok(WriteAck {
+            progress,
+            target: state.enqueued_count,
+        })
+    }
+
+    /// Queue `path` as one paste, reporting admission failure like [`Self::try_send_key_with_ack`].
+    /// The bracketed paste mode is read under the same state lock that queues the bytes, so the
+    /// PTY reader cannot switch the mode between the read and the write.
+    pub fn try_send_paste_with_ack(
+        &mut self,
+        path: &str,
+    ) -> Result<WriteAck, mpsc::SendError<Vec<u8>>> {
+        let mut state = self.lock_state();
+        let bytes = if state.bracketed_paste() {
+            format!("\x1b[200~{path}\x1b[201~").into_bytes()
+        } else {
+            path.as_bytes().to_vec()
+        };
+        let sink = state
+            .sink
+            .as_ref()
+            .ok_or_else(|| mpsc::SendError(bytes.clone()))?;
+        sink.send(bytes)?;
+        let progress = sink.progress().clone();
+        state.enqueued_count += 1;
+        state.last_input_at = Some(std::time::Instant::now());
         Ok(WriteAck {
             progress,
             target: state.enqueued_count,
@@ -282,6 +341,31 @@ mod tests {
     use std::sync::{Arc, Condvar, Mutex};
 
     use super::*;
+
+    /// 모드가 켜진 동안 접수한 붙여넣기는 표지로 감싸고, 꺼진 동안은 그대로 입력 큐에 넣는다.
+    #[test]
+    fn a_paste_is_queued_in_the_bracketed_mode_it_was_admitted_in() {
+        let mut terminal = crate::Terminal::new_detached(40, 12);
+        let (tx, rx) = mpsc::channel();
+        terminal.set_input_sink(tx);
+        terminal.process_bytes(b"\x1b[?2004h");
+        terminal
+            .try_send_paste_with_ack("/srv/a.png")
+            .expect("open sink");
+        terminal.process_bytes(b"\x1b[?2004l");
+        terminal
+            .try_send_paste_with_ack("/srv/b.png")
+            .expect("open sink");
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                b"\x1b[200~/srv/a.png\x1b[201~".to_vec(),
+                b"/srv/b.png".to_vec()
+            ]
+        );
+        drop(rx);
+        assert!(terminal.try_send_paste_with_ack("/srv/c.png").is_err());
+    }
 
     /// Condvar 재획득에서 발생한 poison도 보고하는지 독립 플래그로 확인한다.
     #[test]

@@ -6,11 +6,14 @@
 
 pub mod apply_preset;
 pub mod approval;
+pub mod bar_reopen;
+pub mod capture_region;
 pub mod category_dialogs;
 pub mod clipboard_viewer;
+pub mod collapsed_popup;
 pub mod command_palette;
 pub mod convert;
-pub mod dag;
+pub mod download_run;
 pub mod drop_overlay;
 pub mod empty_surface;
 pub mod explorer_context_menu;
@@ -35,10 +38,12 @@ pub mod git_viewer;
 pub mod glyph;
 pub mod html_address;
 pub mod html_chrome;
+pub mod html_display_backend;
 pub mod image_viewer;
 pub mod info_modal;
 pub mod kb_import_export;
 pub mod kb_plugins;
+pub mod key_recorder;
 pub mod markdown_open;
 pub mod markdown_viewer;
 pub mod md_address;
@@ -47,8 +52,11 @@ pub mod modifier_hint;
 pub mod move_source;
 pub mod notification_panel;
 pub mod occupancy_borders;
+#[cfg(test)]
+pub(crate) mod painted;
 pub mod plugin_settings;
 pub mod plugin_settings_groups;
+pub mod plugin_settings_rules;
 pub mod plugins_window;
 pub mod port_scanner;
 pub mod preset_editor;
@@ -77,9 +85,10 @@ pub mod prim_tab;
 pub mod prim_table;
 pub mod prim_text_caret;
 pub mod quit_modal;
-pub mod rail_marks;
 pub mod remote;
 pub mod remote_attach;
+pub mod remote_connect_toast;
+pub mod remote_row_menu;
 pub mod rename_popup;
 pub mod restore_notice;
 pub mod scrim_scope;
@@ -91,9 +100,13 @@ pub mod selected_row;
 pub mod settings;
 pub mod settings_anomaly_detection;
 pub mod settings_appearance_colors;
+pub mod settings_bars;
+pub mod settings_budget;
 pub mod settings_control_metrics;
 pub mod settings_file_handlers;
 pub mod settings_font_override;
+pub mod settings_font_rejected;
+pub mod settings_frame_rate;
 pub mod settings_general_grid;
 pub mod settings_handler;
 pub mod settings_hook_override;
@@ -106,17 +119,35 @@ pub mod settings_performance;
 pub mod settings_remote_attach;
 pub mod settings_remote_transfer;
 pub mod settings_task_pipeline;
+pub mod settings_titlebar_linux;
+pub mod settings_toolbars;
 pub mod sidebar;
 pub mod sidebar_context_menu;
+pub mod sidebar_running_count;
 pub mod status_bar;
+pub mod status_bar_remote;
 pub mod status_bar_theme_cell;
 pub mod surface_highlights;
 pub mod switch_overlay;
 pub mod tab_bar;
+pub mod terminal_link_remote;
 pub mod titlebar;
 pub mod toast;
 pub mod tools_menu;
 pub mod transfer;
+pub mod workflow;
 
 pub mod attach_loading;
 pub mod webview_opaque;
+pub mod window_tab_focus;
+
+#[cfg(test)]
+mod empty_star_tests;
+#[cfg(test)]
+mod remote_connect_toast_tests;
+#[cfg(test)]
+mod sample_inset_tests;
+#[cfg(test)]
+mod selected_row_ink_tests;
+#[cfg(test)]
+mod window_frame_tests;

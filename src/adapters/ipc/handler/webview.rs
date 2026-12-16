@@ -1,4 +1,4 @@
-//! 플러그인이 RemoteSurface에 URL을 설정하면 sync_webviews가 native WebView에 반영한다.
+//! 플러그인이 RemoteSurface에 URL·실행 중 배율을 설정하면 sync_webviews가 native WebView에 반영한다.
 
 use super::params::require_u32;
 use serde_json::Value;
@@ -12,16 +12,12 @@ fn notify_content_changed(
     surface: &crate::plugin_bridge::remote_surface::RemoteSurface,
     sid: u32,
 ) {
-    use crate::model::Surface;
-    if let Some((kind, plugin_id, _)) = surface.attach_content_info() {
-        crate::remote::server::notify_markdown_changed(
-            &engine.live.occupancy,
-            engine.remote,
-            kind,
-            plugin_id,
-            sid,
-        );
-    }
+    crate::remote::server::notify_markdown_changed(
+        &engine.live.occupancy,
+        engine.remote,
+        surface.capabilities,
+        sid,
+    );
 }
 
 /// RemoteSurface에 URL과 페이지 작성자 정보를 기록한다.
@@ -47,6 +43,17 @@ pub fn handle_set_url(
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    // 선택 인자. 명시적 새로고침의 요청이면 true다. 지금 실린 본문과 같으면 GUI 동기화가 native WebView를
+    // 새로 만든다(docs/reference/api.md).
+    let explicit_reload = match params.get(tasty_ipc::webview_reload::PARAM_EXPLICIT_RELOAD) {
+        None | Some(Value::Null) => false,
+        Some(value) => match value.as_bool() {
+            Some(flag) => flag,
+            None => {
+                return JsonRpcResponse::invalid_params(id, "'explicit_reload' must be a boolean");
+            }
+        },
+    };
 
     // 분할 탭의 비포커스 surface도 찾도록 레이아웃 전체를 순회한다.
     for ws in &engine.workspaces() {
@@ -66,7 +73,12 @@ pub fn handle_set_url(
                         .as_any()
                         .downcast_ref::<crate::plugin_bridge::remote_surface::RemoteSurface>(
                     ) {
-                        rs.set_webview_url(Some(url), label, is_owner(caller, rs));
+                        rs.set_webview_request(
+                            Some(url),
+                            label,
+                            is_owner(caller, rs),
+                            explicit_reload,
+                        );
                         #[cfg(feature = "gui")]
                         notify_content_changed(engine, rs, sid);
                         return JsonRpcResponse::success(id, serde_json::json!({ "ok": true }));
@@ -217,6 +229,87 @@ fn is_owner(
     )
 }
 
+/// `webview.set_zoom` 이 기록한 값. `changed` 는 기록 전 값과 달랐는지다(다시 그릴 창을 고를 때 쓴다).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ZoomRecord {
+    pub(crate) zoom: Option<f64>,
+    pub(crate) changed: bool,
+}
+
+/// `webview.set_zoom` 거절. JSON-RPC 오류 코드와 문구다.
+pub(crate) type ZoomRejection = (i32, String);
+
+/// `webview.set_zoom` 인자. `zoom` 은 생략할 수 없고 `null` 이면 플러그인 값을 놓는다.
+pub(crate) fn parse_set_zoom(params: &Value) -> Result<(u32, Option<f64>), ZoomRejection> {
+    let invalid = |m: &str| (-32602, format!("webview.set_zoom: {m}"));
+    let sid = super::params::read_u32(params, "surface_id")
+        .map_err(|m| invalid(&m))?
+        .ok_or_else(|| invalid("missing 'surface_id'"))?;
+    if params.get("zoom").is_none() {
+        return Err(invalid("missing 'zoom'"));
+    }
+    // `null` 은 읽기 결과가 `None` 이라 플러그인 값을 놓는다.
+    let zoom = super::params::read_f64(params, "zoom")
+        .map_err(|m| invalid(&m))?
+        .filter(|z| z.is_finite())
+        .map(|z| {
+            z.clamp(
+                tasty_plugin_manifest::WEBVIEW_ZOOM_MIN,
+                tasty_plugin_manifest::WEBVIEW_ZOOM_MAX,
+            )
+        });
+    Ok((sid, zoom))
+}
+
+/// 플러그인이 자기 WebView surface 의 실행 중 배율을 정한다. 설정 값은 바꾸지 않고 그 surface 객체에만 기록한다.
+/// 창을 모르는 공용 함수라 GUI·헤드리스 플러그인 호출 진입부가 함께 부른다. surface 가 이 engine 에 없으면 `None` 이다.
+/// 대상 kind 가 지금 등록된 정의에서 WebView 렌더링이 아니거나 호출 플러그인이 소유자가 아니면 거절한다.
+pub(crate) fn set_plugin_zoom(
+    engine: &crate::runtime::engine_access::EngineRef<'_>,
+    plugin_id: &str,
+    sid: u32,
+    zoom: Option<f64>,
+) -> Option<Result<ZoomRecord, ZoomRejection>> {
+    let surface = engine.find_surface_by_id(sid)?;
+    let reject = |m: String| Some(Err((-32000, format!("webview.set_zoom: {m}"))));
+    let webview = engine
+        .runtime
+        .surface_registry
+        .get_live(surface.kind())
+        .is_some_and(|def| {
+            def.rendering == crate::runtime::surface_registry::RegisteredRendering::Webview
+        });
+    let remote = surface
+        .as_any()
+        .downcast_ref::<crate::plugin_bridge::remote_surface::RemoteSurface>();
+    let Some(remote) = remote.filter(|_| webview) else {
+        return reject(format!("surface {sid} is not a plugin WebView surface"));
+    };
+    if remote.plugin_id != plugin_id {
+        return reject(format!(
+            "plugin '{plugin_id}' does not own surface {sid} (owner '{}')",
+            remote.plugin_id
+        ));
+    }
+    let changed = remote.set_plugin_zoom(zoom);
+    Some(Ok(ZoomRecord { zoom, changed }))
+}
+
+/// 어느 engine 에도 대상 surface 가 없을 때의 거절.
+pub(crate) fn zoom_target_missing(sid: u32) -> ZoomRejection {
+    (-32000, format!("webview.set_zoom: surface {sid} not found"))
+}
+
+/// 플러그인 호출 응답으로 보낼 결과·오류·코드. 응답은 기록한 요청값이다(적용 결과가 아니다).
+pub(crate) fn zoom_call_result(
+    outcome: &Result<ZoomRecord, ZoomRejection>,
+) -> (Option<Value>, Option<String>, Option<i32>) {
+    match outcome {
+        Ok(record) => (Some(serde_json::json!({ "zoom": record.zoom })), None, None),
+        Err((code, message)) => (None, Some(message.clone()), Some(*code)),
+    }
+}
+
 #[cfg(all(test, feature = "gui"))]
 mod tests {
     use super::*;
@@ -284,14 +377,22 @@ mod tests {
             (2..markdown_count + 2).collect()
         };
         for sid in ids {
-            owner.runtime.surfaces.insert(
+            owner.install_surface_object(
                 sid,
-                Box::new(crate::plugin_bridge::remote_surface::RemoteSurface::new(
-                    sid,
-                    "markdown",
-                    "com.tasty.markdown".into(),
-                    "markdown".into(),
-                )),
+                Box::new(
+                    crate::plugin_bridge::remote_surface::RemoteSurface::new(
+                        sid,
+                        "markdown",
+                        "com.tasty.markdown".into(),
+                        "markdown".into(),
+                    )
+                    .with_capabilities(
+                        crate::runtime::surface_registry::KindCapabilities::undeclared(
+                            "markdown",
+                            "com.tasty.markdown",
+                        ),
+                    ),
+                ),
             );
         }
         (state, owner)
@@ -334,7 +435,6 @@ mod tests {
     fn plugin_caller(plugin_id: &str) -> tasty_ipc::caller::CallerContext {
         tasty_ipc::caller::CallerContext::Plugin {
             plugin_id: plugin_id.to_string(),
-            permissions: std::sync::Arc::new(std::collections::HashSet::new()),
         }
     }
 
@@ -343,9 +443,7 @@ mod tests {
         sid: u32,
     ) -> &'a crate::plugin_bridge::remote_surface::RemoteSurface {
         engine
-            .runtime
-            .surfaces
-            .get(&sid)
+            .surface_object(sid)
             .and_then(|s| {
                 s.as_any()
                     .downcast_ref::<crate::plugin_bridge::remote_surface::RemoteSurface>()
@@ -505,6 +603,21 @@ mod tests {
             .acquire_workspace(ws_id, &[terminal_sid], &[terminal_sid, md_sid], client)
             .expect("acquire workspace");
 
+        for explicit in [false, true] {
+            let params =
+                json!({ "surface_id": md_sid, "url": "<p>a</p>", "explicit_reload": explicit });
+            let resp = handle_set_url(
+                &engine.as_ref(),
+                &tasty_ipc::caller::CallerContext::local(),
+                json!(1),
+                &params,
+            );
+            assert!(resp.error.is_none());
+            let frame = rx.try_recv().expect("markdown_changed frame");
+            let payload: Value = serde_json::from_slice(&frame.payload).expect("json payload");
+            assert_eq!(payload["event"], "markdown_changed", "explicit={explicit}");
+        }
+
         assert!(set_url(&engine.as_ref(), md_sid).error.is_none());
         let frame = rx.try_recv().expect("markdown_changed frame");
         let payload: Value = serde_json::from_slice(&frame.payload).expect("json payload");
@@ -517,6 +630,48 @@ mod tests {
             rx.try_recv().is_err(),
             "webview surface 가 아니면 신호가 없다"
         );
+    }
+
+    // explicit_reload 는 생략·null·false 면 일반 요청이고 bool 이 아니면 거절한다. label·작성자·통지는 일반 요청과 같다.
+    #[test]
+    fn set_url_reads_explicit_reload_as_an_optional_boolean() {
+        use crate::model::Surface as _;
+        let (state, mut engine_session) = fixture(0, true);
+        let engine = engine_session.borrow_mut();
+        let md_sid = focused_surface_id(&state, &engine.as_ref());
+        let owner = plugin_caller(&remote_surface(&engine.as_ref(), md_sid).plugin_id.clone());
+        let send = |extra: Option<Value>| {
+            let mut params = json!({ "surface_id": md_sid, "url": "<p>a</p>", "label": "/a.md" });
+            if let Some(value) = extra {
+                params["explicit_reload"] = value;
+            }
+            handle_set_url(&engine.as_ref(), &owner, json!(1), &params)
+        };
+        let accepted = |resp: JsonRpcResponse| {
+            assert_eq!(resp.result, Some(json!({ "ok": true })), "{:?}", resp.error);
+            let engine = engine.as_ref();
+            let rs = remote_surface(&engine, md_sid);
+            assert_eq!(rs.webview_url().as_deref(), Some("<p>a</p>"));
+            assert_eq!(rs.webview_label().as_deref(), Some("/a.md"));
+            assert!(rs.webview_page_by_owner());
+            rs.take_explicit_reload_request()
+        };
+        assert_eq!(accepted(send(None)), None);
+        assert_eq!(accepted(send(Some(Value::Null))), None);
+        assert_eq!(accepted(send(Some(json!(false)))), None);
+        assert_eq!(
+            accepted(send(Some(json!(true)))).as_deref(),
+            Some("<p>a</p>")
+        );
+
+        for bad in [json!("true"), json!(1), json!({})] {
+            let resp = send(Some(bad.clone()));
+            assert_eq!(
+                resp.error.map(|e| (e.code, e.message)),
+                Some((-32602, "'explicit_reload' must be a boolean".to_string())),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
@@ -653,5 +808,177 @@ mod tests {
                 .is_empty()
         );
         crate::runtime::surface_registry::webview_kind::reset_for_test();
+    }
+
+    fn zoom_as(
+        engine: &crate::runtime::engine_access::EngineRef<'_>,
+        plugin: &str,
+        sid: u32,
+        zoom: Value,
+    ) -> Option<Result<ZoomRecord, ZoomRejection>> {
+        let (sid, zoom) =
+            parse_set_zoom(&json!({ "surface_id": sid, "zoom": zoom })).expect("valid params");
+        set_plugin_zoom(engine, plugin, sid, zoom)
+    }
+
+    fn recorded(outcome: Option<Result<ZoomRecord, ZoomRejection>>) -> ZoomRecord {
+        outcome.expect("surface found").expect("accepted")
+    }
+
+    /// fixture 가 등록한 markdown WebView 설정 출처를 다시 등록한다. fixture 는 등록 뒤 락을 놓으므로, 표를 읽는 시험은
+    /// `WEBVIEW_KIND_TEST_LOCK` 을 쥔 뒤 이것을 불러 그 사이 다른 시험이 표를 비웠어도 같은 출처에서 시작한다.
+    fn reregister_markdown_source() {
+        let decl: tasty_plugin_manifest::SurfaceKindDecl = serde_json::from_value(json!({
+            "kind": "markdown",
+            "display_name_i18n_key": "surface.kind.markdown",
+            "rendering": "webview",
+        }))
+        .expect("test SurfaceKindDecl");
+        crate::runtime::surface_registry::webview_kind::register_webview_kind(
+            "com.tasty.markdown",
+            &decl,
+            &[],
+        );
+    }
+
+    /// 소유 plugin 만 기록하고, 범위를 자르고, `null` 이면 놓는다. 설정 값은 그대로다.
+    #[test]
+    fn set_zoom_records_the_owner_value_without_touching_settings() {
+        use tasty_plugin_manifest::{WEBVIEW_ZOOM_MAX, WEBVIEW_ZOOM_MIN};
+        let (state, mut engine_session) = fixture(0, true);
+        let engine = engine_session.borrow_mut();
+        let sid = focused_surface_id(&state, &engine.as_ref());
+        let owner = "com.tasty.markdown";
+        let held = |engine: &crate::runtime::engine_access::EngineRef<'_>| {
+            remote_surface(engine, sid).plugin_zoom()
+        };
+        let first = recorded(zoom_as(&engine.as_ref(), owner, sid, json!(130.0)));
+        assert_eq!(
+            first,
+            ZoomRecord {
+                zoom: Some(130.0),
+                changed: true
+            }
+        );
+        let again = recorded(zoom_as(&engine.as_ref(), owner, sid, json!(130.0)));
+        assert!(!again.changed, "같은 값은 바뀐 것이 아니다");
+        let high = recorded(zoom_as(&engine.as_ref(), owner, sid, json!(9999)));
+        assert_eq!(high.zoom, Some(WEBVIEW_ZOOM_MAX));
+        let low = recorded(zoom_as(&engine.as_ref(), owner, sid, json!(-5)));
+        assert_eq!(low.zoom, Some(WEBVIEW_ZOOM_MIN));
+        let other = zoom_as(&engine.as_ref(), "com.example.other", sid, json!(150.0));
+        assert!(matches!(other, Some(Err((-32000, _)))), "{other:?}");
+        assert_eq!(
+            held(&engine.as_ref()),
+            Some(WEBVIEW_ZOOM_MIN),
+            "거절은 값을 바꾸지 않는다"
+        );
+        let released = recorded(zoom_as(&engine.as_ref(), owner, sid, Value::Null));
+        assert_eq!(
+            released,
+            ZoomRecord {
+                zoom: None,
+                changed: true
+            }
+        );
+        assert_eq!(held(&engine.as_ref()), None);
+        assert!(
+            engine
+                .runtime
+                .settings
+                .plugin_setting(owner, "zoom")
+                .is_none(),
+            "실행 중 배율은 설정 값에 쓰지 않는다"
+        );
+    }
+
+    /// 인자 오류는 -32602, 없는 surface 는 이 engine 의 대상이 아니다(None).
+    #[test]
+    fn set_zoom_rejects_bad_params_and_misses_unknown_surfaces() {
+        for params in [
+            json!({ "surface_id": 1 }),
+            json!({ "surface_id": 1, "zoom": "big" }),
+            json!({ "zoom": 120.0 }),
+        ] {
+            assert!(
+                matches!(parse_set_zoom(&params), Err((-32602, _))),
+                "{params}"
+            );
+        }
+        let (_state, mut engine_session) = fixture(0, true);
+        let engine = engine_session.borrow_mut();
+        assert!(zoom_as(&engine.as_ref(), "com.tasty.markdown", 99, json!(120.0)).is_none());
+    }
+
+    /// 판정은 지금 등록된 정의의 렌더링이다. 터미널과, 같은 이름을 일반 remote 로 다시 등록한 kind 는 거절한다.
+    /// WebView 등록 때 남은 설정 출처는 판정에 쓰지 않는다.
+    #[test]
+    fn set_zoom_needs_a_kind_rendered_as_a_webview_now() {
+        let (_state, mut engine_session) = fixture(1, false);
+        let _lock = crate::runtime::surface_registry::webview_kind::WEBVIEW_KIND_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        reregister_markdown_source();
+        let engine = engine_session.borrow_mut();
+        let markdown = 2;
+        let terminal = 1;
+        let owner = "com.tasty.markdown";
+        assert!(matches!(
+            zoom_as(&engine.as_ref(), owner, terminal, json!(120.0)),
+            Some(Err((-32000, _)))
+        ));
+        assert!(
+            zoom_as(&engine.as_ref(), owner, markdown, json!(120.0))
+                .expect("found")
+                .is_ok()
+        );
+        let decl: tasty_plugin_manifest::SurfaceKindDecl = serde_json::from_value(json!({
+            "kind": "markdown",
+            "display_name_i18n_key": "surface.kind.markdown",
+            "rendering": "remote",
+        }))
+        .expect("test SurfaceKindDecl");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        crate::plugin_bridge::remote_kind::register_remote_kind(
+            &engine.runtime.surface_registry,
+            owner,
+            &decl,
+            tx,
+        );
+        assert!(
+            crate::runtime::surface_registry::webview_kind::webview_settings_source("markdown")
+                .is_some(),
+            "전제: WebView 설정 출처는 남아 있다"
+        );
+        assert!(matches!(
+            zoom_as(&engine.as_ref(), owner, markdown, json!(150.0)),
+            Some(Err((-32000, _)))
+        ));
+    }
+
+    /// 화면에 거는 배율은 plugin 값이 설정 값보다 앞서고, 놓으면 설정 값으로 돌아간다.
+    #[test]
+    fn resolved_zoom_prefers_the_plugin_value_over_the_setting() {
+        let (state, mut engine_session) = fixture(0, true);
+        let _lock = crate::runtime::surface_registry::webview_kind::WEBVIEW_KIND_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        reregister_markdown_source();
+        let engine = engine_session.borrow_mut();
+        let sid = focused_surface_id(&state, &engine.as_ref());
+        let owner = "com.tasty.markdown";
+        engine.runtime.settings.set_plugin_setting(
+            owner,
+            "zoom",
+            crate::settings::PluginSettingValue::Number(150.0),
+        );
+        let resolved = |engine: &crate::runtime::engine_access::EngineRef<'_>| {
+            crate::app::webview_sync::resolve_webview_settings(engine, sid).zoom_percent
+        };
+        assert_eq!(resolved(&engine.as_ref()), 150.0);
+        recorded(zoom_as(&engine.as_ref(), owner, sid, json!(120.0)));
+        assert_eq!(resolved(&engine.as_ref()), 120.0);
+        recorded(zoom_as(&engine.as_ref(), owner, sid, Value::Null));
+        assert_eq!(resolved(&engine.as_ref()), 150.0);
     }
 }

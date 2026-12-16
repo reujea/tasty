@@ -12,13 +12,19 @@ impl App {
     pub(crate) fn cascade_shutdown_close_all_surfaces(&mut self) -> usize {
         let mut closed = 0;
         for session in self.engines.all_sessions_mut() {
-            let targets: Vec<_> = session
+            // 잎 칸 다음에 engine 고아 객체 보관을 돈다.
+            let orphans = session
                 .runtime
-                .surfaces
+                .orphan_objects
                 .iter()
+                .filter_map(|surface| Some((surface.surface_id()?, surface.as_ref())));
+            let targets: Vec<_> = session
+                .surface_objects()
+                .into_iter()
+                .chain(orphans)
                 .map(|(id, surface)| {
                     (
-                        *id,
+                        id,
                         surface.kind().to_owned(),
                         surface
                             .as_any()

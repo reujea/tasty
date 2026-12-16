@@ -1,10 +1,20 @@
 //! macOS WKWebView wrapper.
 //! Reference: wry/src/wkwebview/mod.rs (MIT license, Tauri)
 
+mod bed_focus;
 mod content_rules;
+mod copy_feedback;
+#[cfg(debug_assertions)]
+mod debug_snapshot;
 mod delegate_state;
+mod edit_command;
+mod history;
 mod http;
+pub(super) mod input_order;
+mod key_give;
+mod key_replay;
 mod keyboard;
+mod mask;
 mod navigation_debug;
 mod overlay_backend;
 mod remote_block;
@@ -13,7 +23,8 @@ pub(crate) use http::available as http_available;
 
 use delegate_state::PendingDecision;
 use navigation_debug::log_navigation_action;
-use remote_block::RemoteBlock;
+use remote_block::{Decision, RemoteBlock};
+use tasty_html_script::top_level::Designation;
 
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
@@ -31,17 +42,18 @@ use objc2_foundation::{
     NSError, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLAuthenticationChallenge,
     NSURLCredential, NSURLSessionAuthChallengeDisposition,
 };
+use objc2_web_kit::WKScriptMessageHandler;
 use objc2_web_kit::{
     WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
     WKNavigationType, WKWebView, WKWebViewConfiguration, WKWebpagePreferences,
 };
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use self::keyboard::{macos_keycode_to_physical, ns_chars_to_winit_key, nsevent_mods_to_winit};
 use super::click_gesture::ClickGesture;
 use super::entry_response::EntryResponseSource;
-use super::keys::WebViewKeySink;
+use super::keys::{WebViewKeyBridge, WebViewKeySink};
 use super::load_generation::CancelledDecisions;
+use super::process_end::{ProcessEnd, end_process};
 use super::script_gate::{Response, ScriptGate};
 use super::{NavState, PendingNavigation, WebViewBounds};
 
@@ -52,6 +64,7 @@ struct NavigationRecorder {
 }
 
 struct NavDelegateIvars {
+    page_feedback: super::copy_feedback::Feedback,
     surface_id: u32,
     entry_source: Option<EntryResponseSource>,
     /// The remote HTTP document this view shows through its endpoint proxy.
@@ -81,6 +94,8 @@ struct NavDelegateIvars {
     cancelled_decisions: RefCell<CancelledDecisions>,
     /// web content process가 끝났고 동기화 루프가 아직 꺼내 가지 않았다.
     content_process_ended: Cell<bool>,
+    /// 성공한 탐색을 바탕 포커스 전달에 알린다(`bed_focus`).
+    bed_focus: bed_focus::Delivery,
 }
 
 define_class!(
@@ -96,11 +111,36 @@ define_class!(
 
     unsafe impl NSObjectProtocol for NavDelegate {}
 
+    // SAFETY: the selector and parameter types match WKScriptMessageHandler on the main thread.
+    unsafe impl WKScriptMessageHandler for NavDelegate {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn received_copy(
+            &self,
+            _: &objc2_web_kit::WKUserContentController,
+            message: &objc2_web_kit::WKScriptMessage,
+        ) {
+            // SAFETY: WebKit owns the message during the callback. Ignore its body.
+            let name = unsafe { message.name() };
+            if !self.ivars().page_feedback.report(&name.to_string()) {
+                return;
+            }
+            // SAFETY: WebKit may have detached the view before delivery.
+            let Some(view) = (unsafe { message.webView() }) else {
+                return;
+            };
+            // SAFETY: we retain the view during this main-thread lookup.
+            if let Some(parent) = unsafe { view.superview() } {
+                parent.setNeedsDisplay(true);
+            }
+        }
+    }
+
     unsafe impl WKNavigationDelegate for NavDelegate {
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn did_start_provisional(&self, _web_view: &WKWebView, navigation: Option<&WKNavigation>) {
             let sid = self.ivars().surface_id;
             tracing::debug!("WebView surface {sid}: load started");
+            self.ivars().remote.started();
             self.ivars().nav_state.set(NavState::Loading);
             self.ivars().cancelled_decisions.borrow_mut().started();
             *self.ivars().chrome_navigation.borrow_mut() = navigation.map(|n| n.retain());
@@ -116,11 +156,18 @@ define_class!(
             tracing::debug!("WebView surface {sid}: load finished");
             self.ivars().chrome_navigation_ended(navigation, true);
             self.ivars().gate_navigation_ended(navigation);
+            self.ivars().bed_focus.borrow_mut().document_loaded();
         }
 
         /// main frame 문서가 commit됐다(docs/surfaces/html/index.md 후보 이벤트, 미측정).
         #[unsafe(method(webView:didCommitNavigation:))]
-        fn did_commit(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+        fn did_commit(&self, web_view: &WKWebView, navigation: Option<&WKNavigation>) {
+            self.ivars().page_feedback.clear();
+            if let Some(view) = web_view.downcast_ref::<KeyWebView>() {
+                let document = &view.ivars().document;
+                document.set(document.get().wrapping_add(1));
+            }
+            self.ivars().end_current_top_level(navigation);
             // SAFETY: main thread WebKit delegate 호출. URL()은 Retained 값을 반환한다.
             let url =
                 unsafe { web_view.URL().and_then(|u| u.absoluteString()) }.map(|u| u.to_string());
@@ -192,16 +239,33 @@ define_class!(
         /// web content process가 끝나면 Linux처럼 게이트 로드를 끝낸다(docs/surfaces/html/index.md, 실 기기 미측정).
         /// 실패 콜백이 뒤따라 와도 finished()는 로드 중이 아닐 때 아무것도 하지 않는다.
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
-        fn web_content_process_did_terminate(&self, _web_view: &WKWebView) {
+        fn web_content_process_did_terminate(&self, web_view: &WKWebView) {
+            let ivars = self.ivars();
             tracing::warn!(
                 "WebView surface {}: WebKit web content process terminated",
-                self.ivars().surface_id
+                ivars.surface_id
             );
-            self.ivars().nav_state.set(NavState::Failed);
-            self.ivars().content_process_ended.set(true);
-            self.ivars().cancel_pending_decision();
-            self.ivars().gate_failed();
-            self.ivars().gate_finished();
+            end_process(
+                ProcessEnd::Renderer,
+                &ivars.nav_state,
+                &ivars.content_process_ended,
+                |_| {
+                    ivars.remote.reset();
+                    ivars.cancel_pending_decision();
+                    ivars.gate_failed();
+                    ivars.gate_finished();
+                },
+                // 위임 콜백은 그리기를 요청하지 않는다. 깨우지 않으면 쉬는 창은 다음 입력까지 다시 싣지
+                // 않는다. 부모는 winit 뷰이고, winit은 그 뷰의 drawRect:를 RedrawRequested로 넘긴다.
+                || {
+                    // SAFETY: 위임 콜백은 main thread에서 오고 web_view는 이 호출 동안 살아 있다. 같은
+                    // main thread에서 조회 전에 재진입하거나 계층을 바꾸지 않고 지금 부모를 읽는다. 떼어 낸
+                    // 뷰면 None이고, 반환된 Retained가 그 뒤 부모 수명을 유지한다.
+                    if let Some(parent) = unsafe { web_view.superview() } {
+                        parent.setNeedsDisplay(true);
+                    }
+                },
+            );
         }
 
         /// Only a remote HTTP view answers challenges; other views keep WebKit's handling.
@@ -278,26 +342,44 @@ define_class!(
                     return;
                 }
             }
-            if let (Some(gate), Some(url)) = (self.ivars().script_gate.borrow().as_ref(), &url) {
-                // SAFETY: main thread WebKit delegate 호출. targetFrame()/isMainFrame()/
-                // navigationType()은 이 호출 동안 유효한 navigation_action을 읽는다.
-                #[allow(clippy::multiple_unsafe_ops_per_block)]
-                let (target_main_frame, reload) = unsafe {
-                    (
-                        navigation_action.targetFrame().map(|f| f.isMainFrame()),
-                        navigation_action.navigationType() == WKNavigationType::Reload,
-                    )
-                };
-                match target_main_frame {
-                    // 같은 문서의 fragment 이동은 로드가 아니므로 건너뛴다. 재로드는 fragment가 있어도 거친다.
-                    Some(true) if reload || !gate.is_fragment_move(url) => {
-                        gate.load_started();
-                        self.ivars().remote.sync(gate);
-                        // 새 로드가 앞에서 보류한 결정을 대신한다. load_started 뒤라 그 표는 이미 낡았다.
-                        self.ivars().cancel_pending_decision();
-                        // provisional 시작이 새 세대를 기록할 때까지 어떤 종료든 이 로드를 끝낸다.
-                        self.ivars().gate_load_pending.set(true);
-                        *self.ivars().gate_navigation.borrow_mut() = None;
+            let gesture = self
+                .ivars()
+                .navigations
+                .click
+                .take(Instant::now(), main_frame);
+            // SAFETY: WKNavigationAction belongs to this main-thread delegate call.
+            let ty = unsafe { navigation_action.navigationType() };
+            let gate_ref = self.ivars().script_gate.borrow();
+            let gate = gate_ref.as_ref();
+            let starting = main_frame == Some(true)
+                && url.as_deref().is_some_and(|url| {
+                    ty == WKNavigationType::Reload || !gate.is_some_and(|g| g.is_fragment_move(url))
+                });
+            let mut redirect = false;
+            if starting && let Some(url) = url.as_deref() {
+                match self.ivars().remote.decide(url, ty, gesture, gate) {
+                    Decision::Cancel => {
+                        drop(gate_ref);
+                        decision_handler
+                            .call((WKNavigationActionPolicy::Cancel, NonNull::from(preferences)));
+                        return;
+                    }
+                    Decision::Redirect => redirect = true,
+                    Decision::Start => {}
+                }
+            }
+            if let (Some(gate), Some(url)) = (gate, &url) {
+                match main_frame {
+                    Some(true) if starting => {
+                        if !redirect {
+                            gate.load_started();
+                            self.ivars().remote.sync(gate);
+                            // 새 로드가 앞에서 보류한 결정을 대신한다. load_started 뒤라 그 표는 이미 낡았다.
+                            self.ivars().cancel_pending_decision();
+                            // provisional 시작이 새 세대를 기록할 때까지 어떤 종료든 이 로드를 끝낸다.
+                            self.ivars().gate_load_pending.set(true);
+                            *self.ivars().gate_navigation.borrow_mut() = None;
+                        }
                         match gate.main_response(url) {
                             Response::Decided(js) => {
                                 // SAFETY: main thread WebKit delegate 호출. preferences는 이 호출 동안 유효하다.
@@ -316,7 +398,7 @@ define_class!(
                                         handler: decision_handler.copy(),
                                         preferences: preferences.retain(),
                                     });
-                                self.record_navigation(url.clone(), main_frame);
+                                self.record_navigation(url.clone(), main_frame, gesture);
                                 return;
                             }
                         }
@@ -330,8 +412,9 @@ define_class!(
                     _ => {}
                 }
             }
+            drop(gate_ref);
             if let Some(url) = url {
-                self.record_navigation(url, main_frame);
+                self.record_navigation(url, main_frame, gesture);
             }
             decision_handler.call((WKNavigationActionPolicy::Allow, NonNull::from(preferences)));
         }
@@ -384,15 +467,15 @@ impl NavDelegate {
             document.session().expect_main_response(url);
         }
         if let Some(url) = url {
-            self.record_navigation(url, main);
+            let gesture = self.ivars().navigations.click.take(Instant::now(), main);
+            self.record_navigation(url, main, gesture);
         }
         decision_handler.call((WKNavigationActionPolicy::Allow, NonNull::from(preferences)));
     }
 
     /// 탐색 시도를 기록한다. 이 뷰의 OS 클릭 뒤 시간 창 안의 main frame 탐색만 사용자 조작으로 표시한다.
-    fn record_navigation(&self, url: String, main_frame: Option<bool>) {
+    fn record_navigation(&self, url: String, main_frame: Option<bool>, user_gesture: bool) {
         let navigations = &self.ivars().navigations;
-        let user_gesture = navigations.click.take(Instant::now(), main_frame);
         tracing::debug!(
             surface_id = self.ivars().surface_id,
             ?main_frame,
@@ -410,13 +493,14 @@ impl NavDelegate {
     fn new(
         mtm: MainThreadMarker,
         surface_id: u32,
-        nav_state: Rc<Cell<NavState>>,
+        (nav_state, bed_focus): (Rc<Cell<NavState>>, bed_focus::Delivery),
         navigations: NavigationRecorder,
         (script_gate, remote): (Rc<RefCell<Option<ScriptGate>>>, RemoteBlock),
         entry_source: Option<EntryResponseSource>,
         http: Option<Weak<super::http_native::NativeDocument>>,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(NavDelegateIvars {
+            page_feedback: Default::default(),
             surface_id,
             entry_source,
             http,
@@ -432,6 +516,7 @@ impl NavDelegate {
             pending_decision: RefCell::new(None),
             cancelled_decisions: RefCell::new(CancelledDecisions::default()),
             content_process_ended: Cell::new(false),
+            bed_focus,
         });
         // SAFETY: NSObject 의 지정 초기화자 init 을 super 로 호출.
         unsafe { msg_send![super(this), init] }
@@ -439,14 +524,19 @@ impl NavDelegate {
 }
 
 struct KeyWebViewIvars {
+    page_keys:
+        RefCell<std::collections::BTreeMap<super::press_book::PressId, (u64, Retained<NSEvent>)>>,
+    document: Rc<Cell<u64>>,
     surface_id: u32,
-    key_bridge: Rc<dyn WebViewKeySink>,
+    key_bridge: Rc<WebViewKeyBridge>,
     /// OS 가 이 뷰에 보낸 왼쪽 클릭. 탐색 delegate 가 user_gesture 근거로 꺼낸다.
     click: Rc<ClickGesture>,
     /// 위에 egui가 그리는 안내 카드와 host 입력 영역(이 뷰 좌표). 이 안의 포인터는 받지 않고 부모로 보낸다.
     clip_holes: RefCell<Vec<NSRect>>,
     /// 대상 팝업이 보이는 동안 참이다. 그림은 그대로 두고 뷰 전체의 포인터를 부모(winit 뷰)로 보낸다.
     host_pointer: Cell<bool>,
+    /// host가 가져간 키를 결과까지 붙잡는다.
+    replay: key_replay::KeyReplay,
 }
 
 define_class!(
@@ -470,7 +560,9 @@ define_class!(
         /// define_class가 Bool 반환 shim을 만들므로 return 대신 마지막 bool 표현식으로 값을 돌려준다.
         #[unsafe(method(performKeyEquivalent:))]
         fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
-            if view_holds_first_responder(self) && self.forward_key_to_host(event) {
+            if view_holds_first_responder(self)
+                && self.forward_key_to_host(event, key_replay::Entry::Equivalent)
+            {
                 true
             } else {
                 // SAFETY: main thread AppKit responder chain. super 구현에 위임.
@@ -480,11 +572,34 @@ define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            if self.forward_key_to_host(event) {
+            if self.forward_key_to_host(event, key_replay::Entry::Down) {
+                return;
+            }
+            let ivars=self.ivars();
+            if !event.isARepeat() && let Some(press)=ivars.replay.open_press(event.keyCode()){
+                let mut copies=ivars.page_keys.borrow_mut();
+                copies.retain(|_,(_,old)|old.keyCode()!=event.keyCode());
+                copies.insert(press,(ivars.document.get(),event.retain()));
+            }
+            // SAFETY: the original key belongs to this view on the main thread.
+            unsafe { msg_send![super(self), keyDown: event] }
+        }
+
+        /// 결과를 기다리는 누름의 key-up은 결과까지 붙잡는다(`key_replay`).
+        #[unsafe(method(keyUp:))]
+        fn key_up(&self, event: &NSEvent) {
+            if let Some(press)=self.ivars().replay.open_press(event.keyCode()){self.ivars().page_keys.borrow_mut().remove(&press);}
+            let held = key_replay::HeldEvent {
+                event: event.retain(),
+                entry: key_replay::Entry::Up,
+            };
+            if !self.ivars().replay.is_replayed(event)
+                && self.ivars().replay.release(event.keyCode(), held)
+            {
                 return;
             }
             // SAFETY: main thread AppKit responder chain. super 구현에 위임.
-            unsafe { msg_send![super(self), keyDown: event] }
+            unsafe { msg_send![super(self), keyUp: event] }
         }
 
         /// native 클릭을 host에 알리고 원래 이벤트 처리는 super에 맡긴다.
@@ -494,7 +609,7 @@ define_class!(
             let ivars = self.ivars();
             tracing::debug!(surface_id = ivars.surface_id, "WebView OS mouse down");
             ivars.click.press(Instant::now());
-            ivars.key_bridge.note_focus(ivars.surface_id);
+            ivars.key_bridge.note_press(ivars.surface_id);
             // SAFETY: main thread AppKit. super 구현에 위임.
             unsafe { msg_send![super(self), mouseDown: event] }
         }
@@ -537,15 +652,19 @@ impl KeyWebView {
         frame: NSRect,
         config: &WKWebViewConfiguration,
         surface_id: u32,
-        key_bridge: Rc<dyn WebViewKeySink>,
+        key_bridge: Rc<WebViewKeyBridge>,
         click: Rc<ClickGesture>,
     ) -> Retained<Self> {
+        let replay = key_replay::KeyReplay::new(surface_id, key_bridge.clone());
         let this = Self::alloc(mtm).set_ivars(KeyWebViewIvars {
+            page_keys: Default::default(),
+            document: Rc::default(),
             surface_id,
             key_bridge,
             click,
             clip_holes: RefCell::new(Vec::new()),
             host_pointer: Cell::new(false),
+            replay,
         });
         // SAFETY: WKWebView 의 지정 초기화자를 super 로 호출.
         unsafe { msg_send![super(this), initWithFrame: frame, configuration: config] }
@@ -566,71 +685,6 @@ impl KeyWebView {
                 && local.y < r.origin.y + r.size.height
         })
     }
-
-    fn forward_key_to_host(&self, event: &NSEvent) -> bool {
-        let mods = nsevent_mods_to_winit(event.modifierFlags());
-        let chars = event.charactersIgnoringModifiers();
-        let Some(key) = chars.and_then(|c| ns_chars_to_winit_key(&c.to_string())) else {
-            return false;
-        };
-        let physical = macos_keycode_to_physical(event.keyCode());
-        let ivars = self.ivars();
-        // 자동 반복은 다시 실행하지 않고, 첫 누름을 막거나 가져갔던 조합이면 WebKit에도 보내지 않는다.
-        if event.isARepeat() {
-            return ivars
-                .key_bridge
-                .consumes_repeat(ivars.surface_id, &key, &physical, mods);
-        }
-        if ivars.key_bridge.blocks_edit_key(&key, &physical, mods) {
-            return true;
-        }
-        // Edit 메뉴가 없어 Cmd 편집 키(실행 취소 포함)도 사용자 바인딩으로 이 WebView의 편집 명령을 실행한다.
-        if let Some(action) = ivars.key_bridge.edit_action(&key, &physical, mods) {
-            run_editing_command(self, action);
-            return true;
-        }
-        if ivars
-            .key_bridge
-            .capture_key(ivars.surface_id, key.clone(), physical, mods)
-        {
-            return true;
-        }
-        false
-    }
-}
-
-/// WKWebView의 NSResponder 편집 selector를 실행한다. 대상 frame과 편집 가능 여부는 WebKit이 판단한다.
-fn run_editing_command(view: &NSView, action: super::WebViewEditAction) {
-    use super::WebViewEditAction as A;
-    let selector = match action {
-        A::Copy => objc2::sel!(copy:),
-        A::Cut => objc2::sel!(cut:),
-        A::Paste => objc2::sel!(paste:),
-        A::SelectAll => objc2::sel!(selectAll:),
-        A::Undo => objc2::sel!(undo:),
-        A::Redo => objc2::sel!(redo:),
-    };
-    // SAFETY: main thread AppKit 뷰에 응답 여부만 묻는다.
-    let responds: bool = unsafe { msg_send![view, respondsToSelector: selector] };
-    if !responds && matches!(action, A::Undo | A::Redo) {
-        // undo:/redo:는 뷰가 아니라 응답자 체인의 undoManager가 처리할 수 있다.
-        let app = objc2_app_kit::NSApplication::sharedApplication(view.mtm());
-        let null = std::ptr::null::<objc2::runtime::AnyObject>();
-        // SAFETY: main thread AppKit. target nil은 first responder부터 응답자 체인을 탄다.
-        let handled: bool = unsafe { msg_send![&*app, sendAction: selector, to: null, from: null] };
-        if !handled {
-            tracing::warn!("webview: edit selector {selector:?} is not handled");
-        }
-        return;
-    }
-    if !responds {
-        tracing::warn!("webview: edit selector {selector:?} is not handled");
-        return;
-    }
-    // SAFETY: 응답을 확인한 편집 action selector에 sender nil을 넘긴다. 반환값은 쓰지 않는다.
-    let _ignored: *mut objc2::runtime::AnyObject = unsafe {
-        msg_send![view, performSelector: selector, withObject: std::ptr::null::<objc2::runtime::AnyObject>()]
-    };
 }
 
 /// 자기 뷰 또는 자손이 first responder인지 확인한다. 키 처리와 포커스 반환에 같은 조건을 쓴다.
@@ -663,6 +717,7 @@ pub struct PlatformWebView {
     mask: RefCell<MaskInput>,
     /// 마지막으로 적용한 mask 입력과 그때의 뷰 크기. 같으면 mask를 다시 만들지 않는다.
     applied_mask: RefCell<Option<(MaskInput, f64, f64)>>,
+    bed_focus: bed_focus::BedFocus,
 }
 
 /// WebView 그림에서 뺄 구멍. WebView 왼쪽 위 기준 물리 px `[x, y, 너비, 높이]` 다.
@@ -673,6 +728,18 @@ struct MaskInput {
     input: Vec<[i32; 4]>,
     overlay: Vec<[i32; 4]>,
     scale_factor: f64,
+}
+
+/// 포인터(`hitTest:`)에서 뺄 구멍 — 안내 카드와 host 입력 영역.
+/// 불투명 오버레이는 포인터를 막지 않으므로 넣지 않는다.
+fn pointer_holes(mask: &MaskInput) -> impl Iterator<Item = &[i32; 4]> {
+    mask.clip.iter().chain(&mask.input)
+}
+
+/// 그림(layer mask)에서 뺄 구멍 — 안내 카드와 불투명 오버레이.
+/// host 입력 영역은 포인터만 넘기고 그림에는 남으므로 넣지 않는다.
+fn drawing_holes(mask: &MaskInput) -> impl Iterator<Item = &[i32; 4]> {
+    mask.clip.iter().chain(&mask.overlay)
 }
 
 /// 이 backend의 생성 실패는 Permanent로 분류해 같은 생성 요청을 재시도하지 않는다.
@@ -690,7 +757,7 @@ impl PlatformWebView {
         bounds: WebViewBounds,
         scale_factor: f64,
         surface_id: u32,
-        key_bridge: Rc<dyn WebViewKeySink>,
+        key_bridge: Rc<WebViewKeyBridge>,
         entry_source: Option<super::entry_response::EntryResponseSource>,
     ) -> Result<Self, super::WebViewCreateError> {
         Self::create(
@@ -709,7 +776,7 @@ impl PlatformWebView {
         bounds: WebViewBounds,
         scale_factor: f64,
         surface_id: u32,
-        key_bridge: Rc<dyn WebViewKeySink>,
+        key_bridge: Rc<WebViewKeyBridge>,
         document: super::http_native::NativeDocument,
     ) -> Result<Self, super::WebViewCreateError> {
         Self::create(
@@ -728,7 +795,7 @@ impl PlatformWebView {
         bounds: WebViewBounds,
         scale_factor: f64,
         surface_id: u32,
-        key_bridge: Rc<dyn WebViewKeySink>,
+        key_bridge: Rc<WebViewKeyBridge>,
         entry_source: Option<super::entry_response::EntryResponseSource>,
         document: Option<super::http_native::NativeDocument>,
     ) -> Result<Self, super::WebViewCreateError> {
@@ -785,10 +852,11 @@ impl PlatformWebView {
                 http.is_some(),
                 mtm,
             );
+            let bed_focus = bed_focus::BedFocus::default();
             let nav_delegate = NavDelegate::new(
                 mtm,
                 surface_id,
-                nav_state.clone(),
+                (nav_state.clone(), bed_focus.delivery()),
                 NavigationRecorder {
                     attempts: pending_navigations.clone(),
                     click,
@@ -797,6 +865,7 @@ impl PlatformWebView {
                 entry_source.clone(),
                 http.as_ref().map(|http| Rc::downgrade(&http.document)),
             );
+            copy_feedback::install(&webview, &nav_delegate, mtm);
             let nav_proto = ProtocolObject::from_ref(&*nav_delegate);
             webview.setNavigationDelegate(Some(nav_proto));
 
@@ -813,6 +882,7 @@ impl PlatformWebView {
                 _nav_delegate: nav_delegate,
                 mask: RefCell::new(MaskInput::default()),
                 applied_mask: RefCell::new(None),
+                bed_focus,
             })
         }
     }
@@ -826,6 +896,30 @@ impl PlatformWebView {
             if let Some(parent) = self.webview.superview() {
                 let frame = logical_to_nsrect(&parent, bounds, scale_factor);
                 self.webview.setFrame(frame);
+            }
+        }
+    }
+
+    /// The physical release may go to a different application. Finish only
+    /// keys that actually reached this page and have not already ended.
+    pub(crate) fn release_page_keys(&self) {
+        let ivars = self.webview.ivars();
+        let keys = std::mem::take(&mut *ivars.page_keys.borrow_mut());
+        for (press, (document, event)) in keys {
+            let code = event.keyCode();
+            if document != ivars.document.get() || ivars.replay.open_press(code) != Some(press) {
+                continue;
+            }
+            let (Some(chars), Some(plain)) =
+                (event.characters(), event.charactersIgnoringModifiers())
+            else {
+                continue;
+            };
+            if let Some(up)=NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                objc2_app_kit::NSEventType::KeyUp,event.locationInWindow(),event.modifierFlags(),event.timestamp(),event.windowNumber(),None,&chars,&plain,false,code
+            ){
+                // SAFETY: main thread, same WKWebView and original document.
+                let (): () = unsafe { msg_send![&*self.webview, keyUp: &*up] };
             }
         }
     }
@@ -887,92 +981,6 @@ impl PlatformWebView {
         }
     }
 
-    /// 안내 카드와 불투명 오버레이 상자를 겹치지 않는 보이는 사각형의 layer mask로 그림에서 뺀다. 안내
-    /// 카드는 `hitTest:`에서도 뺀다. 같은 입력·크기면 다시 만들지 않는다. layer가 없으면 거짓이다.
-    fn apply_mask(&self) -> bool {
-        let input = self.mask.borrow().clone();
-        let view_bounds = self.webview.bounds();
-        let key = (
-            input.clone(),
-            view_bounds.size.width,
-            view_bounds.size.height,
-        );
-        if self.applied_mask.borrow().as_ref() == Some(&key) {
-            return true;
-        }
-        let scale = if input.scale_factor > 0.0 {
-            input.scale_factor
-        } else {
-            1.0
-        };
-        let flipped = self.webview.isFlipped();
-        let to_points = |&[x, y, w, h]: &[i32; 4]| {
-            let (x, y, w, h) = (
-                f64::from(x) / scale,
-                f64::from(y) / scale,
-                f64::from(w) / scale,
-                f64::from(h) / scale,
-            );
-            let origin_y = if flipped {
-                y
-            } else {
-                view_bounds.size.height - y - h
-            };
-            NSRect::new(NSPoint::new(x, origin_y), NSSize::new(w, h))
-        };
-        *self.webview.ivars().clip_holes.borrow_mut() = input
-            .clip
-            .iter()
-            .chain(&input.input)
-            .map(to_points)
-            .collect();
-        if input.clip.is_empty() && input.overlay.is_empty() {
-            // SAFETY: main thread AppKit. 이 뷰의 layer를 읽기만 한다.
-            let layer: Option<Retained<objc2_quartz_core::CALayer>> =
-                unsafe { msg_send![&*self.webview, layer] };
-            if let Some(layer) = layer {
-                // SAFETY: main thread. mask를 지우면 layer 전체가 다시 보인다.
-                unsafe { layer.setMask(None) };
-            }
-            *self.applied_mask.borrow_mut() = Some(key);
-            return true;
-        }
-        self.webview.setWantsLayer(true);
-        // SAFETY: main thread AppKit. layer-backed 뷰의 layer를 읽는다.
-        let layer: Option<Retained<objc2_quartz_core::CALayer>> =
-            unsafe { msg_send![&*self.webview, layer] };
-        let Some(layer) = layer else {
-            return false;
-        };
-        let holes: Vec<[i32; 4]> = input.clip.iter().chain(&input.overlay).copied().collect();
-        // 뷰 크기를 물리 px 로 올림해 오른쪽·아래 끝까지 덮는다. layer 밖은 mask 와 관계없다.
-        let px = |points: f64| (points * scale).ceil() as i32;
-        let visible = super::page_mask::visible_rects(
-            px(view_bounds.size.width),
-            px(view_bounds.size.height),
-            &holes,
-        );
-        let mask = objc2_quartz_core::CAShapeLayer::new();
-        mask.setFrame(layer.bounds());
-        let path = objc2_core_graphics::CGMutablePath::new();
-        for r in &visible {
-            // SAFETY: 변환 행렬은 null(항등)이다. path는 이 함수 동안 살아 있다.
-            unsafe {
-                objc2_core_graphics::CGMutablePath::add_rect(
-                    Some(&path),
-                    std::ptr::null(),
-                    to_points(r),
-                )
-            };
-        }
-        let shape: &objc2_core_graphics::CGPath = &path;
-        mask.setPath(Some(shape));
-        // SAFETY: main thread. mask는 layer가 retain한다.
-        unsafe { layer.setMask(Some(&mask)) };
-        *self.applied_mask.borrow_mut() = Some(key);
-        true
-    }
-
     /// delegate 콜백이 기록한 navigation 상태.
     pub fn nav_state(&self) -> NavState {
         self.nav_state.get()
@@ -1001,6 +1009,7 @@ impl PlatformWebView {
     /// 로드를 요청하며 chrome을 Loading으로 둔다. 시작 신호 없이 끝나는 로드가 Loading에 남지 않게
     /// chrome 세대를 비워(모름 = 현재) 다음 시작 신호 전의 종료를 이 로드의 것으로 본다.
     fn begin_load(&self) {
+        self.remote.reset();
         self.webview.ivars().click.cancel();
         self._nav_delegate.ivars().cancel_pending_decision();
         self.nav_state.set(NavState::Loading);
@@ -1041,7 +1050,11 @@ impl PlatformWebView {
                 let ns_url = NSURL::URLWithString(&NSString::from_str(url));
                 if let Some(ns_url) = ns_url {
                     let request = objc2_foundation::NSURLRequest::requestWithURL(&ns_url);
-                    self.webview.loadRequest(&request);
+                    self.remote.designate(Designation::Url(url.to_owned()));
+                    if self.webview.loadRequest(&request).is_none() {
+                        self.remote.reset();
+                        self.nav_state.set(NavState::Failed);
+                    }
                 }
             }
         }
@@ -1080,6 +1093,9 @@ impl PlatformWebView {
     /// 문서 단위 스크립트 허용을 붙인다. 첫 로드 전에 호출한다.
     pub fn attach_script_gate(&self, gate: ScriptGate) {
         self.set_global_javascript(true);
+        if self.http.is_none() {
+            self.reload_restored_html();
+        }
         self.remote.sync(&gate);
         if let Some(http) = &self.http {
             http.session().attach_script_gate(gate.clone());
@@ -1087,66 +1103,15 @@ impl PlatformWebView {
         *self.script_gate.borrow_mut() = Some(gate);
     }
 
-    /// 팔레트·host 키 경로의 편집 명령. 엔진이 포커스 frame과 편집 가능 여부를 판단한다.
-    pub fn execute_edit(&self, action: super::WebViewEditAction) {
-        run_editing_command(&self.webview, action);
+    /// host가 이 WebView에서 가져간 일련번호 `id`의 키를 처리했다. 처리하지 못했으면(`replay`) 붙잡은 원래
+    /// 키를 이 뷰의 super 구현에 넘겨 엔진·페이지로 보낸다(`key_replay`). 짝이 되는 키가 없으면 아무것도 하지 않는다.
+    pub fn finish_forwarded_key(&self, id: u64, replay: bool) {
+        self.webview.finish_forwarded_key(id, replay);
     }
 
-    pub fn reload(&self) {
-        self.webview.ivars().click.cancel();
-        self._nav_delegate.ivars().cancel_pending_decision();
-        // SAFETY: main thread WKWebView API.
-        if unsafe { self.webview.reload() }.is_none() {
-            tracing::debug!("WKWebView reload started no navigation");
-        }
-    }
-
-    pub fn go_back(&self) {
-        self.webview.ivars().click.cancel();
-        self._nav_delegate.ivars().cancel_pending_decision();
-        // SAFETY: main thread WKWebView API.
-        if unsafe { self.webview.goBack() }.is_none() {
-            tracing::debug!("WKWebView goBack started no navigation");
-        }
-    }
-
-    pub fn go_forward(&self) {
-        self.webview.ivars().click.cancel();
-        self._nav_delegate.ivars().cancel_pending_decision();
-        // SAFETY: main thread WKWebView API.
-        if unsafe { self.webview.goForward() }.is_none() {
-            tracing::debug!("WKWebView goForward started no navigation");
-        }
-    }
-
-    /// 주소 표시용 탐색 정보. 주소 선택 규칙은 `committed_document_url`이 정한다.
-    pub fn nav_info(&self) -> crate::model::WebViewNavInfo {
-        // SAFETY: main thread WKWebView 속성 읽기. URL()은 Retained 값을 반환한다.
-        // 이유: 같은 객체의 읽기 전용 속성 세 개를 한 번에 읽는다.
-        #[allow(clippy::multiple_unsafe_ops_per_block)]
-        let (live, can_go_back, can_go_forward) = unsafe {
-            (
-                self.webview
-                    .URL()
-                    .and_then(|u| u.absoluteString())
-                    .map(|u| u.to_string()),
-                self.webview.canGoBack(),
-                self.webview.canGoForward(),
-            )
-        };
-        let live = match (&self.http, live) {
-            (Some(_), Some(url)) => Some(http::logical(&url)),
-            (_, live) => live,
-        };
-        crate::model::WebViewNavInfo {
-            url: crate::model::committed_document_url(
-                self.nav_state.get(),
-                live,
-                self._nav_delegate.ivars().committed_url.borrow().clone(),
-            ),
-            can_go_back,
-            can_go_forward,
-        }
+    /// host 가 처리하지 않은 일련번호 `id` 의 사본을 지운다(사본 상한으로 버린 키). 붙잡은 key-up 도 넘기지 않는다.
+    pub fn discard_forwarded_key(&self, id: u64) {
+        self.webview.ivars().replay.discard(id);
     }
 
     /// 사용자 탐색 조작에 없는 로드 중지를 debug IPC에서 재현한다.
@@ -1254,8 +1219,71 @@ unsafe fn logical_to_nsrect(parent: &NSView, bounds: WebViewBounds, _scale_facto
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::keyboard::ns_chars_to_winit_key;
+    use super::{MaskInput, drawing_holes, pointer_holes};
     use winit::keyboard::{Key, NamedKey};
+
+    fn mask(clip: &[[i32; 4]], host_input: &[[i32; 4]], overlay: &[[i32; 4]]) -> MaskInput {
+        MaskInput {
+            clip: clip.to_vec(),
+            input: host_input.to_vec(),
+            overlay: overlay.to_vec(),
+            scale_factor: 1.0,
+        }
+    }
+
+    const CARD: [i32; 4] = [10, 10, 100, 40];
+    const DIVIDER: [i32; 4] = [0, 0, 8, 600];
+    const OVERLAY: [i32; 4] = [200, 0, 50, 50];
+
+    /// host 입력 영역(분할선 hit 띠 · 창 리사이즈 밴드)은 포인터에서 빠져야 분할선 드래그가
+    /// webview 뒤의 host 뷰로 간다. 이 PR 전에는 `input` 이 버려져 드래그가 webview 에 먹혔다.
+    #[test]
+    fn host_input_zones_are_subtracted_from_the_pointer() {
+        let m = mask(&[CARD], &[DIVIDER], &[]);
+        let holes: Vec<[i32; 4]> = pointer_holes(&m).copied().collect();
+        assert!(
+            holes.contains(&DIVIDER),
+            "분할선 띠가 포인터 구멍에 없다: {holes:?}"
+        );
+        assert!(holes.contains(&CARD), "안내 카드도 포인터 구멍이다");
+    }
+
+    /// 같은 영역을 그림에서는 빼지 않는다 — 빼면 분할선 옆 페이지에 구멍이 보인다.
+    #[test]
+    fn host_input_zones_stay_in_the_drawing() {
+        let m = mask(&[CARD], &[DIVIDER], &[OVERLAY]);
+        let holes: Vec<[i32; 4]> = drawing_holes(&m).copied().collect();
+        assert!(
+            !holes.contains(&DIVIDER),
+            "host 입력 영역이 layer mask 에 들어갔다: {holes:?}"
+        );
+        assert!(holes.contains(&CARD), "안내 카드는 그림에서도 뺀다");
+        assert!(holes.contains(&OVERLAY), "불투명 오버레이도 그림에서 뺀다");
+    }
+
+    /// 반대로 불투명 오버레이는 포인터를 막지 않는다.
+    #[test]
+    fn an_opaque_overlay_does_not_take_the_pointer() {
+        let m = mask(&[], &[], &[OVERLAY]);
+        assert_eq!(pointer_holes(&m).count(), 0);
+        assert_eq!(drawing_holes(&m).count(), 1);
+    }
+
+    /// host 입력 영역만 있으면 그림에서 뺄 것이 없다 — layer mask 를 세우지 않는 갈래로 간다.
+    #[test]
+    fn only_host_input_zones_need_no_layer_mask() {
+        let m = mask(&[], &[DIVIDER], &[]);
+        assert!(
+            drawing_holes(&m).next().is_none(),
+            "그림에서 뺄 구멍이 없어야 한다"
+        );
+        assert_eq!(
+            pointer_holes(&m).count(),
+            1,
+            "그래도 포인터에서는 빼야 한다"
+        );
+    }
 
     #[test]
     fn ns_chars_map_to_character_and_named() {

@@ -52,8 +52,8 @@ Tasty 를 개발하는 환경이 곧 Tasty 다 (dogfooding). 보통 사용자·�
 
 - 격리는 **tasty 의 상태**(루트 디렉토리)만 가른다. OS 열기(브라우저 · 파일 관리자)는 사용자 데스크톱의 이미 떠 있는 브라우저에 닿는다 — 검증 인스턴스는 `TASTY_DEBUG_OS_OPEN_LOG` 와 가짜 브라우저로 띄운다([아래 "tasty 에서 직접 검증"](#tasty-에서-직접-검증), [debug-ipc.md](debug-ipc.md)).
 - 격리는 **debug ↔ release** 기준이다. 두 debug 인스턴스를 동시에 띄우면 같은 `~/.tasty-debug/` 루트(포트파일 `~/.tasty-debug/tasty.port`)를 공유하므로 충돌한다 — 이때는 `TASTY_HOME` 으로 루트를 분리한다. checkout/worktree만 나눠서는 사용자 데이터 경로가 달라지지 않는다.
-- release는 데이터 홈 하나에 프로세스 하나만 둔다. release 바이너리를 `TASTY_HOME` 없이 실행하면 사용자의 `~/.tasty`를 쓰는 실행 중 Tasty로 요청이 넘어가 사용자 화면에 새 창이 생긴다. release 검증은 반드시 고유한 `TASTY_HOME`으로 띄운다. 같은 홈의 두 번째 실행 과정은 `<홈>/launch.log`에 남는다([같은 홈의 다시 실행](../features/layout-persistence/index.md#같은-홈의-다시-실행)).
-- 단일 실행의 D-Bus 서비스는 debug에서 기본으로 등록하지 않는다. debug 격리 인스턴스로 `gdbus`를 시험하려면 `TASTY_DEBUG_SINGLE_INSTANCE=1`로 띄운다. debug의 두 번째 실행은 이 값과 무관하게 "홈 사용 중" 화면으로 끝난다.
+- release GUI는 데이터 홈 하나에 프로세스 하나만 둔다. release GUI 바이너리를 `TASTY_HOME` 없이 실행하면 사용자의 `~/.tasty`를 쓰는 실행 중 Tasty로 요청이 넘어가 사용자 화면에 새 창이 생긴다. release 검증은 반드시 고유한 `TASTY_HOME`으로 띄운다. 같은 홈의 두 번째 실행 과정은 `<홈>/launch.log`에 남는다([같은 홈의 다시 실행](../features/layout-persistence/index.md#같은-홈의-다시-실행)).
+- 단일 실행의 D-Bus 서비스는 debug에서 기본으로 등록하지 않는다. debug 격리 인스턴스로 `gdbus`를 시험하려면 `TASTY_DEBUG_SINGLE_INSTANCE=1`로 띄운다. debug GUI의 두 번째 실행은 이 값과 무관하게 "홈 사용 중" 화면으로 끝난다. 헤드리스 빌드(debug·release)의 두 번째 실행은 넘기지 않는다. writer 잠금이 다른 인스턴스에 잡혀 있음을 확인하면(`Held`) 같은 문구를 stderr에 쓴 뒤 종료 코드 1로 끝나며 실행 중인 인스턴스의 홈을 바꾸지 않는다. 잠금 상태를 확인하지 못하면(`Unchecked`) 지금처럼 부팅을 진행하고, 그 경로는 홈을 바꿀 수 있다.
 
 #### 관련
 
@@ -95,7 +95,7 @@ OS 열기 기록 설정도 아래 절차에 따라 함께 적용한다.
 라이브 검증 전에는 제품 바이너리를 직접 빌드한다. `cargo test -p tasty --lib`는 테스트
 하네스를 만들며 `target/debug/tasty`를 갱신하는 명령이 아니다. 루트 유닛 시험을
 `--bin tasty`로 좁히면 의도한 lib 시험을 실행하지 않을 수 있으므로 실제 시험 수를 확인한다.
-플러그인 변경은 [플러그인 빌드 절차](plugin-development.md)에 따라 플러그인도 빌드한다.
+번들 플러그인은 `PROFILE=<profile> just build-plugins`로 준비한다. 공식 플러그인 변경은 [플러그인 빌드 절차](plugin-development.md)에 따라 그 레포 체크아웃에서 빌드해 놓는다.
 
 종료는 직접 실행한 PID와 소유 관계를 확인한 뒤에만 한다. 이름·명령줄 패턴으로 Tasty를
 일괄 종료하지 않는다. PID를 잃었다면 [격리 실행 절차](../ai-verification/screenshot-methods.md)의
@@ -299,6 +299,16 @@ GUI의 ui.screenshot으로 PNG를 저장할 수 있다. hover와 애니메이션
 - `cargo test … | grep '^test result:' | awk -F'[ ;]' '{f+=$6} END {print f}'` 는 실패한 타깃이 있는데도 failed 0 을 출력했다.
 - `cargo clippy … 2>&1 | grep -cE '^(warning|error)'; echo "rc=$?"` 의 `rc=0` 은 grep 의 종료 코드였다. clippy 자신은 컴파일 실패로 rc=101 이었다.
 
+### 측정값을 기록할 때
+
+- **실제로 잰 값만 기록한다.** 재지 않은 항목은 미측정으로 적고, 미측정 값을 대조군이나 정정문에 넣지 않는다. 값에는 등급(측정·유도·추론·미측정)을 그 값을 낸 쪽이 붙인다. 남에게서 받은 값에는 준 쪽의 등급을 요구한다.
+- **완주 모수는 `test result` 줄 수다.** 대상 전체가 실행됐는지는 빌드한 시험 바이너리의 `-- --list` 개수와 `passed + ignored`를 대조해 판정한다. 두 실행의 차이를 타깃에 귀속할 때는 완주 로그의 타깃별 수를 비교하고, 키는 빌드 해시를 뺀 타깃 이름에 출현 순번을 붙인다.
+- **"이것뿐"·"유일"은 술어를 뿌리 전체에 돌린 뒤에만 쓴다.** 선언을 세는 술어는 빌드한 시험 바이너리의 `--list` 총수와 맞춘다. 줄 단위 정규식이나 awk로 중첩 구조(mod 귀속 등)를 세지 않는다.
+- **"이 좌변으로 세라"는 base와 HEAD 양쪽에서 돌려 본 뒤 처방한다.** 두 결과의 차가 그 변경이 지우거나 더한 자리와 같은지 확인한다.
+- **모수는 물음마다 다시 잡는다.** 직전 push 지점이나 다른 물음에서 쓴 차분을 재사용하지 않는다. 어떤 변경이 기준 브랜치에 아직 없는지는 기준 브랜치 전체를 모수로 커밋 제목을 대조해 판정하고, `git cherry`(patch-id) 비교로 바꾸지 않는다.
+- **손으로 옮긴 git 해시는 `git cat-file -t <해시>`로 실재를 확인한다.**
+- **`echo "$(cmd) rc=$?"`의 `$?`는 명령 치환 안의 rc다.** 검사 명령 바로 뒤에서 `r=$?`로 받아 둔다.
+
 ## 커밋별로 검사할 때
 
 커밋마다 단독 트리를 검사할 때는 `git rebase --exec`(`-x`) 안에서 시험을 돌리지 않는다.
@@ -401,9 +411,10 @@ PTY owner가 `Reaped`인데 대기가 만료됐다면 종료가 상한 바로 �
 ### 준비 부족과 제품 결함을 구분한다
 
 같은 오류가 준비 부족과 코드 결함 양쪽에서 나올 수 있으면 실패 메시지에 구분 근거와
-복구 명령을 붙인다. 번들 플러그인을 쓰는 테스트의 `Method not found`는 실행 파일 옆에
-플러그인 바이너리가 있는지도 확인한다. `staged_bundle_note`는 등록한 스위트에서
-바이너리가 하나도 없을 때 빌드 방법을 안내한다. 일부만 빌드된 상태까지 검출하지는 않는다.
+복구 명령을 붙인다. 번들 플러그인을 쓰는 테스트의 `Method not found`는 실행 파일 옆
+`builtin-plugins/`에 공식 플러그인이 준비됐는지도 확인한다. `staged_bundle_note`는 등록한 스위트에서
+매니페스트가 없는 번들 플러그인 id를 들고 준비 명령(`just build-plugins`)을 안내한다.
+매니페스트 유무만 보며 실행 파일이나 계약 호환까지 검출하지는 않는다.
 관련 없는 테스트까지 초기화 단계에서 중단하지 않고 실제 실패 지점에 진단을 붙인다.
 하네스 안에서 cargo를 다시 실행하면 외부 cargo와 락을 다툴 수 있으므로 자동 빌드는 하지 않는다.
 
@@ -440,3 +451,14 @@ PTY나 별도 프로세스의 열기는 같은 범위가 아니므로 가짜 `BR
 - 합성 표본으로 판정 함수를 확인하는 양성 대조는 측정 생략과 관계없이 실행한다.
 
 주입한 지연이 실제로 흘렀는지도 단언한다. 주입이 사라지면 음성 대조는 아무것도 재지 않고 통과한다.
+
+### Xvfb에서 수식키 없이 F키 보내기
+
+전용 Xvfb에서 `xmodmap -pk`로 F6 열의 키코드를 찾는다. 키 이름을 주면 키맵에 따라 xdotool이 Alt도 누를 수 있다. F6가 72, 왼쪽 Ctrl이 37, 왼쪽 Shift가 50인 경우 아래처럼 숫자로 보낸다. 먼저 `xev -event keyboard` 창에 포커스를 주고 KeyPress에서 F6의 state가 각각 `0x0`, `0x5`인지 확인한다. `0x8` 비트가 켜져 있으면 Alt가 함께 눌렸다.
+
+```bash
+xdotool key 72
+xdotool keydown 37 keydown 50 key 72 keyup 50 keyup 37
+```
+
+같은 디스플레이에서 격리한 앱 창에 포커스를 돌리고 위 입력을 반복한다. 예를 들어 `[keybindings]`에 `toggle_left_sidebar = ["f6"]`를 지정한 경우 `debug surface-rect --surface <ID>`의 x가 바뀐다. 터미널의 `cat -v` 출력에는 키 인코딩 단계도 관여하므로 X11 수식키 판정에는 xev를 쓴다.

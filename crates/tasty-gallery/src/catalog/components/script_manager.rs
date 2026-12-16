@@ -323,7 +323,7 @@ fn script_path(ui: &mut egui::Ui, theme: &Theme, dir: &str, file: &str) {
     });
 }
 
-/// changed 배지 — warn 글리프 12 + "changed", mono micro(10), accent-warning
+/// changed 배지 — warn 글리프 12 + "changed", font-label micro(10), accent-warning
 /// color-mix(40% border / 12% bg).
 fn changed_badge(ui: &mut egui::Ui, theme: &Theme) {
     let warn = theme.accent_warning().to_egui();
@@ -331,7 +331,7 @@ fn changed_badge(ui: &mut egui::Ui, theme: &Theme) {
     let glyph = theme.icon_glyph_size_xs.value(); // 12
     let galley = ui.painter().layout_no_wrap(
         "changed".to_owned(),
-        egui::FontId::monospace(micro),
+        tasty_ui_widgets::label_font(micro),
         egui::Color32::PLACEHOLDER,
     );
     let gap = theme.spacing_xs.value(); // 4 — 글리프↔라벨
@@ -386,7 +386,7 @@ fn trigger_row(ui: &mut egui::Ui, theme: &Theme, triggers: &[&str]) {
     });
 }
 
-/// 트리거 칩 — mono micro 이벤트명 + 오른쪽 close 글리프 12, 높이 16, 안쪽 여백 0 4,
+/// 트리거 칩 — font-label micro 이벤트명 + 오른쪽 close 글리프 12, 높이 16, 안쪽 여백 0 4,
 /// border-default 실선. 칩 전체가 제거 영역이다.
 fn trigger_chip(ui: &mut egui::Ui, theme: &Theme, label: &str) {
     let fg = theme.text_secondary().to_egui();
@@ -395,7 +395,7 @@ fn trigger_chip(ui: &mut egui::Ui, theme: &Theme, label: &str) {
     let pad_x = theme.spacing_xs.value();
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
-        egui::FontId::monospace(theme.font_size_micro.value()),
+        tasty_ui_widgets::label_font(theme.font_size_micro.value()),
         fg,
     );
     let w = pad_x * 2.0 + galley.rect.width() + gap + glyph;

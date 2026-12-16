@@ -21,16 +21,20 @@ pub struct PluginsView {
     shown: bool,
     should_close: bool,
     pub(crate) toasts: ToastManager,
+    /// This window's clipboard: egui widget copies go through the copy door with it.
+    clipboard: crate::clipboard::terminal::TerminalClipboard,
 }
 
 impl PluginsView {
     pub fn new(
         gpu: GpuState,
         winit: Arc<winit::window::Window>,
+        clipboard: crate::clipboard::terminal::TerminalClipboard,
         snapshot: PluginsSnapshot,
     ) -> Self {
         Self {
             base: ViewBase::new(gpu, winit),
+            clipboard,
             snapshot,
             pending_actions: Vec::new(),
             ui_state: PluginsUiState::default(),
@@ -68,8 +72,18 @@ impl PluginsView {
 }
 
 impl View for PluginsView {
-    fn poll_local_reads(&mut self, owner: &mut crate::app::local_reads::ReadRequests) {
-        if self.ui_state.folder_chooser.poll(owner) {
+    fn window_input(
+        &mut self,
+    ) -> Option<(
+        &mut crate::gpu::GpuState,
+        &mut crate::adapters::ui::popup::PopupManager,
+    )> {
+        use crate::view::window_input::WindowPopups;
+        Some((&mut self.base.gpu, self.ui_state.window_popups()))
+    }
+
+    fn poll_directory_reads(&mut self, reader: &mut dyn crate::ports::directory::DirectoryReader) {
+        if self.ui_state.folder_chooser.poll(reader) {
             self.mark_dirty();
         }
     }
@@ -88,16 +102,102 @@ impl View for PluginsView {
     }
 
     fn handle_event(&mut self, event: WindowEvent, _ctx: &mut ViewCtx<'_>) -> ViewAction {
+        if matches!(event, WindowEvent::RedrawRequested)
+            && let Some(action) = crate::view::replay_edit_keys(self, Self::handle_judged_event)
+        {
+            return action;
+        }
+        self.handle_judged_event(event, None)
+    }
+
+    fn render(&mut self) {
+        if !self.base.state.dirty {
+            return;
+        }
+        self.base.begin_frame();
+
+        let snapshot = &self.snapshot;
+        let actions = &mut self.pending_actions;
+        let toasts = &mut self.toasts;
+
+        let window = &self.base.winit;
+        let ui_state = &mut self.ui_state;
+        let full_output = self
+            .base
+            .gpu
+            .run_window_pass(window, ui_state, |ctx, pass| {
+                plugins_ui::draw_plugins_panel(ctx, snapshot, pass.state, actions);
+
+                let empty_layout = LayoutContext {
+                    active_workspace: 0,
+                    active_workspace_id: 0,
+                    pane_rects: Vec::new(),
+                    surface_rects: Vec::new(),
+                    active_tab_ids: Vec::new(),
+                    workspace_rect: None,
+                    surface_owners: Vec::new(),
+                    tab_content_rects: Vec::new(),
+                };
+                toasts.draw(ctx, &empty_layout, false);
+            });
+
+        self.base.finish_egui_frame(full_output);
+        if crate::clipboard::copy::copy_egui_text(
+            &mut self.base.gpu,
+            &mut self.clipboard,
+            &mut self.toasts,
+        ) {
+            self.mark_dirty();
+        }
+
+        self.reveal_after_first_render();
+
+        if !self.pending_actions.is_empty() {
+            // actions를 메인 루프에서 처리하도록 윈도우를 다시 깨움.
+            self.base.winit.request_redraw();
+        }
+
+        if self.base.state.dirty {
+            self.base.winit.request_redraw();
+        }
+    }
+}
+
+impl ModalView for PluginsView {
+    fn shown(&self) -> bool {
+        self.shown
+    }
+    fn set_shown(&mut self, v: bool) {
+        self.shown = v;
+    }
+}
+
+impl sealed::Sealed for PluginsView {}
+
+impl PluginsView {
+    /// 창 이벤트 하나. 편집 키 판정이 가져간 이벤트는 egui와 창 자체 처리 모두 건너뛰고, 보류가 풀리면
+    /// `replay_edit_keys`로 다시 온다. `judged`는 그때 원래 키가 판정받은 편집이다.
+    fn handle_judged_event(
+        &mut self,
+        event: WindowEvent,
+        judged: Option<crate::adapters::ui::input::edit_key::EditKey>,
+    ) -> ViewAction {
         // RedrawRequested 를 egui 에 넘기면 항상 repaint=true → mark_dirty →
         // request_redraw → RedrawRequested 무한 루프(busy-loop)가 된다. 렌더는
         // 아래 RedrawRequested arm 이 담당하므로 egui input 으로 넘기지 않는다.
-        if !matches!(&event, WindowEvent::RedrawRequested) {
-            let (_, egui_repaint) = self.base.gpu.handle_egui_event(&self.base.winit, &event);
-            if egui_repaint {
-                self.mark_dirty();
-            }
-        }
+        let to_egui = !matches!(&event, WindowEvent::RedrawRequested);
+        crate::view::judged_window_event(
+            self,
+            event,
+            judged,
+            to_egui,
+            crate::view::judged_event::WindowOwn::plain(Self::own_event),
+            Self::window_input,
+        )
+    }
 
+    /// 편집 키 판정과 egui를 지난 이벤트의 창 자체 처리.
+    fn own_event(&mut self, event: WindowEvent) -> ViewAction {
         match event {
             WindowEvent::CloseRequested => {
                 self.should_close = true;
@@ -125,57 +225,4 @@ impl View for PluginsView {
             ViewAction::None
         }
     }
-
-    fn render(&mut self) {
-        if !self.base.state.dirty {
-            return;
-        }
-        self.base.begin_frame();
-
-        let raw_input = self.base.gpu.take_egui_input(&self.base.winit);
-        let snapshot = &self.snapshot;
-        let ui_state = &mut self.ui_state;
-        let actions = &mut self.pending_actions;
-        let toasts = &mut self.toasts;
-
-        let full_output = self.base.gpu.run_egui(raw_input, |ctx| {
-            plugins_ui::draw_plugins_panel(ctx, snapshot, ui_state, actions);
-
-            let empty_layout = LayoutContext {
-                active_workspace: 0,
-                active_workspace_id: 0,
-                pane_rects: Vec::new(),
-                surface_rects: Vec::new(),
-                active_tabs: Vec::new(),
-                active_tab_ids: Vec::new(),
-            };
-            toasts.draw(ctx, &empty_layout, false);
-        });
-
-        self.base
-            .gpu
-            .finish_egui_frame(&self.base.winit, full_output);
-
-        self.reveal_after_first_render();
-
-        if !self.pending_actions.is_empty() {
-            // actions를 메인 루프에서 처리하도록 윈도우를 다시 깨움.
-            self.base.winit.request_redraw();
-        }
-
-        if self.base.state.dirty {
-            self.base.winit.request_redraw();
-        }
-    }
 }
-
-impl ModalView for PluginsView {
-    fn shown(&self) -> bool {
-        self.shown
-    }
-    fn set_shown(&mut self, v: bool) {
-        self.shown = v;
-    }
-}
-
-impl sealed::Sealed for PluginsView {}

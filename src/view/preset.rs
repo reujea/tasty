@@ -48,6 +48,8 @@ pub struct PresetView {
     file_chooser: crate::view::file_chooser::WindowFileChooser,
     pending_browse: Option<crate::adapters::ui::preset::surface_settings::FieldBrowseRequest>,
     pub(crate) toasts: ToastManager,
+    /// This window's clipboard: egui widget copies go through the copy door with it.
+    clipboard: crate::clipboard::terminal::TerminalClipboard,
     pending_presentation: Option<PendingPresentation>,
     shown: bool,
 }
@@ -66,12 +68,14 @@ impl PresetView {
     pub fn new(
         gpu: GpuState,
         winit: Arc<winit::window::Window>,
+        clipboard: crate::clipboard::terminal::TerminalClipboard,
         drafts: PresetDrafts,
         surface_registry: Option<SurfaceKindCatalog>,
         keybindings: KeybindingSettings,
     ) -> Self {
         Self {
             base: ViewBase::new(gpu, winit),
+            clipboard,
             drafts,
             surface_registry,
             keybindings,
@@ -195,8 +199,18 @@ impl PresetView {
 }
 
 impl View for PresetView {
-    fn poll_local_reads(&mut self, owner: &mut crate::app::local_reads::ReadRequests) {
-        if self.file_chooser.poll(owner) {
+    fn window_input(
+        &mut self,
+    ) -> Option<(
+        &mut crate::gpu::GpuState,
+        &mut crate::adapters::ui::popup::PopupManager,
+    )> {
+        use crate::view::window_input::WindowPopups;
+        Some((&mut self.base.gpu, self.file_chooser.window_popups()))
+    }
+
+    fn poll_directory_reads(&mut self, reader: &mut dyn crate::ports::directory::DirectoryReader) {
+        if self.file_chooser.poll(reader) {
             self.mark_dirty();
         }
     }
@@ -215,38 +229,12 @@ impl View for PresetView {
     }
 
     fn handle_event(&mut self, event: WindowEvent, _ctx: &mut ViewCtx<'_>) -> ViewAction {
-        // RedrawRequested 를 egui 에 넘기면 항상 repaint=true → mark_dirty →
-        // request_redraw → RedrawRequested 무한 루프(busy-loop)가 된다. 렌더는
-        // 아래 RedrawRequested arm 이 담당하므로 egui input 으로 넘기지 않는다.
-        let repaint = if matches!(&event, WindowEvent::RedrawRequested) {
-            false
-        } else {
-            self.base.gpu.handle_egui_event(&self.base.winit, &event).1
-        };
-        if repaint {
-            self.mark_dirty();
+        if matches!(event, WindowEvent::RedrawRequested)
+            && let Some(action) = crate::view::replay_edit_keys(self, Self::handle_judged_event)
+        {
+            return action;
         }
-
-        match event {
-            WindowEvent::CloseRequested => {
-                return ViewAction::Close;
-            }
-            WindowEvent::Resized(size) => {
-                self.base.gpu.resize(size);
-                self.mark_dirty();
-            }
-            WindowEvent::RedrawRequested => {
-                self.render();
-            }
-            WindowEvent::CursorMoved { .. } => {
-                self.mark_dirty();
-            }
-            WindowEvent::ModifiersChanged(m) => {
-                self.base.state.modifiers = m.state();
-            }
-            _ => {}
-        }
-        ViewAction::None
+        self.handle_judged_event(event, None)
     }
 
     fn render(&mut self) {
@@ -255,7 +243,6 @@ impl View for PresetView {
         }
         self.base.begin_frame();
 
-        let raw_input = self.base.gpu.take_egui_input(&self.base.winit);
         let drafts = &mut self.drafts;
         if !drafts.is_pending() {
             self.pending_presentation = Some(PendingPresentation {
@@ -283,28 +270,34 @@ impl View for PresetView {
         let editing = &mut self.editing;
         let selected_node = &mut self.selected_node;
         let surface_cfg = &mut self.surface_cfg;
-        let chooser = &mut self.file_chooser;
         let pending_browse = &mut self.pending_browse;
         let toasts = &mut self.toasts;
         let keybindings = &self.keybindings;
 
-        let full_output = self.base.gpu.run_egui(raw_input, |ctx| {
+        let window = &self.base.winit;
+        let chooser = &mut self.file_chooser;
+        let full_output = self.base.gpu.run_window_pass(window, chooser, |ctx, pass| {
+            let chooser = &mut *pass.state;
             reconcile_browse(surface_cfg, chooser, pending_browse, &catalog);
-            chooser.mark_input_owner(ctx);
-            crate::preset_ui::draw_preset_panel(
-                ctx,
-                drafts,
-                active_kind,
-                sel_ws,
-                sel_tab,
-                sel_pane,
-                editing,
-                selected_node,
-                surface_cfg,
-                toasts,
-                &catalog,
-                keybindings,
-            );
+            // 파일 선택 창이 이 패스 키 주인이면 앞에 그리는 창 위젯은 그 키를 보지 않는다.
+            let widget_keys = crate::view::window_input::WindowPopups::window_popups(&mut *chooser)
+                .window_widget_takes_keys(ctx);
+            crate::adapters::ui::popup::body_keys::with_body_keys(ctx, widget_keys, || {
+                crate::preset_ui::draw_preset_panel(
+                    ctx,
+                    drafts,
+                    active_kind,
+                    sel_ws,
+                    sel_tab,
+                    sel_pane,
+                    editing,
+                    selected_node,
+                    surface_cfg,
+                    toasts,
+                    &catalog,
+                    keybindings,
+                );
+            });
             if let Some(request) = surface_cfg
                 .as_mut()
                 .and_then(SurfaceCfg::take_browse_request)
@@ -328,8 +321,10 @@ impl View for PresetView {
                 active_workspace_id: 0,
                 pane_rects: Vec::new(),
                 surface_rects: Vec::new(),
-                active_tabs: Vec::new(),
                 active_tab_ids: Vec::new(),
+                workspace_rect: None,
+                surface_owners: Vec::new(),
+                tab_content_rects: Vec::new(),
             };
             toasts.draw(ctx, &empty_layout, false);
         });
@@ -343,19 +338,14 @@ impl View for PresetView {
             }
         }
 
-        let has_copy = full_output
-            .platform_output
-            .commands
-            .iter()
-            .any(|c| matches!(c, egui::OutputCommand::CopyText(_)));
-        if has_copy {
-            self.toasts.push_info(t("toast.copied"), ToastScope::Window);
+        self.base.finish_egui_frame(full_output);
+        if crate::clipboard::copy::copy_egui_text(
+            &mut self.base.gpu,
+            &mut self.clipboard,
+            &mut self.toasts,
+        ) {
             self.mark_dirty();
         }
-
-        self.base
-            .gpu
-            .finish_egui_frame(&self.base.winit, full_output);
 
         if !self.shown {
             self.base.winit.set_visible(true);
@@ -383,5 +373,52 @@ fn reconcile_browse(
         chooser.cancel();
         chooser.take_outcome("preset.field");
         *pending = None;
+    }
+}
+
+impl PresetView {
+    /// 창 이벤트 하나. 편집 키 판정이 가져간 이벤트는 egui와 창 자체 처리 모두 건너뛰고, 보류가 풀리면
+    /// `replay_edit_keys`로 다시 온다. `judged`는 그때 원래 키가 판정받은 편집이다.
+    fn handle_judged_event(
+        &mut self,
+        event: WindowEvent,
+        judged: Option<crate::adapters::ui::input::edit_key::EditKey>,
+    ) -> ViewAction {
+        // RedrawRequested 를 egui 에 넘기면 항상 repaint=true → mark_dirty →
+        // request_redraw → RedrawRequested 무한 루프(busy-loop)가 된다. 렌더는
+        // 아래 RedrawRequested arm 이 담당하므로 egui input 으로 넘기지 않는다.
+        let to_egui = !matches!(&event, WindowEvent::RedrawRequested);
+        crate::view::judged_window_event(
+            self,
+            event,
+            judged,
+            to_egui,
+            crate::view::judged_event::WindowOwn::plain(Self::own_event),
+            Self::window_input,
+        )
+    }
+
+    /// 편집 키 판정과 egui를 지난 이벤트의 창 자체 처리.
+    fn own_event(&mut self, event: WindowEvent) -> ViewAction {
+        match event {
+            WindowEvent::CloseRequested => {
+                return ViewAction::Close;
+            }
+            WindowEvent::Resized(size) => {
+                self.base.gpu.resize(size);
+                self.mark_dirty();
+            }
+            WindowEvent::RedrawRequested => {
+                self.render();
+            }
+            WindowEvent::CursorMoved { .. } => {
+                self.mark_dirty();
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                self.base.state.modifiers = m.state();
+            }
+            _ => {}
+        }
+        ViewAction::None
     }
 }

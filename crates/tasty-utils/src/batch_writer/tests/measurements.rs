@@ -77,8 +77,10 @@ fn manual_clock_separates_batch_wait_executor_time_and_retry_backoff() {
         "both coalesced requests are in flight"
     );
     gate.open();
+    // 분포 기록은 표본 수·합·최댓값·구간을 차례로 올리므로 단정할 필드가 모두 찰 때까지 기다린다.
     eventually("batch measured", || {
-        handle.stats().batch_execution.samples == 1
+        let b = handle.stats().batch_execution;
+        b.samples == 1 && b.sum_us != 0 && b.max_us != 0 && b.counts.iter().sum::<u64>() == 1
     });
     let stats = handle.stats();
     assert_eq!(
@@ -171,7 +173,11 @@ fn abandoned_receipt_keeps_pending_age_until_terminal_unknown_outcome() {
         (1, 10, Some(5000))
     );
     rig.gate.open();
-    eventually("completion", || rig.handle.stats().completed_unknown == 1);
+    // 종결 수는 결과 칸이 예산을 돌려주기 전에 오르므로 held_items까지 기다린다.
+    eventually("completion", || {
+        let s = rig.handle.stats();
+        s.completed_unknown == 1 && s.held_items == 0
+    });
     let stats = rig.handle.stats();
     assert_eq!(
         (
@@ -216,8 +222,9 @@ fn independent_results_and_caught_executor_panic_have_distinct_terminal_counts()
     rig.probe.script.lock().unwrap().push_back(Script::Panic);
     let lost = rig.handle.submit(req(5)).unwrap();
     rig.clock.advance(Duration::from_millis(2));
-    eventually("lost", || rig.handle.stats().completed_lost == 1);
-    assert!(matches!(lost.try_take(), Some(Completion::Lost)));
+    // 종결 수는 결과 칸이 채워지기 전에 오르므로 결과를 먼저 기다린다.
+    assert!(matches!(lost.wait_timeout(WAIT), Some(Completion::Lost)));
+    assert_eq!(rig.handle.stats().completed_lost, 1);
     assert_eq!(rig.handle.stats().executor_execution.samples, 2);
     drop(receipts);
     eventually("join", || rig.writer.poll_shutdown() == 0);

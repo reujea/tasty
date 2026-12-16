@@ -4,15 +4,21 @@
  * - Ordered path: the UI arms a bound key (nonce, key code, modifiers) and lets the key
  *   enter WebKit's input queue. A native capture keydown listener on every document matches the armed
  *   key in input order, cancels its default action and later propagation, and tells the view whether
- *   that document has a range selection. The UI then runs the editing command. The listener is native,
+ *   the command has the selection and editable target it requires. The UI then runs the editing command. The listener is native,
  *   so it works while page scripts are disabled and never runs page script.
  * - Claimed keys: every armed combination stays claimed until the UI unclaims it. A claimed key that
- *   matches no live arm is cancelled without a command, so a bound Copy never falls through to the
- *   engine's empty copy.
+ *   matches no live arm is cancelled without a command. A bound Copy or Cut that finds no range
+ *   selection does not act, so it is not cancelled and reaches the engine default and the page.
+ * - Overflow: too many waiting arms close the page until a reopen key of the current closure reaches the
+ *   listener (edit_arms.h); the extension takes such a key from any source. The UI sends one behind every
+ *   key sent before it. Then the view is told the page accepts arms again.
  * - Direct query: for commands the host starts without a key, the UI asks for the focused frame's
  *   selection.
- * Messages carry only nonces, the page id, key codes, modifier bits and one boolean, never content. Contract: docs/design/systems/webview.md, editing actions section. */
+ * Messages carry only nonces, the page id, key codes, modifier bits, one boolean and the page's closure count,
+ * never content. Contract: docs/design/systems/webview.md, editing actions section. */
 #include <webkit2/webkit-web-extension.h>
+
+#include "edit_arms.h"
 
 #define QUERY_NAME "tasty-selection-query"
 #define REPLY_NAME "tasty-selection-reply"
@@ -21,13 +27,9 @@
 #define UNCLAIM_NAME "tasty-edit-unclaim"
 #define KEY_NAME "tasty-edit-key"
 #define READY_NAME "tasty-edit-ready"
+#define REOPEN_NAME "tasty-edit-reopen"
 #define STATE_KEY "tasty-edit-state"
 #define INSTALLED_KEY "tasty-edit-installed"
-/* At most this many arms wait. One more arm overflows the page: every waiting arm is dropped and no
- * arm is accepted again while this page lives (a document load does not reset it). Claims stay, so
- * every claimed key is still cancelled without a command and none can take a later arm. */
-#define MAX_ARMS 64
-
 /* Modifier bits shared with selection.rs, compared exactly. The UI adds GDK META_MASK to keys with
  * Super, Hyper or MOD4 before WebKit sees them, so DOM metaKey reports those modifiers. */
 #define MOD_CTRL 1u
@@ -40,52 +42,30 @@
  * the GDK keyval, so no key text crosses the message boundary. */
 #define IDENTIFIER_KEY 0x800000u
 
-typedef struct {
-    guint64 nonce;
-    guint key_code;
-    guint mods;
-} Arm;
-
-typedef struct {
-    GQueue arms;
-    /* (key_code << 8 | mods) of claimed combinations. */
-    GHashTable *claims;
-    gboolean overflowed;
-} State;
-
 static void
 free_state(gpointer data)
 {
-    State *state = data;
-    g_queue_clear_full(&state->arms, g_free);
-    g_hash_table_destroy(state->claims);
-    g_free(state);
+    edit_arms_clear(data);
+    g_free(data);
 }
 
-static State *
+static EditArms *
 state_of(WebKitWebPage *page)
 {
-    State *state = g_object_get_data(G_OBJECT(page), STATE_KEY);
+    EditArms *state = g_object_get_data(G_OBJECT(page), STATE_KEY);
     if (!state) {
-        state = g_new0(State, 1);
-        g_queue_init(&state->arms);
-        state->claims = g_hash_table_new(g_direct_hash, g_direct_equal);
+        state = g_new0(EditArms, 1);
+        edit_arms_init(state);
         g_object_set_data_full(G_OBJECT(page), STATE_KEY, state, free_state);
     }
     return state;
 }
 
-static gpointer
-combo(guint key_code, guint mods)
-{
-    return GUINT_TO_POINTER((key_code << 8) | mods);
-}
-
 G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 /* WebKitDOM is deprecated since 2.40 but is the only API that needs neither page scripts nor the
  * window-object-cleared signal, which is not emitted while scripts are disabled. */
-static gboolean
-has_range(WebKitDOMDocument *doc)
+static WebKitDOMDocument *
+focused_document(WebKitDOMDocument *doc)
 {
     /* The focused frame decides: follow active frames down to the document that has focus. A frame
      * whose document is out of reach has no confirmed range. Frame nesting is finite. */
@@ -98,8 +78,46 @@ has_range(WebKitDOMDocument *doc)
         else
             break;
         if (!doc)
-            return FALSE;
+            return NULL;
     }
+    return doc;
+}
+
+static gboolean
+editable(WebKitDOMDocument *doc)
+{
+    doc = focused_document(doc);
+    if (!doc)
+        return FALSE;
+    WebKitDOMElement *element = webkit_dom_document_get_active_element(doc);
+    if (!element)
+        return FALSE;
+    if (WEBKIT_DOM_IS_HTML_TEXT_AREA_ELEMENT(element)) {
+        WebKitDOMHTMLTextAreaElement *field = WEBKIT_DOM_HTML_TEXT_AREA_ELEMENT(element);
+        return !webkit_dom_html_text_area_element_get_disabled(field)
+            && !webkit_dom_html_text_area_element_get_read_only(field);
+    }
+    if (WEBKIT_DOM_IS_HTML_INPUT_ELEMENT(element)) {
+        WebKitDOMHTMLInputElement *field = WEBKIT_DOM_HTML_INPUT_ELEMENT(element);
+        if (webkit_dom_html_input_element_get_disabled(field)
+            || webkit_dom_html_input_element_get_read_only(field))
+            return FALSE;
+        gchar *type = webkit_dom_html_input_element_get_input_type(field);
+        const gchar *types[] = {"text","search","email","tel","url","password","number",NULL};
+        gboolean text = type && g_strv_contains(types, type);
+        g_free(type);
+        return text;
+    }
+    return WEBKIT_DOM_IS_HTML_ELEMENT(element)
+        && webkit_dom_html_element_get_is_content_editable(WEBKIT_DOM_HTML_ELEMENT(element));
+}
+
+static gboolean
+has_range(WebKitDOMDocument *doc)
+{
+    doc = focused_document(doc);
+    if (!doc)
+        return FALSE;
     WebKitDOMDOMWindow *window = webkit_dom_document_get_default_view(doc);
     if (!window)
         return FALSE;
@@ -113,25 +131,6 @@ has_range(WebKitDOMDocument *doc)
     g_free(type);
     g_object_unref(selection);
     return range;
-}
-
-/* Takes the oldest arm for this key. Arms are answered in input order: an arm the UI has since
- * invalidated still consumes its own queued key, and the UI drops that reply, so a newer arm is never
- * taken by an older key. Arms ahead of the match belong to keys a page stopped before this listener
- * and are dropped. */
-static Arm *
-take_arm(State *state, guint key_code, guint mods)
-{
-    for (GList *l = state->arms.head; l; l = l->next) {
-        Arm *arm = l->data;
-        if (arm->key_code == key_code && arm->mods == mods) {
-            Arm *ahead;
-            while ((ahead = g_queue_peek_head(&state->arms)) != arm)
-                g_free(g_queue_pop_head(&state->arms));
-            return g_queue_pop_head(&state->arms);
-        }
-    }
-    return NULL;
 }
 
 static guint
@@ -153,7 +152,7 @@ static void
 on_keydown(WebKitDOMEventTarget *target, WebKitDOMEvent *event, gpointer data)
 {
     WebKitWebPage *page = data;
-    State *state = state_of(page);
+    EditArms *state = state_of(page);
     if (!WEBKIT_DOM_IS_KEYBOARD_EVENT(event))
         return;
     WebKitDOMKeyboardEvent *key = WEBKIT_DOM_KEYBOARD_EVENT(event);
@@ -166,18 +165,25 @@ on_keydown(WebKitDOMEventTarget *target, WebKitDOMEvent *event, gpointer data)
         key_code = identifier_key(key);
     if (key_code == 0)
         return;
-    if (!g_hash_table_contains(state->claims, combo(key_code, mods)))
+    Arm *arm = NULL;
+    EditKey matched = edit_arms_key(state, key_code, mods, &arm);
+    if (matched == EDIT_KEY_NOT_CLAIMED)
         return;
-    /* A claimed edit key belongs to Tasty: the engine default does not run, and page handlers after
-     * the document capture phase do not see it, so they cannot change the selection before the
-     * command runs. */
-    webkit_dom_event_prevent_default(event);
-    webkit_dom_event_stop_propagation(event);
-    Arm *arm = take_arm(state, key_code, mods);
+    WebKitDOMDocument *doc = WEBKIT_DOM_IS_DOCUMENT(target) ? WEBKIT_DOM_DOCUMENT(target) : NULL;
+    gboolean applicable = arm && doc && (!arm->needs_range || has_range(doc))
+        && (!arm->needs_editor || editable(doc));
+    if (edit_arms_cancels(matched, arm, applicable)) {
+        webkit_dom_event_prevent_default(event);
+        webkit_dom_event_stop_propagation(event);
+    }
+    if (matched == EDIT_KEY_REOPENED) {
+        /* Sent while this keydown is handled, before the next key: every later bound key is armed anew. */
+        GVariant *reopen = g_variant_new("(tu)", webkit_web_page_get_id(page), state->closures);
+        webkit_web_page_send_message_to_view(page, webkit_user_message_new(REOPEN_NAME, reopen), NULL, NULL, NULL);
+    }
     if (!arm)
         return;
-    gboolean range = WEBKIT_DOM_IS_DOCUMENT(target) && has_range(WEBKIT_DOM_DOCUMENT(target));
-    GVariant *params = g_variant_new("(ttb)", arm->nonce, webkit_web_page_get_id(page), range);
+    GVariant *params = g_variant_new("(ttb)", arm->nonce, webkit_web_page_get_id(page), applicable);
     g_free(arm);
     webkit_web_page_send_message_to_view(page, webkit_user_message_new(KEY_NAME, params), NULL, NULL, NULL);
 }
@@ -222,6 +228,53 @@ install_existing_frames(WebKitWebPage *page, WebKitDOMDocument *doc, const char 
     g_object_unref(frames);
 }
 
+/* Observe only the event outcome. Never read or serialize clipboard contents. */
+typedef struct {
+    WebKitWebPage *page;
+    WebKitDOMDocument *document;
+    WebKitDOMEvent *event;
+    gboolean cut;
+    guint64 document_id;
+} CopyEvent;
+
+static gboolean
+after_copy(gpointer data)
+{
+    CopyEvent *copy = data;
+    if (webkit_web_page_get_dom_document(copy->page) == copy->document
+        && webkit_dom_event_get_return_value(copy->event)) {
+        GVariant *params = g_variant_new("(ttb)", webkit_web_page_get_id(copy->page), copy->document_id, copy->cut);
+        webkit_web_page_send_message_to_view(copy->page,
+            webkit_user_message_new("tasty-copy-observed", params), NULL, NULL, NULL);
+    }
+    g_object_unref(copy->document);
+    g_object_unref(copy->event);
+    g_object_unref(copy->page);
+    g_free(copy);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+on_copy(WebKitDOMEventTarget *target, WebKitDOMEvent *event, gpointer data)
+{
+    WebKitWebPage *page = data;
+    WebKitDOMDocument *doc = webkit_web_page_get_dom_document(page);
+    if (!doc || !WEBKIT_DOM_IS_DOCUMENT(target) || !has_range(WEBKIT_DOM_DOCUMENT(target)))
+        return;
+    gchar *name = webkit_dom_event_get_event_type(event);
+    gboolean cut = g_strcmp0(name, "cut") == 0;
+    g_free(name);
+    if (cut && !editable(WEBKIT_DOM_DOCUMENT(target)))
+        return;
+    CopyEvent *copy = g_new0(CopyEvent, 1);
+    copy->page = g_object_ref(page);
+    copy->document = g_object_ref(doc);
+    copy->event = g_object_ref(event);
+    copy->cut = cut;
+    copy->document_id = state_of(page)->document_id;
+    g_idle_add(after_copy, copy);
+}
+
 /* Adds the listeners to one document once. */
 static void
 install(WebKitWebPage *page, WebKitDOMDocument *doc)
@@ -234,6 +287,10 @@ install(WebKitWebPage *page, WebKitDOMDocument *doc)
      * in the capture phase. */
     webkit_dom_event_target_add_event_listener_with_closure(
         target, "keydown", g_cclosure_new(G_CALLBACK(on_keydown), page, NULL), TRUE);
+    webkit_dom_event_target_add_event_listener_with_closure(
+        target, "copy", g_cclosure_new(G_CALLBACK(on_copy), page, NULL), TRUE);
+    webkit_dom_event_target_add_event_listener_with_closure(
+        target, "cut", g_cclosure_new(G_CALLBACK(on_copy), page, NULL), TRUE);
     /* load does not bubble; the capture phase on the document sees a child frame's load. */
     webkit_dom_event_target_add_event_listener_with_closure(
         target, "load", g_cclosure_new(G_CALLBACK(on_frame_load), page, NULL), TRUE);
@@ -258,7 +315,7 @@ on_document_loaded(WebKitWebPage *page, G_GNUC_UNUSED gpointer data)
     ensure(page, doc);
     /* Arms stay: a key armed before this document may still be queued and must consume its own arm
      * (the UI drops that reply). Claims stay too: they follow the bindings. */
-    GVariant *params = g_variant_new("(t)", webkit_web_page_get_id(page));
+    GVariant *params = g_variant_new("(tt)", webkit_web_page_get_id(page), ++state_of(page)->document_id);
     webkit_web_page_send_message_to_view(page, webkit_user_message_new(READY_NAME, params), NULL, NULL, NULL);
 }
 
@@ -267,27 +324,20 @@ on_message(WebKitWebPage *page, WebKitUserMessage *message, G_GNUC_UNUSED gpoint
 {
     const char *name = webkit_user_message_get_name(message);
     GVariant *params = webkit_user_message_get_parameters(message);
-    State *state = state_of(page);
+    EditArms *state = state_of(page);
     if (g_strcmp0(name, ARM_NAME) == 0) {
         Arm arm = {0};
-        if (!params || !g_variant_is_of_type(params, G_VARIANT_TYPE("(tuu)")))
+        if (!params || !g_variant_is_of_type(params, G_VARIANT_TYPE("(tuubb)")))
             return FALSE;
-        g_variant_get(params, "(tuu)", &arm.nonce, &arm.key_code, &arm.mods);
+        g_variant_get(params, "(tuubb)", &arm.nonce, &arm.key_code, &arm.mods, &arm.needs_range, &arm.needs_editor);
         /* The arm arrives before its key, so every frame document that exists now, including one whose
          * frame is still loading, has the listener before the key is dispatched. */
         WebKitDOMDocument *doc = webkit_web_page_get_dom_document(page);
         if (doc)
             ensure(page, doc);
-        /* Claim first, so a refused key is cancelled rather than reaching the engine's empty copy. */
-        g_hash_table_add(state->claims, combo(arm.key_code, arm.mods));
-        if (!state->overflowed && g_queue_get_length(&state->arms) >= MAX_ARMS) {
-            state->overflowed = TRUE;
-            g_queue_clear_full(&state->arms, g_free);
-        }
-        gboolean accepted = !state->overflowed;
-        if (accepted)
-            g_queue_push_tail(&state->arms, g_memdup2(&arm, sizeof arm));
-        GVariant *reply = g_variant_new("(ttb)", arm.nonce, webkit_web_page_get_id(page), accepted);
+        gboolean accepted = edit_arms_arm(state, &arm);
+        /* A refused arm tells which closure refused it, so the UI sends that closure's reopen key. */
+        GVariant *reply = g_variant_new("(ttbu)", arm.nonce, webkit_web_page_get_id(page), accepted, state->closures);
         webkit_user_message_send_reply(message, webkit_user_message_new(ARMED_NAME, reply));
         return TRUE;
     }
@@ -295,7 +345,7 @@ on_message(WebKitWebPage *page, WebKitUserMessage *message, G_GNUC_UNUSED gpoint
         guint key_code = 0, mods = 0;
         if (params && g_variant_is_of_type(params, G_VARIANT_TYPE("(uu)"))) {
             g_variant_get(params, "(uu)", &key_code, &mods);
-            g_hash_table_remove(state->claims, combo(key_code, mods));
+            edit_arms_unclaim(state, key_code, mods);
         }
         webkit_user_message_send_reply(message, webkit_user_message_new(UNCLAIM_NAME, NULL));
         return TRUE;

@@ -1,6 +1,8 @@
 use crate::app::plugin_display::PluginDisplay;
+use crate::app::webview_sync::key_release::{Bindings, publish_before_gtk_pump};
 use crate::runtime::engine_read::EngineRead;
 use crate::view::ui::View;
+use tasty_presets::PresetKind;
 
 use super::MainView;
 
@@ -57,6 +59,22 @@ pub(crate) fn host_window_has_os_focus(
     winit_focused || webview_holds()
 }
 
+/// 이 프레임에 키 포커스를 가진 surface를 사용자가 본 것으로 알리는 효과. 효과는 그 surface의 강조를 지우고
+/// (`window_focused`일 때) 고아 soft 점유를 정리한다. 키를 가진 팝업 아래나 무대 중에는 키 포커스 surface가 없어
+/// 효과도 없다. 대상은 프레임 값(`frame_key_focus`)이라 같은 프레임의 칠하기와 같다.
+pub(crate) fn focus_observed_effect(
+    state: &crate::state::MainViewState,
+    engine: &EngineRead<'_>,
+    window_focused: bool,
+) -> Option<crate::app::frame_effect::InputEffect> {
+    let sid = state.frame_key_focus()?;
+    let target = crate::runtime::surface_binding::SurfaceBinding::capture(engine, sid)?;
+    Some(crate::app::frame_effect::InputEffect::FocusObserved {
+        target,
+        window_focused,
+    })
+}
+
 /// 포커스 회수 대상으로 남길 surface인지. 닫힌 surface의 webview는 같은 프레임 뒤에서
 /// 제거되므로 map에 남아 있어도 이번 프레임의 HTML surface 목록에 없으면 제외한다.
 pub(crate) fn webview_release_candidate_is_live(
@@ -91,7 +109,17 @@ pub(crate) fn take_hidden_webview_focus_targets(
 }
 
 impl MainView {
-    pub(crate) fn prepare_redraw(&mut self, engine: &EngineRead<'_>) {
+    pub(crate) fn prepare_redraw(&mut self, engine: &EngineRead<'_>, rescaled: bool) {
+        #[cfg(target_os = "linux")]
+        if let (Some(pointer), Some(hover)) = (&self.xdnd_pointer, self.state.drop_hover.as_mut())
+            && let Some(pos) = pointer.position()
+            && hover.cursor != Some(pos)
+        {
+            hover.cursor = Some(pos);
+            self.base.state.dirty = true;
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        self.refresh_drop_position();
         self.state.reconcile_presentation(engine);
         // 열기 요청은 render_if_dirty 전에 소비해야 한다. egui가 이번 프레임에 만든
         // 요청이 다음 프레임까지 남아 키·마우스 차단과 Escape 취소에 사용되기 때문이다.
@@ -103,7 +131,10 @@ impl MainView {
 
         // PTY 출력과 TerminalEvent 처리는 AppEvent::TerminalOutput에서 수행한다.
 
-        self.resync_scale_factor(engine);
+        // 이번 프레임의 배치를 먼저 정한다. PTY 격자, 기본 격자, 입력 준비, 렌더가 모두 이 배치를 읽는다.
+        self.resync_default_grid(engine, rescaled);
+        self.sync_window_drawn();
+        self.cancel_hidden_drags(engine);
 
         // 레이아웃 변경에 맞춰 터미널 크기를 갱신한다. 무대 중에는 원본 grid를
         // 보존하고 무대를 나온 뒤 현재 영역에 맞춘다.
@@ -121,14 +152,16 @@ impl MainView {
         &mut self,
         engine: &EngineRead<'_>,
         _plugin_manager: Option<PluginDisplay<'_>>,
+        bound: &Bindings,
     ) {
         // 무대가 draw 중 닫힐 수 있으므로 렌더 뒤 OS 전체화면 상태를 맞춘다.
         self.sync_window_fullscreen();
 
         self.dispatch_pending_command_palette(engine);
+        self.run_held_view_actions(engine);
 
         // 닫힌 메뉴의 후처리를 먼저 마쳐 새 메뉴 요청을 처리할 수 있게 한다.
-        self.poll_pending_native_menu(engine);
+        self.poll_pending_native_menu(engine, bound);
 
         // Process pending native context menu (after egui frame, before webview sync)
         self.process_pending_native_menu(engine);
@@ -139,8 +172,14 @@ impl MainView {
         self.process_pending_file_drops(engine);
 
         self.poll_outbound_drag(engine);
+        self.recheck_resize_cursor();
 
-        if self.base.state.dirty && self.base.surface_ready() {
+        // 그리기 중 키 포커스가 옮겨 갔으면(덮는 팝업의 정규화, 그리기 중 연 팝업 등) 모든 소비자가 함께 바뀌도록
+        // 다음 프레임을 그린다.
+        if self.state.key_focus_moved_since_frame(engine) {
+            self.base.state.dirty = true;
+        }
+        if self.base.state.dirty && self.base.ready_to_draw() {
             self.base.winit.request_redraw();
         }
     }
@@ -163,7 +202,7 @@ impl MainView {
         }
 
         // 무대를 열던 중의 조합 문자는 PTY로 보내지 않고 버린다.
-        if self.ime_preedit.is_some() {
+        if self.presentation.ime_preedit.is_some() {
             self.clear_ime_preedit(engine);
         }
 
@@ -188,50 +227,35 @@ impl MainView {
     /// settings/plugins 모달 오픈 요청 dispatch. `ui.rs`가 `state.settings_open_requested`/
     /// `state.plugins_open`을 true로 세팅하면 여기서 소비해 `AppEvent`로 변환한다.
     fn dispatch_pending_modal_opens(&mut self) {
-        // Check if settings button was clicked (ui.rs sets state.settings_open_requested = true)
-        if self.state.settings_open_requested {
-            self.state.settings_open_requested = false;
+        // 그리기(ui.rs)가 남긴 요청을 프레임 키 포커스를 채우기 전에 꺼낸다(`take_modal_open_requests`).
+        let requests = self.state.take_modal_open_requests();
+        if requests.settings {
             crate::shortcuts::send_app_event(&self.proxy, crate::AppEvent::OpenSettings);
         }
-        // Same flow for plugins modal.
-        if self.state.plugins_open {
-            self.state.plugins_open = false;
+        if requests.plugins {
             crate::shortcuts::send_app_event(&self.proxy, crate::AppEvent::OpenPlugins);
         }
     }
 
-    /// Re-sync scale factor before render — macOS may not fire
-    /// ScaleFactorChanged reliably during monitor hot-swap or sleep/wake.
-    fn resync_scale_factor(&mut self, engine: &crate::runtime::engine_read::EngineRead<'_>) {
-        if self.base.gpu.sync_scale_factor(&self.base.winit) {
-            let new_size = self.base.winit.inner_size();
-            self.base.gpu.resize(new_size);
-            // 무대 중에는 swapchain만 창 크기에 맞추고 기본 grid 갱신은 종료 후로 미룬다.
-            if self.state.fullscreen_stage_active() {
-                self.state.stage_deferred_grid_resync = true;
-            } else {
-                self.apply_grid_resync(engine);
-            }
-            // Schedule another redraw to verify scale factor has stabilized.
-            self.base.state.dirty = true;
-        } else if self.state.stage_deferred_grid_resync && !self.state.fullscreen_stage_active() {
-            // 무대를 나온 첫 프레임 — 보류했던 갱신을 여기서 소진한다.
-            self.state.stage_deferred_grid_resync = false;
-            self.apply_grid_resync(engine);
+    /// 이번 프레임 배치를 정하고 새 터미널의 기본 grid를 다시 정할 사유를 모아 한 프레임에 한 번만 갱신한다
+    /// (`MainViewState::settle_frame_grid`). 사유는 OS 배율 변경(`rescaled` — macOS는 모니터 교체·잠자기 뒤
+    /// ScaleFactorChanged를 놓칠 수 있어 렌더 전에 다시 맞춘다)과 배치 변경이다. 기본 grid는 새 배치의 작업 영역을
+    /// 셀로 나눈 값이다.
+    fn resync_default_grid(&mut self, engine: &EngineRead<'_>, rescaled: bool) {
+        let gpu = &self.base.gpu;
+        let resync = self
+            .state
+            .settle_frame_grid(engine.settings, rescaled, |layout| {
+                gpu.grid_size_for_rect(&super::terminal_rect_of(gpu, layout))
+            });
+        if resync == Some(true) {
+            // 무대를 나온 첫 프레임이다.
             self.base.state.dirty = true;
         }
-    }
-
-    /// 현재 창/스케일 기준으로 신규 터미널의 기본 grid(cols/rows)를 갱신한다.
-    fn apply_grid_resync(&mut self, _engine: &crate::runtime::engine_read::EngineRead<'_>) {
-        let terminal_rect = self.compute_terminal_rect();
-        let (cols, rows) = self.base.gpu.grid_size_for_rect(&terminal_rect);
-        self.state.dispatch_intent(
-            crate::intent::Intent::Frame(
-                crate::app::frame_effect::GeometryEffect::DefaultGrid { cols, rows }.into(),
-            )
-            .from_user_shortcut("grid-resize"),
-        );
+        if rescaled {
+            // Schedule another redraw to verify scale factor has stabilized.
+            self.base.state.dirty = true;
+        }
     }
 
     /// dirty일 때 입력·mesh 중계와 GPU 렌더링, full 재전송 요청을 처리한다.
@@ -244,33 +268,22 @@ impl MainView {
         if !self.base.state.dirty {
             return;
         }
+        // 이 프레임의 그리기·강조 해제·mesh 전송이 읽는 키 포커스 값을 첫 소비자보다 먼저 정한다.
+        self.state.refresh_frame_key_focus(engine);
         // App drains these outputs before drawing this frame, including an otherwise idle
         // terminal. Fullscreen stage rendering must not acknowledge hidden terminal content.
-        if !self.state.fullscreen_stage_active()
-            && let Some(sid) = self.state.focused_surface_id(engine)
-            && let Some(target) =
-                crate::runtime::surface_binding::SurfaceBinding::capture(engine, sid)
-        {
-            // 포커스 surface는 포커스 pane과 현재 workspace의 것이다. 창까지 OS 포커스를
-            // 가져야 사용자가 실제로 본 것으로 보고 attention을 지운다.
-            let window_focused = host_window_has_os_focus(self.base.state.focused, || {
-                self.webviews.values().any(|wv| wv.holds_keyboard_focus())
-            });
+        let window_focused = host_window_has_os_focus(self.base.state.focused, || {
+            self.webviews.values().any(|wv| wv.holds_keyboard_focus())
+        });
+        if let Some(effect) = focus_observed_effect(&self.state, engine, window_focused) {
             self.state.dispatch_intent(
-                crate::intent::Intent::Frame(
-                    crate::app::frame_effect::InputEffect::FocusObserved {
-                        target,
-                        window_focused,
-                    }
-                    .into(),
-                )
-                .from_user_menu("render-focus"),
+                crate::intent::Intent::Frame(effect.into()).from_user_menu("render-focus"),
             );
         }
         // Reconcile composition for every displayed content source, including
         // global PTY wakes, direct parser injection and attach mirrors.
         self.recalc_ime_preedit_anchor(engine);
-        self.update_ime_cursor_area(&engine.as_ref());
+        self.egui_mesh_ime_cursor_area = None;
         // 불변 차용 전에 plugin에 크기·배율·입력을 보내고 회신한 mesh를 합성한다.
         if let Some(mgr) = plugin_manager {
             self.forward_egui_mesh_context(engine, mgr);
@@ -278,64 +291,145 @@ impl MainView {
         // attach mesh mirror surface — 위와 동형이되 목적지가 원격이라
         // PluginManager 가 필요 없다(로컬에 plugin 프로세스가 없다).
         self.forward_attach_mesh_context(engine);
+        self.update_ime_cursor_area(&engine.as_ref());
     }
 
-    pub(crate) fn render_if_dirty(
+    pub(crate) fn prepare_surface_frame(
         &mut self,
+        surface: Option<crate::gpu::NativeSurface>,
         engine: &EngineRead<'_>,
         plugin_manager: Option<PluginDisplay<'_>>,
-    ) {
-        if !self.base.state.dirty || !self.base.surface_ready() {
-            return;
+    ) -> Option<Result<crate::gpu::PreparedFrame, wgpu::SurfaceError>> {
+        let Some(surface) = surface else {
+            self.state.finish_frame_key_focus(engine, false);
+            return None;
+        };
+        self.state.ensure_frame_key_focus(engine);
+        #[cfg(debug_assertions)]
+        {
+            self.state.banners.owner_window = Some(self.base.winit.id().into());
         }
-        // Preparation and drawing share the same dirty frame. Consume it only after
-        // this final admission check, so prepare_render_inputs cannot skip the draw.
+        self.state.toasts.keyed_pages.clear();
+        if self.state.toasts.has_cards() && !self.webviews.is_empty() {
+            let scale = self.base.gpu.scale_factor();
+            let work_area = self.compute_terminal_rect();
+            for (&sid, webview) in &self.webviews {
+                if let Some(rect) =
+                    self.state
+                        .surface_rect_by_id(engine.core, sid, work_area, scale)
+                    && webview.receives_keyboard_input()
+                {
+                    let mut page = crate::adapters::ui::to_egui_rect(rect, scale);
+                    if let Some(inset) = self.state.html_content_insets.get(&sid) {
+                        page.min.y += inset.value();
+                    }
+                    if page.is_positive() {
+                        self.state.toasts.keyed_pages.push(page);
+                    }
+                }
+            }
+        }
         self.base.begin_surface_frame();
-        self.submit_gpu_frame(engine, plugin_manager);
-        self.drain_full_texture_requests(engine);
-    }
-
-    /// 실제 GPU 프레임 제출 + surface 에러 분기 처리.
-    fn submit_gpu_frame(
-        &mut self,
-        engine: &EngineRead<'_>,
-        plugin_manager: Option<PluginDisplay<'_>>,
-    ) {
+        if self.state.dialogs.remote_row_popup.take_dropped() {
+            self.hovered_link = None;
+        }
+        let picker_open =
+            crate::adapters::ui::popup::file_handler_picker::open_pickers(&self.state)
+                .next()
+                .is_some();
+        crate::adapters::ui::link_remote_tip::sync(
+            &mut self.state.link_remote_tip,
+            self.hovered_link
+                .as_ref()
+                .filter(|_| !picker_open)
+                .and_then(|h| h.remote_tip.as_ref().map(|tip| (h.surface_id, tip))),
+            std::time::Instant::now(),
+        );
+        if let (Some(tip), Some(link)) = (&mut self.state.link_remote_tip, &self.hovered_link) {
+            tip.reconnecting = engine
+                .mirror_location_of(link.surface_id)
+                .is_some_and(|location| location.reconnecting);
+        }
         let link_hover = self
             .hovered_link
             .as_ref()
             .map(|h| (h.surface_id, &h.highlight));
-        let active_sel = self.active_text_selection();
-        let vi_cursor = self.vi_copy.as_ref().map(|v| (v.surface_id, v.cursor));
-        match self.base.gpu.render(
+        Some(self.base.gpu.prepare_frame(
+            surface,
             &mut self.state,
             engine,
             &self.base.winit,
-            self.ime_preedit.as_ref(),
-            active_sel.as_ref(),
-            vi_cursor,
             link_hover,
             plugin_manager,
-        ) {
-            Ok(()) => {
+        ))
+    }
+
+    pub(crate) fn submit_gpu_frame(
+        &mut self,
+        frame: Result<crate::gpu::PreparedFrame, wgpu::SurfaceError>,
+    ) -> bool {
+        let shown = match frame {
+            Ok(frame) => {
+                let active_sel = self.active_text_selection();
+                let vi_cursor = self
+                    .presentation
+                    .selection
+                    .vi
+                    .as_ref()
+                    .map(|v| (v.surface_id, v.cursor));
+                let link_hover = self
+                    .hovered_link
+                    .as_ref()
+                    .map(|h| (h.surface_id, &h.highlight));
+                self.base.gpu.submit_frame(
+                    &mut self.state,
+                    &self.base.winit,
+                    frame,
+                    active_sel.as_ref(),
+                    vi_cursor,
+                    self.presentation.ime_preedit.as_ref(),
+                    link_hover,
+                );
                 self.base.surface_presented();
                 // 실제 present에 성공한 첫 시각만 부팅 계측에 기록한다.
                 crate::boot::trace::mark_first_paint();
-                if self.base.gpu.take_terminal_cursor_restore_pending() {
+                if self.base.gpu.take_redraw_requests(self.state.window_drawn) {
                     self.base.state.dirty = true;
                 }
+                true
             }
             Err(e @ (wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated)) => {
                 self.base.gpu.reconfigure(self.base.winit.inner_size());
-                self.base.surface_failed(&e);
+                self.report_surface_error(&e);
+                false
             }
             Err(wgpu::SurfaceError::OutOfMemory) => {
                 self.base.state.repaint.cancel_surface_retry();
                 tracing::error!("GPU out of memory");
                 crate::crash_report::record_error("GPU out of memory");
+                false
             }
-            Err(e) => self.base.surface_failed(&e),
+            Err(e) => {
+                self.report_surface_error(&e);
+                false
+            }
+        };
+        self.copy_egui_text();
+        shown
+    }
+
+    fn report_surface_error(&mut self, error: &wgpu::SurfaceError) {
+        if self.base.surface_failed() {
+            let message = format!("surface error: {error}; delayed retry scheduled");
+            tracing::warn!("{message}");
+            crate::crash_report::record_error(&message);
         }
+    }
+
+    pub(crate) fn finish_surface_frame(&mut self, engine: &EngineRead<'_>, shown: bool) {
+        self.state.finish_frame_key_focus(engine, shown);
+        self.state.note_shown_key_focus(engine, shown);
+        self.drain_full_texture_requests(engine);
     }
 
     /// egui-mesh(로컬 plugin 대상) + attach mesh mirror(원격 대상) full 재전송
@@ -394,44 +488,39 @@ impl MainView {
     /// 팝업이 닫힌 뒤 팔레트 명령을 실행한다.
     /// 호스트 명령은 여기서 실행하고 plugin 명령은 App의 처리 큐에 넣는다.
     fn dispatch_pending_command_palette(&mut self, engine: &EngineRead<'_>) {
-        if let Some(cmd) = self.state.command_palette.pending_run.take() {
+        if let Some((cmd, command_target)) = self.state.command_palette.pending_run.take() {
+            let target = command_target.surface;
             match cmd {
                 crate::state::command_palette::PaletteCommand::Host { id, .. } => {
                     // 알 수 없는 action_id는 dispatch_action_by_id가 경고를 기록한다.
-                    self.dispatch_action_by_id(engine, id);
+                    if self.run_palette_surface_command(engine, id, target) {
+                        self.dispatch_action_by_id(engine, id, &command_target);
+                    }
                 }
                 crate::state::command_palette::PaletteCommand::Plugin {
                     plugin_id,
                     command_id,
                     ..
                 } => {
-                    self.state
-                        .pending_plugin_command_invokes
-                        .push((plugin_id, command_id));
+                    // pane·cwd 원본까지 Enter 때 정한 대상을 그대로 넘긴다. App 은 대상을 다시 고르지 않는다.
+                    self.state.pending_plugin_command_invokes.push((
+                        plugin_id,
+                        command_id,
+                        command_target,
+                    ));
                 }
             }
         }
     }
 
     /// 활성 워크스페이스의 각 패널에서 활성 탭에 속한 surface인지 확인한다.
-    /// 분할된 탭은 모든 leaf가 보인다. 숨겨진 surface의 출력도 읽되 redraw만 생략한다.
+    /// 숨겨진 surface의 출력도 읽되 redraw만 생략한다.
     pub(crate) fn is_surface_visible(
         &self,
         engine: &crate::runtime::engine_read::EngineRead<'_>,
         surface_id: u32,
     ) -> bool {
-        let Some(ws) = engine.workspace_at(self.state.active_workspace_index(engine)) else {
-            return false;
-        };
-        for pane_id in ws.pane_layout().all_pane_ids() {
-            if let Some(pane) = ws.pane_layout().find_pane(pane_id)
-                && let Some(tab) = pane.tabs.get(self.state.navigation.tab_index(pane))
-                && tab.contains_surface(surface_id)
-            {
-                return true;
-            }
-        }
-        false
+        self.state.shows_any_surface(engine, &[surface_id])
     }
 
     /// native 메뉴를 열고 결과를 cont에 전달한다.
@@ -450,15 +539,36 @@ impl MainView {
         // `x`/`y` 는 논리 좌표다. 플랫폼 백엔드가 그것을 **자기** 논리 좌표계로
         // 읽으므로, 두 좌표계의 배율이 같다는 전제가 성립해야 앵커가 맞는다.
         // Linux/GTK 에서만 그 둘의 출처가 갈린다(winit vs GDK) — 깨지면 경고한다.
-        warn_if_menu_anchor_scale_premise_broken(self.base.winit.scale_factor());
+
         #[cfg(debug_assertions)]
         super::debug_menu::answer_or_return!(self, engine, items, cont);
+        // TrackPopupMenu는 중첩 메시지 루프를 돈다.
+        #[cfg(windows)]
+        crate::host_api::webview::entering_nested_message_loop();
         match show_context_menu(self.base.winit.as_ref(), x as f64, y as f64, items) {
+            #[cfg(target_os = "linux")]
+            MenuOutcome::Unavailable => {
+                use crate::adapters::ui::fallback_menu::{ID, Menu};
+                let (menu, pos) = Menu::new(&self.base.gpu.egui_ctx, items, egui::pos2(x, y));
+                self.state.dialogs.fallback_menu = Some(menu);
+                let req = crate::intent::OpenRequest::new(
+                    ID,
+                    crate::model::popup_kind::PopupScope::Window,
+                )
+                .at(pos)
+                .focused();
+                self.fallback_cont = Some(Box::new(cont));
+                self.state.dispatch_intent(
+                    crate::intent::UiIntent::OpenPopup(req).from_user_menu("fallback_menu"),
+                );
+                self.mark_dirty();
+            }
             MenuOutcome::Ready(result) => {
                 cont(self, engine, result);
                 self.mark_dirty();
             }
             MenuOutcome::Pending(handle) => {
+                warn_if_menu_anchor_scale_premise_broken(self.base.winit.scale_factor());
                 self.pending_menu = Some((handle, Box::new(cont)));
                 // 메뉴를 연 프레임만 그린다. 이후 폴링은 about_to_wait가 진행한다.
                 self.mark_dirty();
@@ -467,12 +577,32 @@ impl MainView {
     }
 
     /// 메뉴 결과를 비차단 조회하고 완료됐으면 후처리를 실행한다.
-    /// redraw에서는 새 메뉴 요청보다 먼저, 대기 중에는 8ms 주기로 호출한다.
-    pub(crate) fn poll_pending_native_menu(&mut self, engine: &EngineRead<'_>) {
+    /// redraw에서는 새 메뉴 요청보다 먼저, 대기 중에는 8ms 주기로 호출한다. 조회는 GTK 대기 이벤트를 비우므로 지금
+    /// 상태로 키 쥘 곳을 게시한 뒤 돈다(`key_release::publish_before_gtk_pump`).
+    pub(crate) fn poll_pending_native_menu(&mut self, engine: &EngineRead<'_>, bound: &Bindings) {
+        #[cfg(target_os = "linux")]
+        if !self
+            .state
+            .popups
+            .is_open(crate::adapters::ui::fallback_menu::ID)
+            && let Some(cont) = self.fallback_cont.take()
+        {
+            let choice = self
+                .state
+                .dialogs
+                .fallback_menu
+                .take()
+                .and_then(|menu| menu.choice);
+            cont(self, engine, choice);
+            self.mark_dirty();
+            return;
+        }
         let Some((handle, _)) = self.pending_menu.as_mut() else {
             return;
         };
-        let Some(result) = handle.poll() else {
+        let (state, bridge) = (&mut self.state, &self.webview_key_bridge);
+        let polled = publish_before_gtk_pump(state, engine.core, bridge, bound, || handle.poll());
+        let Some(result) = polled else {
             return;
         };
         let Some((_, cont)) = self.pending_menu.take() else {
@@ -485,6 +615,23 @@ impl MainView {
     /// 바깥 클릭으로 native 메뉴를 닫는다. GTK grab이 실패한 경우도 처리한다.
     /// 결과는 다음 poll_pending_native_menu에서 회수한다.
     pub(crate) fn dismiss_pending_native_menu(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.fallback_cont.is_some() {
+            use crate::adapters::ui::popup::{PopupCloseReason, focus::PopupNode};
+            self.state.dialogs.fallback_menu = None;
+            if let Some(instance) = self.state.popups.instance_for(
+                crate::adapters::ui::fallback_menu::ID,
+                &crate::model::popup_kind::PopupScope::Window,
+            ) {
+                crate::input::tree::dispatch::close_popup(
+                    &mut self.state,
+                    PopupNode::Host(instance),
+                    PopupCloseReason::OutsideClick,
+                );
+            }
+            self.mark_dirty();
+            return true;
+        }
         let Some((handle, _)) = self.pending_menu.as_mut() else {
             return false;
         };
@@ -506,6 +653,10 @@ impl MainView {
 
         // 이미 메뉴가 떠 있으면 새로 띄우지 않는다 — 요청은 슬롯에 남겨 두고
         // (take 하지 않는다) 현재 메뉴가 닫힌 뒤 프레임에 처리한다.
+        #[cfg(target_os = "linux")]
+        if self.fallback_cont.is_some() {
+            return;
+        }
         if self.pending_menu.is_some() {
             return;
         }
@@ -643,22 +794,12 @@ impl MainView {
             }
             Some(5) => {
                 if let Err(e) = self.save_tab_preset_from_pane_tab(engine, pane_id, tab_index) {
-                    tracing::warn!("save tab preset failed: {e}");
-                    self.state.toasts.push(
-                        crate::i18n::t("preset.toast.save_failed"),
-                        crate::adapters::ui::ToastKind::Error,
-                        crate::adapters::ui::ToastScope::Window,
-                    );
+                    warn_preset_save_failed(&mut self.state, "tab", e);
                 }
             }
             Some(6) => {
                 if let Err(e) = self.save_pane_preset_from_pane_id(engine, pane_id) {
-                    tracing::warn!("save pane preset failed: {e}");
-                    self.state.toasts.push(
-                        crate::i18n::t("preset.toast.save_failed"),
-                        crate::adapters::ui::ToastKind::Error,
-                        crate::adapters::ui::ToastScope::Window,
-                    );
+                    warn_preset_save_failed(&mut self.state, "pane", e);
                 }
             }
             _ => {}
@@ -666,7 +807,8 @@ impl MainView {
     }
 
     /// tab 우클릭 컨텍스트 메뉴 항목 구성. move left/right 는 인접 위치
-    /// 존재 여부로 활성/비활성을 미리 계산하고, 이동 항목은 대기 슬롯에 따라 붙인다.
+    /// 존재 여부로 활성/비활성을 미리 계산하고, 이곳으로 이동 항목은 대기 슬롯에 따라 켜고 끈다.
+    /// 탭 ID 를 잡지 못하면(`tab_id` None) 이동 묶음을 붙이지 않는다.
     fn build_tab_context_menu_items(
         &mut self,
         engine: &crate::runtime::engine_read::EngineRead<'_>,
@@ -703,7 +845,12 @@ impl MainView {
             MenuItem::new(6, crate::i18n::t("preset.context.save_as_pane_preset")),
         ];
         if let Some(tab_id) = tab_id {
-            self.push_tab_move_items(engine, &mut items, tab_id);
+            Self::push_tab_move_items(
+                self.state.pending_move,
+                &mut items,
+                tab_id,
+                engine.find_pane_for_tab(tab_id),
+            );
         }
         items
     }
@@ -799,42 +946,36 @@ impl MainView {
 
     /// pane 컨텍스트 메뉴 선택 적용. 대상 유효성은 호출부(continuation)가 미리
     /// 검사한다.
-    /// 빈 파라미터로 `kind` 탭을 연다 — 고를 것이 있는 kind 는 surface 가 처음 화면에서 받는다.
-    fn new_tab_from_menu(&mut self, pane_id: u32, cwd: Option<std::path::PathBuf>, kind: &str) {
-        self.state.dispatch_intent(
-            crate::app::command::DomainIntent::CreateTab {
-                pane_id,
-                cwd,
-                kind: kind.into(),
-                name: None,
-                surface_params: serde_json::json!({}),
-                activate: true,
-            }
-            .from_user_context_menu(),
-        );
-    }
-
     fn apply_pane_menu_selection(
         &mut self,
         engine: &EngineRead<'_>,
         pane_id: u32,
         result: Option<u32>,
     ) {
+        // 새 탭의 cwd 원본은 메뉴를 고른 때 그 pane 에서 선택된 surface 이고 cwd 는 처리할 때 읽는다.
+        let selected = engine
+            .find_pane_by_id(pane_id)
+            .and_then(|pane| pane.tabs.get(self.state.navigation.tab_index(pane)))
+            .and_then(|tab| self.state.navigation.surface_id(tab));
         match result {
             Some(1) => {
-                let selected = engine
-                    .find_pane_by_id(pane_id)
-                    .and_then(|pane| pane.tabs.get(self.state.navigation.tab_index(pane)))
-                    .and_then(|tab| self.state.navigation.surface_id(tab));
-                let cwd = selected.and_then(|surface| {
-                    self.state.resolve_inherit_cwd_from_surface(engine, surface)
-                });
-                self.new_tab_from_menu(pane_id, cwd, "terminal");
+                self.state.dispatch_intent(
+                    crate::intent::Intent::NewTab {
+                        kind: None,
+                        params: serde_json::Value::Null,
+                        target: crate::intent::StructureTarget {
+                            pane: Some(pane_id),
+                            cwd_source: selected,
+                        },
+                    }
+                    .from_user_context_menu(),
+                );
             }
             Some(2) => {
                 self.state.dispatch_intent(
                     crate::intent::Intent::NewTabWithFollowup {
                         pane_id,
+                        cwd_source: selected,
                         followup: crate::intent::CreateFollowup::Prompt {
                             kind: "markdown".into(),
                         },
@@ -850,41 +991,40 @@ impl MainView {
                 "url",
                 &["html", "htm", "svg"],
             ),
-            Some(5) => self.new_tab_from_menu(pane_id, None, "image"),
+            Some(5) => {
+                self.state.dispatch_intent(
+                    crate::intent::Intent::NewTab {
+                        kind: Some("image".into()),
+                        params: serde_json::Value::Null,
+                        target: crate::intent::StructureTarget {
+                            pane: Some(pane_id),
+                            cwd_source: selected,
+                        },
+                    }
+                    .from_user_context_menu(),
+                );
+            }
             // 빈 파라미터면 plugin 이 시작 폼을 보인다 — 프로필·폴더는 거기서 고른다.
-            Some(9) => self.new_tab_from_menu(pane_id, None, "agent_session"),
+            Some(9) => {
+                self.state.dispatch_intent(
+                    crate::intent::Intent::NewTab {
+                        kind: Some("agent_session".into()),
+                        params: serde_json::json!({}),
+                        target: crate::intent::StructureTarget {
+                            pane: Some(pane_id),
+                            cwd_source: selected,
+                        },
+                    }
+                    .from_user_context_menu(),
+                );
+            }
             Some(6) => {
                 if let Err(e) = self.save_pane_preset_from_pane_id(engine, pane_id) {
-                    tracing::warn!("save pane preset failed: {e}");
-                    self.state.toasts.push(
-                        crate::i18n::t("preset.toast.save_failed"),
-                        crate::adapters::ui::ToastKind::Error,
-                        crate::adapters::ui::ToastScope::Window,
-                    );
+                    warn_preset_save_failed(&mut self.state, "pane", e);
                 }
             }
-            Some(7) => {
-                self.state.select_pane(engine, pane_id);
-                self.state.dialogs.preset_picker_selected = None;
-                self.state.dispatch_intent(
-                    crate::intent::UiIntent::OpenPopup {
-                        id: crate::adapters::ui::popup::preset_apply::APPLY_TAB_POPUP_ID,
-                        mode: crate::intent::OpenPopupMode::CenteredFocused,
-                    }
-                    .from_user_context_menu(),
-                );
-            }
-            Some(8) => {
-                self.state.select_pane(engine, pane_id);
-                self.state.dialogs.preset_picker_selected = None;
-                self.state.dispatch_intent(
-                    crate::intent::UiIntent::OpenPopup {
-                        id: crate::adapters::ui::popup::preset_apply::APPLY_PANE_POPUP_ID,
-                        mode: crate::intent::OpenPopupMode::CenteredFocused,
-                    }
-                    .from_user_context_menu(),
-                );
-            }
+            Some(7) => open_pane_preset_popup(&mut self.state, engine, pane_id, PresetKind::Tab),
+            Some(8) => open_pane_preset_popup(&mut self.state, engine, pane_id, PresetKind::Pane),
             _ => {}
         }
     }
@@ -940,12 +1080,7 @@ impl MainView {
                 }
                 Some(5) => {
                     if let Err(e) = this.save_workspace_preset_from_idx(engine, ws_idx) {
-                        tracing::warn!("save workspace preset failed: {e}");
-                        this.state.toasts.push(
-                            crate::i18n::t("preset.toast.save_failed"),
-                            crate::adapters::ui::ToastKind::Error,
-                            crate::adapters::ui::ToastScope::Window,
-                        );
+                        warn_preset_save_failed(&mut this.state, "workspace", e);
                     }
                 }
                 // 상태를 변경하는 닫기 호출은 match guard에 넣지 않는다.
@@ -976,19 +1111,13 @@ impl MainView {
                     }
                 }
                 Some(7) => {
-                    // 확인 팝업을 기다리는 동안 인덱스가 바뀔 수 있으므로 ID를 보관한다.
                     let ws_id = engine
                         .workspace_at(ws_idx)
                         .expect("workspace index is valid")
                         .id;
-                    this.state.dialogs.pending_force_detach_workspace = Some(ws_id);
-                    this.state.dispatch_intent(
-                        crate::intent::UiIntent::OpenPopup {
-                            id: crate::adapters::ui::popup::confirm_force_detach_workspace
-                                ::CONFIRM_FORCE_DETACH_WORKSPACE_POPUP_ID,
-                            mode: crate::intent::OpenPopupMode::CenteredFocused,
-                        }
-                        .from_user_menu("workspace/force-detach"),
+                    crate::adapters::ui::popup::confirm_force_detach_workspace::open(
+                        &mut this.state,
+                        ws_id,
                     );
                 }
                 Some(100) => {
@@ -1000,6 +1129,11 @@ impl MainView {
                 }
                 Some(id) if id >= 200 => {
                     this.move_workspace_to_category(engine, ws_idx, &move_targets, id);
+                }
+                Some(id) => {
+                    if let Some(ws) = engine.workspace_at(ws_idx) {
+                        super::saved_row_menu::handle(&mut this.state, ws.id, id);
+                    }
                 }
                 _ => {}
             }
@@ -1067,53 +1201,40 @@ impl MainView {
                 move_targets.push(cat.id);
             }
             items.push(MenuItem::separator());
-            items.push(MenuItem::new(
-                100,
-                crate::i18n::t("workspace_category.new_category"),
-            ));
+            items.push(menu_row(100, "workspace_category.new_category"));
         }
 
-        // 사이드바 점유 표시와 같은 기준으로 강제 끊기 항목을 추가한다.
-        if ws_idx < engine.workspaces().len()
-            && engine
-                .live
-                .occupancy
-                .workspace_holder(
-                    engine
-                        .workspace_at(ws_idx)
-                        .expect("workspace index is valid")
-                        .id,
-                )
-                .is_some()
-        {
-            items.push(MenuItem::separator());
-            items.push(MenuItem::new(7, crate::i18n::t("attach.force_detach")));
+        if let Some(ws) = engine.workspace_at(ws_idx) {
+            let held = engine.live.occupancy.workspace_holder(ws.id).is_some();
+            items.extend(force_detach_items(ws.mirror, held));
         }
 
         // 카테고리 토글 상태와 무관하게 "닫기"는 항상 최하단.
-        items.extend(workspace_close_menu_items(
-            engine.workspace_at(ws_idx).is_some_and(|ws| ws.mirror),
-        ));
+        match super::saved_row_menu::saved_row_state(engine, ws_idx) {
+            Some(state) => items.extend(super::saved_row_menu::saved_row_menu_items(state)),
+            None => items.extend(workspace_close_menu_items(
+                engine.workspace_at(ws_idx).is_some_and(|ws| ws.mirror),
+            )),
+        }
 
         (items, move_targets)
     }
 
     /// 현재 값을 채운 `rename` 팝업을 `target`의 scope로 연다. 컨텍스트 메뉴의 이름 변경이 모두 쓴다.
+    /// 팝업을 열었으면 true다.
     fn open_rename_dialog(
         &mut self,
         engine: &crate::runtime::engine_read::EngineRead<'_>,
         target: crate::state::RenameTarget,
         current_value: String,
-    ) {
-        let scope = target.popup_scope(engine);
-        self.state.dialogs.rename = Some((target, current_value));
-        self.state.dispatch_intent(
-            crate::intent::UiIntent::OpenPopup {
-                id: "rename",
-                mode: crate::intent::OpenPopupMode::WithScope(scope),
-            }
-            .from_user_context_menu(),
-        );
+    ) -> bool {
+        crate::adapters::ui::rename_popup::open(
+            &mut self.state,
+            engine,
+            target,
+            current_value,
+            crate::intent::UiIntent::from_user_context_menu,
+        )
     }
 
     /// workspace 를 `move_targets[id-200]` 카테고리로 이동. `id` 는 컨텍스트
@@ -1165,39 +1286,29 @@ impl MainView {
             }
             match result {
                 Some(3) => {
-                    // 이 카테고리 소속으로 새 워크스페이스 — 레일 `---` 팝업의
-                    // Add workspace 와 동일 인텐트 (소스 문자열만 구별).
+                    // 이 카테고리 소속으로 새 워크스페이스를 만든다.
                     this.state.dispatch_intent(
                         crate::intent::Intent::NewWorkspace {
                             kind: None,
                             params: serde_json::Value::Null,
                             category: Some(cat_id),
+                            cwd_source: this.state.focused_surface_id(engine),
                         }
                         .from_user_menu("category_header/add_workspace"),
                     );
                 }
                 Some(4) => {
                     // 원격 워크스페이스 추가 팝업 — 카테고리 헤더 우클릭 진입(사용자 조작).
-                    this.state.dispatch_intent(
-                        crate::intent::UiIntent::OpenPopup {
-                            id: crate::adapters::ui::popup::remote_attach::REMOTE_ATTACH_POPUP_ID,
-                            mode: crate::intent::OpenPopupMode::CenteredFocused,
-                        }
-                        .from_user_context_menu(),
+                    open_window_popup(
+                        &mut this.state,
+                        crate::adapters::ui::popup::remote_attach::REMOTE_ATTACH_POPUP_ID,
                     );
                 }
                 Some(5) => {
                     // 이 카테고리 소속으로 프리셋 적용 — "+" 버튼 메뉴와 동일 팝업
                     // (APPLY_WORKSPACE_POPUP_ID) 재사용, 대상 카테고리만 임시 상태로 기억.
                     this.state.dialogs.preset_apply_target_category = Some(cat_id);
-                    this.state.dialogs.preset_picker_selected = None;
-                    this.state.dispatch_intent(
-                        crate::intent::UiIntent::OpenPopup {
-                            id: crate::adapters::ui::popup::preset_apply::APPLY_WORKSPACE_POPUP_ID,
-                            mode: crate::intent::OpenPopupMode::CenteredFocused,
-                        }
-                        .from_user_context_menu(),
-                    );
+                    open_apply_workspace_popup(&mut this.state);
                 }
                 Some(1) => {
                     crate::adapters::ui::category_actions::open_rename_category_dialog(
@@ -1254,12 +1365,9 @@ impl MainView {
                     );
                 }
                 Some(2) => {
-                    this.state.dispatch_intent(
-                        crate::intent::UiIntent::OpenPopup {
-                            id: crate::adapters::ui::popup::remote_attach::REMOTE_ATTACH_POPUP_ID,
-                            mode: crate::intent::OpenPopupMode::CenteredFocused,
-                        }
-                        .from_user_context_menu(),
+                    open_window_popup(
+                        &mut this.state,
+                        crate::adapters::ui::popup::remote_attach::REMOTE_ATTACH_POPUP_ID,
                     );
                 }
                 _ => {}
@@ -1275,58 +1383,46 @@ impl MainView {
         y: f32,
     ) {
         use crate::platform::native_menu::MenuItem;
-        // Show copy items only when there is an active (non-empty) selection.
-        let has_selection = self.text_selection.as_ref().is_some_and(|s| !s.is_empty());
+        // 복사 항목은 surface와 관계없이 전역 선택을 사용한다. 선택이 비면 꺼진 채 남는다.
+        let has_selection = self
+            .presentation
+            .selection
+            .mouse
+            .as_ref()
+            .is_some_and(|s| !s.is_empty());
         // 경로 열기는 선택과 우클릭 surface가 같을 때만 표시한다.
-        // 복사 항목은 surface와 관계없이 전역 선택을 사용한다.
-        let selection_open_path = if has_selection {
-            self.text_selection
-                .as_ref()
-                .filter(|s| s.surface_id == surface_id)
-                .and_then(|s| Self::resolve_selection_open_path(&engine.as_ref(), s))
-        } else {
-            None
-        };
-        let mut items = Vec::new();
-        if has_selection {
-            items.push(MenuItem::new(
-                2,
-                crate::i18n::t("terminal_context_menu.copy"),
-            ));
-            items.push(MenuItem::new(
-                3,
-                crate::i18n::t("terminal_context_menu.copy_no_newline"),
-            ));
-            if let Some(target) = &selection_open_path {
-                items.push(MenuItem::new(
-                    20,
-                    if target.is_dir() {
-                        crate::i18n::t("terminal_context_menu.open_folder")
-                    } else {
-                        crate::i18n::t("terminal_context_menu.open_file")
-                    },
-                ));
-            }
-            items.push(MenuItem::separator());
-        }
-        items.push(MenuItem::new(
-            1,
-            crate::i18n::t("terminal_context_menu.copy_surface_id"),
-        ));
+        let selection_open_path =
+            selection_on_surface(self.presentation.selection.mouse.as_ref(), surface_id)
+                .and_then(|s| Self::resolve_selection_open_path(&engine.as_ref(), s));
+        let mut items = terminal_selection_items(
+            has_selection,
+            selection_open_path.as_deref().map(std::path::Path::is_dir),
+        );
+        items.push(menu_row(23, "child_graph.surface_menu_item"));
+        items.push(menu_row(1, "terminal_context_menu.copy_surface_id"));
         items.push(MenuItem::separator());
-        self.push_surface_move_items(&mut items);
+        Self::push_surface_move_items(self.state.pending_move, &mut items);
         self.open_native_menu(engine, x, y, &items, move |this, engine, result| {
             // 메뉴가 열려 있는 동안 대상 surface 가 닫혔을 수 있다.
             if !engine.has_surface(surface_id) {
                 return;
             }
             match result {
+                Some(23) => this.state.dispatch_intent(
+                    crate::intent::UiIntent::OpenPopup(
+                        crate::adapters::ui::popup::child_graph::request(
+                            surface_id,
+                            engine.settings.child_graph.show_full_tree,
+                        ),
+                    )
+                    .from_user_context_menu(),
+                ),
                 Some(1) => {
                     let text = surface_id.to_string();
                     this.copy_text(
                         &text,
                         false,
-                        "toast.copied",
+                        crate::clipboard::copy::CopyToast::Copied,
                         Vec::new(),
                         crate::adapters::ui::ToastScope::Surface(surface_id),
                     );
@@ -1385,13 +1481,10 @@ impl MainView {
     ) {
         use crate::platform::native_menu::MenuItem;
         // 비-terminal surface: 전용 항목(copy surface id) + 구분선 +
-        // 서피스 이동 / (서피스가 대기 중일 때) 서피스를 이곳으로 이동.
-        let mut items = vec![MenuItem::new(
-            1,
-            crate::i18n::t("terminal_context_menu.copy_surface_id"),
-        )];
+        // 서피스 이동 / 서피스를 이곳으로 이동(서피스가 대기 중일 때만 켜짐).
+        let mut items = vec![menu_row(1, "terminal_context_menu.copy_surface_id")];
         items.push(MenuItem::separator());
-        self.push_surface_move_items(&mut items);
+        Self::push_surface_move_items(self.state.pending_move, &mut items);
         self.open_native_menu(engine, x, y, &items, move |this, engine, result| {
             // 메뉴가 열려 있는 동안 대상 surface 가 닫혔을 수 있다.
             if !engine.has_surface(surface_id) {
@@ -1403,7 +1496,7 @@ impl MainView {
                     this.copy_text(
                         &text,
                         false,
-                        "toast.copied",
+                        crate::clipboard::copy::CopyToast::Copied,
                         Vec::new(),
                         crate::adapters::ui::ToastScope::Surface(surface_id),
                     );
@@ -1444,11 +1537,18 @@ impl MainView {
                 multi,
                 is_empty_target,
                 is_folder,
-                self.explorer_menu_has_clip(engine, surface_id),
+                // 쓸 수 없는 칸은 붙여넣기 행이 쓰기 거절 이유와 함께 꺼지므로 클립보드를 읽지 않는다.
+                if refusal.is_none() {
+                    self.explorer_menu_paste_row(engine, surface_id)
+                } else {
+                    crate::state::explorer_os_clipboard::PasteRow::Disabled(None)
+                },
                 (is_mirror, refusal.as_deref()),
             ),
         );
-        self.push_explorer_history_items(surface_id, is_empty_target && !is_mirror, &mut items);
+        if is_empty_target {
+            self.push_explorer_history_items(surface_id, is_mirror, &mut items);
+        }
         crate::state::explorer_menu::attach_shortcut_hints(&mut items, engine.settings);
         self.open_native_menu(engine, x, y, &items, move |this, engine, result| {
             // 경로 복사·복사·루트 설정은 파일시스템을 바꾸지 않아 같은 explorer 인지만 본다.
@@ -1470,24 +1570,30 @@ impl MainView {
                     };
                     this.explorer_menu_copy_path(surface_id, &paths, &cwd, is_empty_target, hint)
                 }
-                Some(10) => this.explorer_menu_set_clipboard(engine, surface_id, &paths, false),
-                Some(11) => this.explorer_menu_set_clipboard(engine, surface_id, &paths, true),
-                Some(12) => this.explorer_menu_paste(
-                    engine,
-                    surface_id,
-                    &paths,
-                    &cwd,
-                    is_folder,
-                    crate::intent::IntentOrigin::User {
-                        source: crate::intent::UserSource::ContextMenu,
-                    },
-                ),
+                Some(10) => {
+                    this.explorer_menu_set_clipboard(engine, surface_id, &paths, false);
+                }
+                Some(11) => {
+                    this.explorer_menu_set_clipboard(engine, surface_id, &paths, true);
+                }
+                Some(12) => {
+                    this.explorer_menu_paste(
+                        engine,
+                        surface_id,
+                        &paths,
+                        &cwd,
+                        is_folder,
+                        crate::intent::IntentOrigin::User {
+                            source: crate::intent::UserSource::ContextMenu,
+                        },
+                    );
+                }
                 Some(30) => this.explorer_menu_trash(engine, surface_id, &paths),
                 Some(20) => this.explorer_menu_open_in_system(engine, surface_id, &paths, &cwd),
                 Some(21) => this.explorer_menu_reveal(engine, surface_id, &paths),
                 Some(40) => {
                     if let Some(binding) = binding {
-                        this.explorer_menu_rename(engine, surface_id, &paths, binding)
+                        this.explorer_menu_rename(engine, surface_id, &paths, binding);
                     }
                 }
                 Some(50) => this.explorer_menu_add_favorite(
@@ -1512,15 +1618,17 @@ impl MainView {
         });
     }
 
-    /// explorer 컨텍스트 메뉴 아이템 목록 구성 (design §3.3). `is_mirror` 면 로컬 fs
-    /// 쓰기 항목(붙여넣기/잘라내기/이름변경/삭제/시스템에서 열기/새탭으로 열기)을
-    /// 숨긴다 — copy_path/복사/즐겨찾기 추가/이 폴더로 루트 설정은 fs 를 쓰지
-    /// 않거나(즐겨찾기 추가는 클릭 시 별도 가드) 안전해 그대로 노출한다.
+    /// explorer 컨텍스트 메뉴 아이템 목록 구성 (design §3.3). 원격 쓰기를 받지 않는 칸(`refusal`)은
+    /// 쓰기 행(붙여넣기/잘라내기/새 항목/이름변경/삭제)을 이유 툴팁과 함께 끈다. 그 밖의 붙여넣기 행은
+    /// `paste` 대로 켜거나 끈다(다른 컴퓨터의 목록은 출처 이유, 빈 목록은 이유 없음). `is_mirror` 면
+    /// 로컬 전용 행(시스템에서 열기/파일 관리자에서 보기/새탭으로 열기)을 제자리에서 이유와 함께 끈다 —
+    /// copy_path/복사/즐겨찾기 추가/이 폴더로 루트 설정은 fs 를 쓰지 않거나(즐겨찾기 추가는 클릭 시 별도
+    /// 가드) 안전해 그대로 노출한다. 이유 툴팁은 Windows 메뉴에 나타나지 않는다.
     fn build_explorer_context_menu(
         multi: bool,
         is_empty_target: bool,
         is_folder: bool,
-        has_clip: bool,
+        paste: crate::state::explorer_os_clipboard::PasteRow,
         (is_mirror, refusal): (bool, Option<&str>),
     ) -> Vec<crate::platform::native_menu::MenuItem> {
         use crate::platform::native_menu::MenuItem;
@@ -1528,6 +1636,17 @@ impl MainView {
         let write_row = |id: u32, key: &str| match refusal {
             None => MenuItem::new(id, crate::i18n::t(key)),
             Some(reason) => MenuItem::disabled(id, crate::i18n::t(key)).with_tooltip(reason),
+        };
+        // 붙여넣기 행. 쓰기 거절 이유가 먼저이고, 그다음 출처 이유, 빈 목록은 이유 없이 꺼진다.
+        let paste_row = |key: &str| {
+            use crate::state::explorer_os_clipboard::PasteRow;
+            match (refusal, paste) {
+                (Some(_), _) | (None, PasteRow::Enabled) => write_row(12, key),
+                (None, PasteRow::Disabled(None)) => MenuItem::disabled(12, crate::i18n::t(key)),
+                (None, PasteRow::Disabled(Some(why))) => {
+                    MenuItem::disabled(12, crate::i18n::t(key)).with_tooltip(crate::i18n::t(why))
+                }
+            }
         };
         let copy_path_label = if multi {
             crate::i18n::t("explorer.context_menu.copy_path_multi")
@@ -1541,42 +1660,30 @@ impl MainView {
         items.push(MenuItem::new(1, copy_path_label));
         // 즐겨찾기 추가는 단일 폴더 또는 빈 영역(cwd, 디렉토리)에서만 (design §3.3).
         if is_empty_target || is_folder {
-            items.push(MenuItem::new(
-                50,
-                crate::i18n::t("explorer.context_menu.add_to_favorites"),
-            ));
+            items.push(menu_row(50, "explorer.context_menu.add_to_favorites"));
         }
         // 단일 폴더: 새 탭으로 열기 / 이 폴더로 루트 설정 (빈 영역=cwd 자기
-        // 자신엔 무의미 → 제외). 새 탭으로 열기는 mirror 에서 숨김(로컬 전용
+        // 자신엔 무의미 → 제외). 새 탭으로 열기는 mirror 에서 꺼짐(로컬 전용
         // 유령 tab 생성 방지). 이 폴더로 루트 설정은 순수 로컬 뷰 이동이라 mirror 에서도 노출.
         if is_folder {
-            if !is_mirror {
-                items.push(MenuItem::new(
-                    60,
-                    crate::i18n::t("explorer.context_menu.open_in_new_tab"),
-                ));
-            }
-            items.push(MenuItem::new(
-                61,
-                crate::i18n::t("explorer.context_menu.set_as_root"),
+            items.push(local_only_row(
+                60,
+                "explorer.context_menu.open_in_new_tab",
+                is_mirror.then_some("explorer.menu.new_tab_remote_reason"),
             ));
+            items.push(menu_row(61, "explorer.context_menu.set_as_root"));
         }
         if is_empty_target {
-            // 빈 영역(cwd): 붙여넣기만 (붙여넣을 수 있는 클립보드가 있을 때).
-            if has_clip {
-                items.push(MenuItem::separator());
-                items.push(write_row(12, "explorer.context_menu.paste"));
-            }
+            // 빈 영역(cwd): 붙여넣기. 붙여넣을 수 없어도 행은 남는다.
+            items.push(MenuItem::separator());
+            items.push(paste_row("explorer.context_menu.paste"));
         } else {
             // 파일/폴더/다중: 복사 · 잘라내기. 잘라내기는 쓸 수 없는 원격에서 꺼진다.
             // 원격 클립보드는 출처 workspace 를 함께 적어 다른 곳에 붙여넣지 않는다.
-            items.push(MenuItem::new(
-                10,
-                crate::i18n::t("explorer.context_menu.copy_files"),
-            ));
+            items.push(menu_row(10, "explorer.context_menu.copy_files"));
             items.push(write_row(11, "explorer.context_menu.cut"));
-            if is_folder && has_clip {
-                items.push(write_row(12, "explorer.context_menu.paste_into"));
+            if is_folder {
+                items.push(paste_row("explorer.context_menu.paste_into"));
             }
             if is_folder {
                 Self::push_explorer_create_items(&mut items, false, refusal);
@@ -1588,18 +1695,17 @@ impl MainView {
             // 휴지통으로 이동 (파일/폴더/다중 공통).
             items.push(MenuItem::separator());
             items.push(write_row(30, "explorer.context_menu.delete"));
-            // OS 연계 행은 로컬 칸에서만 자기 묶음으로 둔다. 원격 칸은 두 행과 구분선을 함께 숨긴다.
-            if !is_mirror {
-                items.push(MenuItem::separator());
-                Self::push_explorer_os_items(&mut items, multi);
-            }
+            // OS 연계 행은 자기 묶음으로 둔다. 원격 칸에서는 두 행이 이유와 함께 꺼진다.
+            items.push(MenuItem::separator());
+            Self::push_explorer_os_items(
+                &mut items,
+                multi,
+                is_mirror.then(|| crate::i18n::t("explorer.menu.local_only_reason")),
+            );
         }
         // 모든 모양의 메뉴는 Properties 로 끝난다. 빈 영역이면 현재 폴더가 대상이다.
         items.push(MenuItem::separator());
-        items.push(MenuItem::new(
-            70,
-            crate::i18n::t("explorer.context_menu.properties"),
-        ));
+        items.push(menu_row(70, "explorer.context_menu.properties"));
         items
     }
 
@@ -1635,7 +1741,7 @@ impl MainView {
         self.copy_text(
             &text,
             false,
-            "toast.copied_path",
+            crate::clipboard::copy::CopyToast::CopiedPath,
             hint,
             crate::adapters::ui::ToastScope::Surface(surface_id),
         );
@@ -1652,26 +1758,30 @@ impl MainView {
         surface_id: u32,
         paths: &[std::path::PathBuf],
         cut: bool,
-    ) {
+    ) -> bool {
         if cut && self.state.refuse_remote_write(engine, surface_id) {
-            return;
+            return false;
         }
         let Some(source) = crate::state::ExplorerPathSource::of_surface(engine, surface_id) else {
-            return;
+            return false;
         };
         if let crate::state::explorer_os_clipboard::FileCopyOutcome::InternalOnly(error) = self
             .state
             .explorer_set_clipboard(paths.to_vec(), cut, source)
         {
             tracing::debug!(kind = ?std::mem::discriminant(&error), "file copy retained in app slot");
-            self.state.toasts.push_info(
-                crate::i18n::t("toast.clipboard_files_internal_copy"),
+            let (key, kind) = error.files_feedback(crate::clipboard::error::FileClipboardOp::Copy);
+            self.state.toasts.push(
+                crate::i18n::t(key),
+                kind,
                 crate::adapters::ui::ToastScope::Surface(surface_id),
             );
         }
+        // An OS write failure still leaves the files in the app slot, so the copy happened.
+        true
     }
 
-    /// 붙여넣기 (아이템 12). 컨텍스트 메뉴와 키보드 단축키 양쪽에서 공유한다.
+    /// 붙여넣기 (아이템 12). 컨텍스트 메뉴와 키보드 단축키 양쪽에서 공유한다. 요청을 접수했을 때만 true다.
     pub(crate) fn explorer_menu_paste(
         &mut self,
         engine: &crate::runtime::engine_read::EngineRead<'_>,
@@ -1680,14 +1790,14 @@ impl MainView {
         cwd: &std::path::Path,
         is_folder: bool,
         origin: crate::intent::IntentOrigin,
-    ) {
+    ) -> bool {
         // mirror surface 와 원격 클립보드 거부는 `explorer_paste` 가 맡는다.
         let dest = if is_folder {
             paths.first().cloned().unwrap_or_else(|| cwd.to_path_buf())
         } else {
             cwd.to_path_buf()
         };
-        self.state.explorer_paste(engine, surface_id, dest, origin);
+        self.state.explorer_paste(engine, surface_id, dest, origin)
     }
 
     /// 휴지통으로 이동 (아이템 30, 가역적이라 별도 확인 모달 없음).
@@ -1746,24 +1856,25 @@ impl MainView {
         surface_id: u32,
         paths: &[std::path::PathBuf],
         binding: crate::runtime::surface_binding::SurfaceBinding,
-    ) {
+    ) -> bool {
         // (docs/features/remote-attach/index.md) 원격 쓰기를 알리지 않은 서버의 mirror explorer 는 파일을 바꾸지 않는다.
         // 이 가드가 먼저 막아 rename 팝업(`draw_rename_popup`) 자체가 열리지 않는다.
         if self.state.refuse_remote_write(engine, surface_id) {
-            return;
+            return false;
         }
-        if let Some(path) = paths.first().cloned() {
-            let current_name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let target = crate::state::RenameTarget::ExplorerEntry {
-                surface_id,
-                path,
-                binding,
-            };
-            self.open_rename_dialog(engine, target, current_name);
-        }
+        let Some(path) = paths.first().cloned() else {
+            return false;
+        };
+        let current_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let target = crate::state::RenameTarget::ExplorerEntry {
+            surface_id,
+            path,
+            binding,
+        };
+        self.open_rename_dialog(engine, target, current_name)
     }
 
     /// 즐겨찾기 추가 (아이템 50) — 대상: 단일 폴더면 그 폴더, 빈 영역이면 cwd.
@@ -1841,25 +1952,17 @@ impl MainView {
         use crate::platform::native_menu::MenuItem;
         // 즐겨찾기 행의 "새 탭으로 열기" 도 `add_kind_tab_by_owner` 를 공유하는
         // 동일 mirror 문제(`explorer_menu_open_in_new_tab` 주석 참고) — mirror 에서는
-        // 메뉴에서부터 숨긴다. "이 폴더로 루트 설정"/"즐겨찾기에서 제거"는 로컬 뷰
+        // 제자리에서 이유와 함께 끈다. "이 폴더로 루트 설정"/"즐겨찾기에서 제거"는 로컬 뷰
         // 상태만 바꾸는 안전한 동작이라 그대로 노출.
         let is_mirror = engine.is_mirror_surface(surface_id);
-        let mut items = Vec::new();
-        if !is_mirror {
-            items.push(MenuItem::new(
-                60,
-                crate::i18n::t("explorer.context_menu.open_in_new_tab"),
-            ));
-        }
-        items.push(MenuItem::new(
-            61,
-            crate::i18n::t("explorer.context_menu.set_as_root"),
-        ));
+        let mut items = vec![local_only_row(
+            60,
+            "explorer.context_menu.open_in_new_tab",
+            is_mirror.then_some("explorer.menu.new_tab_remote_reason"),
+        )];
+        items.push(menu_row(61, "explorer.context_menu.set_as_root"));
         items.push(MenuItem::separator());
-        items.push(MenuItem::new(
-            1,
-            crate::i18n::t("explorer.context_menu.remove_from_favorites"),
-        ));
+        items.push(menu_row(1, "explorer.context_menu.remove_from_favorites"));
         let binding = crate::runtime::surface_binding::SurfaceBinding::capture(engine, surface_id);
         self.open_native_menu(engine, x, y, &items, move |this, engine, result| {
             // 메뉴가 열려 있는 동안 explorer surface 가 닫히거나 바뀌었을 수 있다.
@@ -1926,22 +2029,12 @@ impl MainView {
             &items,
             move |this, _engine, result| match result {
                 Some(1) => {
-                    this.state.dialogs.preset_picker_selected = None;
-                    this.state.dispatch_intent(
-                        crate::intent::UiIntent::OpenPopup {
-                            id: crate::adapters::ui::popup::preset_apply::APPLY_WORKSPACE_POPUP_ID,
-                            mode: crate::intent::OpenPopupMode::CenteredFocused,
-                        }
-                        .from_user_context_menu(),
-                    );
+                    open_apply_workspace_popup(&mut this.state);
                 }
                 Some(2) => {
-                    this.state.dispatch_intent(
-                        crate::intent::UiIntent::OpenPopup {
-                            id: crate::adapters::ui::popup::remote_attach::REMOTE_ATTACH_POPUP_ID,
-                            mode: crate::intent::OpenPopupMode::CenteredFocused,
-                        }
-                        .from_user_context_menu(),
+                    open_window_popup(
+                        &mut this.state,
+                        crate::adapters::ui::popup::remote_attach::REMOTE_ATTACH_POPUP_ID,
                     );
                 }
                 _ => {}
@@ -1968,26 +2061,10 @@ impl MainView {
             }
             match result {
                 Some(1) => {
-                    this.state.select_pane(engine, pane_id);
-                    this.state.dialogs.preset_picker_selected = None;
-                    this.state.dispatch_intent(
-                        crate::intent::UiIntent::OpenPopup {
-                            id: crate::adapters::ui::popup::preset_apply::APPLY_TAB_POPUP_ID,
-                            mode: crate::intent::OpenPopupMode::CenteredFocused,
-                        }
-                        .from_user_context_menu(),
-                    );
+                    open_pane_preset_popup(&mut this.state, engine, pane_id, PresetKind::Tab)
                 }
                 Some(2) => {
-                    this.state.select_pane(engine, pane_id);
-                    this.state.dialogs.preset_picker_selected = None;
-                    this.state.dispatch_intent(
-                        crate::intent::UiIntent::OpenPopup {
-                            id: crate::adapters::ui::popup::preset_apply::APPLY_PANE_POPUP_ID,
-                            mode: crate::intent::OpenPopupMode::CenteredFocused,
-                        }
-                        .from_user_context_menu(),
-                    );
+                    open_pane_preset_popup(&mut this.state, engine, pane_id, PresetKind::Pane)
                 }
                 _ => {}
             }
@@ -1995,20 +2072,67 @@ impl MainView {
     }
 }
 
-/// workspace 메뉴의 마지막 묶음. mirror에는 서버를 유지하는 연결 끊기(8)를 서버 닫기(6) 위에 둔다.
+fn warn_preset_save_failed(
+    state: &mut crate::state::MainViewState,
+    what: &str,
+    e: impl std::fmt::Display,
+) {
+    tracing::warn!("save {what} preset failed: {e}");
+    state.toasts.push(
+        crate::i18n::t("preset.toast.save_failed"),
+        crate::adapters::ui::ToastKind::Error,
+        crate::adapters::ui::ToastScope::Window,
+    );
+}
+
+fn open_pane_preset_popup(
+    state: &mut crate::state::MainViewState,
+    engine: &EngineRead<'_>,
+    pane_id: u32,
+    kind: PresetKind,
+) {
+    state.select_pane(engine, pane_id);
+    crate::adapters::ui::popup::preset_apply::open_for_pane(
+        state,
+        engine,
+        kind,
+        pane_id,
+        crate::intent::UiIntent::from_user_context_menu,
+    );
+}
+
+/// 특정 대상에 매이지 않는 팝업이라 창 범위로 연다.
+fn open_window_popup(state: &mut crate::state::MainViewState, id: &'static str) {
+    state.dispatch_intent(
+        crate::intent::UiIntent::OpenPopup(
+            crate::intent::OpenRequest::new(id, crate::model::popup_kind::PopupScope::Window)
+                .centered()
+                .focused(),
+        )
+        .from_user_context_menu(),
+    );
+}
+
+fn open_apply_workspace_popup(state: &mut crate::state::MainViewState) {
+    state
+        .dialogs
+        .preset_picker_selection
+        .clear(PresetKind::Workspace);
+    open_window_popup(
+        state,
+        crate::adapters::ui::popup::preset_apply::APPLY_WORKSPACE_POPUP_ID,
+    );
+}
+
+/// workspace 메뉴의 마지막 묶음. 에이전트 mirror에는 서버를 유지하는 연결 끊기(8)를 서버 닫기(6) 위에
+/// 둔다. 저장된 원격 행은 `saved_row_menu`의 묶음을 쓴다.
 fn workspace_close_menu_items(mirror: bool) -> Vec<crate::platform::native_menu::MenuItem> {
     use crate::platform::native_menu::MenuItem;
     let mut items = vec![MenuItem::separator()];
     if mirror {
-        items.push(MenuItem::new(
-            8,
-            crate::i18n::t("context_menu.disconnect_workspace"),
-        ));
+        items.push(menu_row(8, "context_menu.disconnect_workspace"));
     }
-    items.push(MenuItem::new(
-        6,
-        crate::i18n::t("context_menu.close_workspace"),
-    ));
+    items.push(menu_row(6, "context_menu.close_workspace"));
     items
 }
 
@@ -2024,25 +2148,100 @@ fn category_header_menu_items(is_normal: bool) -> Vec<crate::platform::native_me
         MenuItem::separator(),
     ];
     if !is_normal {
-        items.push(MenuItem::new(
-            1,
-            crate::i18n::t("workspace_category.rename_category"),
-        ));
-        items.push(MenuItem::new(
-            2,
-            crate::i18n::t("workspace_category.delete_category"),
-        ));
+        items.push(menu_row(1, "workspace_category.rename_category"));
+        items.push(menu_row(2, "workspace_category.delete_category"));
         items.push(MenuItem::separator());
     }
-    items.push(MenuItem::new(
-        100,
-        crate::i18n::t("workspace_category.new_category"),
-    ));
+    items.push(menu_row(100, "workspace_category.new_category"));
     items
+}
+
+/// 강제 끊기 묶음(구분선 + 항목 7). 다른 client가 점유할 수 있는 로컬 workspace에만 두고, 사이드바 점유
+/// 표시와 같은 기준으로 점유가 있을 때만 켠다. mirror(저장 원격 행·에이전트 mirror)는 서버가 다시 붙이기를
+/// 거절해 점유될 수 없으므로 종류상 없는 액션이다.
+fn force_detach_items(mirror: bool, held: bool) -> Vec<crate::platform::native_menu::MenuItem> {
+    if mirror {
+        return Vec::new();
+    }
+    let item = crate::platform::native_menu::MenuItem {
+        enabled: held,
+        ..menu_row(7, "attach.force_detach")
+    };
+    vec![crate::platform::native_menu::MenuItem::separator(), item]
+}
+
+/// 경로 열기의 대상 선택: 비지 않았고 우클릭한 surface 의 선택일 때만.
+fn selection_on_surface(
+    selection: Option<&crate::selection::TextSelection>,
+    surface_id: u32,
+) -> Option<&crate::selection::TextSelection> {
+    selection.filter(|s| !s.is_empty() && s.surface_id == surface_id)
+}
+
+/// 터미널 메뉴의 선택 묶음: 복사 · 줄바꿈 없이 복사 · (경로 열기) · 구분선.
+/// 복사 두 행은 선택이 없으면 꺼진 채 남는다. 경로 열기는 선택이 경로로 풀릴 때만 붙고
+/// `open_path_is_dir` 로 파일·폴더 라벨을 고른다.
+fn terminal_selection_items(
+    has_selection: bool,
+    open_path_is_dir: Option<bool>,
+) -> Vec<crate::platform::native_menu::MenuItem> {
+    use crate::platform::native_menu::MenuItem;
+    let copy = |id: u32, key: &str| MenuItem {
+        enabled: has_selection,
+        ..MenuItem::new(id, crate::i18n::t(key))
+    };
+    let mut items = vec![
+        copy(2, "terminal_context_menu.copy"),
+        copy(3, "terminal_context_menu.copy_no_newline"),
+    ];
+    if let Some(is_dir) = open_path_is_dir {
+        items.push(MenuItem::new(
+            20,
+            if is_dir {
+                crate::i18n::t("terminal_context_menu.open_folder")
+            } else {
+                crate::i18n::t("terminal_context_menu.open_file")
+            },
+        ));
+    }
+    items.push(MenuItem::separator());
+    items
+}
+
+/// 번역 키 하나로 만드는 평범한 메뉴 행.
+fn menu_row(id: u32, key: &str) -> crate::platform::native_menu::MenuItem {
+    crate::platform::native_menu::MenuItem::new(id, crate::i18n::t(key))
+}
+
+/// 로컬 칸에서만 할 수 있는 행. 원격 칸(`reason` 키가 있을 때)에서는 제자리에서 그 이유와 함께 꺼진다.
+fn local_only_row(
+    id: u32,
+    key: &str,
+    reason: Option<&str>,
+) -> crate::platform::native_menu::MenuItem {
+    match reason {
+        None => menu_row(id, key),
+        Some(why) => crate::platform::native_menu::MenuItem::disabled(id, crate::i18n::t(key))
+            .with_tooltip(crate::i18n::t(why)),
+    }
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn force_detach_is_only_on_local_workspaces_and_enabled_while_held() {
+        let shape = |mirror, held| -> Vec<Option<(u32, bool)>> {
+            super::force_detach_items(mirror, held)
+                .iter()
+                .map(|i| (!i.is_separator()).then_some((i.id, i.enabled)))
+                .collect()
+        };
+        assert_eq!(shape(false, true), vec![None, Some((7, true))]);
+        assert_eq!(shape(false, false), vec![None, Some((7, false))]);
+        assert_eq!(shape(true, false), vec![]);
+        assert_eq!(shape(true, true), vec![]);
+    }
     use super::{MAX_WEBVIEW_CREATE_ATTEMPTS, next_webview_attempts, should_attempt_webview};
     use super::{category_header_menu_items, workspace_close_menu_items};
     use super::{
@@ -2297,6 +2496,65 @@ mod tests {
         assert_ne!(labels[0], labels[1]);
     }
 
+    /// (id, 활성). 구분선은 None.
+    fn shape_enabled(items: &[crate::platform::native_menu::MenuItem]) -> Vec<Option<(u32, bool)>> {
+        items
+            .iter()
+            .map(|i| (!i.is_separator()).then_some((i.id, i.enabled)))
+            .collect()
+    }
+
+    #[test]
+    fn terminal_copy_rows_stay_disabled_without_a_selection() {
+        assert_eq!(
+            shape_enabled(&super::terminal_selection_items(false, None)),
+            vec![Some((2, false)), Some((3, false)), None]
+        );
+        assert_eq!(
+            shape_enabled(&super::terminal_selection_items(true, None)),
+            vec![Some((2, true)), Some((3, true)), None]
+        );
+        for (is_dir, key) in [
+            (false, "terminal_context_menu.open_file"),
+            (true, "terminal_context_menu.open_folder"),
+        ] {
+            let items = super::terminal_selection_items(true, Some(is_dir));
+            assert_eq!(
+                shape_enabled(&items),
+                vec![Some((2, true)), Some((3, true)), Some((20, true)), None]
+            );
+            assert_eq!(items[2].label, crate::i18n::t(key));
+        }
+    }
+
+    #[test]
+    fn the_open_path_row_reads_only_a_selection_on_the_clicked_surface() {
+        let pt = |col| crate::selection::SelectionPoint {
+            epoch: Default::default(),
+            col,
+            absolute_row: 0,
+        };
+        let sel = |surface_id, end| crate::selection::TextSelection {
+            anchor: pt(0),
+            cursor: pt(end),
+            mode: crate::selection::SelectionMode::Normal,
+            surface_id,
+            dragging: false,
+        };
+        let other = sel(9, 4);
+        // 다른 surface 의 선택: 복사 두 행은 켜지지만(전역 선택) 경로 열기 대상은 없다.
+        assert!(super::selection_on_surface(Some(&other), 1).is_none());
+        assert_eq!(
+            shape_enabled(&super::terminal_selection_items(!other.is_empty(), None)),
+            vec![Some((2, true)), Some((3, true)), None]
+        );
+        let here = sel(1, 4);
+        assert!(super::selection_on_surface(Some(&here), 1).is_some());
+        let empty = sel(1, 0);
+        assert!(super::selection_on_surface(Some(&empty), 1).is_none());
+        assert!(super::selection_on_surface(None, 1).is_none());
+    }
+
     #[test]
     fn category_header_menu_normal_is_additive_only() {
         // reserved normal: Add workspace · Create from preset · ─ · Add remote
@@ -2334,29 +2592,94 @@ mod tests {
             multi,
             is_empty_target,
             is_folder,
-            has_clip,
+            paste_of(has_clip),
             (is_mirror, is_mirror.then_some("reason")),
         ));
         assert_eq!(items.split_off(items.len() - 2), vec![None, Some(70)]);
         items
     }
 
+    fn paste_of(has_clip: bool) -> crate::state::explorer_os_clipboard::PasteRow {
+        use crate::state::explorer_os_clipboard::PasteRow;
+        if has_clip {
+            PasteRow::Enabled
+        } else {
+            PasteRow::Disabled(None)
+        }
+    }
+
+    /// 붙여넣기 행(12)의 (활성, 툴팁).
+    fn explorer_menu_paste_row(
+        is_empty_target: bool,
+        paste: crate::state::explorer_os_clipboard::PasteRow,
+        refusal: Option<&str>,
+    ) -> (bool, Option<String>) {
+        let items = super::MainView::build_explorer_context_menu(
+            false,
+            is_empty_target,
+            !is_empty_target,
+            paste,
+            (refusal.is_some(), refusal),
+        );
+        let paste = items
+            .iter()
+            .find(|i| i.id == 12)
+            .expect("paste row is kept");
+        (paste.enabled, paste.tooltip.clone())
+    }
+
     #[test]
     fn explorer_menu_empty_no_clip() {
-        // 빈 영역, 클립보드 없음: 새 폴더 · 새 파일 · ─ · 경로복사 · 즐겨찾기추가.
+        // 빈 영역, 붙여넣을 목록 없음: 새 폴더 · 새 파일 · ─ · 경로복사 · 즐겨찾기추가 · ─ · 붙여넣기(꺼짐).
         assert_eq!(
             explorer_menu_shape(false, true, false, false),
-            vec![Some(80), Some(81), None, Some(1), Some(50)]
+            vec![Some(80), Some(81), None, Some(1), Some(50), None, Some(12)]
         );
     }
 
     #[test]
     fn explorer_menu_empty_with_clip() {
-        // 빈 영역, 클립보드 있음: + ─ · 붙여넣기.
+        // 빈 영역, 클립보드 있음: 같은 모양에서 붙여넣기가 켜진다.
         assert_eq!(
             explorer_menu_shape(false, true, false, true),
             vec![Some(80), Some(81), None, Some(1), Some(50), None, Some(12)]
         );
+    }
+
+    #[test]
+    fn explorer_menu_paste_is_disabled_without_a_list_and_explains_a_refused_write() {
+        for is_empty_target in [true, false] {
+            // 로컬: 붙여넣을 목록이 없으면 이유 없이 꺼지고, 있으면 켜진다.
+            assert_eq!(
+                explorer_menu_paste_row(is_empty_target, paste_of(false), None),
+                (false, None)
+            );
+            assert_eq!(
+                explorer_menu_paste_row(is_empty_target, paste_of(true), None),
+                (true, None)
+            );
+            // 다른 출처의 목록: 출처 이유를 단 꺼진 행이다.
+            let why = "explorer.state.cross_computer_paste_unsupported";
+            assert_eq!(
+                explorer_menu_paste_row(
+                    is_empty_target,
+                    crate::state::explorer_os_clipboard::PasteRow::Disabled(Some(why)),
+                    None
+                ),
+                (false, Some(crate::i18n::t(why).to_string()))
+            );
+            // 쓸 수 없는 원격: 목록·출처와 관계없이 거절 이유가 먼저다.
+            for paste in [
+                paste_of(false),
+                paste_of(true),
+                crate::state::explorer_os_clipboard::PasteRow::Disabled(Some(why)),
+            ] {
+                assert_eq!(
+                    explorer_menu_paste_row(is_empty_target, paste, Some("reason")),
+                    (false, Some("reason".to_owned()))
+                );
+            }
+        }
     }
 
     #[test]
@@ -2381,8 +2704,9 @@ mod tests {
 
     #[test]
     fn explorer_menu_single_folder_no_clip() {
-        // 단일 폴더, 클립보드 없음: 경로복사 · 즐겨찾기 · 새탭 · 루트설정 · 복사 ·
-        // 잘라내기 · ─ · 새 폴더 · 새 파일 · 이름변경 · ─ · 휴지통 · ─ · 시스템열기 · 파일 관리자에서 보기.
+        // 단일 폴더, 붙여넣을 목록 없음: 경로복사 · 즐겨찾기 · 새탭 · 루트설정 · 복사 ·
+        // 잘라내기 · 붙여넣기(꺼짐) · ─ · 새 폴더 · 새 파일 · 이름변경 · ─ · 휴지통 · ─ · 시스템열기 ·
+        // 파일 관리자에서 보기.
         assert_eq!(
             explorer_menu_shape(false, false, true, false),
             vec![
@@ -2392,6 +2716,7 @@ mod tests {
                 Some(61),
                 Some(10),
                 Some(11),
+                Some(12),
                 None,
                 Some(80),
                 Some(81),
@@ -2407,7 +2732,7 @@ mod tests {
 
     #[test]
     fn explorer_menu_single_folder_with_clip() {
-        // 단일 폴더, 클립보드 있음: 위 + 붙여넣기(12, cut/paste 그룹 안).
+        // 단일 폴더, 클립보드 있음: 같은 모양에서 붙여넣기(12, cut/paste 그룹 안)가 켜진다.
         assert_eq!(
             explorer_menu_shape(false, false, true, true),
             vec![
@@ -2446,10 +2771,11 @@ mod tests {
     }
 
     // 쓸 수 없는 mirror explorer 는 파일을 바꾸는 행(붙여넣기/잘라내기/새 폴더/새 파일/이름변경/
-    // 휴지통)을 숨기지 않고 꺼 두며 이유를 툴팁으로 단다. 로컬 전용 행(새탭으로 열기/시스템에서
-    // 열기)은 mirror 에서 숨는다. copy_path/복사/즐겨찾기 추가/이 폴더로 루트 설정은 그대로 켜져 있다.
+    // 휴지통)을 숨기지 않고 꺼 두며 쓰기 거절 이유를 툴팁으로 단다(붙여넣을 목록 유무와 관계없다).
+    // 로컬 전용 행(새 탭으로 열기/시스템에서 열기/파일 관리자에서 보기)도 제자리에서 꺼지고 자기 이유를 단다.
+    // copy_path/복사/즐겨찾기 추가/이 폴더로 루트 설정은 그대로 켜져 있다.
 
-    /// mirror 메뉴에서 꺼진 행의 id. 꺼진 행은 모두 같은 이유 툴팁을 단다.
+    /// mirror 메뉴에서 꺼진 행의 id. 쓰기 행은 거절 이유("reason")를, 로컬 전용 행은 자기 이유 키를 단다.
     fn explorer_menu_mirror_disabled(
         multi: bool,
         is_empty_target: bool,
@@ -2460,13 +2786,20 @@ mod tests {
             multi,
             is_empty_target,
             is_folder,
-            has_clip,
+            paste_of(has_clip),
             (true, Some("reason")),
         );
         items
             .iter()
             .filter(|i| !i.is_separator() && !i.enabled)
-            .inspect(|i| assert_eq!(i.tooltip.as_deref(), Some("reason"), "row {}", i.id))
+            .inspect(|i| {
+                let want = match i.id {
+                    60 => crate::i18n::t("explorer.menu.new_tab_remote_reason").to_string(),
+                    20 | 21 => crate::i18n::t("explorer.menu.local_only_reason").to_string(),
+                    _ => "reason".to_owned(),
+                };
+                assert_eq!(i.tooltip.as_deref(), Some(want.as_str()), "row {}", i.id)
+            })
             .map(|i| i.id)
             .collect()
     }
@@ -2489,23 +2822,34 @@ mod tests {
         // 단일 파일 + mirror: 로컬과 같은 모양에서 잘라내기(11)/이름변경(40)/휴지통(30)이 꺼진다.
         assert_eq!(
             explorer_menu_shape_mirror(false, false, false, false, true),
-            vec![Some(1), Some(10), Some(11), Some(40), None, Some(30)]
+            vec![
+                Some(1),
+                Some(10),
+                Some(11),
+                Some(40),
+                None,
+                Some(30),
+                None,
+                Some(20),
+                Some(21)
+            ]
         );
         assert_eq!(
             explorer_menu_mirror_disabled(false, false, false, false),
-            vec![11, 40, 30]
+            vec![11, 40, 30, 20, 21]
         );
     }
 
     #[test]
     fn explorer_menu_mirror_single_folder_disables_write_ops() {
-        // 단일 폴더 + 클립보드 있음 + mirror: 새탭(60)/시스템열기(20)/파일 관리자에서 보기(21)는
-        // 사라지고, 쓰기 행은 꺼진다.
+        // 단일 폴더 + 클립보드 있음 + mirror: 로컬과 같은 모양에서 새 탭(60)/시스템열기(20)/
+        // 파일 관리자에서 보기(21)와 쓰기 행이 꺼진다.
         assert_eq!(
             explorer_menu_shape_mirror(false, false, true, true, true),
             vec![
                 Some(1),
                 Some(50),
+                Some(60),
                 Some(61),
                 Some(10),
                 Some(11),
@@ -2515,12 +2859,15 @@ mod tests {
                 Some(81),
                 Some(40),
                 None,
-                Some(30)
+                Some(30),
+                None,
+                Some(20),
+                Some(21)
             ]
         );
         assert_eq!(
             explorer_menu_mirror_disabled(false, false, true, true),
-            vec![11, 12, 80, 81, 40, 30]
+            vec![60, 11, 12, 80, 81, 40, 30, 20, 21]
         );
     }
 
@@ -2529,11 +2876,11 @@ mod tests {
         // 다중 선택 + mirror: 로컬과 같은 모양에서 잘라내기(11)/휴지통(30)이 꺼진다.
         assert_eq!(
             explorer_menu_shape_mirror(true, false, false, false, true),
-            vec![Some(1), Some(10), Some(11), None, Some(30)]
+            vec![Some(1), Some(10), Some(11), None, Some(30), None, Some(20)]
         );
         assert_eq!(
             explorer_menu_mirror_disabled(true, false, false, false),
-            vec![11, 30]
+            vec![11, 30, 20]
         );
     }
 }

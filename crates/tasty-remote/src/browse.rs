@@ -9,7 +9,8 @@ use anyhow::{Context, Result, bail};
 use tasty_ipc::protocol::{JsonRpcRequest, JsonRpcResponse};
 use tasty_remote_profiles::{Passkeys, RemoteProfiles};
 
-use tasty_ssh::{self as ssh, PortMode, SshTarget, SshTunnel};
+pub use tasty_ssh::SshTarget;
+use tasty_ssh::{self as ssh, PortMode, SshTunnel};
 
 /// 개별 소켓 읽기·쓰기 timeout. 연결 수립과 부분 입력을 합친 전체 호출 시간의 상한은 아니다.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -31,42 +32,17 @@ pub struct RemoteWorkspace {
     /// 점유중이면 lock holder(원격의 `AttachClientId` = u32; 없으면 None).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holder: Option<u32>,
+    /// 원격 쪽에서도 다른 기계의 mirror인 workspace. mirror를 다시 mirror할 수 없어 attach 대상이 아니다.
+    pub mirror: bool,
 }
 
-/// `--profile` / `--ssh` 입력을 `(SshTarget, remote_tasty, port_mode, port_file)` 로
-/// resolve 한다. CLI 선처리와 호스트 IPC 워커가 공유한다(중복 제거).
-///
-/// - `profile`: 저장된 tasty-attach 프로필 → [`ssh::resolve_attach_target`](비활성 게이트
-///   포함). `remote_tasty`/`remote_port_mode` 는 프로필 값으로 대체된다.
-/// - `ssh`: 1회성 대상(`user@host`/alias/`127.0.0.1:PORT`). CLI 인자의 `remote_tasty`/
-///   `remote_port_mode` 를 그대로 쓴다.
-///
-/// 둘 다 지정/둘 다 없음은 호출자가 사전에 거부한다(여기서는 profile 우선).
-pub fn resolve_connection_spec(
-    profile: Option<&str>,
-    ssh: Option<&str>,
-    remote_tasty: &str,
-    remote_port_mode: &str,
-) -> Result<(SshTarget, String, String, Option<String>)> {
-    match profile {
-        Some(name) => {
-            let profiles = RemoteProfiles::load();
-            let passkeys = Passkeys::load();
-            let p = profiles
-                .get(name)
-                .with_context(|| tasty_i18n::t_fmt("cli.remote_profile.not_found", name))?;
-            ssh::resolve_attach_target(p, &profiles, &passkeys)
-        }
-        None => match ssh {
-            Some(dest) => Ok((
-                SshTarget::parse(dest),
-                remote_tasty.to_string(),
-                remote_port_mode.to_string(),
-                None,
-            )),
-            None => bail!("원격 대상이 필요합니다 (--ssh 또는 --profile)."),
-        },
-    }
+/// Resolve a saved attach profile for CLI and GUI requests.
+pub fn resolve_connection_spec(name: &str) -> Result<(SshTarget, String, String, Option<String>)> {
+    let profiles = RemoteProfiles::load();
+    let p = profiles
+        .get(name)
+        .with_context(|| tasty_i18n::t_fmt("cli.remote_profile.not_found_list_hint", name))?;
+    ssh::resolve_attach_target(p, &profiles, &Passkeys::load())
 }
 
 /// `127.0.0.1:PORT` / `localhost:PORT` / `[::1]:PORT` 면 PORT 를 돌려준다(loopback 직결).
@@ -102,9 +78,9 @@ pub fn resolve_endpoint(
     // 검증용 TASTY_SSH_VERIFY가 있으면 accept-new, 없으면 기본 host-key 정책을 사용한다.
     let verify = std::env::var("TASTY_SSH_VERIFY").is_ok();
     let debug = cfg!(debug_assertions);
-    let remote_port =
-        ssh::discover_remote_port(&ssh, target, remote_tasty, mode, verify, debug, port_file)?;
-    let tunnel = SshTunnel::establish(&ssh, target, remote_port, verify)?;
+    let record =
+        ssh::discover_remote_record(&ssh, target, remote_tasty, mode, verify, debug, port_file)?;
+    let tunnel = SshTunnel::establish(&ssh, target, &record, verify)?;
     let local_port = tunnel.local_port;
     Ok((Some(tunnel), local_port))
 }
@@ -126,18 +102,72 @@ pub(crate) fn probe_method_bound(
     params: serde_json::Value,
     attempt: Option<&crate::outbound::AttemptToken>,
 ) -> Result<serde_json::Value> {
+    let response = exchange(port, method, params, attempt, None)?;
+    if let Some(err) = response.error {
+        bail!("IPC 에러 응답 (code={}): {}", err.code, err.message);
+    }
+    Ok(response.result.unwrap_or(serde_json::Value::Null))
+}
+
+/// [`request`] 의 실패.
+#[derive(Debug)]
+pub enum RequestError {
+    /// 상대 Tasty 가 JSON-RPC 오류로 답했다.
+    Refused { code: i64, message: String },
+    /// 답을 받지 못했다(연결 실패, 시간 초과, 읽을 수 없는 응답). 요청이 실행됐는지는 알 수 없다.
+    Unanswered(anyhow::Error),
+}
+
+/// 포트에 JSON-RPC 요청 한 번을 보낸다. [`probe_method`] 와 같은 교환이고, 오류 응답과 응답 없음을
+/// 구분해 돌려준다. `key` 는 같은 요청을 다시 보낼 때 상대가 한 번만 실행하게 하는 멱등 키다.
+pub fn request(
+    port: u16,
+    method: &str,
+    params: serde_json::Value,
+    key: Option<&str>,
+) -> std::result::Result<serde_json::Value, RequestError> {
+    let response = exchange(port, method, params, None, key).map_err(RequestError::Unanswered)?;
+    match response.error {
+        Some(err) => Err(RequestError::Refused {
+            code: i64::from(err.code),
+            message: err.message,
+        }),
+        None => Ok(response.result.unwrap_or(serde_json::Value::Null)),
+    }
+}
+
+/// 요청 한 줄을 쓰고 응답 한 줄을 읽는다.
+fn exchange(
+    port: u16,
+    method: &str,
+    params: serde_json::Value,
+    attempt: Option<&crate::outbound::AttemptToken>,
+    key: Option<&str>,
+) -> Result<JsonRpcResponse> {
     let stream = TcpStream::connect(("127.0.0.1", port))
         .with_context(|| format!("터널 localport 127.0.0.1:{port} 연결 실패"))?;
+    #[cfg(test)]
+    crate::attempt_seam::at(crate::attempt_seam::Stage::AfterConnect, &stream);
+    // 이 연결과 writer 복제는 이 뒤에 뜨는 자식 프로세스가 물려받지 않게 한다(Windows).
+    tasty_utils::socket_inherit::disable_inherit(&stream)?;
     if let Some(attempt) = attempt {
         attempt.register_socket(&stream)?;
+        #[cfg(test)]
+        crate::attempt_seam::at(crate::attempt_seam::Stage::AfterRegister, &stream);
     }
-    stream.set_read_timeout(Some(PROBE_TIMEOUT))?;
-    stream.set_write_timeout(Some(PROBE_TIMEOUT))?;
+    // 취소가 등록 소켓을 닫은 뒤의 설정 실패는 취소로 보고한다.
+    let retired_or = |error| crate::outbound::retired_or(attempt, error);
+    stream
+        .set_read_timeout(Some(PROBE_TIMEOUT))
+        .map_err(retired_or)?;
+    stream
+        .set_write_timeout(Some(PROBE_TIMEOUT))
+        .map_err(retired_or)?;
 
     let request = JsonRpcRequest {
         caller_agent_id: None,
         response_timeout_ms: None,
-        idempotency_key: None,
+        idempotency_key: key.map(str::to_string),
         jsonrpc: "2.0".to_string(),
         method: method.to_string(),
         params,
@@ -147,7 +177,9 @@ pub(crate) fn probe_method_bound(
         session_token: None,
     };
 
-    let mut writer = stream.try_clone()?;
+    let mut writer = tasty_utils::socket_inherit::try_clone_uninherited(&stream)?;
+    #[cfg(test)]
+    crate::attempt_seam::at(crate::attempt_seam::Stage::BeforeRequest, &writer);
     let json = serde_json::to_string(&request)?;
     writeln!(writer, "{json}").context("IPC 요청 전송 실패")?;
     writer.flush().context("IPC 요청 flush 실패")?;
@@ -158,15 +190,12 @@ pub(crate) fn probe_method_bound(
         .read_line(&mut line)
         .context("IPC 응답 read 실패 (타임아웃/연결 종료)")?;
     if n == 0 || line.trim().is_empty() {
-        bail!("IPC 응답 없음 (EOF) — 원격 서버가 응답하지 않습니다");
+        return Err(ssh::connection_closed_error(
+            "IPC 응답 없음 (EOF) — 원격 서버가 응답하지 않습니다",
+        ));
     }
 
-    let response: JsonRpcResponse =
-        serde_json::from_str(line.trim()).context("IPC 응답 JSON 파싱 실패")?;
-    if let Some(err) = response.error {
-        bail!("IPC 에러 응답 (code={}): {}", err.code, err.message);
-    }
-    Ok(response.result.unwrap_or(serde_json::Value::Null))
+    serde_json::from_str(line.trim()).context("IPC 응답 JSON 파싱 실패")
 }
 
 /// 접속된 포트로 `workspace.list` + `attach.list` 를 조회해 병합한 목록을 만든다.
@@ -225,6 +254,7 @@ pub(crate) fn browse_via_port_bound(
             busy_count: ws.get("busy_count").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
             attached: holder_entry.is_some(),
             holder: holder_entry.and_then(|h| *h),
+            mirror: ws.get("mirror").and_then(|v| v.as_bool()).unwrap_or(false),
         });
     }
     Ok(out)
@@ -238,9 +268,27 @@ pub fn browse(
     port_mode: &str,
     port_file: Option<&str>,
 ) -> Result<Vec<RemoteWorkspace>> {
-    let (_tunnel, port) = resolve_endpoint(target, remote_tasty, port_mode, port_file)?;
-    // _tunnel 은 이 스코프 끝에서 Drop → 자식 ssh kill(단발 조회이므로 여기서 정리).
-    browse_via_port(port)
+    let (tunnel, port) = resolve_endpoint(target, remote_tasty, port_mode, port_file)?;
+    // tunnel 은 이 스코프 끝에서 Drop → 자식 ssh kill(단발 조회이므로 여기서 정리).
+    let verdict = channel_verdict(tunnel.as_ref());
+    browse_via_port(port).map_err(|e| explain_channel_failure(verdict.as_ref(), e))
+}
+
+/// 터널로 다음 채널을 열기 직전에 받는 리스너 없음 판정. loopback 직결은 터널이 없어 `None`이다.
+pub fn channel_verdict(tunnel: Option<&SshTunnel>) -> Option<tasty_ssh::ListenerVerdict> {
+    tunnel.map(SshTunnel::listener_verdict)
+}
+
+/// 터널을 거친 요청의 실패를 원격 리스너 없음으로 분류할 수 있으면 그 맥락을 붙인다. `verdict`는
+/// 그 요청의 채널을 열기 직전에 [`channel_verdict`]로 받은 값이다. loopback 직결은 그대로 돌려준다.
+pub fn explain_channel_failure(
+    verdict: Option<&tasty_ssh::ListenerVerdict>,
+    failure: anyhow::Error,
+) -> anyhow::Error {
+    match verdict {
+        Some(verdict) => verdict.explain_failure(failure),
+        None => failure,
+    }
 }
 
 #[cfg(test)]
@@ -258,9 +306,9 @@ mod tests {
 
     #[test]
     fn non_loopback_is_none() {
-        assert_eq!(parse_loopback_port("gx10"), None);
+        assert_eq!(parse_loopback_port("host"), None);
         assert_eq!(parse_loopback_port("user@host"), None);
-        assert_eq!(parse_loopback_port("192.168.0.10:45123"), None);
+        assert_eq!(parse_loopback_port("10.0.0.10:45123"), None);
         assert_eq!(parse_loopback_port("example.com:22"), None);
     }
 
@@ -277,7 +325,7 @@ mod tests {
                 BufReader::new(sock.try_clone().unwrap())
                     .read_line(&mut req)
                     .unwrap();
-                let resp = br#"{"jsonrpc":"2.0","result":[{"id":1,"name":"alpha","pane_count":2,"busy_count":0},{"id":2,"name":"beta","pane_count":1,"busy_count":1}],"id":1}"#;
+                let resp = br#"{"jsonrpc":"2.0","result":[{"id":1,"name":"alpha","pane_count":2,"busy_count":0},{"id":2,"name":"beta","pane_count":1,"busy_count":1,"mirror":true}],"id":1}"#;
                 sock.write_all(resp).unwrap();
                 sock.write_all(b"\n").unwrap();
             }
@@ -303,6 +351,8 @@ mod tests {
         assert!(list[1].attached);
         assert_eq!(list[1].holder, Some(7));
         assert_eq!(list[1].busy_count, 1);
+        assert!(!list[0].mirror, "a missing mirror field reads as local");
+        assert!(list[1].mirror, "a mirror on the remote is marked");
         h.join().unwrap();
     }
 
@@ -389,3 +439,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "browse_inherit_tests.rs"]
+mod inherit_tests;

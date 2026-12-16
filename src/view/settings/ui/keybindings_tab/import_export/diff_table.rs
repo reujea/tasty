@@ -45,7 +45,7 @@ pub(super) fn diff_table(
         ui.spacing_mut().item_spacing.y = 0.0;
 
         // ── 열 헤더 (padding: 0 space-md space-sm) ──
-        let head_font = egui::FontId::monospace(th.font_size_micro.value());
+        let head_font = tasty_ui_widgets::label_font(th.font_size_micro.value());
         let head_h = ui.fonts(|f| f.row_height(&head_font)) + pad_y;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(w, head_h), egui::Sense::hover());
         let headers = [
@@ -125,11 +125,7 @@ pub(super) fn diff_table(
                     mono.clone(),
                     th.text_muted().to_egui(),
                 );
-                let fg = if r.changed {
-                    th.accent_primary()
-                } else {
-                    th.text_muted()
-                };
+                let fg = imported_value_color(th, r.changed);
                 value_cell(
                     ui,
                     rect,
@@ -137,7 +133,7 @@ pub(super) fn diff_table(
                     col_w[3] - pad_x * 2.0,
                     &r.next,
                     mono,
-                    fg.to_egui(),
+                    fg,
                 );
                 ui.painter().hline(
                     rect.x_range(),
@@ -191,7 +187,7 @@ fn group_header(
             let galley = truncated_tracked(
                 ui,
                 &t(g.group.label_key()).to_uppercase(),
-                egui::FontId::monospace(th.font_size_micro.value()),
+                tasty_ui_widgets::label_font(th.font_size_micro.value()),
                 th.text_secondary_raised().to_egui(),
                 f32::INFINITY,
                 th.letter_spacing_caps(th.font_size_micro),
@@ -233,7 +229,7 @@ fn group_header(
                     &changed.to_string(),
                     &g.rows.len().to_string(),
                 ))
-                .monospace()
+                .family(tasty_ui_widgets::label_font_family())
                 .size(th.font_size_caption.value())
                 .color(th.text_muted_raised()),
             );
@@ -242,10 +238,7 @@ fn group_header(
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - th.border_width.value() * 0.5,
-        egui::Stroke::new(
-            th.border_width.value(),
-            th.separator.to_egui_premultiplied(),
-        ),
+        egui::Stroke::new(th.border_width.value(), th.border_strong().to_egui()),
     );
 }
 
@@ -330,4 +323,94 @@ fn value_cell(
     let g = truncated(ui, text, font, fg, max_w);
     let pos = egui::pos2(rect.left() + x, rect.center().y - g.rect.height() * 0.5);
     ui.painter().galley(pos, g, egui::Color32::PLACEHOLDER);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::painted_test_support::{paint, themes};
+
+    fn row(name: &'static str, changed: bool) -> RowView {
+        RowView {
+            key: RowKey::General(name),
+            action: name.to_owned(),
+            sub: None,
+            cur: "Ctrl+A".to_owned(),
+            next: if changed { "Ctrl+B" } else { "Ctrl+A" }.to_owned(),
+            changed,
+        }
+    }
+
+    /// 그룹 머리(raised) 아래선은 border-strong, base 위의 열 머리·행 선은 separator다.
+    #[test]
+    fn the_group_header_rule_is_border_strong_and_cell_rules_stay_separator() {
+        for th in themes() {
+            let strong = th.border_strong().to_egui();
+            let sep = th.separator.to_egui_premultiplied();
+            assert_ne!(strong, sep);
+            let vm = ViewModel {
+                groups: vec![
+                    GroupView {
+                        group: Group::General,
+                        rows: vec![row("copy", true), row("paste", false)],
+                    },
+                    GroupView {
+                        group: Group::Scripts,
+                        rows: vec![row("run", true)],
+                    },
+                ],
+                total: 3,
+                picked: 2,
+                intro: String::new(),
+                dropped: None,
+                notices: Vec::new(),
+            };
+            let p = paint(|ui| {
+                let (mut collapsed, mut deselected) = (BTreeSet::new(), BTreeSet::new());
+                diff_table(ui, &th, &vm, false, &mut collapsed, &mut deselected);
+            });
+            let raised = th.surface_raised().to_egui();
+            let beds: Vec<egui::Rect> = p
+                .shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r) if r.fill == raised && r.stroke.width == 0.0 => {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(beds.len(), 2, "그룹 머리마다 raised 바탕");
+            let bw = th.border_width.value();
+            let rules: Vec<_> = p
+                .segments()
+                .into_iter()
+                .filter(|(a, b, _)| a.y == b.y && a.x != b.x)
+                .collect();
+            assert_eq!(rules.len(), 1 + 2 + 3, "열 머리·그룹 머리·행 선: {rules:?}");
+            for (a, _, color) in rules {
+                let under_bed = beds.iter().any(|r| a.y == r.bottom() - bw * 0.5);
+                assert_eq!(color, if under_bed { strong } else { sep }, "y={}", a.y);
+            }
+        }
+    }
+}
+
+fn imported_value_color(theme: &Theme, changed: bool) -> egui::Color32 {
+    if changed {
+        theme.accent_primary_raised()
+    } else {
+        theme.text_muted()
+    }
+    .to_egui()
+}
+#[test]
+fn only_changed_imports_use_the_raised_accent() {
+    for th in crate::painted_test_support::themes() {
+        assert_eq!(
+            imported_value_color(&th, true),
+            th.accent_primary_raised().to_egui()
+        );
+        assert_eq!(imported_value_color(&th, false), th.text_muted().to_egui());
+    }
 }

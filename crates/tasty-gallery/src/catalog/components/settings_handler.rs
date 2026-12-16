@@ -21,11 +21,11 @@ const HOOK_CMD_LABEL_W: LogicalPx = LogicalPx(74.0);
 /// jsx add-draft 카드 필드 라벨 폭 (`width: 100`).
 const HOOK_ADD_LABEL_W: LogicalPx = LogicalPx(100.0);
 
-/// jsx `Mono` — mono 10 uppercase letter-spacing caps, text-muted.
+/// jsx `Mono` — font-label 10 uppercase letter-spacing caps, text-muted.
 fn mono_head(ui: &mut egui::Ui, theme: &Theme, text: &str) {
     ui.label(
         egui::RichText::new(text.to_uppercase())
-            .monospace()
+            .family(tasty_ui_widgets::label_font_family())
             .size(theme.font_size_micro.value())
             .extra_letter_spacing(theme.letter_spacing_caps(theme.font_size_micro).value())
             .color(theme.text_muted().to_egui()),
@@ -606,7 +606,10 @@ pub fn draw_hook_handlers(ui: &mut egui::Ui, theme: &Theme) {
                 "switched off",
                 "id in text-muted, no opacity; the Switch and a disabled command state it",
             ),
-            ("add card", "surface-raised + border + radius · caps 헤드"),
+            (
+                "add card",
+                "surface-raised + border-strong + radius · caps 헤드",
+            ),
             ("priority", "낮을수록 먼저 (레지스트리 규약)"),
         ],
         &[
@@ -783,7 +786,7 @@ fn draw_hook_row(
                             tag(ui, theme, origin, origin_variant(origin), false);
                             ui.label(
                                 egui::RichText::new(format!("prio {}", st.hooks[i].prio))
-                                    .monospace()
+                                    .family(tasty_ui_widgets::label_font_family())
                                     .size(theme.font_size_micro.value())
                                     .color(theme.text_muted().to_egui()),
                             );
@@ -872,7 +875,7 @@ fn hook_add_card(
         .fill(theme.surface_raised().to_egui())
         .stroke(egui::Stroke::new(
             theme.border_width.value(),
-            theme.border_default().to_egui(),
+            theme.border_strong().to_egui(),
         ))
         .corner_radius(theme.corner_radius.value())
         .inner_margin(egui::Margin::same(theme.spacing_md.value() as i8))
@@ -939,7 +942,7 @@ pub fn draw_hook_add_card_raised(ui: &mut egui::Ui, theme: &Theme) {
         &[
             (
                 "card",
-                "surface-raised + border-default + radius · caps head",
+                "surface-raised + border-strong + radius · caps head",
             ),
             ("labels", "text-secondary-raised"),
             (
@@ -1007,4 +1010,31 @@ fn hook_field_row(
             .placeholder(placeholder)
             .show(ui, theme, buf);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::components::painted::paint;
+
+    /// Hook Handlers 추가 카드는 raised 카드라 외곽이 border-strong이다.
+    #[test]
+    fn the_hook_add_card_edges_with_border_strong() {
+        for theme in [
+            tasty_themes::mocha_fallback(),
+            crate::host_shell::latte_theme(),
+        ] {
+            let strong = theme.border_strong().to_egui();
+            assert_ne!(strong, theme.border_default().to_egui());
+            let p = paint(|ui| {
+                let (mut id, mut cmd) = (String::new(), String::new());
+                hook_add_card(ui, &theme, &mut id, &mut cmd);
+            });
+            // mono_head는 머리글을 대문자로 그린다.
+            let head_text =
+                crate::i18n::t("settings.file_handler.hook_handlers.new_head").to_uppercase();
+            let head = p.text(&head_text).rect;
+            assert_eq!(p.edge_around(head), strong);
+        }
+    }
 }

@@ -8,7 +8,10 @@ mod confirm;
 mod identity;
 mod keycaps;
 
-pub use attention_bar::{PluginAttentionBarAction, PluginAttentionBarView, plugin_attention_bar};
+pub use attention_bar::{
+    PluginAttentionBarAction, PluginAttentionBarView, PluginRecoveryBar, PluginRecoveryClick,
+    plugin_attention_bar,
+};
 pub use attention_row::{PluginAttentionRowView, paint_plugin_attention_row};
 
 pub use confirm::{
@@ -26,10 +29,9 @@ use tasty_type_appearance::theme::Theme;
 use crate::button::{Button, ButtonVariant};
 use crate::chip::{KbdKey, TagVariant, kbd_parts, kbd_parts_width, split_keys, tag};
 use crate::control::ControlSize;
-use crate::plugin_add::PLUGIN_ADD_INSET;
 use crate::toggle::switch_with_label_color;
 
-/// 상세 이름 줄. 이름(font-size-max · text-primary · 보통 굵기), 버전 Tag, built-in 이면 기본 Tag 를
+/// 상세 이름 줄. 이름(font-size-max · text-primary · 굵기 600, 굵은 UI family), 버전 Tag, built-in 이면 기본 Tag 를
 /// `spacing_sm` 간격으로 잇는다. agent 색은 agent 플러그인 몫이라 built-in 표시에 쓰지 않는다.
 pub fn plugin_detail_name_row(
     ui: &mut egui::Ui,
@@ -43,11 +45,15 @@ pub fn plugin_detail_name_row(
         ui.label(
             egui::RichText::new(name)
                 .size(theme.font_size_max.value())
+                .family(tasty_egui_theme::app_fonts::ui_family_for_weight(
+                    ui.ctx(),
+                    tasty_design_tokens::generated::semantic::FONT_WEIGHT_SEMIBOLD,
+                ))
                 .color(theme.text_primary().to_egui()),
         );
         // 매니페스트를 보이지 않는 사유는 버전이 비어 있고 태그도 없다.
         if !version.is_empty() {
-            tag(
+            crate::tag_mono(
                 ui,
                 theme,
                 &format!("v{version}"),
@@ -199,11 +205,13 @@ fn meta_unit(
         .interact(item_rect, link_id, egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.has_focus() {
-        ui.painter().rect_stroke(
+        crate::focus_ring::paint_control_ring(
+            ui.painter(),
+            theme,
             item_rect,
             theme.corner_radius_sm.value(),
-            egui::Stroke::new(theme.focus_ring_width.value(), theme.border_focus()),
-            egui::StrokeKind::Outside,
+            crate::focus_ring::control_ring_gap(theme),
+            theme.border_focus().to_egui(),
         );
     }
     resp.clicked()
@@ -284,7 +292,7 @@ pub fn plugin_command_row(
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(title)
-                                    .monospace()
+                                    .family(crate::label_font_family())
                                     .size(theme.font_size_term_sm.value())
                                     .color(theme.text_secondary().to_egui()),
                             )
@@ -390,7 +398,7 @@ pub fn plugin_detail_bar_frame(
 ) {
     let response = egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(
-            PLUGIN_ADD_INSET.value() as i8,
+            theme.plugins_inset().value() as i8,
             theme.spacing_md.value() as i8,
         ))
         .show(ui, |ui| {

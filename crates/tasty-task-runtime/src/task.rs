@@ -7,8 +7,7 @@ use tasty_agent::task::{
     TaskDeleteReport, TaskGraphSpec, TaskPurgeFilter, TaskSweepPlan,
 };
 use tasty_agent::{
-    AgentError, DagSummary, ReducerInput, Task, TaskId, TaskResult, TaskState, TaskStore,
-    group_tasks_into_dags,
+    AgentError, ReducerInput, Task, TaskId, TaskResult, TaskState, TaskStore, WorkflowSummary,
 };
 use tasty_memory::HOST_OWNER;
 
@@ -43,32 +42,50 @@ impl TaskService {
         })
     }
 
+    /// workflow 실행을 검증하고 `dry_run` 이 아니면 접수한다. job 열기는 접수 뒤 판정이 한다.
+    pub fn workflow_submit(
+        &self,
+        scope: &TaskScope,
+        workspace_id: u32,
+        spec: tasty_agent::task::workflow::run::WorkflowSpec,
+        dry_run: bool,
+        now_ms: u64,
+    ) -> Result<tasty_agent::task::WorkflowPlan, AgentError> {
+        let scope = scope.clone();
+        self.transact(move |tx| {
+            tx.workflow_submit(&scope, workspace_id, spec.clone(), dry_run, now_ms)
+        })
+    }
+
     pub fn task_list(&self, scope: &TaskScope, workspace_id: u32) -> Result<Vec<Task>, AgentError> {
         let scope = scope.clone();
         self.transact(move |tx| tx.task_list(&scope, workspace_id))
     }
 
-    /// 받은 workspace만 순회한다. 화면의 DAG 목록과 같은 구현을 쓴다.
-    pub fn dag_list(
+    /// 받은 workspace만 순회한다. 화면의 workflow 목록과 같은 구현을 쓴다.
+    pub fn workflow_list(
         &self,
         scope: &TaskScope,
         workspace_ids: &[u32],
-    ) -> Result<Vec<DagSummary>, AgentError> {
+    ) -> Result<Vec<WorkflowSummary>, AgentError> {
         let (scope, workspace_ids) = (scope.clone(), workspace_ids.to_vec());
-        self.transact(move |tx| tx.dag_list(&scope, &workspace_ids))
+        self.transact(move |tx| tx.workflow_list(&scope, &workspace_ids))
     }
 
-    /// 받은 순서의 첫 일치를 반환한다. dag_scan_workspaces는 ID 오름차순으로 넘긴다.
-    /// 사용자가 정한 DAG 키가 여러 workspace에 같을 수 있어 구별하려면 workspace_id도 지정한다.
-    pub fn dag_get(
+    /// 받은 순서의 첫 일치를 반환한다. workflow_scan_workspaces는 ID 오름차순으로 넘긴다.
+    /// 사용자가 정한 workflow 키가 여러 workspace에 같을 수 있어 구별하려면 workspace_id도 지정한다.
+    pub fn workflow_get(
         &self,
         scope: &TaskScope,
         workspace_ids: &[u32],
-        dag_id: &str,
-    ) -> Result<Option<(DagSummary, Vec<Task>)>, AgentError> {
-        let (scope, workspace_ids, dag_id) =
-            (scope.clone(), workspace_ids.to_vec(), dag_id.to_string());
-        self.transact(move |tx| tx.dag_get(&scope, &workspace_ids, &dag_id))
+        workflow_id: &str,
+    ) -> Result<Option<(WorkflowSummary, Vec<Task>)>, AgentError> {
+        let (scope, workspace_ids, workflow_id) = (
+            scope.clone(),
+            workspace_ids.to_vec(),
+            workflow_id.to_string(),
+        );
+        self.transact(move |tx| tx.workflow_get(&scope, &workspace_ids, &workflow_id))
     }
 
     pub fn task_get(
@@ -282,16 +299,20 @@ pub fn task_list_in(
     TaskStore::new(mem, HOST_OWNER, seq).list(workspace_id)
 }
 
-/// 받은 workspace만 순회한다. 호출자는 dag_scan_workspaces로 engine의 live workspace를 넘겨
-/// 삭제된 workspace의 고아 scope를 조회하지 않게 한다.
-pub fn dag_list_in(
+/// 받은 workspace만 순회한다. 호출자는 workflow_scan_workspaces로 engine의 live workspace를 넘겨
+/// 삭제된 workspace의 고아 scope를 조회하지 않게 한다. 원소는 세 kind(`run`·`keyed`·`connected`)다.
+pub fn workflow_list_in(
     mem: &mut dyn tasty_memory::MemoryStorage,
     seq: &std::sync::atomic::AtomicU64,
     workspace_ids: &[u32],
-) -> Result<Vec<DagSummary>, AgentError> {
+) -> Result<Vec<WorkflowSummary>, AgentError> {
     let mut out = Vec::new();
     for wid in workspace_ids {
-        out.extend(group_tasks_into_dags(&task_list_in(&mut *mem, seq, *wid)?));
+        out.extend(
+            TaskStore::new(&mut *mem, HOST_OWNER, seq)
+                .workflow_groups(*wid)?
+                .1,
+        );
     }
     Ok(out)
 }
@@ -443,12 +464,16 @@ pub(crate) fn reject_settling_targets(
             && !matches!(t.state, TaskState::Running)
     });
     match blocked {
-        Some(t) => Err(AgentError::InvalidArgument(format!(
-            "task {} is waiting for exit confirmation: the processes of its previous attempt have not been confirmed ended, and its semaphore and lease are returned after that; delete it once they end",
-            t.id
-        ))),
+        Some(t) => Err(settling_refusal(&t.id)),
         None => Ok(()),
     }
+}
+
+/// 이전 회차의 종료를 확인하는 중인 task 를 지우지 않는다. 지우면 점유를 반환할 정리가 없어진다.
+pub(crate) fn settling_refusal(task_id: &TaskId) -> AgentError {
+    AgentError::InvalidArgument(format!(
+        "task {task_id} is waiting for exit confirmation: the processes of its previous attempt have not been confirmed ended, and its semaphore and lease are returned after that; delete it once they end"
+    ))
 }
 
 #[cfg(test)]

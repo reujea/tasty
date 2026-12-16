@@ -20,6 +20,7 @@ fn new_subcommand(name: &str, ipc_method: &str, args: &str) -> CliSubcommandDecl
         internal: false,
         polling: None,
         auto_wait: None,
+        output: None,
     }
 }
 
@@ -41,6 +42,7 @@ fn sample_entry() -> PluginCliEntry {
                     stdin_field: None,
                     path_kind: None,
                     reject_repeat: false,
+                    allow_hyphen_values: false,
                 },
                 CliArg {
                     name: "prompt".into(),
@@ -53,6 +55,20 @@ fn sample_entry() -> PluginCliEntry {
                     stdin_field: None,
                     path_kind: None,
                     reject_repeat: false,
+                    allow_hyphen_values: false,
+                },
+                CliArg {
+                    name: "secs".into(),
+                    ty: CliArgType::I64,
+                    flag: Some("--secs".into()),
+                    required: false,
+                    default: None,
+                    help: None,
+                    help_i18n_key: None,
+                    stdin_field: None,
+                    path_kind: None,
+                    reject_repeat: false,
+                    allow_hyphen_values: false,
                 },
                 CliArg {
                     name: "force".into(),
@@ -65,6 +81,7 @@ fn sample_entry() -> PluginCliEntry {
                     stdin_field: None,
                     path_kind: None,
                     reject_repeat: false,
+                    allow_hyphen_values: false,
                 },
             ],
         },
@@ -83,6 +100,7 @@ fn sample_entry() -> PluginCliEntry {
                 stdin_field: None,
                 path_kind: None,
                 reject_repeat: false,
+                allow_hyphen_values: false,
             }],
             flags: vec![CliArg {
                 name: "timeout".into(),
@@ -95,6 +113,7 @@ fn sample_entry() -> PluginCliEntry {
                 stdin_field: None,
                 path_kind: None,
                 reject_repeat: false,
+                allow_hyphen_values: false,
             }],
         },
     );
@@ -148,6 +167,7 @@ fn merge_stdin_uses_stdin_field_alias() {
                 stdin_field: Some("session_id".into()),
                 path_kind: None,
                 reject_repeat: false,
+                allow_hyphen_values: false,
             },
             CliArg {
                 name: "message".into(),
@@ -160,6 +180,7 @@ fn merge_stdin_uses_stdin_field_alias() {
                 stdin_field: None,
                 path_kind: None,
                 reject_repeat: false,
+                allow_hyphen_values: false,
             },
         ],
     };
@@ -192,6 +213,7 @@ fn merge_stdin_does_not_override_cli_explicit() {
             stdin_field: Some("session_id".into()),
             path_kind: None,
             reject_repeat: false,
+            allow_hyphen_values: false,
         }],
     };
     let stdin = serde_json::json!({ "session_id": "from-stdin" });
@@ -217,6 +239,7 @@ fn merge_stdin_ignores_null_fields() {
             stdin_field: Some("session_id".into()),
             path_kind: None,
             reject_repeat: false,
+            allow_hyphen_values: false,
         }],
     };
     let stdin = serde_json::json!({ "session_id": null });
@@ -234,6 +257,20 @@ fn flag_with_value_maps_to_params() {
     let p = req.params.as_object().unwrap();
     assert_eq!(p["surface"], Value::from(5_u32));
     assert_eq!(p["prompt"], Value::String("hello".into()));
+}
+
+/// 정수 인자는 공백으로 띄운 음수도 값으로 받는다.
+#[test]
+fn a_negative_number_after_a_space_is_the_value_of_an_i64_flag() {
+    let entries = vec![sample_entry()];
+    for args in [
+        ["codex", "spawn", "--secs", "-1"],
+        ["codex", "spawn", "--secs=-1", "--force"],
+    ] {
+        let m = parse(&args);
+        let (req, _polling, _auto) = matches_to_request(&entries, &[], &m, &mut |_| false).unwrap();
+        assert_eq!(req.params["secs"], Value::from(-1_i64), "{args:?}");
+    }
 }
 
 fn spawn_group(entry: &PluginCliEntry) -> &CliArgGroup {
@@ -650,7 +687,8 @@ subcommands = [
 /// 실제 매니페스트가 실패 종류를 받을 stdin_field를 선언했는지 확인한다.
 #[test]
 fn claude_hook_args_carry_the_stop_failure_error_from_stdin() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tasty-plugin-claude");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tasty-test-support/fixtures/official-plugins/com.tasty.claude");
     let manifest =
         tasty_plugin_manifest::Manifest::load(&dir).expect("claude manifest should load");
     let cli = manifest
@@ -680,11 +718,12 @@ fn claude_hook_args_carry_the_stop_failure_error_from_stdin() {
     assert_eq!(params.get("agent_id"), Some(&Value::String("sub-1".into())));
 }
 
-/// Stop payload 의 배열·bool 필드가 모양을 바꾸지 않고 plugin 인자로 넘어가는지 확인한다.
+/// Stop payload에서 매니페스트가 선언한 배열만 원래 모양으로 넘긴다.
 /// plugin 은 background_tasks 배열의 항목 status 로 백그라운드 대기 Stop 을 가린다.
 #[test]
-fn claude_hook_args_carry_background_work_fields_from_stdin_unchanged() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tasty-plugin-claude");
+fn claude_hook_args_forward_background_tasks_and_ignore_the_removed_waiting_flag() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tasty-test-support/fixtures/official-plugins/com.tasty.claude");
     let manifest =
         tasty_plugin_manifest::Manifest::load(&dir).expect("claude manifest should load");
     let cli = manifest
@@ -712,13 +751,10 @@ fn claude_hook_args_carry_background_work_fields_from_stdin_unchanged() {
         "background_tasks": background,
         "waiting_on_background_work": true,
     });
-    merge_stdin_params(&mut params, group, &stdin).expect("array and bool pass through");
+    merge_stdin_params(&mut params, group, &stdin).expect("declared fields pass through");
 
     assert_eq!(params.get("background_tasks"), Some(&background));
-    assert_eq!(
-        params.get("waiting_on_background_work"),
-        Some(&Value::Bool(true))
-    );
+    assert!(!params.contains_key("waiting_on_background_work"));
 
     // 필드가 없는 옛 payload 에서는 인자도 생기지 않는다.
     let mut params = Map::new();
@@ -776,6 +812,7 @@ fn path_entry() -> PluginCliEntry {
         stdin_field: None,
         path_kind: path_kind.map(str::to_owned),
         reject_repeat: false,
+        allow_hyphen_values: false,
     };
     let mut arg_groups: HashMap<String, CliArgGroup> = HashMap::new();
     arg_groups.insert(
@@ -846,6 +883,8 @@ fn a_path_for_an_attach_mirror_is_sent_unchanged_for_the_server_to_check() {
 
 #[test]
 fn a_path_for_a_local_target_is_still_resolved_and_checked_here() {
+    // 해석한 cwd와 아래 current_dir() 읽기가 같은 cwd에서 나오도록 다른 시험의 cwd 변경을 막는다.
+    let _cwd = crate::cwd_test::hold();
     let (params, _) = path_request(
         &[
             "pathy",
@@ -865,6 +904,8 @@ fn a_path_for_a_local_target_is_still_resolved_and_checked_here() {
 
 #[test]
 fn the_host_is_not_asked_without_a_path_or_a_numeric_placement() {
+    // 해석한 cwd와 아래 current_dir() 읽기가 같은 cwd에서 나오도록 다른 시험의 cwd 변경을 막는다.
+    let _cwd = crate::cwd_test::hold();
     let (_, asked) = path_request(&["pathy", "spawn", "--workspace", "7"], true);
     assert!(asked.is_empty());
     let (params, asked) = path_request(
@@ -881,10 +922,70 @@ fn the_host_is_not_asked_without_a_path_or_a_numeric_placement() {
 
 #[test]
 fn a_method_without_remote_execution_keeps_local_paths_even_for_a_numeric_workspace() {
+    // 해석한 cwd와 아래 current_dir() 읽기가 같은 cwd에서 나오도록 다른 시험의 cwd 변경을 막는다.
+    let _cwd = crate::cwd_test::hold();
     // launch 의 --workspace 는 새 workspace 이름이라 숫자여도 mirror 를 가리키지 않는다.
     let (params, asked) =
         path_request(&["pathy", "launch", "--workspace", "7", "--cwd", "."], true);
     assert!(asked.is_empty());
     let here = std::env::current_dir().unwrap();
     assert_eq!(params.unwrap()["cwd"], here.to_string_lossy().as_ref());
+}
+
+fn request_for(method: &str, params: serde_json::Value) -> tasty_ipc::protocol::JsonRpcRequest {
+    tasty_ipc::protocol::JsonRpcRequest {
+        caller_agent_id: None,
+        response_timeout_ms: None,
+        idempotency_key: None,
+        jsonrpc: "2.0".into(),
+        method: method.into(),
+        params,
+        id: None,
+        session_token: None,
+    }
+}
+
+#[test]
+fn only_a_method_that_declares_the_child_table_gets_it() {
+    let mut entry = sample_entry();
+    let sub = &mut entry.cli.subcommands[0];
+    let declared = sub.ipc_method.clone();
+    sub.output = Some(tasty_plugin_manifest::CliOutputDecl::ChildTable);
+    let entries = [entry];
+    let wants = |method: &str, params| wants_child_table(&entries, &request_for(method, params));
+
+    assert!(wants(&declared, serde_json::json!({})).unwrap());
+    assert!(!wants(&declared, serde_json::json!({ "format": "json" })).unwrap());
+    assert!(wants(&declared, serde_json::json!({ "format": "dot" })).is_err());
+    // 선언하지 않은 메서드는 --format 이라는 이름의 인자가 있어도 건드리지 않는다.
+    assert!(!wants("other.method", serde_json::json!({ "format": "dot" })).unwrap());
+}
+
+/// 표 분기는 매니페스트 선언을 지나므로 번들 플러그인의 선언이 빠지면 JSON 으로 돌아간다.
+#[test]
+fn bundled_children_commands_declare_the_child_table_and_the_format_flag() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tasty-test-support/fixtures/official-plugins");
+    for (plugin, method) in [
+        ("com.tasty.claude", "claude.children"),
+        ("com.tasty.codex", "codex.children"),
+    ] {
+        let manifest =
+            tasty_plugin_manifest::Manifest::load(&fixtures.join(plugin)).expect("manifest");
+        let cli = &manifest.contributes.cli[0];
+        let sub = cli
+            .subcommands
+            .iter()
+            .find(|sub| sub.ipc_method == method)
+            .expect("children subcommand");
+        assert_eq!(
+            sub.output,
+            Some(tasty_plugin_manifest::CliOutputDecl::ChildTable),
+            "{plugin}"
+        );
+        let group = cli.arg_groups.get(&sub.args).expect("arg group");
+        assert!(group.flags.iter().any(|a| a.name == "format"), "{plugin}");
+        let others = cli.subcommands.iter().filter(|s| s.ipc_method != method);
+        assert!(others.into_iter().all(|s| s.output.is_none()), "{plugin}");
+    }
 }

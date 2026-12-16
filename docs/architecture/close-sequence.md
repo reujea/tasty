@@ -103,7 +103,7 @@ Releasing 단계는 원 runner의 실제 join과 `EngineRelease`의 물리 자�
   필드와 합계 ms 의 조합으로 판정한다.
 - **`lines` 는 C1 시점의 인라인 라인 수다.** C2b(`persist_closed_scrollback`)가
   라인을 디스크로 내리면 0 이 되므로 캡처 직후에만 의미가 있다.
-- **C2b 쓰기가 실패하면 스크롤백은 인코딩된 채 메모리(Inline)에 남는다.** 그 항목을 복원하면 디스크 형식이 보존하는 속성(text, 셀 폭, wrapped, fg/bg, bold/half/italic/underline/strikethrough)만 남고 reverse·blink·invisible·밑줄 종류/색·하이퍼링크는 복원되지 않는다.
+- **C2b 쓰기가 실패하면 스크롤백은 인코딩된 채 메모리(Inline)에 남는다.** 그 항목을 복원하면 디스크 형식이 보존하는 속성(text, 셀 폭, wrapped, fg/bg, bold/half/italic, 밑줄 종류와 색, strikethrough, reverse, blink, invisible, overline)만 남고 vertical_align·하이퍼링크는 복원되지 않는다.
 - **`close_total` ≥ 단계 합**이며, 차이가 크면 계측이 덮지 않은 구간이 있다는
   뜻이다(예: `enqueue_surface_closed`, `surface_kind` 재조회, workspace 벡터
   remove).
@@ -130,7 +130,7 @@ Releasing 단계는 원 runner의 실제 join과 `EngineRelease`의 물리 자�
   그래서 C5b 는 "종료 신호 발사 + master 해제" 비용이지 "자식 종료 확인" 비용이
   아니다. 자식이 실제로 회수됐는지는 이 마커로 판정할 수 없다.
 - **C5c 는 observer 워커를 join 하지 않는다** — surface close 로 인한 자동 해제는
-  sender 만 떨어뜨리고 join 을 종료 시퀀스(S3b)로 미룬다(같은 ADR). 명시 해제
+  sender 만 떨어뜨리고 join 을 종료 시퀀스(S3b)로 미룬다. 명시 해제
   (`output.observe_stop`)만 그 자리에서 join 한다.
 
 ### 계측 재현

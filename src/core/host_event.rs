@@ -33,6 +33,11 @@ pub enum PendingHostEvent {
         surface_id: u32,
         prev_surface_id: Option<u32>,
     },
+    /// plugin surface가 키 포커스를 잃었다. 키가 간 surface가 없으면(키를 가진 팝업·무대) next는 None이다.
+    SurfaceUnfocused {
+        surface_id: u32,
+        next_surface_id: Option<u32>,
+    },
     SurfaceTitleChanged {
         surface_id: u32,
         generation: tasty_terminal::ResourceGeneration,
@@ -151,7 +156,7 @@ pub enum PendingHostEvent {
         error_kind: String,
         message: String,
     },
-    /// change_kind는 installed·removed·permission_granted·permission_revoked 중 하나다.
+    /// change_kind는 installed·removed 중 하나다.
     PluginRegistryChanged {
         plugin_id: String,
         change_kind: String,
@@ -175,9 +180,21 @@ pub enum PendingHostEvent {
         /// `shortcut` 또는 `palette`.
         trigger: &'static str,
     },
+    /// 사용자가 플러그인 surface 에 보낸 확대 요청. 전달 규칙은 새로고침 요청과 같다.
+    #[cfg(feature = "gui")]
+    SurfaceZoomRequested {
+        target: crate::runtime::surface_binding::SurfaceBinding,
+        kind: String,
+        /// `in`, `out`, `reset` 중 하나.
+        change: &'static str,
+        /// `shortcut` 또는 `palette`.
+        trigger: &'static str,
+        /// WebView kind 면 요청을 만든 시점에 해석한 요청 배율(%).
+        zoom: Option<f64>,
+    },
 }
 
-/// 새로고침 대상이 키를 누른 시점의 세대·kind 그대로인가. 닫기·변환·재생성 뒤에는 거짓이다.
+/// 새로고침·확대 요청 대상이 키를 누른 시점의 세대·kind 그대로인가. 닫기·변환·재생성 뒤에는 거짓이다.
 #[cfg(feature = "gui")]
 pub(crate) fn refresh_target_current(
     engine: &crate::runtime::engine_access::EngineRef<'_>,

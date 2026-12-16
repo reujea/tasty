@@ -252,7 +252,7 @@ impl EngineMut<'_> {
             .notifications
             .all()
             .find(|n| n.id == id)
-            .map(|n| n.source_surface);
+            .and_then(|n| n.source.surface());
         self.live.notifications.mark_read(id);
         if let Some(surface_id) = source_surface
             && !self.live.notifications.has_unread_for_surface(surface_id)
@@ -270,7 +270,7 @@ impl EngineMut<'_> {
             .notifications
             .all()
             .filter(|n| !n.read)
-            .map(|n| n.source_surface)
+            .filter_map(|n| n.source.surface())
             .collect();
         self.live.notifications.mark_all_read();
         for surface_id in unread_surfaces {

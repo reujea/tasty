@@ -3,10 +3,11 @@
 //! - `pump`: plugin 알림 처리, healthcheck/PING, 호스트→plugin 핸드셰이크, surface 등록, restart.
 //! - `drain_host_cmds`: registry/file_format/popup closure 가 큐잉한 `HostCmd` 일괄 처리.
 
+mod healthcheck;
 mod retirement;
+#[cfg(test)]
+mod start_phase_tests;
 
-use std::collections::HashSet;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -14,7 +15,6 @@ use serde_json::json;
 
 use crate::host_cmd::HostCmd;
 use crate::protocol::{self, PluginEvent};
-use tasty_plugin_manifest::Permission;
 use tasty_plugin_protocol::SharedBufferId;
 
 use super::{
@@ -42,6 +42,12 @@ struct CollectedPluginEvents {
     new_invalidated_popups: Vec<u64>,
     // banner의 무입력 갱신 요청.
     new_invalidated_banners: Vec<u64>,
+    // 플러그인 egui의 복사 결과. 채널의 플러그인 id를 담는다.
+    new_copied_texts: Vec<super::PluginCopiedText>,
+    // hello 로 편집 결과 회신을 약속한 채널.
+    edit_capable: Vec<String>,
+    // 편집 요청의 회신. 채널의 플러그인 id를 담는다.
+    new_edit_outcomes: Vec<super::edit_outcome::ReceivedEditOutcome>,
     // plugin 이 폐기한 shared buffer (성장 재생성 등): (plugin_id, buffer_id).
     // host 매핑을 해제하지 않으면 구세대 버퍼가 plugin 수명 내내 남는다.
     released_buffers: Vec<(String, SharedBufferId)>,
@@ -103,6 +109,7 @@ impl PluginManager {
     /// TimerHub의 주기 판정에는 호출자가 준 now를 사용한다.
     /// 처음 등록한 hello 목록을 반환하면 호스트가 surface 종류 등록과 상태 알림을 마친다.
     pub fn pump(&mut self, now: Instant) -> Vec<(String, String)> {
+        let stalled = self.reanchor_after_main_loop_stall(now);
         self.restore_retirement_control_responses();
         self.settle_connections();
 
@@ -119,13 +126,19 @@ impl PluginManager {
         for key in self.timers.drain_due(now) {
             match key {
                 PluginTick::Ping => {
-                    self.send_periodic_ping();
-                    // 무응답 재시작 판정은 ping tick에서 한다.
-                    self.restart_unresponsive_plugins();
+                    // 송신·판정 모두 이번 발화의 격자 시각을 쓴다. 루프가 깨어난 시각의 흔들림이
+                    // 60초 비교를 한 tick 밀지 않게 한다.
+                    let tick = self.ping_grid_time(now);
+                    self.send_periodic_ping(tick);
+                    // 정지가 풀린 pump에서는 판정하지 않는다. 기한은 위에서 다시 잡았다.
+                    if !stalled {
+                        self.restart_unresponsive_plugins(tick);
+                    }
                 }
                 PluginTick::Rss => self.sample_plugin_rss(),
                 PluginTick::AutoReload => self.poll_auto_reload(),
                 PluginTick::Retire => self.poll_retiring(),
+                PluginTick::Respawn => self.poll_respawn_retries(now),
             }
         }
 
@@ -320,6 +333,19 @@ impl PluginManager {
         }
         Ok(())
     }
+    /// 관찰을 멈춘 동안 회수 루프가 읽어 보관한 응답 하나를 흉내 낸다.
+    #[cfg(test)]
+    pub(super) fn hold_response_for_test(
+        &mut self,
+        plugin: &str,
+        binding: std::sync::Weak<()>,
+        response: protocol::PluginResponse,
+    ) {
+        self.retirement_control
+            .responses
+            .push_back((plugin.to_string(), binding, response));
+    }
+
     fn restore_retirement_control_responses(&mut self) {
         let responses = std::mem::take(&mut self.retirement_control.responses);
         self.retirement_control.bytes = 0;
@@ -342,6 +368,10 @@ impl PluginManager {
     /// 새 frame을 받은 surface를 가져간다. 호스트가 그 surface가 보이는 창을 다시 그린다.
     pub fn take_fresh_frame_surfaces(&mut self) -> Vec<u32> {
         self.fresh_frame_surfaces.drain().collect()
+    }
+
+    pub fn take_fresh_frame_popups(&mut self) -> Vec<u64> {
+        self.fresh_frame_popups.drain().collect()
     }
 
     /// 팝업 갱신 요청을 가져간다. 호스트가 입력 없이도 다시 forward하도록 예약한다.
@@ -409,7 +439,25 @@ impl PluginManager {
     // 프로토콜 이벤트별 얕은 분기이며, 별도 함수로 나눠도 이벤트 구분은 필요하다.
     fn classify_event(&self, id: &str, ev: PluginEvent, out: &mut CollectedPluginEvents) {
         match ev {
-            PluginEvent::Hello { plugin_id, version } => {
+            PluginEvent::Hello {
+                plugin_id,
+                version,
+                capabilities,
+            } => {
+                if capabilities
+                    .iter()
+                    .any(|c| c == tasty_plugin_protocol::CAPABILITY_EDIT_OUTCOME)
+                {
+                    out.edit_capable.push(id.to_string());
+                }
+                // 단계는 분류 순간에 바꾼다 — 같은 묶음의 뒤 호출이 이 값을 싣는다.
+                if let Some(process) = self.processes.get(id) {
+                    process.start_phase_cell().note_hello(
+                        capabilities
+                            .iter()
+                            .any(|c| c == tasty_plugin_protocol::CAPABILITY_START_FINISHED),
+                    );
+                }
                 out.hello_log
                     .push((id.to_string(), plugin_id.clone(), version));
                 if !self.registered_plugins.contains(&plugin_id) {
@@ -429,7 +477,9 @@ impl PluginManager {
                 out.new_invalidated_popups.push(instance_id);
             }
             PluginEvent::BannerInvalidated { instance_id } => {
-                out.new_invalidated_banners.push(instance_id);
+                if self.owns_banner(id, instance_id) {
+                    out.new_invalidated_banners.push(instance_id);
+                }
             }
             PluginEvent::PaintFrame {
                 surface_id,
@@ -511,11 +561,6 @@ impl PluginManager {
                 method,
                 params,
             } => {
-                let perms = self
-                    .plugin_permissions
-                    .get(id)
-                    .cloned()
-                    .unwrap_or_else(|| Arc::new(HashSet::new()));
                 let Some(process) = self.processes.get(id) else {
                     return;
                 };
@@ -525,7 +570,7 @@ impl PluginManager {
                     call_id,
                     method,
                     params,
-                    permissions: perms,
+                    start_phase: process.start_phase(),
                 });
             }
             PluginEvent::EventPublish { envelope } => {
@@ -541,6 +586,35 @@ impl PluginManager {
             PluginEvent::SharedBufferReleased { id: buffer_id } => {
                 out.released_buffers.push((id.to_string(), buffer_id));
             }
+            PluginEvent::CopyText { target, text } => {
+                match super::PluginCopyTarget::from_wire(target) {
+                    Some(target) => out.new_copied_texts.push(super::PluginCopiedText {
+                        plugin_id: id.to_string(),
+                        target,
+                        text,
+                    }),
+                    None => tracing::debug!("[plugin {}] copy_text with unknown target", id),
+                }
+            }
+            PluginEvent::EditOutcome {
+                target,
+                edit_id,
+                result,
+                copied,
+            } => out
+                .new_edit_outcomes
+                .push(super::edit_outcome::ReceivedEditOutcome {
+                    channel: id.to_string(),
+                    target,
+                    edit_id,
+                    result,
+                    copied,
+                }),
+            PluginEvent::StartFinished => {
+                if let Some(process) = self.processes.get(id) {
+                    process.start_phase_cell().note_start_finished();
+                }
+            }
             PluginEvent::Unknown => {
                 // forward-compat fallback — 신버전 plugin 의 미지 이벤트는 무시.
                 tracing::debug!("[plugin {}] unknown event kind (ignored)", id);
@@ -549,7 +623,6 @@ impl PluginManager {
     }
 
     /// 수집한 이벤트를 처리하고 처음 등록한 hello 목록을 반환한다.
-    /// IPC 호출에는 hello 등록 후의 권한을 붙여야 같은 배치의 첫 호출도 올바르게 검사한다.
     fn apply_collected_events(
         &mut self,
         collected: CollectedPluginEvents,
@@ -557,7 +630,7 @@ impl PluginManager {
         let CollectedPluginEvents {
             hello_log,
             to_register,
-            mut new_calls,
+            new_calls,
             new_event_publishes,
             new_event_subscribes,
             new_event_unsubscribes,
@@ -568,6 +641,9 @@ impl PluginManager {
             new_invalidated_popups,
             new_invalidated_banners,
             released_buffers,
+            new_copied_texts,
+            edit_capable,
+            new_edit_outcomes,
             disconnected,
         } = collected;
 
@@ -578,9 +654,14 @@ impl PluginManager {
         }
         for (instance_id, frame) in new_popup_paint_frames {
             self.popup_mesh_frames.insert(instance_id, frame);
+            self.fresh_frame_popups.insert(instance_id);
         }
         for (instance_id, frame) in new_banner_paint_frames {
-            self.banner_mesh_frames.insert(instance_id, frame);
+            if self.owns_banner(&frame.plugin_id, instance_id) {
+                self.banner_mesh_frames.insert(instance_id, frame);
+            } else {
+                self.release_plugin_buffer(&frame.plugin_id, frame.buffer_id);
+            }
         }
         if !new_invalidated.is_empty() {
             self.invalidated_surfaces.extend(new_invalidated);
@@ -591,13 +672,19 @@ impl PluginManager {
         if !new_invalidated_banners.is_empty() {
             self.invalidated_banners.extend(new_invalidated_banners);
         }
+        // 같은 배치에서 연결이 끊긴 플러그인의 결과는 위 정리 뒤에 다시 넣지 않는다.
+        for item in new_copied_texts {
+            if disconnected.contains(&item.plugin_id) {
+                continue;
+            }
+            super::copied_text::push_bounded(&mut self.copied_texts, item);
+        }
+        self.apply_edit_events(edit_capable, new_edit_outcomes, &disconnected);
         for (plugin_id, buffer_id) in released_buffers {
             self.release_plugin_buffer(&plugin_id, buffer_id);
         }
         self.log_hello_and_check_drift(hello_log);
         let hello_pairs = self.register_new_hellos(&to_register);
-        // 같은 배치의 hello와 첫 IPC 호출을 처리할 때도 등록된 권한을 사용한다.
-        self.restamp_permissions(&mut new_calls);
         if !new_calls.is_empty() {
             self.pending_plugin_calls.extend(new_calls);
         }
@@ -610,21 +697,13 @@ impl PluginManager {
         hello_pairs
     }
 
-    /// 현재 등록된 권한으로 바꾼다. 아직 모르는 플러그인은 수집 당시 값을 유지한다.
-    fn restamp_permissions(&self, calls: &mut [PendingPluginCall]) {
-        for call in calls.iter_mut() {
-            if !self.plugin_call_is_current(call) {
-                continue;
-            }
-            if let Some(perms) = self.plugin_permissions.get(&call.plugin_id) {
-                call.permissions = perms.clone();
-            }
-        }
-    }
-
     /// 연결이 종료된 플러그인의 프레임을 제거한다.
     fn clear_dead_plugin_frames(&mut self, disconnected: &[String]) {
         for dead in disconnected {
+            self.forget_copied_texts(dead);
+            self.forget_edit_requests(dead);
+            self.forget_popup_decls(dead);
+            self.forget_banners(dead);
             self.egui_mesh_frames.retain(|_, f| &f.plugin_id != dead);
             self.popup_mesh_frames.retain(|_, f| &f.plugin_id != dead);
             self.banner_mesh_frames.retain(|_, f| &f.plugin_id != dead);
@@ -664,7 +743,7 @@ impl PluginManager {
                 ),
                 HelloDrift::Version { manifest } => tracing::warn!(
                     "plugin '{channel_id}' version drift: binary v{version} != manifest \
-                     v{manifest} — stale build? (dev: `cargo build --workspace` 후 재실행)"
+                     v{manifest} — stale build? (dev: `just build-plugins` 후 재실행)"
                 ),
             }
         }
@@ -693,7 +772,7 @@ impl PluginManager {
         }
     }
 
-    /// hello 를 처음 받은 plugin 의 권한 set / event_bus 패턴 / settings_pages 동기화.
+    /// hello 를 처음 받은 plugin 의 이벤트 선언 / settings_pages 동기화.
     /// surface_kind registry 등록 + `registered_plugins.insert` 는 호출자
     /// (App::finalize_plugin_hello) 가 처리 — CoreEvent 발화 위치 정렬.
     fn register_new_hellos(&mut self, to_register: &[String]) -> Vec<(String, String)> {
@@ -701,17 +780,7 @@ impl PluginManager {
         if !to_register.is_empty() {
             for plugin_id in to_register {
                 if let Some(pkg) = self.packages.iter().find(|p| &p.manifest.id == plugin_id) {
-                    let granted = self.config.granted_permissions(plugin_id);
-                    let perms: HashSet<Permission> = pkg
-                        .manifest
-                        .parsed_permissions()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|p| granted.contains(&p.as_token()))
-                        .collect();
-                    self.plugin_permissions
-                        .insert(plugin_id.clone(), Arc::new(perms));
-                    self.event_bus.set_plugin_permissions(
+                    self.event_bus.set_plugin_declarations(
                         plugin_id,
                         pkg.manifest.event_subscribe.clone(),
                         pkg.manifest.event_publish.clone(),
@@ -730,21 +799,46 @@ impl PluginManager {
         hello_pairs
     }
 
-    /// 주기적 ping — 전 프로세스에 ping 송신. 주기 판정은 `PluginTick::Ping` 이 한다.
-    fn send_periodic_ping(&mut self) {
-        for proc in self.processes.values() {
-            let id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
-            proc.ping(id);
+    /// 방금 발화한 Ping 타이머의 격자 시각. 발화 뒤 다음 예정 시각에서 한 주기를 뺀다.
+    fn ping_grid_time(&self, now: Instant) -> Instant {
+        let next = self
+            .timers
+            .snapshot()
+            .into_iter()
+            .find(|s| s.key == PluginTick::Ping);
+        match next {
+            Some(s) => healthcheck::grid_time(s.next_due, s.interval, now),
+            None => now,
         }
     }
 
-    /// 헬스체크 — `HEALTHCHECK_TIMEOUT` 무응답 plugin 을 재시작.
-    pub(super) fn restart_unresponsive_plugins(&mut self) {
+    /// 주기적 ping — 전 프로세스에 ping 송신. 주기 판정은 `PluginTick::Ping` 이 한다.
+    /// 송신이 실패해도(큐 포화 등) 미응답 송신 시각은 잡는다. 송신 큐가 막힌 것도 행 상태다.
+    fn send_periodic_ping(&mut self, now: Instant) {
+        for proc in self.processes.values_mut() {
+            let id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
+            proc.ping(id);
+            let owed = healthcheck::owed_since_after_ping(
+                proc.ping_owed_since(),
+                proc.last_pong_at(),
+                now,
+            );
+            proc.set_ping_owed_since(owed);
+        }
+    }
+
+    /// 헬스체크 — 답하지 않은 ping을 보낸 지 `HEALTHCHECK_TIMEOUT` 이 지난 plugin 을 재시작.
+    pub(super) fn restart_unresponsive_plugins(&mut self, now: Instant) {
         let mut unresponsive: Vec<RestartCause> = self
             .processes
             .iter()
             .filter_map(|(id, p)| {
-                if p.since_last_pong() > HEALTHCHECK_TIMEOUT {
+                if healthcheck::is_unresponsive(
+                    p.ping_owed_since(),
+                    p.last_pong_at(),
+                    now,
+                    HEALTHCHECK_TIMEOUT,
+                ) {
                     Some(RestartCause {
                         plugin_id: id.clone(),
                         error_kind: "unresponsive",
@@ -788,6 +882,7 @@ impl PluginManager {
         } in unresponsive
         {
             tracing::warn!("{warn}");
+            self.begin_respawn_streak(&id);
             {
                 use tasty_plugin_protocol::EventScope;
                 use tasty_plugin_protocol::events::payloads::PluginError;
@@ -812,7 +907,6 @@ impl PluginManager {
             self.popup_mesh_frames.retain(|_, f| f.plugin_id != id);
             self.banner_mesh_frames.retain(|_, f| f.plugin_id != id);
             self.forget_fresh_frames_without_a_frame();
-            self.banner_instances.retain(|_, inst| inst.plugin_id != id);
             if !retired
                 && let Some(pkg) = self.packages.iter().find(|p| p.manifest.id == id).cloned()
             {
@@ -866,6 +960,7 @@ impl PluginManager {
                 } => {
                     let cwd_str = cwd.as_ref().and_then(|p| p.to_str()).map(str::to_string);
                     let origin = super::reattach::SurfaceOrigin::create(json!({
+                        "focused": false,
                         "surface_id": surface_id,
                         "kind": kind,
                         "cwd": cwd_str,
@@ -881,6 +976,7 @@ impl PluginManager {
                     handles,
                 } => {
                     let origin = super::reattach::SurfaceOrigin::restore(json!({
+                        "focused": false,
                         "surface_id": surface_id,
                         "kind": kind,
                         "data": data,
@@ -949,7 +1045,6 @@ mod tests {
     use tasty_terminal::waker_factory::NoopWakerFactory;
 
     use super::*;
-    use crate::PluginProcess;
     use crate::protocol::PluginEvent;
 
     fn mgr() -> PluginManager {
@@ -1007,6 +1102,7 @@ mod tests {
         PluginEvent::Hello {
             plugin_id: plugin_id.to_string(),
             version: "1.0.0".to_string(),
+            capabilities: Vec::new(),
         }
     }
 
@@ -1016,58 +1112,6 @@ mod tests {
         let mut out = CollectedPluginEvents::default();
         mgr.classify_event("com.example.test", hello("com.example.test"), &mut out);
         assert_eq!(out.to_register, vec!["com.example.test".to_string()]);
-    }
-
-    /// 같은 배치의 hello 처리 후에는 첫 호출에도 등록된 권한을 붙여야 한다.
-    /// 이 시험은 권한 갱신 함수만 검사하며 pump의 호출 순서까지 확인하지는 않는다.
-    #[test]
-    fn a_call_queued_with_an_empty_permission_set_is_restamped_after_registration() {
-        let mut mgr = mgr();
-        mgr.set_plugin_permissions("com.example.test", HashSet::from([Permission::SurfaceRead]));
-        let (process, _requests) = PluginProcess::stub_with_request_rx("com.example.test");
-        let binding = process.reply_binding();
-        mgr.processes.insert("com.example.test".into(), process);
-        let mut calls = vec![PendingPluginCall {
-            binding,
-            plugin_id: "com.example.test".to_string(),
-            call_id: 1,
-            method: "recent.query".to_string(),
-            params: json!({}),
-            // 수집 시점의 상태 — 아직 등록 전이라 빈 셋.
-            permissions: Arc::new(HashSet::new()),
-        }];
-        assert!(mgr.plugin_call_is_current(&calls[0]));
-        mgr.restamp_permissions(&mut calls);
-        assert!(
-            calls[0].permissions.contains(&Permission::SurfaceRead),
-            "등록된 권한이 다시 붙어야 한다: {:?}",
-            calls[0].permissions
-        );
-    }
-
-    /// 반대 방향 — 모르는 plugin 을 허용으로 바꾸지 않는다. 재부착이 "없으면 비운다"
-    /// 가 아니라 "있으면 덮는다" 인지 가른다.
-    #[test]
-    fn an_unregistered_plugins_call_keeps_its_empty_permission_set() {
-        let mut mgr = mgr();
-        let (process, _requests) = PluginProcess::stub_with_request_rx("com.example.unknown");
-        let binding = process.reply_binding();
-        mgr.processes.insert("com.example.unknown".into(), process);
-        let mut calls = vec![PendingPluginCall {
-            binding,
-            plugin_id: "com.example.unknown".to_string(),
-            call_id: 2,
-            method: "recent.query".to_string(),
-            params: json!({}),
-            permissions: Arc::new(HashSet::new()),
-        }];
-        assert!(mgr.plugin_call_is_current(&calls[0]));
-        mgr.restamp_permissions(&mut calls);
-        assert!(
-            calls[0].permissions.is_empty(),
-            "모르는 plugin 은 그대로 비어 있어야 한다: {:?}",
-            calls[0].permissions
-        );
     }
 
     /// id와 버전이 모두 같으면 경고할 차이가 없다.
@@ -1169,8 +1213,19 @@ mod tests {
         let old: PluginEvent = serde_json::from_value(old).expect("old wire still parses");
 
         let mut mgr = mgr();
+        mgr.banner_routes.insert(
+            9,
+            crate::manager::BannerRoute {
+                plugin_id: "com.example.demo".into(),
+                window: 9,
+            },
+        );
         let mut out = CollectedPluginEvents::default();
-        mgr.classify_event("com.tasty.mesh-demo", new, &mut out);
+        mgr.classify_event("com.example.unrelated", new.clone(), &mut out);
+        mgr.apply_collected_events(out);
+        assert!(mgr.banner_mesh_frame(9).is_none());
+        let mut out = CollectedPluginEvents::default();
+        mgr.classify_event("com.example.demo", new, &mut out);
         mgr.apply_collected_events(out);
         assert_eq!(
             mgr.banner_mesh_frame(9)
@@ -1179,7 +1234,7 @@ mod tests {
         );
 
         let mut out = CollectedPluginEvents::default();
-        mgr.classify_event("com.tasty.mesh-demo", old, &mut out);
+        mgr.classify_event("com.example.demo", old, &mut out);
         mgr.apply_collected_events(out);
         assert!(
             mgr.banner_mesh_frame(9)
@@ -1191,9 +1246,16 @@ mod tests {
     #[test]
     fn banner_invalidated_accumulates_and_drains_once() {
         let mut mgr = mgr();
+        mgr.banner_routes.insert(
+            7,
+            crate::manager::BannerRoute {
+                plugin_id: "com.example.demo".into(),
+                window: 9,
+            },
+        );
         let mut out = CollectedPluginEvents::default();
         mgr.classify_event(
-            "com.tasty.mesh-demo",
+            "com.example.demo",
             PluginEvent::BannerInvalidated { instance_id: 7 },
             &mut out,
         );
@@ -1205,6 +1267,57 @@ mod tests {
             mgr.take_invalidated_banners().is_empty(),
             "드레인은 1회여야 한다"
         );
+    }
+
+    #[test]
+    fn invalidations_end_with_the_original_banner_route() {
+        let mut mgr = mgr();
+        mgr.banner_routes.insert(
+            9,
+            crate::manager::BannerRoute {
+                plugin_id: "owner".into(),
+                window: 1,
+            },
+        );
+        let mut out = CollectedPluginEvents::default();
+        mgr.classify_event(
+            "other",
+            PluginEvent::BannerInvalidated { instance_id: 9 },
+            &mut out,
+        );
+        mgr.close_banner_instance(9, tasty_plugin_protocol::BannerCloseReason::Ttl);
+        mgr.classify_event(
+            "owner",
+            PluginEvent::BannerInvalidated { instance_id: 9 },
+            &mut out,
+        );
+        assert!(out.new_invalidated_banners.is_empty());
+    }
+
+    #[test]
+    fn arriving_popup_frames_wake_the_owner_without_requesting_another_paint() {
+        let mut mgr = mgr();
+        for first in [1, 3] {
+            let mut out = CollectedPluginEvents::default();
+            for generation in [first, first + 1] {
+                mgr.classify_event(
+                    "com.tasty.image",
+                    PluginEvent::PopupPaintFrame {
+                        instance_id: 7,
+                        buffer_id: SharedBufferId(1),
+                        generation,
+                        frame_seq: generation,
+                        full_textures: false,
+                        ime_cursor: None,
+                    },
+                    &mut out,
+                );
+            }
+            mgr.apply_collected_events(out);
+            assert_eq!(mgr.take_fresh_frame_popups(), vec![7]);
+            assert!(mgr.take_fresh_frame_popups().is_empty());
+            assert!(mgr.take_invalidated_popups().is_empty());
+        }
     }
 
     /// 새 frame을 받은 surface는 호스트가 다시 그리도록 한 번 넘긴다. 플러그인이 입력 없이 보낸
@@ -1287,10 +1400,17 @@ mod tests {
     /// 배너와 팝업의 갱신 요청을 따로 모은다.
     #[test]
     fn banner_and_popup_invalidations_land_in_separate_accumulators() {
-        let mgr = mgr();
+        let mut mgr = mgr();
+        mgr.banner_routes.insert(
+            7,
+            crate::manager::BannerRoute {
+                plugin_id: "com.example.demo".into(),
+                window: 9,
+            },
+        );
         let mut out = CollectedPluginEvents::default();
         mgr.classify_event(
-            "com.tasty.mesh-demo",
+            "com.example.demo",
             PluginEvent::BannerInvalidated { instance_id: 7 },
             &mut out,
         );
@@ -1301,6 +1421,159 @@ mod tests {
         );
         assert_eq!(out.new_invalidated_banners, vec![7]);
         assert_eq!(out.new_invalidated_popups, vec![9]);
+    }
+
+    /// 복사 결과는 채널의 플러그인 id와 함께 큐에 담기고, 한 번 꺼내면 다시 나오지 않는다.
+    /// 모르는 대상의 결과는 담지 않는다.
+    #[test]
+    fn copy_text_events_queue_with_the_channel_id_and_drain_once() {
+        use tasty_plugin_protocol::CopyTargetWire;
+        let mut mgr = mgr();
+        let mut out = CollectedPluginEvents::default();
+        let copy = |target, text: &str| PluginEvent::CopyText {
+            target,
+            text: text.into(),
+        };
+        mgr.classify_event(
+            "com.tasty.markdown",
+            copy(CopyTargetWire::Popup { instance_id: 2 }, "a"),
+            &mut out,
+        );
+        mgr.classify_event(
+            "com.tasty.image",
+            copy(CopyTargetWire::Surface { surface_id: 5 }, "b"),
+            &mut out,
+        );
+        mgr.classify_event(
+            "com.tasty.image",
+            copy(CopyTargetWire::Unknown, "c"),
+            &mut out,
+        );
+        mgr.apply_collected_events(out);
+        let got = mgr.take_copied_texts();
+        assert_eq!(
+            got,
+            vec![
+                crate::PluginCopiedText {
+                    plugin_id: "com.tasty.markdown".into(),
+                    target: crate::PluginCopyTarget::Popup(2),
+                    text: "a".into(),
+                },
+                crate::PluginCopiedText {
+                    plugin_id: "com.tasty.image".into(),
+                    target: crate::PluginCopyTarget::Surface(5),
+                    text: "b".into(),
+                },
+            ]
+        );
+        assert!(mgr.take_copied_texts().is_empty());
+    }
+
+    /// hello 의 회신 약속은 hello 가 주장한 id 가 아니라 채널 id 로 기록하고, 회신은 그 채널의 요청 결과가 된다.
+    /// 연결이 끊기면 기다리던 요청은 `Gone`으로 끝난다.
+    #[test]
+    fn edit_outcome_events_reach_the_request_through_the_channel() {
+        use tasty_plugin_protocol::{CAPABILITY_EDIT_OUTCOME, CopyTargetWire, EditResultWire};
+        let mut mgr = mgr();
+        let channel = "com.tasty.markdown";
+        let (process, _tap) = crate::process::PluginProcess::stub_with_request_rx(channel);
+        mgr.processes.insert(channel.into(), process);
+        let mut out = CollectedPluginEvents::default();
+        mgr.classify_event(
+            channel,
+            PluginEvent::Hello {
+                plugin_id: "com.tasty.claimed".into(),
+                version: "1.0.0".into(),
+                capabilities: vec![CAPABILITY_EDIT_OUTCOME.into()],
+            },
+            &mut out,
+        );
+        mgr.apply_collected_events(out);
+        assert!(mgr.supports_edit_outcome(channel));
+        assert!(!mgr.supports_edit_outcome("com.tasty.claimed"));
+
+        let target = crate::PluginCopyTarget::Popup(3);
+        let request = mgr.begin_edit_request(channel, target).unwrap();
+        let mut out = CollectedPluginEvents::default();
+        mgr.classify_event(
+            channel,
+            PluginEvent::EditOutcome {
+                target: CopyTargetWire::Popup { instance_id: 3 },
+                edit_id: request.edit_id,
+                result: EditResultWire::Acted,
+                copied: Some("hi".into()),
+            },
+            &mut out,
+        );
+        mgr.apply_collected_events(out);
+        let got = mgr.take_edit_outcomes();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].request.edit_id, request.edit_id);
+        assert_eq!(got[0].result, crate::PluginEditResult::Acted);
+        assert_eq!(got[0].copied.as_deref(), Some("hi"));
+
+        let waiting = mgr.begin_edit_request(channel, target).unwrap();
+        mgr.clear_dead_plugin_frames(&[channel.to_string()]);
+        let got = mgr.take_edit_outcomes();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].request.edit_id, waiting.edit_id);
+        assert_eq!(got[0].result, crate::PluginEditResult::Gone);
+        assert!(!mgr.supports_edit_outcome(channel));
+    }
+
+    /// 같은 배치에서 연결이 끊긴 플러그인의 복사 결과는 이미 담긴 것과 새로 모은 것 모두
+    /// 큐에 남지 않는다. 다른 플러그인의 결과는 남는다.
+    #[test]
+    fn copied_texts_of_a_disconnected_plugin_are_dropped_in_the_same_batch() {
+        use tasty_plugin_protocol::CopyTargetWire;
+        let mut mgr = mgr();
+        let copy = |sid, text: &str| PluginEvent::CopyText {
+            target: CopyTargetWire::Surface { surface_id: sid },
+            text: text.into(),
+        };
+        let mut first = CollectedPluginEvents::default();
+        mgr.classify_event("com.tasty.markdown", copy(1, "old"), &mut first);
+        mgr.apply_collected_events(first);
+
+        let mut out = CollectedPluginEvents::default();
+        mgr.classify_event("com.tasty.markdown", copy(1, "new"), &mut out);
+        mgr.classify_event("com.tasty.image", copy(2, "keep"), &mut out);
+        out.disconnected.push("com.tasty.markdown".to_string());
+        mgr.apply_collected_events(out);
+
+        let texts: Vec<String> = mgr
+            .take_copied_texts()
+            .into_iter()
+            .map(|c| c.text)
+            .collect();
+        assert_eq!(texts, vec!["keep".to_string()]);
+    }
+
+    /// 종료·비활성화·재시작이 공통으로 거치는 실행 상태 정리 뒤에는 그 실행의 복사 결과가
+    /// drain 에 나오지 않는다.
+    #[test]
+    fn forgetting_a_plugin_runtime_drops_its_copied_texts() {
+        use tasty_plugin_protocol::CopyTargetWire;
+        let mut mgr = mgr();
+        let mut out = CollectedPluginEvents::default();
+        for (id, text) in [("com.tasty.markdown", "gone"), ("com.tasty.image", "keep")] {
+            mgr.classify_event(
+                id,
+                PluginEvent::CopyText {
+                    target: CopyTargetWire::Popup { instance_id: 1 },
+                    text: text.into(),
+                },
+                &mut out,
+            );
+        }
+        mgr.apply_collected_events(out);
+        mgr.forget_plugin_runtime("com.tasty.markdown", "plugin disabled");
+        let texts: Vec<String> = mgr
+            .take_copied_texts()
+            .into_iter()
+            .map(|c| c.text)
+            .collect();
+        assert_eq!(texts, vec!["keep".to_string()]);
     }
 
     #[test]
@@ -1316,7 +1589,7 @@ mod tests {
     /// disable이 설정을 저장하므로 공용 테스트 가드로 홈을 격리한다.
     use crate::test_support::HomeEnvGuard;
 
-    /// disable 후 새 hello는 권한과 훅을 다시 등록할 수 있어야 한다.
+    /// disable 후 새 hello는 이벤트 선언과 훅을 다시 등록할 수 있어야 한다.
     #[test]
     fn disable_clears_registered_plugins_so_restart_hello_reregisters() {
         let home = HomeEnvGuard::tasty_home();

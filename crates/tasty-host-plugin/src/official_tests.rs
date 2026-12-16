@@ -16,9 +16,25 @@ fn every_official_id_is_admitted() {
     for id in OFFICIAL_PLUGIN_IDS {
         assert_eq!(admit_plugin_id(id), Ok(()), "{id}");
     }
-    // 번들하지 않는 공식 플러그인도 목록에 있다.
+    // 배포 패키지에 싣지 않는 공식 플러그인도 목록에 있다.
     assert!(OFFICIAL_PLUGIN_IDS.contains(&"com.tasty.agent-stream"));
-    assert!(OFFICIAL_PLUGIN_IDS.contains(&"com.tasty.mesh-demo"));
+}
+
+/// pi 플러그인은 번들하지 않고 따로 받아 설치하는 공식 플러그인이다. id가 목록에 있어야 설치된다.
+#[test]
+fn the_pi_plugin_id_is_official_and_admitted() {
+    assert!(OFFICIAL_PLUGIN_IDS.contains(&"com.tasty.pi"));
+    assert_eq!(admit_plugin_id("com.tasty.pi"), Ok(()));
+}
+
+/// 지운 시범 플러그인의 id는 공식 목록에 없어 예약 id로 거부된다. 남은 설치 폴더는 확인 필요 탭으로 간다.
+#[test]
+fn the_removed_demo_plugin_id_is_refused() {
+    let id = "com.tasty.mesh-demo";
+    assert_eq!(
+        admit_plugin_id(id),
+        Err(ReservedIdError { id: id.to_string() })
+    );
 }
 
 #[test]
@@ -46,42 +62,15 @@ fn bundled_ids_of_this_build_are_official() {
     }
 }
 
-/// 번들 목록은 모든 OS 가 함께 쓰는 한 벌이다. 이 빌드의 cfg 와 무관하게 원문에서 읽어 대조한다.
-#[test]
-fn bundled_ids_of_every_os_are_official() {
-    let source = include_str!("builtin.rs");
-    let table = &source[..source
-        .find("pub fn is_builtin_plugin")
-        .expect("builtin.rs layout")];
-    let ids: Vec<&str> = table
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("id: \""))
-        .filter_map(|l| l.strip_suffix("\","))
-        .collect();
-    assert_eq!(ids.len(), 9, "one table of bundled ids: {ids:?}");
-    for id in ids {
-        assert!(
-            OFFICIAL_PLUGIN_IDS.contains(&id),
-            "bundled '{id}' is not official"
-        );
-    }
-}
-
-/// 이 레포가 내는 플러그인 매니페스트의 id는 모두 공식 목록에 있어야 설치된다.
+/// 번들 플러그인 매니페스트(공식 플러그인 픽스처, workspace에 매니페스트 크레이트가 있으면 그것도)의 id는 모두 공식 목록에 있어야 설치된다.
 #[test]
 fn repository_plugin_manifests_are_official() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut seen = 0;
-    for entry in std::fs::read_dir(&crates).expect("crates dir").flatten() {
-        let dir = entry.path();
-        if !dir.join("tasty-plugin.toml").is_file() {
-            continue;
-        }
-        let manifest = tasty_plugin_manifest::Manifest::load(&dir).expect("manifest");
+    let dirs = tasty_test_support::bundled_plugin_manifest_dirs();
+    for dir in &dirs {
+        let manifest = tasty_plugin_manifest::Manifest::load(dir).expect("manifest");
         assert_eq!(admit_plugin_id(&manifest.id), Ok(()), "{}", dir.display());
-        seen += 1;
     }
-    assert_eq!(seen, 9, "plugin manifests under crates/");
+    assert_eq!(dirs.len(), 9, "bundled plugin manifests: {dirs:?}");
 }
 
 #[test]

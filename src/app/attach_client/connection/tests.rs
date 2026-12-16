@@ -7,6 +7,48 @@ use crate::runtime::engine_session::EngineId;
 use std::collections::HashMap;
 use tasty_terminal::Terminal;
 
+use crate::adapters::ui::popup::{PopupCloseReason, PopupInstanceId, PopupScope, PopupState};
+use crate::state::MainViewState;
+
+fn open_mirror_popup(
+    state: &mut MainViewState,
+    engine: &mut crate::runtime::engine_access::EngineMut<'_>,
+    surface: u32,
+) -> PopupInstanceId {
+    state.reconcile_presentation(engine);
+    let scope = PopupScope::Surface(surface);
+    state.popups.register(PopupState::new(
+        "mirror_test",
+        "mirror",
+        egui::vec2(80.0, 40.0),
+        scope.clone(),
+    ));
+    let open = crate::intent::UiIntent::OpenPopup(crate::intent::OpenRequest::new(
+        "mirror_test",
+        scope.clone(),
+    ))
+    .from_user_context_menu();
+    crate::intent::popup::handle(state, engine, &open);
+    let id = state.popups.instance_for("mirror_test", &scope).unwrap();
+    assert_eq!(
+        state.popups.instance(id).unwrap().layout_key(),
+        Some(engine.node_of_surface(surface).unwrap().key())
+    );
+    id
+}
+
+fn check_deferred_popup_close(state: &mut MainViewState, id: PopupInstanceId) {
+    assert_eq!(state.popups.instance(id).unwrap().layout_key(), None);
+    assert!(state.popups.take_closed_queue().is_empty());
+    state.popups.close_scope_orphans();
+    let closed = state.popups.take_closed_queue();
+    assert_eq!(closed.len(), 1);
+    assert_eq!(
+        (closed[0].instance, closed[0].reason),
+        (id, PopupCloseReason::TargetGone)
+    );
+}
+
 /// 공용 정리 본문을 검사한다. 두 호출 경로의 연결 여부까지 검증하는 시험은 아니다.
 #[test]
 fn remove_mirror_workspace_clears_terminal_busy_and_mesh() {
@@ -32,12 +74,18 @@ fn remove_mirror_workspace_clears_terminal_busy_and_mesh() {
         .insert(local_surface, Terminal::new_detached(80, 24), None);
     engine.set_mirror_surface_busy(local_surface, true);
     engine.set_mirror_surface_cwd(local_surface, Some("/srv/remote".to_string()));
-    engine
-        .remote
-        .attach_mesh_frames
-        .update(local_surface, vec![1, 2, 3], 0, 0, true);
+    engine.set_mirror_surface_foreground(local_surface, Some("claude".to_string()));
+    engine.remote.attach_mesh_frames.update(
+        local_surface,
+        vec![1, 2, 3],
+        0,
+        0,
+        true,
+        Some([1., 2., 1., 16.]),
+    );
     state.set_active_workspace_index(&engine, engine.workspaces().len() - 1);
 
+    let popup = open_mirror_popup(&mut state, &mut engine, local_surface);
     let remote_to_local = HashMap::from([(remote_surface, local_surface)]);
     assert!(remove_mirror_workspace_from_engine(
         &mut engine,
@@ -46,6 +94,7 @@ fn remove_mirror_workspace_clears_terminal_busy_and_mesh() {
         &remote_to_local
     ));
 
+    check_deferred_popup_close(&mut state, popup);
     assert!(!engine.has_workspace(ws_id), "mirror 워크스페이스 행 제거");
     assert!(
         !engine.runtime.terminals.contains(local_surface),
@@ -66,6 +115,11 @@ fn remove_mirror_workspace_clears_terminal_busy_and_mesh() {
     assert!(
         engine.remote.mirror_surface_cwd.is_empty(),
         "mirror cwd 엔트리 제거"
+    );
+    assert_eq!(
+        engine.mirror_surface_foreground(local_surface),
+        None,
+        "mirror 전경 이름 제거"
     );
     assert_eq!(
         state.active_workspace_index(&engine),
@@ -121,7 +175,7 @@ fn cleanup_scans_all_parked_engines_for_the_mirror_workspace() {
         local_surface,
     );
     mirror_ws.mirror = true;
-    {
+    let popup = {
         let (state, mut engine) = reg.parked_session_mut(ids[1]).expect("parked 항목");
         engine.push_mirror_workspace(mirror_ws);
         engine
@@ -129,12 +183,17 @@ fn cleanup_scans_all_parked_engines_for_the_mirror_workspace() {
             .terminals
             .insert(local_surface, Terminal::new_detached(80, 24), None);
         engine.set_mirror_surface_busy(local_surface, true);
-        engine
-            .remote
-            .attach_mesh_frames
-            .update(local_surface, vec![1, 2, 3], 0, 0, true);
+        engine.remote.attach_mesh_frames.update(
+            local_surface,
+            vec![1, 2, 3],
+            0,
+            0,
+            true,
+            Some([1., 2., 1., 16.]),
+        );
         state.set_active_workspace_index(engine.core, engine.workspaces().len() - 1);
-    }
+        open_mirror_popup(state, &mut engine, local_surface)
+    };
 
     assert!(remove_mirror_workspace_from_parked(
         EngineScanMut::from_fields(&mut HashMap::new(), &mut reg),
@@ -143,6 +202,7 @@ fn cleanup_scans_all_parked_engines_for_the_mirror_workspace() {
     ));
 
     let (state, engine) = reg.parked_session_mut(ids[1]).expect("parked 항목");
+    check_deferred_popup_close(state, popup);
     assert!(!engine.has_workspace(ws_id), "mirror 워크스페이스 행 제거");
     assert!(
         !engine.runtime.terminals.contains(local_surface),

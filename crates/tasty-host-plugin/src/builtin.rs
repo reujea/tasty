@@ -1,5 +1,5 @@
 //! 번들 플러그인을 찾아 사용자 데이터 루트에 설치·동기화한다.
-//! 명시적으로 제거한 plugin은 자동 복구하지 않으며 외부 plugin과 같은 실행·권한 모델을 쓴다.
+//! 명시적으로 제거한 plugin은 자동 복구하지 않으며 외부 plugin과 같은 실행 모델을 쓴다.
 //!
 //! 같은 버전은 내용이 다른 파일만 복사하고, 번들 버전이 높으면 전체를 교체한다.
 //! 설치본 버전이 더 높으면 건너뛰며 --force로 덮어쓸 수 있다.
@@ -14,58 +14,36 @@ use std::path::{Path, PathBuf};
 use crate::{PluginManager, PluginsConfig, discovery};
 use tasty_plugin_manifest::Manifest;
 
-/// 한 builtin plugin의 패키지 메타 — id, dev workspace crate 경로, plugin 바이너리 이름.
+/// 한 builtin plugin. 산출물은 공식 플러그인 레포의 릴리스(잠금 파일)나 그 레포 체크아웃의 빌드를
+/// `scripts/stage-dev-plugins.sh`가 개발 번들에 스테이징하고, 배포 패키지는 빌드 단계가 싣는다.
 pub(crate) struct BuiltinSpec {
     pub(crate) id: &'static str,
-    /// `crates/<crate_dir>/` — workspace 빌드의 매니페스트/lang 원본 위치.
-    /// workspace 가 실제로 존재할 때만 dev sync 에 사용된다 (배포 패키지에서는 미사용).
-    crate_dir: &'static str,
-}
-
-impl BuiltinSpec {
-    /// `target/<profile>/<bin_name>` — workspace 빌드된 plugin 실행 바이너리 이름. 패키지 이름(`crate_dir`)에
-    /// 플랫폼 실행 파일 접미사를 붙인 것이다.
-    fn bin_name(&self) -> String {
-        format!("{}{}", self.crate_dir, std::env::consts::EXE_SUFFIX)
-    }
 }
 
 pub(crate) const BUILTINS: &[BuiltinSpec] = &[
     BuiltinSpec {
         id: "com.tasty.codex",
-        crate_dir: "tasty-plugin-codex",
     },
     BuiltinSpec {
         id: "com.tasty.claude",
-        crate_dir: "tasty-plugin-claude",
     },
     BuiltinSpec {
         id: "com.tasty.image",
-        crate_dir: "tasty-plugin-image",
     },
     BuiltinSpec {
         id: "com.tasty.markdown",
-        crate_dir: "tasty-plugin-markdown",
     },
     BuiltinSpec {
         id: "com.tasty.clipboard-viewer",
-        crate_dir: "tasty-plugin-clipboard-viewer",
     },
     BuiltinSpec {
         id: "com.tasty.html",
-        crate_dir: "tasty-plugin-html",
     },
     BuiltinSpec {
         id: "com.tasty.git-viewer",
-        crate_dir: "tasty-plugin-git-viewer",
-    },
-    BuiltinSpec {
-        id: "com.tasty.mesh-demo",
-        crate_dir: "tasty-plugin-mesh-demo",
     },
     BuiltinSpec {
         id: "com.tasty.agent-stream",
-        crate_dir: "tasty-plugin-agent-stream",
     },
 ];
 
@@ -156,8 +134,6 @@ fn prune_dest_not_in_src(src: &Path, dest: &Path) -> std::io::Result<()> {
 enum CopyPolicy {
     /// 판정 없이 덮어쓴다 — 버전이 다를 때의 전량 교체.
     Always,
-    /// src 가 더 새것이거나, 같은 눈금이면 내용으로([`copy_if_newer`]). dev 스테이징.
-    NewerThenContent,
     /// 내용이 다를 때만([`copy_file_if_content_differs`]). 번들 → 홈 설치.
     ContentDiffers,
 }
@@ -180,7 +156,6 @@ fn sync_dir(src: &Path, dst: &Path, policy: CopyPolicy) -> std::io::Result<bool>
                     copy_atomic(&src_path, &dest_path)?;
                     true
                 }
-                CopyPolicy::NewerThenContent => copy_if_newer(&src_path, &dest_path)?,
                 CopyPolicy::ContentDiffers => copy_file_if_content_differs(&src_path, &dest_path)?,
             };
         }
@@ -199,9 +174,8 @@ fn overwrite_builtin_dir(src: &Path, dest: &Path) -> std::io::Result<()> {
 /// - 둘째 (macOS 한정): `.app` 번들의 `Contents/Resources/plugins/`.
 /// - 셋째: 실행 파일 옆 `plugins/` (release/dist에서 packaging 시 함께 복사,
 ///   portable .tar.gz / .zip 설치).
-/// - 넷째: 실행 파일 옆 `builtin-plugins/`. debug 에서만 workspace 원본을
-///   mtime 및 동률 시 내용 비교로 동기화한다. release/dist 는 빌드 단계가 스테이징한 번들을
-///   그대로 사용하며, 시작 시 workspace 원본을 복사하지 않는다.
+/// - 넷째: 실행 파일 옆 `builtin-plugins/`. `scripts/stage-dev-plugins.sh`가 스테이징한 것을
+///   그대로 쓴다. 어느 프로필도 시작할 때 workspace 원본을 복사하지 않는다.
 /// - 다섯째 (linux 한정): FHS 표준 경로 `/usr/lib/tasty/plugins/`,
 ///   `/usr/share/tasty/plugins/` — `.deb` / `.rpm` 패키지가 `/usr/bin/tasty` 옆이
 ///   아닌 FHS 친화 위치에 plugin 을 설치한다. exe-relative 보다 우선순위가
@@ -235,7 +209,7 @@ fn bundle_root_exe_relative() -> Option<PathBuf> {
     bundle_root_from_exe_dir(exe.parent()?)
 }
 
-/// 실행 파일 기준으로 번들을 찾는다. debug에서는 개발 번들도 준비한다.
+/// 실행 파일 기준으로 번들을 찾는다.
 /// 통합 테스트도 이 함수를 사용해 자식 인스턴스와 같은 번들을 선택한다.
 pub fn bundle_root_from_exe_dir(exe_dir: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
@@ -256,150 +230,11 @@ pub fn bundle_root_from_exe_dir(exe_dir: &Path) -> Option<PathBuf> {
     if next_to_exe.is_dir() {
         return Some(next_to_exe);
     }
-    // Release bundles pair signed manifests with build-time artifacts.
-    // Never replace individual files from a subsequently edited workspace.
-    if cfg!(debug_assertions)
-        && let Some(dev) = ensure_dev_bundle(exe_dir)
-    {
-        return Some(dev);
-    }
     let dev_bundle = exe_dir.join("builtin-plugins");
     if dev_bundle.is_dir() {
         return Some(dev_bundle);
     }
     None
-}
-
-/// debug 실행 파일 위의 워크스페이스에서 매니페스트·바이너리·번역을 동기화한다.
-/// 하나라도 준비되면 번들 경로를 반환하며 워크스페이스가 없으면 동기화하지 않는다.
-fn ensure_dev_bundle(exe_dir: &Path) -> Option<PathBuf> {
-    // exe_dir = .../target/<profile>
-    let target_dir = exe_dir.parent()?; // .../target
-    let workspace = target_dir.parent()?; // workspace root
-
-    let bundle_root = exe_dir.join("builtin-plugins");
-    let mut any_synced = false;
-    for spec in BUILTINS {
-        if sync_builtin_dev(workspace, exe_dir, &bundle_root, spec) {
-            any_synced = true;
-        }
-    }
-    if any_synced {
-        Some(bundle_root)
-    } else {
-        // bundle_root가 이미 존재할 수도 있다 (이전 부팅에서 동기화됨).
-        // 그 경우엔 bundle_root() 호출자가 별도 분기에서 fallback으로 발견.
-        if bundle_root.is_dir() {
-            Some(bundle_root)
-        } else {
-            None
-        }
-    }
-}
-
-/// 한 builtin plugin을 dev bundle로 동기화. 바이너리 또는 매니페스트가
-/// workspace에 없으면 (예: codex만 빌드 안 됨, 또는 배포 패키지라 `crates/`가 아예
-/// 없음) false 반환. release/dist 는 이 경로를 호출하지 않는다.
-fn sync_builtin_dev(
-    workspace: &Path,
-    exe_dir: &Path,
-    bundle_root: &Path,
-    spec: &BuiltinSpec,
-) -> bool {
-    let plugin_bin = exe_dir.join(spec.bin_name());
-    let crate_dir = workspace.join("crates").join(spec.crate_dir);
-    let src_manifest = crate_dir.join("tasty-plugin.toml");
-    if !plugin_bin.exists() || !src_manifest.exists() {
-        return false;
-    }
-
-    let dest_dir = bundle_root.join(spec.id);
-    if !sync_builtin_dev_required(&plugin_bin, &src_manifest, &dest_dir, spec) {
-        return false;
-    }
-    sync_builtin_dev_sig(&crate_dir, &dest_dir, spec);
-    sync_builtin_dev_lang(&crate_dir, &dest_dir, spec);
-    true
-}
-
-/// 디렉터리 생성, 매니페스트·바이너리 복사는 하나라도 실패하면 중단한다.
-/// 서명과 번역 복사는 별도로 시도한다.
-fn sync_builtin_dev_required(
-    plugin_bin: &Path,
-    src_manifest: &Path,
-    dest_dir: &Path,
-    spec: &BuiltinSpec,
-) -> bool {
-    dev_sync_step(
-        || std::fs::create_dir_all(dest_dir),
-        || format!("dev bundle: mkdir {} failed", dest_dir.display()),
-    ) && dev_sync_step(
-        || copy_if_newer(src_manifest, &dest_dir.join("tasty-plugin.toml")),
-        || format!("dev bundle: copy manifest for {} failed", spec.id),
-    ) && dev_sync_step(
-        || copy_if_newer(plugin_bin, &dest_dir.join(spec.bin_name())),
-        || format!("dev bundle: copy binary for {} failed", spec.id),
-    )
-}
-
-/// 한 fallible 스텝 실행 — 실패 시 `<msg>: <e>` 형식으로 warn 후 `false`.
-fn dev_sync_step<T>(op: impl FnOnce() -> std::io::Result<T>, msg: impl FnOnce() -> String) -> bool {
-    if let Err(e) = op() {
-        tracing::warn!("{}: {e}", msg());
-        return false;
-    }
-    true
-}
-
-/// 매니페스트 서명 sidecar(.sig)가 있으면 함께 동기화한다. 없으면 (미서명 dev
-/// workspace) skip — debug 빌드는 trust gate 를 우회하므로 무방하다.
-/// release/dist 의 서명 스테이징은 빌드 단계가 담당한다.
-/// 복사 실패는 비치명 (debug 는 어차피 우회) 이므로 warn 만 남긴다.
-fn sync_builtin_dev_sig(crate_dir: &Path, dest_dir: &Path, spec: &BuiltinSpec) {
-    let src_sig = crate_dir.join("tasty-plugin.toml.sig");
-    if src_sig.exists()
-        && let Err(e) = copy_if_newer(&src_sig, &dest_dir.join("tasty-plugin.toml.sig"))
-    {
-        tracing::warn!("dev bundle: copy sig for {} failed: {e}", spec.id);
-    }
-}
-
-/// plugin lang/ 디렉토리도 함께 동기화 (i18n 키 호스트 머지에 필요) — best-effort.
-fn sync_builtin_dev_lang(crate_dir: &Path, dest_dir: &Path, spec: &BuiltinSpec) {
-    let src_lang = crate_dir.join("lang");
-    if src_lang.is_dir() {
-        let dest_lang = dest_dir.join("lang");
-        if let Err(e) = sync_dir_if_newer(&src_lang, &dest_lang) {
-            tracing::warn!("dev bundle: copy lang for {} failed: {e}", spec.id);
-        }
-    }
-}
-
-/// 개발 번들의 번역 파일을 동기화한다. 수정 시각이 같으면 내용을 비교한다.
-/// 원본에서 사라진 파일도 제거하므로 대상에는 사용자 파일을 섞으면 안 된다.
-/// 현재 호출 대상은 이 코드가 준비한 builtin-plugins/<id>/lang 디렉터리다.
-fn sync_dir_if_newer(src: &Path, dst: &Path) -> std::io::Result<()> {
-    sync_dir(src, dst, CopyPolicy::NewerThenContent).map(|_| ())
-}
-
-/// 원본이 더 새로우면 복사하고, 시각이 같으면 내용이 다를 때만 복사한다.
-/// cp -p나 압축 해제로 시각이 같아져도 내용 변경을 반영하기 위한 비교다.
-/// 매번 번들 전체를 읽는 비용을 피하려 대상이 더 새로우면 비교하지 않는다.
-/// 따라서 과거 시각을 유지한 채 원본 내용만 바꾼 경우는 놓칠 수 있다.
-fn copy_if_newer(src: &Path, dest: &Path) -> std::io::Result<bool> {
-    if let (Ok(src_meta), Ok(dest_meta)) = (std::fs::metadata(src), std::fs::metadata(dest))
-        && let (Ok(sm), Ok(dm)) = (src_meta.modified(), dest_meta.modified())
-    {
-        if sm < dm {
-            return Ok(false);
-        }
-        // 판정 불가(읽기 실패)는 복사 쪽으로 보낸다 — "같다"고 **확인된** 때만 건너뛴다.
-        if sm == dm && matches!(file_content_differs(src, dest), Ok(false)) {
-            return Ok(false);
-        }
-    }
-    copy_atomic(src, dest)?;
-    Ok(true)
 }
 
 /// 같은 디렉터리의 임시 파일에 복사한 뒤 rename으로 대상을 교체한다.
@@ -442,16 +277,14 @@ fn copy_atomic(src: &Path, dest: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 모든 기본 제공 플러그인을 점검:
-/// 1. 사용자 디렉터리에 없고 `removed_builtins` 목록에도 없으면 번들에서 복사 +
-///    매니페스트 권한을 자동 grant.
-/// 2. 이미 사용자 디렉터리에 있지만 `plugins.toml`에 grant 엔트리가 한 번도
-///    기록된 적 없는 builtin은 매니페스트 권한을 자동 grant (이전 버전에서
-///    builtin으로 인식되지 않은 채 설치된 plugin 복구). 사용자가 명시적으로
-///    빈 리스트로 둔 경우(`granted = []`)는 entry는 있으니 건드리지 않는다.
+/// 모든 기본 제공 플러그인을 점검한다. 사용자 디렉터리에 없고 `removed_builtins` 목록에도
+/// 없으면 번들에서 복사하고, 이미 있으면 버전·내용을 비교해 갱신한다.
 ///
 /// 실패한 항목은 warn 로그만 남기고 계속 진행 (다른 builtin은 영향 없음).
 pub fn install_builtins_if_needed(mgr: &mut PluginManager) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
     let dest_root = match discovery::plugin_root() {
         Some(p) => p,
         None => {
@@ -461,37 +294,24 @@ pub fn install_builtins_if_needed(mgr: &mut PluginManager) {
     };
     let bundle = bundle_root();
 
-    let before = mgr.config.clone();
-    let mut config_dirty = false;
     for spec in BUILTINS {
         let dest = dest_root.join(spec.id);
         let already_present = dest.exists();
-
-        // Step 1: 번들에서 복사. 항목별 실패는 warn 후 다음 spec 으로 (Step 2 skip).
-        if install_builtin_bundle_step(
+        // 항목별 실패는 이 함수가 warn 으로 남기고 다음 spec 으로 넘어간다.
+        install_builtin_bundle_step(
             mgr,
             spec,
             &dest_root,
             &dest,
             already_present,
             bundle.as_deref(),
-        ) {
-            continue;
-        }
-
-        // Step 2: dest가 존재하면 매니페스트 권한을 grant entry에 반영.
-        if install_builtin_grant_step(mgr, spec, &dest) {
-            config_dirty = true;
-        }
-    }
-    if config_dirty && let Err(e) = file_upgrade::persist_boot_config(mgr, before) {
-        tracing::warn!("install_builtins: save plugins.toml failed: {e}");
+        );
     }
 }
 
 /// 번들에서 신규 설치하거나 버전·내용 비교로 갱신한다. 명시적으로 제거한 plugin은 제외한다.
 /// 설치본이 더 높은 버전이면 유지하며 되돌리려면 upgrade-builtins --force를 사용한다.
-/// true는 실패를 뜻하며 호출자는 권한 갱신을 건너뛰고 다음 plugin을 처리한다.
+/// true는 실패를 뜻한다. 경고는 이 함수가 남긴다.
 fn install_builtin_bundle_step(
     mgr: &PluginManager,
     spec: &BuiltinSpec,
@@ -511,6 +331,10 @@ fn install_builtin_bundle_step(
         Ok(None) => return false,
         Err(_) => return true,
     };
+    if let Err(reason) = crate::package_files::certificate::verify(&src) {
+        tracing::warn!(plugin=spec.id, %reason, "refused inconsistent bundled plugin");
+        return true;
+    }
     if let Err(e) = std::fs::create_dir_all(dest_root) {
         tracing::warn!(
             "install_builtins: mkdir {} failed: {e}",
@@ -526,7 +350,7 @@ fn install_builtin_bundle_step(
 }
 
 /// 사용자 디렉터리에 아직 없는 builtin 을 번들에서 신규 복사.
-/// 반환값: `true` 면 실패(warn 후 계속) — caller 는 Step 2 skip.
+/// 반환값: `true` 면 실패(warn 후 계속).
 fn install_builtin_fresh_copy(spec: &BuiltinSpec, src: &Path, dest: &Path) -> bool {
     if let Err(e) = copy_dir_recursive(src, dest) {
         tracing::warn!("install_builtins: copy '{}' failed: {e}", spec.id);
@@ -636,45 +460,6 @@ fn run_dir_sync_step(op: impl FnOnce() -> std::io::Result<()>, id: &str, verb: &
     false
 }
 
-/// `install_builtins_if_needed` Step 2 — dest 존재 시 매니페스트 권한을 grant entry에 반영.
-///   - grant entry 없음 → 매니페스트 권한 전체를 set (최초 install).
-///   - grant entry 있음 → 매니페스트 신규 추가분만 증분 grant (기존 사용자 대상으로 새
-///     버전 builtin이 추가한 permission을 자동 수용).
-///
-/// 기존에 grant된 토큰은 *제거하지 않는다*. 사용자가 명시적 deny한 경우는 본 helper 책임 밖.
-/// 매니페스트에서 사라진 token은 다음 install 시점에 set_granted로 덮어쓰일 때만 정리된다.
-///
-/// 반환값: config 를 변경했으면 `true` (caller 가 dirty 마킹).
-fn install_builtin_grant_step(mgr: &mut PluginManager, spec: &BuiltinSpec, dest: &Path) -> bool {
-    if !dest.exists() {
-        return false;
-    }
-    let Ok(manifest) = Manifest::load(dest) else {
-        return false;
-    };
-    // 다른 id를 선언한 폴더의 권한을 이 공식 id로 기록하지 않는다.
-    if manifest.permissions.is_empty() || manifest.id != spec.id {
-        return false;
-    }
-    if !mgr.config.grants.contains_key(spec.id) {
-        mgr.config
-            .set_granted(spec.id, manifest.permissions.clone());
-        tracing::info!(
-            "auto-granted manifest permissions for builtin '{}'",
-            spec.id
-        );
-        true
-    } else if apply_builtin_permission_diff(&mut mgr.config, spec.id, &manifest.permissions) {
-        tracing::info!(
-            "auto-granted new manifest permissions for builtin '{}'",
-            spec.id
-        );
-        true
-    } else {
-        false
-    }
-}
-
 /// 한 builtin plugin 이 본 실행에서 처리된 결과. CLI/IPC 응답에 포함된다.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BuiltinUpgradeItem {
@@ -732,6 +517,16 @@ pub fn upgrade_builtins(
     restore_all: bool,
     restart_running: bool,
 ) -> BuiltinUpgradeReport {
+    if !cfg!(debug_assertions) {
+        return BuiltinUpgradeReport {
+            items: vec![BuiltinUpgradeItem {
+                id: String::new(),
+                action: BuiltinUpgradeAction::Failed {
+                    reason: "use the approved upgrade worker".into(),
+                },
+            }],
+        };
+    }
     let dest_root = match discovery::plugin_root() {
         Some(p) => p,
         None => {
@@ -768,7 +563,7 @@ pub fn upgrade_builtins(
     }
 
     if !changed_ids.is_empty() {
-        finalize_builtin_upgrades(mgr, &dest_root, &changed_ids);
+        finalize_builtin_upgrades(mgr);
     }
 
     BuiltinUpgradeReport { items }
@@ -953,7 +748,7 @@ fn apply_builtin_upgrade_decision(
         }
         BuiltinUpgradeDecision::UpgradeVersion { from, to } => {
             tracing::info!("upgrading builtin '{}' v{} → v{}", spec.id, from, to);
-            respawn = mgr.wait_retired(spec.id);
+            respawn = take_pending_start(mgr, spec.id, restart_running);
             match swap_overwrite_respawn(mgr, spec, src, dest, restart_running) {
                 Ok(swap) => SpecUpgrade {
                     item: BuiltinUpgradeItem {
@@ -980,7 +775,7 @@ fn apply_builtin_upgrade_decision(
                 installed_v.as_ref().map(|v| v.to_string()),
                 bundle_v.as_ref().map(|v| v.to_string()),
             );
-            respawn = mgr.wait_retired(spec.id);
+            respawn = take_pending_start(mgr, spec.id, restart_running);
             match swap_overwrite_respawn(mgr, spec, src, dest, restart_running) {
                 Ok(swap) => SpecUpgrade {
                     item: BuiltinUpgradeItem {
@@ -1000,15 +795,25 @@ fn apply_builtin_upgrade_decision(
             }
         }
     };
-    // 회수를 기다리며 가져온 재시작 예약을 새 파일로 이어간다.
+    // 쓰기 전에 넘겨받은 재시작 예약(회수·자동 재시작 재시도)을 새 파일로 이어간다.
     if respawn {
         mgr.start_if_still_wanted(spec.id);
     }
     upgrade
 }
 
-/// 같은 버전 갈래 — 내용이 다른 파일만 옮긴다. 두 번째 값은 회수를 기다리며 가져온 재기동
-/// 예약이다([`PluginManager::wait_retired`]).
+/// 파일을 쓰기 전에 회수를 기다리고 자동 재시작 재시도도 넘겨받는다. 교체 중에 옛 파일로 띄우지
+/// 않게 한다. true이면 그 plugin을 다시 띄워야 하므로 쓰기 뒤 start_if_still_wanted로 이어야 한다.
+/// `restart_running`이면 [`swap_overwrite_respawn`]이 실행 중인 프로세스를 멈추고 다시 띄우므로
+/// 연결을 기다리던 자동 재시작도 넘겨받는다. 회수 뒤 기동을 가져온 자동 재시작도 같다.
+fn take_pending_start(mgr: &mut PluginManager, id: &str, restart_running: bool) -> bool {
+    let retired = mgr.wait_retired(id);
+    let swapping = restart_running && mgr.is_running(id);
+    mgr.take_respawn_retry(id, swapping || retired).is_some() || retired
+}
+
+/// 같은 버전 갈래 — 내용이 다른 파일만 옮긴다. 두 번째 값은 쓰기 전에 넘겨받은 재기동
+/// 예약이다([`take_pending_start`]).
 fn resync_same_version(
     mgr: &mut PluginManager,
     spec: &BuiltinSpec,
@@ -1020,8 +825,10 @@ fn resync_same_version(
     // 회수 중이면 쓰기 전에 기다려야 하는데, 이 갈래는 대개 아무것도 안 쓴다 — 쓸 것이 있을
     // 때만 기다린다.
     let mut respawn = false;
-    if mgr.is_retiring(spec.id) && sync_probe::sync_would_touch(src, dest) {
-        respawn = mgr.wait_retired(spec.id);
+    if (mgr.is_retiring(spec.id) || mgr.awaits_respawn_retry(spec.id))
+        && sync_probe::sync_would_touch(src, dest)
+    {
+        respawn = take_pending_start(mgr, spec.id, false);
     }
     let upgrade = match sync_dir_by_content(src, dest) {
         Err(e) => SpecUpgrade {
@@ -1118,50 +925,10 @@ fn process_builtin_upgrade(
     )
 }
 
-/// changed builtin 들에 대해 PluginManager state 재계산 + 매니페스트 신규 permission
-/// 자동 grant (install_builtins_if_needed step 2 와 동일 규칙).
-fn finalize_builtin_upgrades(mgr: &mut PluginManager, dest_root: &Path, changed_ids: &[String]) {
-    // 디스크가 바뀌었으니 PluginManager state 재계산.
+/// 디스크가 바뀐 builtin 이 있으면 PluginManager 상태를 다시 계산한다.
+fn finalize_builtin_upgrades(mgr: &mut PluginManager) {
     mgr.refresh_packages();
     mgr.recompute_extensions();
-    let before = mgr.config.clone();
-    let mut config_dirty = false;
-    for id in changed_ids {
-        let dest = dest_root.join(id);
-        if !dest.exists() {
-            continue;
-        }
-        if let Ok(manifest) = Manifest::load(&dest) {
-            if manifest.permissions.is_empty() {
-                continue;
-            }
-            if !mgr.config.grants.contains_key(id) {
-                mgr.config.set_granted(id, manifest.permissions.clone());
-                config_dirty = true;
-            } else if apply_builtin_permission_diff(&mut mgr.config, id, &manifest.permissions) {
-                config_dirty = true;
-            }
-        }
-    }
-    if config_dirty && let Err(e) = file_upgrade::persist_boot_config(mgr, before) {
-        tracing::warn!("upgrade_builtins: save plugins.toml failed: {e}");
-    }
-}
-
-/// 기존 권한에 새 매니페스트의 권한을 추가한다. 기존 토큰은 제거하지 않는다.
-/// 하나라도 추가했으면 true를 반환한다.
-fn apply_builtin_permission_diff(
-    config: &mut PluginsConfig,
-    id: &str,
-    manifest_permissions: &[String],
-) -> bool {
-    let mut changed = false;
-    for token in manifest_permissions {
-        if config.grant(id, token) {
-            changed = true;
-        }
-    }
-    changed
 }
 
 /// uninstall 흐름에서 호출 — built-in인 경우 `removed_builtins`에 등록하여
@@ -1314,46 +1081,6 @@ mod tests {
         assert!(!is_builtin_plugin("com.example.foo"));
     }
 
-    #[test]
-    fn permission_diff_appends_new_tokens_only() {
-        let mut cfg = PluginsConfig::default();
-        cfg.set_granted(
-            "com.tasty.image",
-            vec!["surface.read".into(), "surface.write".into()],
-        );
-
-        let manifest = vec![
-            "surface.read".into(),
-            "surface.write".into(),
-            "file_handler.define".into(),
-            "file_handler.handle:image".into(),
-        ];
-
-        let changed = apply_builtin_permission_diff(&mut cfg, "com.tasty.image", &manifest);
-        assert!(changed);
-
-        let granted = cfg.granted_permissions("com.tasty.image");
-        assert!(granted.contains("surface.read"));
-        assert!(granted.contains("surface.write"));
-        assert!(granted.contains("file_handler.define"));
-        assert!(granted.contains("file_handler.handle:image"));
-    }
-
-    #[test]
-    fn permission_diff_is_noop_when_manifest_already_covered() {
-        let mut cfg = PluginsConfig::default();
-        cfg.set_granted(
-            "com.tasty.image",
-            vec!["surface.read".into(), "surface.write".into()],
-        );
-
-        let manifest = vec!["surface.read".into(), "surface.write".into()];
-
-        let changed = apply_builtin_permission_diff(&mut cfg, "com.tasty.image", &manifest);
-        assert!(!changed);
-        assert_eq!(cfg.granted_permissions("com.tasty.image").len(), 2);
-    }
-
     fn v(s: &str) -> semver::Version {
         semver::Version::parse(s).unwrap()
     }
@@ -1453,47 +1180,6 @@ mod tests {
             .collect();
         v.sort_by(|a, b| a.0.cmp(&b.0));
         v
-    }
-
-    /// 같은 시각의 파일에서 내용이 같거나 다른 경우와 대상이 더 새로운 경우를 구분한다.
-    #[test]
-    fn a_staged_copy_with_the_same_mtime_is_judged_by_content() {
-        let tmp = tempfile::tempdir().unwrap();
-        let src = tmp.path().join("src");
-        let dest = tmp.path().join("dest");
-
-        // ① 시각이 같고 내용이 다르다 → 복사해야 한다.
-        std::fs::write(&src, "new").unwrap();
-        std::fs::write(&dest, "old").unwrap();
-        set_mtime(&src, stale_stamp());
-        set_mtime(&dest, stale_stamp());
-        copy_if_newer(&src, &dest).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&dest).unwrap(),
-            "new",
-            "시각이 같아도 내용이 다르면 복사해야 한다"
-        );
-
-        // ② 시각도 내용도 같다 → 안 써야 한다. 판정은 옛 스탬프가 남아 있는가로 한다.
-        set_mtime(&src, stale_stamp());
-        set_mtime(&dest, stale_stamp());
-        copy_if_newer(&src, &dest).unwrap();
-        assert_eq!(
-            std::fs::metadata(&dest).unwrap().modified().unwrap(),
-            stale_stamp(),
-            "같은 내용을 다시 쓰면 안 된다 — 옛 시각이 그대로여야 한다"
-        );
-
-        // 대상이 더 새로우면 내용을 비교하지 않는 현재 한계를 확인한다.
-        std::fs::write(&src, "newer content").unwrap();
-        set_mtime(&src, stale_stamp());
-        set_mtime(&dest, stale_stamp() + std::time::Duration::from_secs(1));
-        copy_if_newer(&src, &dest).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&dest).unwrap(),
-            "new",
-            "대상이 더 새로우면 현재 정책은 내용을 비교하지 않는다"
-        );
     }
 
     #[test]
@@ -1740,31 +1426,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn dev_lang_sync_removes_what_the_crate_dropped() {
-        let tmp = tempfile::tempdir().unwrap();
-        let src = tmp.path().join("lang");
-        let dest = tmp.path().join("staged-lang");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::create_dir_all(&dest).unwrap();
-        std::fs::write(src.join("en.toml"), "en").unwrap();
-        std::fs::write(src.join("ko.toml"), "ko").unwrap();
-        std::fs::write(dest.join("en.toml"), "en").unwrap();
-        std::fs::write(dest.join("ko.toml"), "ko").unwrap();
-        // crate 에서 빠진 파일 — staging 에만 남아 있다.
-        std::fs::write(dest.join("ja.toml"), "ja-dropped").unwrap();
-
-        sync_dir_if_newer(&src, &dest).unwrap();
-
-        // 원본에 남은 파일은 삭제하지 않아야 한다.
-        assert!(dest.join("en.toml").exists(), "src 에 있는 파일을 지웠다");
-        assert!(dest.join("ko.toml").exists(), "src 에 있는 파일을 지웠다");
-        assert!(
-            !dest.join("ja.toml").exists(),
-            "crate 에서 빠진 lang 파일이 staging 에 남았다"
-        );
-    }
-
     /// Always는 같은 내용도 다시 쓰고 ContentDiffers는 건너뛰는지 확인한다.
     /// 파일 내용을 비교해서는 구분할 수 없어 대상의 과거 mtime이 바뀌었는지 검사한다.
     #[test]
@@ -1804,9 +1465,9 @@ mod tests {
         );
     }
 
-    /// 대상이 더 새롭고 내용이 다를 때 세 복사 정책의 결과를 비교한다.
+    /// 대상이 더 새롭고 내용이 다를 때 두 복사 정책의 결과를 비교한다.
     #[test]
-    fn the_three_wrappers_differ_only_in_the_copy_predicate() {
+    fn the_two_wrappers_differ_only_in_the_copy_predicate() {
         let tmp = tempfile::tempdir().unwrap();
         let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
         let newer = old + std::time::Duration::from_secs(60);
@@ -1831,14 +1492,6 @@ mod tests {
             "Always는 대상의 시각과 관계없이 덮어써야 한다"
         );
 
-        let (src, dest) = build("newer");
-        sync_dir_if_newer(&src, &dest).unwrap();
-        assert_eq!(
-            read(&dest),
-            "old",
-            "NewerThenContent 가 더 새 dest 를 덮었다"
-        );
-
         let (src, dest) = build("content");
         assert!(
             sync_dir_by_content(&src, &dest).unwrap(),
@@ -1850,15 +1503,14 @@ mod tests {
             "ContentDiffers 가 내용이 다른데 안 썼다"
         );
 
-        // 대상이 없으면 세 정책 모두 파일을 만들어야 한다.
-        for label in ["z-always", "z-newer", "z-content"] {
+        // 대상이 없으면 두 정책 모두 파일을 만들어야 한다.
+        for label in ["z-always", "z-content"] {
             let src = tmp.path().join(label).join("src");
             let dest = tmp.path().join(label).join("dest");
             std::fs::create_dir_all(&src).unwrap();
             std::fs::write(src.join("f"), "new").unwrap();
             match label {
                 "z-always" => overwrite_builtin_dir(&src, &dest).unwrap(),
-                "z-newer" => sync_dir_if_newer(&src, &dest).unwrap(),
                 _ => {
                     assert!(sync_dir_by_content(&src, &dest).unwrap());
                 }
@@ -1905,25 +1557,5 @@ mod tests {
             "en=new"
         );
         assert!(!dest.join("lang/old.toml").exists());
-    }
-
-    #[test]
-    fn permission_diff_preserves_existing_extra_tokens() {
-        // 사용자가 명시적으로 추가했을 수도 있는 매니페스트 외 토큰은 제거하지 않는다.
-        let mut cfg = PluginsConfig::default();
-        cfg.set_granted(
-            "com.tasty.image",
-            vec!["surface.read".into(), "user.extra.token".into()],
-        );
-
-        let manifest = vec!["surface.read".into(), "file_handler.define".into()];
-
-        let changed = apply_builtin_permission_diff(&mut cfg, "com.tasty.image", &manifest);
-        assert!(changed);
-
-        let granted = cfg.granted_permissions("com.tasty.image");
-        assert!(granted.contains("surface.read"));
-        assert!(granted.contains("user.extra.token")); // preserved
-        assert!(granted.contains("file_handler.define")); // newly added
     }
 }

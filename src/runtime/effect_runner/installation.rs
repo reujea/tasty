@@ -16,7 +16,7 @@ pub(crate) struct Installation {
     pub(super) metadata: Vec<(String, String)>,
     pub(super) adoption: Option<crate::runtime::journal_product::AdoptRecipe>,
     pub(super) child: Option<crate::runtime::journal_product::ChildRecipe>,
-    pub(super) one_shot_input: Option<String>,
+    pub(super) one_shot_input: Option<ChildInput>,
     pub(super) retirement: Option<PtyRetirement>,
     pub(super) remote_retirements: Vec<crate::plugin_bridge::host_cmd::RemoteRetirementReceipt>,
     /// Receipts of the new candidate withdrawn after a partially applied installation.
@@ -95,6 +95,7 @@ pub(crate) struct Installed {
     input: Option<PendingSubmit>,
     child_receipt: Option<crate::runtime::child_terminal::Ticket>,
     pending_body: Option<(String, bool)>,
+    input_grant: Option<Box<crate::core::attach::WorkspaceInputGrant>>,
 }
 
 impl Installed {
@@ -114,6 +115,7 @@ impl Installed {
             input: None,
             child_receipt: None,
             pending_body: None,
+            input_grant: None,
         }
     }
 
@@ -132,8 +134,11 @@ impl Installed {
     pub(crate) fn waiting_input(&self) -> bool {
         self.input.is_some() || self.pending_body.is_some()
     }
-    /// Sends the CR once it is due. A target whose physical owner changed or that became hard
-    /// occupied never receives it; the failure drops the input so no later poll retries it.
+    #[cfg(all(test, unix))]
+    pub(crate) fn holds_body(&self) -> bool {
+        self.pending_body.is_some()
+    }
+    /// Deliver each part only while the original PTY generation and input authority still match.
     pub(crate) fn poll_input(&mut self, engine: &mut EngineMut<'_>) -> anyhow::Result<()> {
         if let Some(receipt) = &self.child_receipt {
             match receipt.observation() {
@@ -145,6 +150,12 @@ impl Installed {
                 Some(Ok(_)) => {}
             }
         }
+        let mut permits = |surface| {
+            self.input_grant.as_mut().map_or_else(
+                || !engine.live.occupancy.is_hard_occupied(surface),
+                |grant| grant.allows(&engine.live.occupancy, surface),
+            )
+        };
         if let Some((body, submit)) = self.pending_body.take() {
             let generation = engine
                 .runtime
@@ -154,10 +165,8 @@ impl Installed {
                 .ok_or_else(|| {
                     anyhow::anyhow!("child input owner changed before relationship receipt")
                 })?;
-            if engine.live.occupancy.is_hard_occupied(self.surface_id) {
-                anyhow::bail!(
-                    "child input target became hard occupied before relationship receipt"
-                );
+            if !permits(self.surface_id) {
+                anyhow::bail!("child input target occupancy changed before relationship receipt");
             }
             let ack = engine
                 .runtime
@@ -175,7 +184,7 @@ impl Installed {
             .runtime
             .terminals
             .matches_generation(input.surface(), input.generation())
-            || engine.live.occupancy.is_hard_occupied(input.surface())
+            || !permits(input.surface())
         {
             self.input = None;
             anyhow::bail!("child input target changed after body enqueue; late submit discarded");
@@ -332,16 +341,25 @@ impl Installation {
         self.install_metadata(engine);
         let submit = self.child.as_ref().is_some_and(|child| !child.replacing);
         let mut child_receipt = None;
-        if let Some(child) = self.child.take() {
+        if let Some(mut child) = self.child.take() {
+            let mut named_nickname = None;
             if child.replacing {
+                let (parent, index) = (child.parent.clone(), child.index);
+                // respawn이 명시한 nickname은 필드 차이가 아니라 set_nickname과 같은 명시 대입으로 저장한다.
+                // 차이로만 옮기면 명시 값이 지금 확정 값과 같을 때 차이가 비어, 앞서 대기 중인 set_nickname
+                // 값이 남는다. 조회 값의 nickname은 쓰기가 성공한 뒤에 들어온다.
+                let named = child.nickname.take();
+                let mut surface = None;
                 engine
                     .runtime
                     .child_terminals
-                    .update_child(&child.parent, child.index, |entry| {
-                        entry.cwd = child.cwd;
-                        entry.role = child.role;
-                        entry.nickname = child.nickname;
+                    .update_child(&parent, index, |entry| {
+                        surface = Some(entry.child_surface_id);
+                        child.apply_replacement(entry);
                     });
+                named_nickname = named
+                    .zip(surface)
+                    .map(|(nickname, surface)| (parent, index, surface, nickname));
                 engine
                     .runtime
                     .child_terminals
@@ -365,15 +383,20 @@ impl Installation {
                     },
                 );
             }
-            child_receipt = Some(
-                engine
-                    .runtime
-                    .child_terminals
-                    .submit()
-                    .map_err(anyhow::Error::msg)?,
-            );
+            let children = &mut engine.runtime.child_terminals;
+            child_receipt = Some(match named_nickname {
+                Some((parent, index, surface, nickname)) => children
+                    .set_nickname(&parent, index, surface, Some(nickname))
+                    .map_err(|refused| {
+                        anyhow::anyhow!("child nickname save not admitted: {refused:?}")
+                    })?,
+                None => children.submit().map_err(anyhow::Error::msg)?,
+            });
         }
-        let pending_body = self.one_shot_input.take().map(|body| (body, submit));
+        let (pending_body, input_grant) =
+            self.one_shot_input.take().map_or((None, None), |input| {
+                (Some((input.body, submit)), input.holder)
+            });
         // A candidate may have become quiet or exited before its earlier wake was handled.
         // Processing the installed owner preserves its queued OSC/output events for the ordinary drain.
         engine.runtime.terminals.process_surface(self.surface_id);
@@ -388,6 +411,7 @@ impl Installation {
             input: None,
             child_receipt,
             pending_body,
+            input_grant,
         })
     }
 }
@@ -654,5 +678,69 @@ impl Installation {
             "surface metadata installation",
             None,
         );
+    }
+}
+
+#[cfg(test)]
+mod child_input_tests {
+    use super::*;
+
+    #[test]
+    fn revoking_the_remote_grant_after_the_body_discards_the_enter() {
+        let mut session = crate::state::tests::test_state().1;
+        let mut engine = session.borrow_mut();
+        let ws = engine.workspace_at(0).unwrap();
+        let sid = ws.all_surface_ids()[0];
+        let workspace = ws.id;
+        let (sender, received) = std::sync::mpsc::channel();
+        engine
+            .runtime
+            .terminals
+            .get_mut(sid)
+            .unwrap()
+            .set_input_sink(sender);
+        engine
+            .live
+            .occupancy
+            .acquire_workspace(workspace, &[sid], &[sid], 1)
+            .unwrap();
+        let holder = engine
+            .live
+            .occupancy
+            .child_input_grant(workspace, 1)
+            .unwrap();
+        let mut installed = Installed {
+            lease: EffectLease {
+                operation: tasty_core::OperationId("test".into()),
+                effect_id: "test".into(),
+                stream: "test".into(),
+                runtime_epoch: 1,
+                resource_generation: 1,
+                attempt: 1,
+            },
+            #[cfg(feature = "gui")]
+            previous_resource: None,
+            surface_id: sid,
+            installed_generation: engine.runtime.terminals.generation(sid),
+            retirement: None,
+            remote_retirements: vec![],
+            input: None,
+            child_receipt: None,
+            pending_body: Some(("body".into(), true)),
+            input_grant: Some(Box::new(holder)),
+        };
+        installed.poll_input(&mut engine).unwrap();
+        assert_eq!(received.try_recv().unwrap(), b"body");
+        assert!(installed.input.is_some());
+        engine.live.occupancy.release_all_for_client(1);
+        engine
+            .live
+            .occupancy
+            .acquire_workspace(workspace, &[sid], &[sid], 1)
+            .unwrap();
+        assert!(installed.poll_input(&mut engine).is_err());
+        assert!(!installed.waiting_input());
+        installed.poll_input(&mut engine).unwrap();
+        assert!(received.try_recv().is_err());
     }
 }

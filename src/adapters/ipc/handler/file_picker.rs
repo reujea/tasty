@@ -3,6 +3,7 @@
 //! 호스트는 고른 경로로 파일을 열거나 복사하지 않는다. 경로의 쓰임은 플러그인이 정한다.
 //! 이미 열린 피커는 대체하지 않고 두 번째 요청을 거절한다.
 //! 대체하면 기존 요청자에게 취소를 통지할 수 없어 결과를 기다리는 요청이 남기 때문이다.
+//! 다만 같은 요청자의 사용자 입력이 확인되면 passive로 열린 그 피커에 포커스를 준다.
 
 use crate::runtime::engine_access::EngineMut;
 use serde::Deserialize;
@@ -38,7 +39,8 @@ struct FilePickerTriggerReq {
     #[serde(default)]
     start_dir: Option<String>,
     /// 피커를 띄운 surface id. 로컬/원격 판정을 이 surface 의 workspace 로 한다
-    /// (생략하거나 찾지 못하면 활성 workspace).
+    /// (생략하거나 찾지 못하면 활성 workspace). `owner_popup_instance`가 없으면 피커를 이 surface
+    /// 범위로 연다. 둘 다 없거나 이 surface 가 없으면 열지 않고 -32602 를 돌려준다.
     #[serde(default)]
     origin_surface_id: Option<u32>,
     /// 플러그인 페이지에서 사용자가 눌러 생긴 navigation URL. `origin_surface_id` 의 WebView 에서
@@ -97,21 +99,47 @@ pub fn handle_trigger_with_proofs(
         }
     };
 
-    if file_picker::ensure_available(state).is_err() {
-        return busy_response(id);
-    }
-
     let req: FilePickerTriggerReq = match serde_json::from_value(params.clone()) {
         Ok(r) => r,
         Err(e) => return JsonRpcResponse::error(id, -32602, format!("invalid params: {e}")),
     };
 
-    let request_id = crate::state::FilePickerRequestId::next();
-    let requester = FilePickerRequester {
+    let mut requester = FilePickerRequester {
         plugin_id: requester_plugin,
-        request_id: request_id.0,
+        request_id: 0,
         owner_popup_instance: req.owner_popup_instance,
+        origin_surface_id: req.origin_surface_id,
     };
+    // 피커는 작용 대상(owner 팝업 또는 출발 surface)의 범위로 연다. 대상이 없으면 창 범위로
+    // 바꾸지 않고 열지 않는다(docs/design/systems/popup.md "작용 대상 범위 규칙").
+    let scope = {
+        let engine = engine.read();
+        crate::plugin_bridge::popup_scope::plugin_picker_scope(
+            &state.plugin_popup_bound_scopes,
+            &requester,
+            |sid| engine.find_workspace_index_for_surface(sid).is_some(),
+        )
+    };
+    let scope = match scope {
+        Ok(scope) => scope,
+        Err(refusal) => return JsonRpcResponse::error(id, -32602, refusal.message()),
+    };
+    // 같은 범위에 피커가 있으면 busy다. 다른 범위의 피커는 이 요청을 막지 않는다.
+    if file_picker::ensure_available(state, &scope).is_err() {
+        return match focus_passive_picker(
+            state,
+            engine,
+            &requester.plugin_id,
+            &req,
+            &scope,
+            navigation_proofs,
+        ) {
+            Some(request_id) => JsonRpcResponse::success(id, json!({ "request_id": request_id })),
+            None => busy_response(id),
+        };
+    }
+    let request_id = crate::state::FilePickerRequestId::next();
+    requester.request_id = request_id.0;
 
     // 확인하지 못하면 포커스 없는 passive 피커가 되고, 키를 받는 WebView 가 피커를 덮는다
     // (docs/design/systems/popup.md#passive-팝업).
@@ -152,27 +180,100 @@ pub fn handle_trigger_with_proofs(
     {
         return JsonRpcResponse::error(id, -32602, "save mode requires a local location");
     }
-    if file_picker::open(state, &engine, request_id, location, req.filters, opened_by).is_err() {
+    let options = file_picker::FilePickerOptions {
+        filters: req.filters,
+        folder: req.mode == PickerMode::Folder,
+        save_name: (req.mode == PickerMode::Save).then_some(req.default_name),
+    };
+    if file_picker::open(
+        state, &engine, request_id, location, options, opened_by, scope,
+    )
+    .is_err()
+    {
         return busy_response(id);
     }
 
-    if req.mode == PickerMode::Folder {
-        state
-            .dialogs
-            .file_picker
-            .as_mut()
-            .expect("opened picker")
-            .folder = true;
-    }
-    if req.mode == PickerMode::Save {
-        state
-            .dialogs
-            .file_picker
-            .as_mut()
-            .expect("opened picker")
-            .save_name = Some(req.default_name);
-    }
     JsonRpcResponse::success(id, json!({ "request_id": request_id.0 }))
+}
+
+/// 연타 경합 때 첫 요청은 뒤 입력이 기록을 덮어 passive로 열린다. 그 뒤 요청의 입력이 확인되면 첫 요청의 피커에
+/// 포커스를 주고 첫 `request_id`를 돌려준다. 요청자·결과 전달은 그대로다. 같은 범위에 있는 같은 plugin·같은
+/// surface의 피커만 올리고, 증명은 실제로 올릴 때만 소비한다. 그 밖에는 None이고 호출자는 busy로 답한다.
+fn focus_passive_picker(
+    state: &mut RequestContext,
+    engine: &EngineMut<'_>,
+    plugin_id: &str,
+    req: &FilePickerTriggerReq,
+    scope: &crate::adapters::ui::popup::PopupScope,
+    navigation_proofs: Option<&crate::app::html_runtime::NavigationProofs>,
+) -> Option<u64> {
+    let proofs = navigation_proofs?;
+    let url = req.user_navigation_url.as_deref()?;
+    let surface = req.origin_surface_id?;
+    let matches = |picker: &crate::state::FilePickerData| {
+        picker.requester.as_ref().and_then(|requester| {
+            (requester.plugin_id == plugin_id
+                && requester.origin_surface_id == Some(surface)
+                && picker.result.is_none())
+            .then_some(requester.request_id)
+        })
+    };
+    let open = state
+        .popups
+        .instance_for(file_picker::FILE_PICKER_POPUP_ID, scope)
+        .and_then(|iid| state.popups.instance(iid))
+        .filter(|p| *p.scope() == *scope);
+    let request_id = match open {
+        Some(popup) => {
+            let request_id = file_picker::instances::picker_of(&popup.payload).and_then(matches)?;
+            if !state.popups.instance_is_visible_passive(popup.instance) {
+                return None;
+            }
+            request_id
+        }
+        // 첫 요청의 열기 Intent가 아직 처리되지 않았고 그 열기가 passive가 될 때. 포커스 Intent는 그 뒤에 처리된다.
+        None => queued_passive_open(state, scope, &matches)?,
+    };
+    if !proofs.take(
+        &state.webview_identity,
+        &engine.as_ref(),
+        plugin_id,
+        surface,
+        url,
+    ) {
+        return None;
+    }
+    state.dispatch_intent(
+        crate::intent::UiIntent::FocusPassivePopup {
+            id: file_picker::FILE_PICKER_POPUP_ID,
+            scope: Some(scope.clone()),
+        }
+        .from_user_menu("plugin_page"),
+    );
+    Some(request_id)
+}
+
+/// `scope` 에 passive로 열릴 피커 열기 요청이 큐에 있으면 그 요청의 `request_id`.
+fn queued_passive_open(
+    state: &RequestContext,
+    scope: &crate::adapters::ui::popup::PopupScope,
+    matches: &impl Fn(&crate::state::FilePickerData) -> Option<u64>,
+) -> Option<u64> {
+    state.pending_intents.iter().find_map(|intent| {
+        if intent.origin.is_user() {
+            return None;
+        }
+        match &intent.body {
+            crate::intent::Intent::Ui(crate::intent::UiIntent::OpenPopup(request))
+                if request.id == file_picker::FILE_PICKER_POPUP_ID && request.scope == *scope =>
+            {
+                request
+                    .payload
+                    .peek(|payload| file_picker::instances::picker_of(payload).and_then(matches))
+            }
+            _ => None,
+        }
+    })
 }
 
 fn busy_response(id: serde_json::Value) -> JsonRpcResponse {
@@ -241,10 +342,14 @@ mod tests {
         crate::state::tests::test_state()
     }
 
+    /// 범위를 정할 출발 surface. owner 가 없으면 이 값이 있어야 피커가 열린다.
+    fn origin(state: &RequestContext, engine: &EngineMut<'_>) -> Option<u32> {
+        state.focused_surface_id(&engine.read())
+    }
+
     fn plugin_caller(id: &str) -> CallerContext {
         CallerContext::Plugin {
             plugin_id: id.to_string(),
-            permissions: Arc::new(Default::default()),
         }
     }
 
@@ -252,20 +357,18 @@ mod tests {
     fn trigger_from_plugin_records_requester() {
         let (mut state, mut engine_session) = make_test_state();
         let mut engine = engine_session.borrow_mut();
+        let sid = origin(&state, &engine);
         let resp = handle_trigger(
             &mut state,
             &mut engine,
             &plugin_caller("com.tasty.markdown"),
             json!(1),
-            &json!({}),
+            &json!({ "origin_surface_id": sid }),
         );
         let result = resp.result.expect("trigger should succeed");
         let request_id = result["request_id"].as_u64().expect("request_id");
 
-        let data = state
-            .dialogs
-            .file_picker
-            .as_ref()
+        let data = crate::adapters::ui::popup::file_picker::instances::current(&mut state)
             .expect("popup should be open");
         let req = data.requester.as_ref().expect("requester recorded");
         assert_eq!(req.plugin_id, "com.tasty.markdown");
@@ -277,6 +380,16 @@ mod tests {
     fn trigger_records_the_declared_owner_popup_instance() {
         let (mut state, mut engine_session) = make_test_state();
         let mut engine = engine_session.borrow_mut();
+        state
+            .popups
+            .mount_plugin_for_test(42, crate::adapters::ui::popup::PopupScope::Window);
+        state.plugin_popup_bound_scopes.insert(
+            42,
+            (
+                "com.tasty.markdown".into(),
+                Some(crate::adapters::ui::popup::PopupScope::Window),
+            ),
+        );
         let resp = handle_trigger(
             &mut state,
             &mut engine,
@@ -285,7 +398,8 @@ mod tests {
             &json!({ "owner_popup_instance": 42 }),
         );
         assert!(resp.result.is_some());
-        let data = state.dialogs.file_picker.as_ref().expect("popup open");
+        let data = crate::adapters::ui::popup::file_picker::instances::current(&mut state)
+            .expect("popup open");
         let req = data.requester.as_ref().expect("requester recorded");
         assert_eq!(req.owner_popup_instance, Some(42));
         assert!(state.plugin_popup_has_open_child(42));
@@ -305,7 +419,7 @@ mod tests {
             let err = resp.error.expect("non-plugin caller must be refused");
             assert_eq!(err.code, -32016, "{caller:?}");
             assert!(
-                state.dialogs.file_picker.is_none(),
+                crate::adapters::ui::popup::file_picker::instances::current(&mut state).is_none(),
                 "{caller:?} opened the picker"
             );
             assert!(
@@ -319,12 +433,13 @@ mod tests {
     fn second_trigger_while_open_is_rejected() {
         let (mut state, mut engine_session) = make_test_state();
         let mut engine = engine_session.borrow_mut();
+        let sid = origin(&state, &engine);
         let first = handle_trigger(
             &mut state,
             &mut engine,
             &plugin_caller("com.tasty.markdown"),
             json!(1),
-            &json!({}),
+            &json!({ "origin_surface_id": sid }),
         );
         assert!(first.result.is_some());
 
@@ -333,15 +448,12 @@ mod tests {
             &mut engine,
             &plugin_caller("com.tasty.other"),
             json!(2),
-            &json!({}),
+            &json!({ "origin_surface_id": sid }),
         );
         assert!(second.result.is_none());
         assert!(second.error.is_some());
 
-        let req = state
-            .dialogs
-            .file_picker
-            .as_ref()
+        let req = crate::adapters::ui::popup::file_picker::instances::current(&mut state)
             .and_then(|d| d.requester.as_ref())
             .expect("first requester still present");
         assert_eq!(req.plugin_id, "com.tasty.markdown");
@@ -351,15 +463,17 @@ mod tests {
     fn trigger_passes_filters_through_to_popup_state() {
         let (mut state, mut engine_session) = make_test_state();
         let mut engine = engine_session.borrow_mut();
+        let sid = origin(&state, &engine);
         let resp = handle_trigger(
             &mut state,
             &mut engine,
             &plugin_caller("com.tasty.markdown"),
             json!(1),
-            &json!({ "filters": ["md", "markdown"] }),
+            &json!({ "filters": ["md", "markdown"], "origin_surface_id": sid }),
         );
         assert!(resp.result.is_some());
-        let data = state.dialogs.file_picker.as_ref().expect("popup open");
+        let data = crate::adapters::ui::popup::file_picker::instances::current(&mut state)
+            .expect("popup open");
         assert_eq!(data.filters, vec!["md".to_string(), "markdown".to_string()]);
     }
 
@@ -371,43 +485,43 @@ mod tests {
 
     #[test]
     fn local_start_dir_is_used_when_it_is_a_directory() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "tasty_fp_start_{}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let scratch = tempfile::Builder::new()
+            .prefix("tasty_fp_start_")
+            .tempdir()
+            .expect("temp dir");
+        let dir = scratch.path().to_path_buf();
         let (mut state, mut engine_session) = make_test_state();
         let mut engine = engine_session.borrow_mut();
+        let sid = origin(&state, &engine);
         let resp = handle_trigger(
             &mut state,
             &mut engine,
             &plugin_caller("com.tasty.markdown"),
             json!(1),
-            &json!({ "start_dir": dir.to_string_lossy() }),
+            &json!({ "start_dir": dir.to_string_lossy(), "origin_surface_id": sid }),
         );
         assert!(resp.result.is_some());
-        let data = state.dialogs.file_picker.as_ref().expect("popup open");
+        let data = crate::adapters::ui::popup::file_picker::instances::current(&mut state)
+            .expect("popup open");
         assert!(data.mirror_ws_id.is_none());
         assert_eq!(data.current_dir, dir.to_string_lossy());
-        std::fs::remove_dir_all(&dir).expect("cleanup temp dir");
     }
 
     #[test]
     fn missing_local_start_dir_falls_back_to_home() {
         let (mut state, mut engine_session) = make_test_state();
         let mut engine = engine_session.borrow_mut();
+        let sid = origin(&state, &engine);
         let resp = handle_trigger(
             &mut state,
             &mut engine,
             &plugin_caller("com.tasty.markdown"),
             json!(1),
-            &json!({ "start_dir": "/definitely/not/a/tasty/dir" }),
+            &json!({ "start_dir": "/definitely/not/a/tasty/dir", "origin_surface_id": sid }),
         );
         assert!(resp.result.is_some());
-        let data = state.dialogs.file_picker.as_ref().expect("popup open");
+        let data = crate::adapters::ui::popup::file_picker::instances::current(&mut state)
+            .expect("popup open");
         assert_eq!(data.current_dir, home());
     }
 
@@ -446,7 +560,8 @@ mod tests {
             &json!({ "start_dir": "/srv/remote/proj", "origin_surface_id": sid }),
         );
         assert!(resp.result.is_some());
-        let data = state.dialogs.file_picker.as_ref().expect("popup open");
+        let data = crate::adapters::ui::popup::file_picker::instances::current(&mut state)
+            .expect("popup open");
         assert_eq!(data.mirror_ws_id, Some(ws_id));
         assert_eq!(data.current_dir, "/srv/remote/proj");
         let requests: Vec<_> = state
@@ -493,7 +608,8 @@ mod tests {
             &json!({ "origin_surface_id": sid }),
         );
         assert!(resp.result.is_some());
-        let data = state.dialogs.file_picker.as_ref().expect("popup open");
+        let data = crate::adapters::ui::popup::file_picker::instances::current(&mut state)
+            .expect("popup open");
         assert_eq!(data.mirror_ws_id, Some(ws_id));
         assert_eq!(data.current_dir, "/srv/pushed");
     }
@@ -502,3 +618,11 @@ mod tests {
 #[cfg(test)]
 #[path = "file_picker_scope_tests.rs"]
 mod scope_tests;
+
+#[cfg(test)]
+#[path = "file_picker_instance_tests.rs"]
+mod instance_tests;
+
+#[cfg(test)]
+#[path = "file_picker_fold_focus_tests.rs"]
+mod fold_focus_tests;

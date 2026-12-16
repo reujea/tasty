@@ -308,3 +308,18 @@ fn literal_scanner_reads_rust_string_forms() {
         vec!["plain", "raw \"q\"", "dash \u{2014} joined", "after"]
     );
 }
+
+#[test]
+fn connection_errors_offer_retry_in_every_language() {
+    for (lang, expected) in [
+        ("en", "Retry"),
+        ("ko", "재시도"),
+        ("ja", "再試行"),
+        ("zh-Hans", "重试"),
+    ] {
+        assert_eq!(
+            tasty_gallery::i18n::t_lang(lang, "filepicker.error_conn.reconnect"),
+            expected
+        );
+    }
+}

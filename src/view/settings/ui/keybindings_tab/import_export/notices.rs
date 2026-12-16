@@ -2,7 +2,11 @@
 //! 공통 알림 형식을 사용해 제목·본문·버튼 배치를 맞춘다.
 
 use tasty_type_appearance::theme::Theme;
-use tasty_ui_widgets::{Button, ButtonVariant, ControlSize};
+use tasty_ui_widgets::{Button, ButtonVariant, ControlSize, Ground};
+use tasty_ui_widgets::{
+    NoticeInk, bundle_notice_line_ink, bundle_notices_ink, export_failure_ink, notice_body_ink,
+    parse_failure_body_ink, parse_failure_ink,
+};
 
 use crate::adapters::ui::icons;
 use crate::i18n::{t, t_count, t_fmt, t_fmt2};
@@ -34,6 +38,34 @@ pub(super) struct NoticeAction<'a> {
     pub(super) variant: ButtonVariant,
 }
 
+/// 내보내기 실패의 버튼은 tint 밖 raised 카드 바탕에 놓인다(디자인 `IeExportFailG`).
+const EXPORT_FAILURE_ACTION_GROUND: Ground = Ground::Raised;
+
+/// 액션 버튼 행. 눌린 액션의 인덱스를 돌려준다.
+fn action_buttons(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    actions: &[NoticeAction<'_>],
+    ground: Ground,
+) -> Option<usize> {
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = th.spacing_sm.value();
+        for (i, action) in actions.iter().enumerate() {
+            if Button::new(action.label)
+                .variant(action.variant)
+                .size(ControlSize::Sm)
+                .ground(ground)
+                .show(ui, th)
+                .clicked()
+            {
+                clicked = Some(i);
+            }
+        }
+    });
+    clicked
+}
+
 /// 알림 블록 — 디자인 `IeBlockG`. 톤 틴트 배경 + 톤 테두리 · 헤더(글리프 · 제목 · 우측 개수) ·
 /// 본문 · 액션 행. 눌린 액션의 인덱스를 돌려준다.
 // reason: 레시피의 칸(톤 · 글리프 · 제목 · 개수 · 본문 · 액션)이 그대로 인자다 — 묶으면 세 호출부가
@@ -42,7 +74,7 @@ pub(super) struct NoticeAction<'a> {
 pub(super) fn notice_block(
     ui: &mut egui::Ui,
     th: &Theme,
-    (tone, ink): (egui::Color32, egui::Color32),
+    ink: NoticeInk,
     glyph: icons::Icon,
     title: &str,
     count: Option<&str>,
@@ -51,10 +83,10 @@ pub(super) fn notice_block(
 ) -> Option<usize> {
     let mut clicked = None;
     egui::Frame::new()
-        .fill(tone.gamma_multiply(th.tint_fill_alpha()))
+        .fill(ink.tint.gamma_multiply(th.tint_fill_alpha()))
         .stroke(egui::Stroke::new(
             th.border_width.value(),
-            tone.gamma_multiply(th.tint_border_alpha()),
+            ink.tint.gamma_multiply(th.tint_border_alpha()),
         ))
         .corner_radius(th.corner_radius.value())
         .inner_margin(tasty_ui_widgets::margin_all(th.spacing_md))
@@ -63,19 +95,19 @@ pub(super) fn notice_block(
             ui.spacing_mut().item_spacing.y = th.spacing_xs.value();
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = th.spacing_sm.value();
-                glyph_at(ui, glyph, th.icon_glyph_size_md, ink);
+                glyph_at(ui, glyph, th.icon_glyph_size_md, ink.glyph);
                 ui.label(
                     egui::RichText::new(title)
                         .size(th.font_size_body.value())
-                        .color(ink),
+                        .color(ink.title),
                 );
                 if let Some(count) = count {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             egui::RichText::new(count)
-                                .monospace()
+                                .family(tasty_ui_widgets::label_font_family())
                                 .size(th.font_size_caption.value())
-                                .color(ink),
+                                .color(ink.title),
                         );
                     });
                 }
@@ -83,32 +115,20 @@ pub(super) fn notice_block(
             body(ui);
             if !actions.is_empty() {
                 tasty_ui_widgets::vspace(ui, th.spacing_xs);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = th.spacing_sm.value();
-                    for (i, action) in actions.iter().enumerate() {
-                        if Button::new(action.label)
-                            .variant(action.variant)
-                            .size(ControlSize::Sm)
-                            .show(ui, th)
-                            .clicked()
-                        {
-                            clicked = Some(i);
-                        }
-                    }
-                });
+                clicked = action_buttons(ui, th, actions, Ground::Panel);
             }
         });
     clicked
 }
 
-/// 실패 블록의 본문 한 문단 — 12 text-secondary, max-width measure-md.
-fn failure_body(ui: &mut egui::Ui, th: &Theme, text: &str) {
+/// 실패 블록의 본문 한 문단 — 12, max-width measure-md. 잉크는 블록마다 다르다.
+fn failure_body(ui: &mut egui::Ui, th: &Theme, text: &str, ink: egui::Color32) {
     ui.scope(|ui| {
         ui.set_max_width(th.measure_md.value());
         ui.label(
             egui::RichText::new(text)
                 .size(th.font_size_term_sm.value())
-                .color(th.text_secondary()),
+                .color(ink),
         );
     });
 }
@@ -121,7 +141,7 @@ fn os_reason_line(ui: &mut egui::Ui, th: &Theme, message: &str) {
             egui::RichText::new(message)
                 .size(th.font_size_caption.value())
                 .family(egui::FontFamily::Monospace)
-                .color(th.text_muted()),
+                .color(notice_body_ink(th)),
         )
         .truncate(),
     )
@@ -145,14 +165,11 @@ pub(super) fn parse_failure(ui: &mut egui::Ui, th: &Theme, failure: &Failure) ->
     notice_block(
         ui,
         th,
-        (
-            th.accent_danger().to_egui(),
-            th.accent_danger_raised().to_egui(),
-        ),
+        parse_failure_ink(th),
         icons::ALERT_CIRCLE,
         t("settings.keybindings.ie_failure_title"),
         None,
-        |ui| failure_body(ui, th, &body),
+        |ui| failure_body(ui, th, &body, parse_failure_body_ink(th)),
         &[NoticeAction {
             label: t("settings.keybindings.ie_choose_another"),
             variant: ButtonVariant::Secondary,
@@ -198,10 +215,7 @@ pub(super) fn export_failure(
     notice_block(
         ui,
         th,
-        (
-            th.accent_danger().to_egui(),
-            th.accent_danger_raised().to_egui(),
-        ),
+        export_failure_ink(th),
         icons::ALERT_CIRCLE,
         t(
             if matches!(failure.reason, ExportFailReason::OutcomeUnknown) {
@@ -212,11 +226,17 @@ pub(super) fn export_failure(
         ),
         None,
         |ui| {
-            failure_body(ui, th, &body);
+            failure_body(ui, th, &body, notice_body_ink(th));
             if let Some(message) = os_message {
                 os_reason_line(ui, th, message);
             }
         },
+        &[],
+    );
+    // 버튼은 tint 밖, 카드의 raised 바탕에 둔다. 블록과의 간격은 카드의 행 간격이다.
+    action_buttons(
+        ui,
+        th,
         &[
             NoticeAction {
                 label: t("settings.keybindings.ie_export_retry"),
@@ -227,6 +247,7 @@ pub(super) fn export_failure(
                 variant: ButtonVariant::Ghost,
             },
         ],
+        EXPORT_FAILURE_ACTION_GROUND,
     )
     .map(|i| {
         if i == 0 {
@@ -265,10 +286,7 @@ pub(super) fn bundle_notices(
     notice_block(
         ui,
         th,
-        (
-            th.accent_warning().to_egui(),
-            th.accent_warning_raised().to_egui(),
-        ),
+        bundle_notices_ink(th),
         icons::ALERT_TRIANGLE,
         t("settings.keybindings.ie_notices_title"),
         Some(&count),
@@ -284,7 +302,7 @@ pub(super) fn bundle_notices(
                     ui.label(
                         egui::RichText::new(line)
                             .size(th.font_size_term_sm.value())
-                            .color(th.text_secondary()),
+                            .color(bundle_notice_line_ink(th)),
                     );
                 });
             }

@@ -48,6 +48,14 @@ pub struct SurfaceFocused {
     pub prev_surface_id: Option<u32>,
 }
 
+/// `surface.unfocused` 페이로드. scope=Surface. 키 포커스를 잃은 plugin surface와 키 포커스가 간 surface다.
+/// 키를 가진 팝업이나 무대로 가면 `next_surface_id`는 `null`로 실린다(필드를 빼지 않는다).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SurfaceUnfocused {
+    pub surface_id: u32,
+    pub next_surface_id: Option<u32>,
+}
+
 /// `surface.resized` 페이로드. scope=Surface.
 /// 호스트가 150ms leading+trailing 쓰로틀 적용 후 발화.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -74,6 +82,25 @@ pub struct SurfaceRefreshRequested {
     pub kind: String,
     /// 사용자 입력 경로. `shortcut` 또는 `palette`. 에이전트·IPC 는 이 이벤트를 만들지 않는다.
     pub trigger: String,
+}
+
+/// `surface.zoom_requested` 페이로드. scope=Surface.
+/// 사용자가 플러그인이 등록한 확대 가능 kind 의 surface 에 확대·축소·되돌리기를 실행했다. host 는 설정 값을 바꾸지
+/// 않고 요청만 보낸다. 구독한 plugin 모두에게 가므로 수신자는 `surface_id` 가 자기 surface 인지 확인한다.
+/// 전달은 최선 노력이라 유실될 수 있다. 배율·단계·유지 기간은 수신 plugin 이 정한다.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SurfaceZoomRequested {
+    pub surface_id: u32,
+    /// 키를 누른 시점의 surface kind. 전달 직전에도 같은 kind 임을 host 가 확인했다.
+    pub kind: String,
+    /// `in`, `out`, `reset` 중 하나.
+    pub change: String,
+    /// 사용자 입력 경로. `shortcut` 또는 `palette`. 에이전트·IPC 는 이 이벤트를 만들지 않는다.
+    pub trigger: String,
+    /// WebView kind 면 이벤트를 만든 시점에 host 가 해석한 요청 배율(%)이다. plugin 이 `webview.set_zoom` 으로
+    /// 든 값이 있으면 그 값, 없으면 설정 값·선언 기본값이다. 화면에 실제로 걸린 배율이 아닐 수 있다.
+    /// plugin 값이 아직 없을 때 쓰는 초기 기준이며, 그 밖의 kind 는 `null` 이다.
+    pub zoom: Option<f64>,
 }
 
 // ── Tab ──────────────────────────────────────────────────────────────────────
@@ -267,6 +294,17 @@ pub struct PluginEnableToggled {
     pub plugin_id: String,
 }
 
+/// `plugin.settings_changed` 페이로드. scope=System. owner unicast 라 받는 plugin 자신의 설정만 싣는다.
+/// host 가 설정 파일 쓰기에 성공한 저장으로 `plugin_settings.<plugin_id>`가 바뀌었을 때 한 번 보낸다.
+/// 전달은 최선 노력이라 놓칠 수 있으므로 plugin 은 시작할 때 현재 값을 읽는다.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct PluginSettingsChanged {
+    /// 새로 생기거나 값이 바뀐 키와 새 값.
+    pub changed: std::collections::BTreeMap<String, serde_json::Value>,
+    /// 지워진 키.
+    pub removed: Vec<String>,
+}
+
 // ── Extension lifecycle ──────────────────────────────────────────────────────
 
 /// `extension.activated` 페이로드. scope=System.
@@ -380,7 +418,7 @@ pub struct ThemeChanged {
 /// `language.changed` 페이로드. scope=System. UI 언어 변경.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LanguageChanged {
-    /// BCP 47 언어 코드 또는 토큰 (예: "en", "ko", "ja").
+    /// BCP 47 언어 코드 또는 토큰 (예: "en", "ko", "ja", "zh-Hans").
     pub language_code: String,
 }
 
@@ -548,6 +586,26 @@ mod tests {
     }
 
     #[test]
+    fn plugin_settings_changed_carries_changed_values_and_removed_keys() {
+        let p = PluginSettingsChanged {
+            changed: std::collections::BTreeMap::from([(
+                "mode".to_string(),
+                serde_json::json!("fast"),
+            )]),
+            removed: vec!["path".into()],
+        };
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"changed": {"mode": "fast"}, "removed": ["path"]})
+        );
+        assert_eq!(
+            serde_json::from_value::<PluginSettingsChanged>(v).unwrap(),
+            p
+        );
+    }
+
+    #[test]
     fn surface_created_round_trip() {
         let p = SurfaceCreated {
             surface_id: 1,
@@ -565,6 +623,47 @@ mod tests {
         assert_eq!(v["created_by"]["source_plugin"], "com.tasty.claude");
         let back: SurfaceCreated = serde_json::from_value(v).unwrap();
         assert_eq!(back.surface_id, 1);
+    }
+
+    /// 키 포커스가 surface 없는 곳으로 가면 `next_surface_id`는 빠지지 않고 `null`로 실린다.
+    #[test]
+    fn surface_unfocused_carries_a_null_next_surface() {
+        let p = SurfaceUnfocused {
+            surface_id: 5,
+            next_surface_id: None,
+        };
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "surface_id": 5, "next_surface_id": null })
+        );
+        let back: SurfaceUnfocused =
+            serde_json::from_value(serde_json::json!({ "surface_id": 5, "next_surface_id": 6 }))
+                .unwrap();
+        assert_eq!((back.surface_id, back.next_surface_id), (5, Some(6)));
+    }
+
+    /// WebView 가 아닌 kind 의 `zoom` 은 빠지지 않고 `null` 로 실린다.
+    #[test]
+    fn surface_zoom_requested_keeps_a_null_zoom() {
+        let p = SurfaceZoomRequested {
+            surface_id: 4,
+            kind: "doc".into(),
+            change: "in".into(),
+            trigger: "palette".into(),
+            zoom: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            serde_json::json!({
+                "surface_id": 4, "kind": "doc", "change": "in", "trigger": "palette", "zoom": null
+            })
+        );
+        let back: SurfaceZoomRequested = serde_json::from_value(serde_json::json!({
+            "surface_id": 4, "kind": "doc", "change": "reset", "trigger": "shortcut", "zoom": 120.0
+        }))
+        .unwrap();
+        assert_eq!(back.zoom, Some(120.0));
     }
 
     #[test]

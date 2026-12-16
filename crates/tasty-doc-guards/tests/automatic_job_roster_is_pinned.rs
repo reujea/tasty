@@ -11,17 +11,16 @@ use tasty_doc_guards::workflow_triggers::{automatic_job_names, job_headers};
 /// automatic_job_names가 자동으로 분류한 잡 목록(실측 2026-09-08, 12bc0f4b2).
 /// 트리거·경로 필터나 if 조건의 실제 참·거짓은 평가하지 않는다.
 const AUTOMATIC: &[(&str, &str)] = &[
-    ("build-check.yml", "build-linux-arm64"),
     ("build-check.yml", "build-linux-x64"),
     ("build-check.yml", "build-macos"),
     ("build-check.yml", "build-windows"),
-    ("build-check.yml", "build-windows-arm64"),
     ("complexity-check.yml", "check-file-size"),
     ("crossplatform-check-macos.yml", "check-macos"),
+    ("crossplatform-check.yml", "check-android"),
     ("crossplatform-check.yml", "check-headless"),
+    ("crossplatform-check.yml", "check-linux-gui"),
     ("crossplatform-check.yml", "check-release"),
     ("crossplatform-check.yml", "check-windows"),
-    ("crossplatform-check.yml", "check-windows-arm64"),
     ("doc-guards.yml", "doc-guards"),
     ("format-check.yml", "fmt"),
     ("plugin-version-check.yml", "version-bump"),
@@ -79,8 +78,11 @@ fn measured() -> (BTreeSet<JobCell>, BTreeSet<JobCell>) {
         // 읽기 실패와 잡 삭제를 구분하기 위해 오류를 무시하지 않는다.
         let text = std::fs::read_to_string(&w.path)
             .unwrap_or_else(|e| panic!("워크플로 {} 를 못 읽었다: {e}", w.rel));
-        let a: BTreeSet<String> = automatic_job_names(&text).into_iter().collect();
-        for name in job_headers(&text) {
+        let a: BTreeSet<String> = automatic_job_names(&w.rel, &text)
+            .unwrap_or_else(|e| panic!("{}", e.join("\n")))
+            .into_iter()
+            .collect();
+        for name in job_headers(&w.rel, &text).unwrap_or_else(|e| panic!("{}", e.join("\n"))) {
             let cell = (w.rel.clone(), name.clone());
             if a.contains(&name) {
                 auto.insert(cell);

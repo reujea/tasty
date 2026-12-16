@@ -295,6 +295,10 @@ pub(super) fn read_properties(
     deliver: impl FnOnce(io::Result<PropertiesFacts>) -> bool,
 ) -> bool {
     let (facts, folders, mut links) = gather(paths);
+    if folders.is_empty() {
+        count.done.store(true, Ordering::Release);
+        return deliver(facts);
+    }
     let delivered = deliver(facts);
     if delivered {
         for folder in folders {
@@ -580,6 +584,7 @@ mod tests {
         std::fs::write(private.join("file"), "secret").unwrap();
         let denied = dir.path().join("denied");
         symlink("private/file", &denied).unwrap();
+        let _restore = tasty_test_support::DirModeRestore::of([&private]);
         std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o0)).unwrap();
         let error = item_facts(&denied);
         std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -596,6 +601,7 @@ mod tests {
         let private = dir.path().join("private");
         std::fs::create_dir(&private).unwrap();
         std::fs::write(private.join("hidden"), "not counted").unwrap();
+        let _restore = tasty_test_support::DirModeRestore::of([&private]);
         std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o0)).unwrap();
         let count = FolderCount::default();
         count_folder(
@@ -765,6 +771,28 @@ mod tests {
     }
 
     #[test]
+    fn properties_without_folders_are_done_before_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("plain.txt");
+        for exists in [false, true] {
+            if exists {
+                std::fs::write(&file, "abc").unwrap();
+            }
+            let count = Arc::new(FolderCount::default());
+            assert!(read_properties(
+                std::slice::from_ref(&file),
+                &count,
+                &AtomicBool::new(false),
+                |facts| {
+                    assert_eq!(facts.is_ok(), exists);
+                    assert!(count.done.load(Ordering::Acquire));
+                    true
+                },
+            ));
+        }
+    }
+
+    #[test]
     fn properties_count_a_folder_and_stop_when_cancelled() {
         let dir = tempfile::tempdir().expect("tempdir");
         let sub = dir.path().join("sub");
@@ -779,6 +807,7 @@ mod tests {
             &count,
             &AtomicBool::new(false),
             |facts| {
+                assert!(!count.done.load(Ordering::Acquire));
                 got = Some(facts);
                 true
             },
@@ -844,6 +873,7 @@ mod tests {
         std::fs::create_dir(&locked).expect("mkdir");
         let hidden = locked.join("x");
         std::fs::write(&hidden, "secret").expect("write");
+        let _restore = tasty_test_support::DirModeRestore::of([&locked]);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).expect("chmod");
         let denied = std::fs::symlink_metadata(&hidden).is_err();
         let (facts, count) = read_all(&[file, hidden.clone()]);

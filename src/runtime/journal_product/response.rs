@@ -11,6 +11,40 @@ pub(crate) struct CompletionView {
     pub selected_surfaces: std::collections::BTreeMap<u32, u32>,
 }
 
+impl CompletionView {
+    pub(crate) fn capture(
+        core: &crate::core::CoreState,
+        presentation: &dyn crate::model::StructurePresentation,
+    ) -> Self {
+        let mut focused_panes = std::collections::BTreeMap::new();
+        let mut selected_tabs = std::collections::BTreeMap::new();
+        let mut selected_surfaces = std::collections::BTreeMap::new();
+        for workspace in &core.workspaces() {
+            if let Some(pane) = presentation.pane_id(workspace) {
+                focused_panes.insert(workspace.id, pane);
+            }
+            for pane in workspace.pane_layout().all_pane_ids() {
+                if let Some(pane) = workspace.pane_layout().find_pane(pane) {
+                    if let Some(tab) = pane.tabs.get(presentation.tab_index(pane)) {
+                        selected_tabs.insert(pane.id, tab.id);
+                    }
+                    for tab in &pane.tabs {
+                        if let Some(surface) = presentation.surface_id(tab) {
+                            selected_surfaces.insert(tab.id, surface);
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            focused_panes,
+            mirror_count: core.mirror_workspaces().len(),
+            selected_tabs,
+            selected_surfaces,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum ResponsePlan {
     Moved {
@@ -181,7 +215,7 @@ impl ResponsePlan {
                     serde_json::json!({
                         "id": id, "name":workspace.name, "subtitle":workspace.subtitle,
                         "description":workspace.description,"index":display_index,"surface_id":surface_id,
-                        "category":workspace.category,"attach_mapping":workspace.attach_mapping,
+                        "category":workspace.category,
                     }),
                 )
             }
@@ -228,7 +262,7 @@ impl ResponsePlan {
                     serde_json::json!({
                         "id": id, "name": workspace.name, "subtitle": workspace.subtitle,
                         "description": workspace.description, "index": display_index,
-                        "category": workspace.category, "attach_mapping": workspace.attach_mapping,
+                        "category": workspace.category,
                     }),
                 )
             }
@@ -317,14 +351,23 @@ impl ResponseProgress {
                     success,
                     not_closed,
                 },
-                Some(R::Closed { closed }),
+                Some(R::Closed {
+                    closed,
+                    workspace_removed,
+                }),
             ) = (plan, result)
             {
-                return Ok(if *closed {
-                    success.clone()
-                } else {
-                    not_closed.clone()
-                });
+                if !*closed {
+                    return Ok(not_closed.clone());
+                }
+                let mut reply = success.clone();
+                if *workspace_removed
+                    && let Some(serde_json::Value::Object(result)) = reply.result.as_mut()
+                {
+                    // The attach reply tells the client this request closed its workspace.
+                    result.insert("workspace_closed".into(), serde_json::Value::Bool(true));
+                }
+                return Ok(reply);
             }
             let bytes = plan
                 .render(model, view)

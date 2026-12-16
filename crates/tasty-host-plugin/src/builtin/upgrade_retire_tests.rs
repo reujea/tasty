@@ -12,6 +12,7 @@ use crate::process::PluginProcess;
 use crate::test_fake_plugin::{self as fake, ID};
 use crate::test_support::HomeEnvGuard;
 use tasty_terminal::waker_factory::NoopWakerFactory;
+use tasty_utils::test_wait::holds_by_every;
 
 /// 무응답 재시작을 걸어 회수 중으로 만든 manager 와, 번들(src)·설치본(dest) 경로.
 fn restarting(home: &HomeEnvGuard) -> (PluginManager, std::path::PathBuf, std::path::PathBuf) {
@@ -23,8 +24,8 @@ fn restarting(home: &HomeEnvGuard) -> (PluginManager, std::path::PathBuf, std::p
     let mut mgr = PluginManager::new(Arc::new(NoopWakerFactory));
     mgr.set_packages_for_tests(vec![fake::package(&dest)]);
     let stalled = Command::new("sleep").arg("30").spawn().expect("child");
-    let proc = PluginProcess::stub_with_child(ID, stalled);
-    proc.backdate_pong_for_test(Duration::from_secs(120));
+    let mut proc = PluginProcess::stub_with_child(ID, stalled);
+    proc.owe_ping_for_test(Duration::from_secs(120));
     mgr.processes.insert(ID.into(), proc);
     mgr.restart_unresponsive_for_test();
     assert_eq!(
@@ -44,10 +45,7 @@ fn upgrade(
     bundle: u64,
     force: bool,
 ) -> BuiltinUpgradeAction {
-    let spec = BuiltinSpec {
-        id: ID,
-        crate_dir: "",
-    };
+    let spec = BuiltinSpec { id: ID };
     apply_builtin_upgrade_decision(
         mgr,
         &spec,
@@ -64,19 +62,24 @@ fn upgrade(
 
 fn pump_until_running(mgr: &mut PluginManager) {
     let give_up = Instant::now() + Duration::from_secs(10);
-    while !mgr.is_running(ID) {
-        assert!(
-            Instant::now() < give_up,
-            "upgrade 뒤 재시작 중이던 plugin 이 다시 뜨지 않았다"
-        );
-        mgr.pump(Instant::now());
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let mut started = false;
+    assert!(
+        holds_by_every(give_up, Duration::ZERO, |last| {
+            if !last && std::mem::replace(&mut started, true) {
+                mgr.pump(Instant::now());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            mgr.is_running(ID)
+        }),
+        "upgrade 뒤 재시작 중이던 plugin 이 다시 뜨지 않았다"
+    );
 }
 
 fn shut_down(mgr: &mut PluginManager) {
     mgr.begin_shutdown_all();
     let give_up = Instant::now() + Duration::from_secs(10);
+    // holds_by 로 바꾸지 않는다. poll_shutdown_all 은 내부 기한이 지난 살아 있는 자식을 kill 하고 기다리므로
+    // 기한 뒤 읽기로 쓰면 관측이 아니라 새 종료가 된다. 끝난 자식만 거두는 관측 경로가 없다.
     while !mgr.poll_shutdown_all() {
         assert!(Instant::now() < give_up, "종료가 10 초 안에 안 끝났다");
         std::thread::sleep(Duration::from_millis(20));
@@ -151,6 +154,63 @@ fn an_upgrade_that_writes_nothing_does_not_wait_for_a_retirement() {
             "재시작 예약이 사라졌다"
         );
         pump_until_running(&mut mgr);
+        shut_down(&mut mgr);
+    }
+}
+
+/// 자동 재시작 재시도를 기다리는 plugin 을 번들 업데이트가 넘겨받는다. 쓰기 뒤 새 파일로 띄우고,
+/// 그 기동의 실패는 자동 재시작의 연속 실패로 세지 않는다.
+#[test]
+fn an_upgrade_takes_over_a_pending_restart_retry() {
+    let cases: [Case; 3] = [
+        ("same version, changed content", 0, 0, false, |a| {
+            matches!(a, BuiltinUpgradeAction::Skipped { .. })
+        }),
+        ("version upgrade", 0, 1, false, |a| {
+            matches!(a, BuiltinUpgradeAction::Upgraded { .. })
+        }),
+        ("force overwrite", 0, 0, true, |a| {
+            matches!(a, BuiltinUpgradeAction::Reinstalled { .. })
+        }),
+    ];
+    for (label, installed, bundle, force, took_branch) in cases {
+        let home = HomeEnvGuard::tasty_home();
+        let src = home.path().join("bundle");
+        let dest = home.path().join("installed");
+        fake::write(&src);
+        fake::write(&dest);
+        std::fs::write(src.join("new-asset"), "x").expect("bundle change");
+        let mut mgr = PluginManager::new(Arc::new(NoopWakerFactory));
+        mgr.set_packages_for_tests(vec![fake::package(&dest)]);
+        mgr.fail_automatic_restarts_for_test(ID, 2);
+        assert!(mgr.awaits_respawn_retry(ID));
+
+        let action = upgrade(&mut mgr, &src, &dest, installed, bundle, force);
+        assert!(
+            took_branch(&action),
+            "{label}: 다른 갈래를 탔다: {action:?}"
+        );
+        assert!(
+            dest.join("new-asset").exists(),
+            "{label}: 바뀐 내용이 안 쓰였다"
+        );
+        assert!(
+            !mgr.awaits_respawn_retry(ID),
+            "{label}: 교체 뒤에도 재시도가 남았다"
+        );
+        assert!(
+            mgr.is_running(ID),
+            "{label}: 재시도를 기다리던 plugin 을 교체 뒤 띄우지 않았다"
+        );
+        mgr.fail_start_for_test(ID);
+        assert!(
+            !mgr.is_auto_disabled(ID),
+            "{label}: 교체 뒤 기동 실패를 자동 재시작의 연속 실패로 셌다"
+        );
+        assert!(
+            !mgr.awaits_respawn_retry(ID),
+            "{label}: 교체 뒤 기동 실패를 재시도했다"
+        );
         shut_down(&mut mgr);
     }
 }

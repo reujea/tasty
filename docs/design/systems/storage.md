@@ -15,8 +15,7 @@ tasty 의 영속 데이터는 텍스트 파일과 SQLite에 나눠 저장된다.
 | `remote-profiles.toml` (+ `passkeys.toml`) | TOML | 원격 접속 프로필(`ssh`/`tasty-attach` kind) + 자격증명 — `config.toml` 과 분리해 손편집 보존 | 사용자 | `crates/tasty-remote-profiles/` |
 | `file-handlers.toml` | TOML | 파일 detector / handler / 확장자 매핑 | 사용자 | `crates/tasty-file-handler/src/` |
 | `themes/<id>.toml` | TOML | 테마 (id = 파일명 stem) | 사용자 / 앱 | `crates/tasty-themes/src/store.rs` |
-| `bashrc` / `bashrc.default` | 쉘 스크립트 | 컴파일된 빌트인 rc (tasty 모드 / default 모드) — 셸을 `--rcfile` 로 띄움 | 앱 (빌드 산출물) | `crates/tasty-settings/src/general.rs` |
-| `bashrc.user` | 쉘 스크립트 | 사용자가 직접 편집하는 fragment (빌트인 사이에 끼워짐) | 사용자 | 〃 |
+| `bashrc.default` | 쉘 스크립트 | 컴파일된 빌트인 rc(빌트인 앞부분 + 사용자 셸 rc + 빌트인 프롬프트 훅) — bash를 `--rcfile` 로 띄움 | 앱 (빌드 산출물) | `crates/tasty-settings/src/general.rs` |
 | `presets/{workspace,tab,pane}/<name>.toml` | TOML | 레이아웃 프리셋 (탭/페인/서피스 구조) | 사용자 / 앱 | `crates/tasty-presets/` |
 
 - **plugin 데이터는 여기 없다.** 각 plugin 은 자기 `TASTY_PLUGIN_DATA_DIR` 아래에 보관한다. host `state.db` 에 plugin 데이터를 넣지 않는다.
@@ -29,7 +28,7 @@ tasty 의 영속 데이터는 텍스트 파일과 SQLite에 나눠 저장된다.
 
 ## IPC 포트 발견의 완료 경계
 
-IPC는 listener 준비와 notify 정리 뒤 `tasty.port`를 공용 안전 교체로 완전히 공개하고 시작 성공을 반환한다. 접수만 한 저장을 발견 성공으로 취급하지 않는다. 새 Unix 파일은 0600이며 기존 mode/ACL과 살아 있는 symlink는 공용 교체 정책을 따른다. 읽을 수 없거나 관측 뒤 바뀐 원본은 덮어쓰지 않고 시작 실패로 돌려준다. accept worker 시작 실패는 방금 공개한 포트를 정리한다.
+IPC는 listener 준비와 notify 정리 뒤 `tasty.port`를 공용 안전 교체로 완전히 공개하고 시작 성공을 반환한다. 접수만 한 저장을 발견 성공으로 취급하지 않는다. 새 Unix 파일은 0600이며 기존 mode/ACL과 살아 있는 symlink는 공용 교체 정책을 따른다. 읽을 수 없거나 관측 뒤 바뀐 원본은 덮어쓰지 않고 시작 실패로 돌려준다. accept worker 시작 실패는 방금 공개한 포트를 정리한다. 원격 dialer용 연결 레코드(포트 파일 경로 + `.record-v2`)는 숫자 포트 파일 직전에 공개하고 정리는 그보다 먼저 한다([원격 attach](../../features/remote-attach/index.md#연결-레코드)).
 
 listener는 열린 파일 handle로 공개 세대의 OS identity를 보관한다. Drop은 같은 참여 잠금을 한 번 비차단 시도하며 경합이면 파일을 남긴다. 잠금을 얻은 동안 대상·identity·정확한 숫자 내용이 자신의 공개와 같을 때만 삭제한다. 같은 숫자로 재공개해도 이전 세대는 새 파일을 지우지 않는다. identity를 확인할 수 없으면 공개 성공은 유지하되 그 결과로 삭제하지 않는다. 잠금 참여자의 교체와 cleanup은 직렬화한다. 마지막 확인과 unlink 사이 비참여 외부 변경을 막는 원자적 조건부 삭제는 아니다. instance lock과 launch.log 프로토콜은 별개이며 그대로 유지한다.
 
@@ -390,7 +389,7 @@ memory·state·file writer의 공통 관측은 [저장 실행기 관측](storage
 
 ## 텍스트 파일을 SQLite 로 옮기지 않는 이유
 
-`config.toml` / `remote-profiles.toml` / `file-handlers.toml` / `themes/*.toml` / `bashrc.user` 는 **사용자 편집·버전관리 대상**이다. 주석·diff 추적에 텍스트가 적합하고 앱이 자동으로 덮어쓰지 않으므로 SQLite 로 옮길 이점이 없다. 반대로 최근 파일처럼 앱이 자동 누적하는 데이터는 SQLite 가 맞다.
+`config.toml` / `remote-profiles.toml` / `file-handlers.toml` / `themes/*.toml` 는 **사용자 편집·버전관리 대상**이다. 주석·diff 추적에 텍스트가 적합하고 앱이 자동으로 덮어쓰지 않으므로 SQLite 로 옮길 이점이 없다. 반대로 최근 파일처럼 앱이 자동 누적하는 데이터는 SQLite 가 맞다.
 
 ## 백업
 

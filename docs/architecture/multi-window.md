@@ -42,6 +42,17 @@ View (sealed trait, : sealed::Sealed + std::any::Any)
 
 > 용어: 여기서 "윈도우"는 winit OS-level 윈도우다. Workspace·Pane·Tab·Surface 도메인 계층과 구분한다 — [구조 계층](../concepts/hierarchy.md).
 
+## 창 역할
+
+MainView는 역할(`WindowRole`, `src/view/main/role.rs`)을 하나 갖는다. `Main`은 메인 창, `Display`는 디스플레이 윈도우다. 디스플레이 윈도우도 MainView를 그대로 쓰고 역할만 다르다. 역할은 창을 만들 때 정하고 바꾸지 않으며, 지금 여는 창은 모두 `Main`이다. 모달·preset 창은 역할이 없다(`View::window_role`이 `None`).
+
+창을 고르거나 세는 자리는 범위(`RoleScope`)를 밝힌다. MainView를 빌려 그 창 자신에게 일을 하는 자리(그리기·입력·그 창의 토스트)는 역할과 관계없다.
+
+- **메인 창만**(`RoleScope::MainOnly`): `App::main_window_count`, 마지막 창을 닫을 때 park할지(`close_self_requesting_window`, 마지막 메인 창만 park), 대상 없는 스크린샷의 기본 창.
+- **작업 공간 창 전부**(`RoleScope::Workspace`): `App::workspace_window_count`. 대상 없는 IPC 요청이 여러 창 중 하나를 골라야 하는지(GUI 경로와 native owner 경로)가 이 셈을 쓴다. 여러 창 가운데 하나를 찾는 자리(클립보드 전달 창, WebView를 가진 창, 결과를 받을 창 등)는 `View::main_in(RoleScope::Workspace)`로 고른다.
+- **닫은 뒤 남는 창**: `App::remaining_workspace_windows_after_close(target)`는 작업 공간 창 수에서 대상이 작업 공간 창이면 1을 뺀 값이다. 닫기 버튼·OS 닫기·halt 중 닫기는 이 값이 0이면 종료 흐름으로 가고, IPC `window.close`는 거절한다(`App::close_keeps_a_workspace_window`). 이 판정은 창 맵에 있는 창의 닫기 요청에만 적용된다. 이미 닫힌 창의 요청은 셈을 하기 전에 버린다(`App::close_request_targets_an_open_window`).
+- 안내·설정 결과 토스트·트레이 Show의 대상은 포커스 창이 작업 공간 창이면 그 창, 아니면 첫 메인 창이다(`role::focused_or_first_main`). 포커스 창이 닫히면 포커스는 메인 창 먼저, 없으면 다른 작업 공간 창으로 간다(`role::focus_after_close`).
+
 ## 모달 (Modal modality)
 
 프로세스 전역 최대 1개. 설정창·종료 다이얼로그가 대표.
@@ -52,14 +63,15 @@ View (sealed trait, : sealed::Sealed + std::any::Any)
 
 ## engine registry와 parked — PTY 생존
 
-App이 가진 모든 engine은 `App.engines`(`EngineRegistry`, `src/app/engine_registry.rs`)에 있다. engine과 그 id(`EngineSession`, `src/runtime/engine_session.rs`)는 `EngineId`를 키로 한 곳에 머물고, 창을 열거나 닫아도 다른 컬렉션으로 옮겨 가지 않는다. 창과의 관계만 바뀐다.
+App이 가진 모든 engine은 `App.engines`(`EngineRegistry`, `src/app/engine_registry.rs`)에 있다. engine(`EngineSession`, `src/runtime/engine_session.rs`)은 루트 하나가 값으로 소유한다. 루트는 창·parked·pending·retiring 넷이고, 세션 없이 채택 프로세스만 드는 `unreturned` 루트가 하나 더 있다. 창을 열거나 닫으면 세션이 다른 루트로 옮겨 간다. 실행 세션을 소유하는 `SessionRoots`와 UI 스레드에 남는 `ViewBindings`는 수명을 구분한다. 포커스 핸들은 윈도우 ID로, 보관된 화면 자료는 엔진 ID로 연결하며, 엔진 열거와 복원 순서는 실행 루트가 정한다. engine id → 루트는 `root_of` 색인 한 번으로 찾는다.
 
-- **창**: 창 ID → engine id. MainView는 engine을 소유하지 않고 id도 들지 않는다. App이 창 ID로 registry에서 engine을 찾아 View에 넘긴다(`ViewCtx.engine`, 창 루프의 `window_pairs`, 창 ID 접근의 `window_pair`).
+- **창**: 창 루트가 engine을 소유한다. 창 ID에서 engine id로 가는 별도 맵은 없다. MainView는 engine을 소유하지 않고 id도 들지 않는다. App이 창 ID로 창 루트의 engine을 찾아 View에 넘긴다(`ViewCtx.engine`, 창 루프의 `window_pairs`, 창 ID 접근의 `window_pair`).
 - **parked**: 창이 없는 engine과 창을 다시 만들 때 쓸 MainViewState. 보관 순서를 유지한다. 모든 윈도우가 닫혀도 PTY 세션을 잃지 않는 근거다. 윈도우가 0개여도 프로세스(트레이)는 살아 있을 수 있다 — [system-tray 정책](../design/policies/system-tray.md).
 - **임시(pending)**: 창에 배정되기 전의 engine 하나. 부팅과 새 창 생성이 이 관계를 거쳐 창에 붙인다.
-- **retiring**: 창과 분리됐지만 저장·확정 retirement·실제 자원 회수가 남은 owner. Discard/Preserve 이후 Releasing 상태에서도 같은 sessions 표에 남는다.
+- **retiring**: 창과 분리됐지만 저장·확정 retirement·실제 자원 회수가 남은 owner. Discard/Preserve 이후 Releasing 상태에서도 같은 retiring 루트에 남는다.
+- **unreturned**: 회수가 끝난 세션에서 꺼낸, 원 standalone 등록으로 돌아가지 못한 채택 프로세스를 App이 끝날 때까지 드는 루트. engine을 소유하지 않아 workspace 자식이 없고, 회수가 끝난 engine id는 어느 루트도 가리키지 않는다.
 
-한 engine은 창·parked·pending·retiring 관계 중 하나에 속한다. 전체 owner 순회는 retiring까지 포함해야 한다. 창 전이는 관계만 바꾼다.
+한 engine은 창·parked·pending·retiring 루트 중 정확히 하나에 속한다. 전체 owner 순회(`all_sessions`)는 retiring까지 포함하고, 세션이 루트 사이를 옮겨도 순서가 바뀌지 않는다. 포커스된 창이 없을 때 플러그인 실패 알림은 창 engine을 먼저 고른다(`window_first_session_mut`). 창 전이는 세션을 루트 사이로 옮긴다.
 
 `EngineSession`은 `CoreState`와 `LiveDomainState`·`EngineRuntime`, engine별 `HookRuntimeState`·`TaskScope`·`ObserverRouter`·`RemoteState`를 직접 소유한다.
 `EngineRuntime`에는 Terminal/Pty 쌍의 단일 TerminalStore, child terminal 관계와 GUI의 readonly Terminal 사본이 있다.
@@ -98,7 +110,7 @@ engine의 존재 여부는 창 관계와 parked 관계를 함께 확인한다. �
 
 ### 창이 스스로 닫히는 자리 — `close_requested`
 
-마지막 워크스페이스가 닫힌 MainView 는 `request_close()` 로 `ViewBase.close_requested` 만 세우고, App 이 그 플래그를 보고 창을 치운다(마지막 main 창이면 파킹, 아니면 은퇴). **플래그는 세운 경로 안에서 소비한다** — 세운 채 이벤트 루프로 돌아가면 워크스페이스가 빈 창이 다음 창 이벤트를 받고, 그것이 `RedrawRequested` 면 렌더 경로가 active workspace 를 묻다 죽는다.
+마지막 워크스페이스가 닫힌 MainView 는 `request_close()` 로 `ViewBase.close_requested` 만 세우고, App 이 그 플래그를 보고 창을 치운다(역할이 Main 인 마지막 창이면 파킹, 아니면 은퇴). **플래그는 세운 경로 안에서 소비한다** — 세운 채 이벤트 루프로 돌아가면 워크스페이스가 빈 창이 다음 창 이벤트를 받고, 그것이 `RedrawRequested` 면 렌더 경로가 active workspace 를 묻다 죽는다.
 
 - **창 이벤트 경로**(winit 키 · 마우스 · redraw 안의 메뉴 continuation): `App::dispatch_window_event_to_view` 가 handler 직후 그 창을 치운다.
 - **창 이벤트 밖의 App 경로**(`about_to_wait` 의 webview 포워딩 키 단축키 · 네이티브 메뉴 폴링): 그 App 함수가 MainView 를 부른 뒤 같은 함수 안에서 `App::close_self_requesting_windows` 를 부른다.
@@ -132,7 +144,7 @@ engine의 존재 여부는 창 관계와 parked 관계를 함께 확인한다. �
 | 크래시 격리 | 셸은 이미 별도 OS 프로세스(PTY) — 셸 크래시가 tasty 로 전파 안 됨 |
 | 리소스 방어 | 스크롤백 상한 + PTY 읽기 채널 버퍼 제한 |
 
-플러그인은 별도 프로세스로 실행한다. IPC 권한 검사는 호스트 API 호출을 제한하며 OS 자원 접근 전체를 격리하는 샌드박스는 아니다([플러그인 권한](../concepts/plugins.md#권한-permissions)).
+플러그인은 별도 프로세스로 실행한다. 설치한 플러그인은 권한 없이 플러그인에 연 호스트 API를 호출하며, OS 자원 접근을 격리하는 샌드박스도 없다([호스트 호출 계약](../dev-guide/plugin-permissions.md#호출자별-판정)).
 
 ## 관련
 

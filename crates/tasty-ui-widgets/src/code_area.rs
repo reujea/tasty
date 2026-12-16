@@ -3,7 +3,7 @@
 //! 줄을 바꿔 감싸지 않는다. 테두리를 포함한 바깥 높이가 `codearea-max-height` 에 닿으면 상자 안에서
 //! 스크롤하며,
 //! 거터는 가로 스크롤에도 왼쪽에 남는다.
-//! 디자인의 오류 줄 번호 semibold 는 egui UI 에 굵은 글꼴을 등록하지 않아 재현하지 않는다.
+//! 디자인의 오류 줄 번호 semibold 는 재현하지 않는다. 굵은 UI family(`tasty-ui-bold`, D2Coding Bold)는 등록돼 있지만 이 자리는 regular다.
 
 use std::sync::Arc;
 
@@ -246,12 +246,7 @@ impl<'a> CodeArea<'a> {
             } else {
                 theme.input_border_focus().to_egui()
             };
-            ui.painter().rect_stroke(
-                outer.expand(bw),
-                radius,
-                egui::Stroke::new(bw, ring),
-                egui::StrokeKind::Outside,
-            );
+            crate::focus_ring::paint_field_ring(ui.painter(), theme, outer, radius, ring);
         }
 
         let mut response = response;
@@ -315,6 +310,73 @@ mod tests {
             },
         );
         (rect, output)
+    }
+
+    /// 포커스 링은 Input과 같이 상자 테두리 바로 바깥에 틈 없이 붙은 border_width 한 줄이다. 색은 input-border-focus,
+    /// invalid면 같은 자리에 input-border-invalid다. 포커스는 Tab 키로 준다.
+    #[test]
+    fn the_focus_ring_sits_flush_outside_the_box_edge() {
+        let theme = tasty_themes::mocha_fallback();
+        let ring = |o: &egui::FullOutput| -> Vec<(egui::Rect, f32, egui::Color32)> {
+            o.shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Rect(r)
+                        if r.stroke.width > 0.0 && r.stroke_kind == egui::StrokeKind::Outside =>
+                    {
+                        Some((r.rect, r.stroke.width, r.stroke.color))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        for (invalid, want) in [
+            (false, theme.input_border_focus().to_egui()),
+            (true, theme.input_border_invalid().to_egui()),
+        ] {
+            let ctx = egui::Context::default();
+            let mut buf = "a".to_owned();
+            let id = std::cell::Cell::new(None);
+            let frame = |ctx: &egui::Context, buf: &mut String, events: Vec<egui::Event>| {
+                let mut rect = egui::Rect::NOTHING;
+                let out = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(400.0, 600.0),
+                        )),
+                        focused: true,
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let o = CodeArea::new("t").invalid(invalid).show(ui, &theme, buf);
+                            id.set(Some(o.response.id));
+                            rect = o.response.rect;
+                        });
+                    },
+                );
+                (rect, out)
+            };
+            let (_, rest) = frame(&ctx, &mut buf, Vec::new());
+            assert!(ring(&rest).is_empty(), "invalid={invalid}");
+            drop(frame(&ctx, &mut buf, vec![tab.clone()]));
+            assert_eq!(ctx.memory(|m| m.focused()), id.get(), "Tab focuses the box");
+            let (outer, focused) = frame(&ctx, &mut buf, Vec::new());
+            assert_eq!(
+                ring(&focused),
+                vec![(outer, theme.border_width.value(), want)],
+                "invalid={invalid}"
+            );
+        }
     }
 
     /// 상자는 min_rows 만큼 자라고, 바깥 높이가 max-height 에 닿으면 그 높이에서 멈춘다.

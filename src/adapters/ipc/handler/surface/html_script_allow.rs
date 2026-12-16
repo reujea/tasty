@@ -1,14 +1,15 @@
-//! `surface.html_script_allow` — 에이전트가 html surface의 현재 문서 스크립트를 허용한다.
+//! `surface.script_gate_allow` — 에이전트가 html surface의 현재 문서 스크립트를 허용한다.
 //!
 //! 배너의 허용 버튼과 같은 `HtmlScriptState::allow_current`로 허용 기록을 남기고 재로드를 요청한다.
 //! 대상은 surface ID로만 받고 포커스·선택·활성 탭은 바꾸지 않는다. 조회한 문서와 허용할 문서가
-//! 달라지는 경쟁은 `surface.html_script` 응답의 `url`·`fingerprint`를 인자로 받아 막는다.
+//! 달라지는 경쟁은 `surface.script_gate` 응답의 `url`·`fingerprint`를 인자로 받아 막는다. 지문 없는
+//! `http(s)` 페이지는 `url`로만 확인하고, `fingerprint`를 주면 다른 문서로 보고 거절한다.
 
 use serde_json::{Value, json};
+use tasty_html_script::{AllowError, HtmlScriptState};
 use tasty_ipc::protocol::JsonRpcResponse;
-use tasty_model::html_script::{AllowError, HtmlScriptState};
 
-use super::html_script::find_html;
+use super::html_script::{find_html, script_gate};
 
 /// 허용을 거절한 상태 오류. 사유는 `error.data.reason`으로 구분한다.
 pub(crate) const HTML_SCRIPT_ALLOW_REFUSED: i32 = -32022;
@@ -43,7 +44,7 @@ fn decide(st: &mut HtmlScriptState, url: Option<&str>, fingerprint: Option<&str>
 }
 
 pub(super) const DOCUMENT_CHANGED: &str = "the current document is not the one given by \
-     url/fingerprint; read surface.html_script again";
+     url/fingerprint; read surface.script_gate again";
 
 /// 인자로 받은 url·지문이 화면 문서와 다른지. 인자가 없으면 비교하지 않는다.
 pub(super) fn document_changed(
@@ -106,7 +107,7 @@ pub(crate) fn handle_html_script_allow(
         Ok(args) => args,
         Err(e) => return e,
     };
-    let (surface_id, rs) = match find_html(engine, &id, params) {
+    let (surface_id, rs) = match find_html(engine, &id, params, script_gate) {
         Ok(found) => found,
         Err(e) => return e,
     };
@@ -132,7 +133,7 @@ pub(crate) fn handle_html_script_allow(
             tracing::warn!(
                 surface_id,
                 reason,
-                "surface.html_script_allow refused: {message}"
+                "surface.script_gate_allow refused: {message}"
             );
             JsonRpcResponse::error_with_data(
                 id,

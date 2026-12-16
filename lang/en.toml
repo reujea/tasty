@@ -61,12 +61,19 @@ hint = "Check your display/compositor and graphics drivers, then start Tasty aga
 [boot.shell_setup]
 title = "Choose a shell"
 subtitle = "New terminals start this shell. You can change it later in Settings."
-git_bash_missing = "Git Bash was not found. Install Git for Windows, or enter the path to bash.exe."
+git_bash_missing = "Git Bash was not found in the default install locations. Install Git for Windows, or enter the path to bash.exe if it is elsewhere."
+git_bash_required = "On Windows, Tasty runs only Git Bash. Enter the path to its bash.exe. Git Bash found in default install locations: {}"
 check_missing = "No file at this path"
-check_not_shell = "Not a bash or zsh executable"
+check_not_shell = "Not Git Bash. Use bash.exe from Git for Windows"
 check_directory = "This path is a folder, not a program"
 check_not_executable = "This file has no permission to run"
 check_valid = "Shell found"
+check_valid_git_bash = "Git Bash found"
+
+[terminal_error]
+shell_not_git_bash = "The configured shell is not Git Bash: {}. Set the path to bash.exe from Git for Windows in Settings."
+git_bash_not_found = "No shell is set and Git Bash was not found in the default install locations. Install Git for Windows, or set the path to its bash.exe in Settings."
+shell_missing_windows = "No file at the configured shell path: {}. Set the path to bash.exe from Git for Windows in Settings."
 
 [window_error.new_window]
 title = "Could not open a new window"
@@ -84,17 +91,31 @@ body = "The plugins window could not be opened. Your other windows keep running.
 skipped = "The confirmation window could not be opened, so Tasty is quitting without asking."
 
 [plugins]
+attn_no_approval_label = "Not approved"
+attn_no_approval_blurb = "This plugin has no install approval, so it doesn't run. Plugins installed before install approvals were introduced also appear here."
+attn_files_changed_label = "Files changed"
+attn_files_changed_blurb = "This plugin's files differ from those approved at installation, so it doesn't run."
+attn_record_damaged_label = "Approval unreadable"
+attn_record_damaged_blurb = "Tasty can't read this plugin's install approval, so the plugin doesn't run."
+attn_not_started = "Not started"
+attn_reinstall = "Reinstall"
+attn_reinstall_pick = "Reinstall…"
+attn_approve_files = "Approve current files"
+attn_recover_note = "Both actions require system confirmation."
+attn_approve_title = "Approve the current files in this folder?"
+attn_approve_note = "The plugin runs with these files after approval."
+attn_approve = "Approve"
+attn_approved = "Approved '{}'."
+attn_reinstalled = "Reinstalled '{}'."
 title = "Plugins"
 empty = "No plugins installed."
 none_selected = "Select a plugin from the left."
-none = "(none)"
 enabled = "Enabled"
 disabled = "Disabled"
 running = "Running"
 health_error = "Failed to connect. Check the plugin's configuration in Settings."
 homepage = "Homepage"
 surface_kinds = "Surface kinds"
-permissions = "Permissions"
 log_path = "Log"
 install = "Install"
 install_path = "Install path"
@@ -111,26 +132,19 @@ attn_empty_title = "No plugins need attention"
 attn_empty_body = "Rejected or failing plugins show up here with the reason and what to do next."
 attn_unknown_key_label = "Signature not trusted"
 attn_unknown_key_blurb = "Registration was rejected because the signing key is not in your trust store."
+artifact_uncertified = "The full package is not certified."
 attn_sig_invalid_label = "Signature invalid"
 attn_sig_invalid_blurb = "Registration was rejected because the signature is missing or could not be verified."
 attn_sig_invalid_note = "The signature does not match this plugin's files."
 attn_desc_hidden = "Description hidden — the signature is invalid."
-attn_perm_changed_label = "Permissions changed"
-attn_perm_changed_blurb = "The requested permissions have changed. Approval is required again."
 attn_health_label = "Runtime error"
 attn_health_blurb = "Enabled, but failing at runtime. See the log for details."
-attn_permission_changes = "Permission changes"
 attn_signature = "Signature"
 attn_error = "Log"
 attn_fingerprint = "fingerprint"
-attn_newly_requested = "newly requested"
-attn_no_longer_used = "no longer used"
 attn_not_registered = "Not registered"
 attn_needs_review = "Needs review"
-attn_reapprove = "Re-approve"
 attn_copy_fingerprint = "Copy fingerprint"
-attn_reapproved = "Re-approved '{}'."
-attn_reapprove_failed = "Re-approve failed: {}"
 attn_register_anyway = "Register anyway"
 attn_registered = "Registered '{}'."
 attn_register_failed = "Register failed: {}"
@@ -152,29 +166,24 @@ add_help = "Point Tasty at a local folder containing a `tasty-plugin.toml`. Veri
 add_empty_hint = "Choose a folder and press {} to read its manifest."
 add_source_path = "Source"
 add_button = "Add plugin"
-add_trust_and_add = "Trust & add"
 add_anyway = "Add anyway"
 add_trust_key_anyway = "Trust key & add anyway"
 add_adding = "Adding…"
 add_none = "None"
-add_grants_none = "No permissions"
-add_grants_one = "Grants {} permission"
-add_grants = "Grants {} permissions"
 add_read_error = "Can't read tasty-plugin.toml"
 add_invalid = "tasty-plugin.toml is not valid"
 add_blocked_installed = "Already installed"
 add_install_failed = "Install failed: {}"
+requires_newer_tasty = "requires Tasty {} or newer (this is Tasty {})"
 add_installed = "Plugin '{}' installed."
 trust_trusted_body = "Signed by a trusted publisher — its key is in your trust store."
 trust_unverified_title = "Unverified plugin"
-trust_unverified_risk = "Tasty can't confirm who made this plugin or that its files are unchanged. A plugin runs as a program with your account's access: it can read and change your files, use the network, and start other programs. The permissions above only limit what it can ask Tasty to do. Add it only if you trust where it came from."
+trust_unverified_risk = "Tasty can't confirm who made this plugin or that its files are unchanged. A plugin runs as a program with your account's access: it can read and change your files, use the network, and start other programs. Add it only if you trust where it came from."
 trust_key_note = "Adding it also trusts this key."
 trust_cause_unknown_key = "It is signed by a key that isn't in your trust store."
 trust_cause_missing_pubkey = "It is signed, but the publisher's public key file (tasty-plugin.toml.pub) is missing or unreadable."
 trust_cause_unsigned = "It has no signature."
 trust_cause_signature_error = "Its signature could not be verified against these files."
-trust_permissions_changed_title = "Permissions changed"
-trust_permissions_changed_body = "This publisher is trusted, but this version asks for permissions the trusted version did not have. Review the list above; adding it trusts the new set. These permissions limit what the plugin can ask Tasty to do; they don't isolate the plugin program from your files, network or other programs."
 configure = "Configure"
 commands = "Commands"
 filter_placeholder = "Filter installed…"
@@ -207,6 +216,14 @@ no_matches = "No matches"
 
 [settings.plugin]
 empty = "No items."
+
+[settings.relation]
+save_blocked = "Not saved: {} settings don't match their rules."
+save_blocked_one = "Not saved: {} setting doesn't match its rule."
+save_blocked_outside = "A value changed outside this window can't be fixed here: change the setting it depends on, or reopen Settings."
+show = "Show"
+changed_outside = "Changed outside this window. Change the setting it depends on, or reopen Settings."
+tab_mark = "Settings here don't match their rules"
 
 [settings.accessibility]
 heading = "Accessibility"
@@ -241,6 +258,8 @@ max_capacity_desc = "Total the folder may hold. A transfer that would push it pa
 section = "Attach connections"
 heartbeat_timeout = "Disconnect after"
 heartbeat_timeout_desc = "How long an attach connection can receive nothing from the other side before it disconnects. Saved values apply to new connections, no restart needed. Open connections don't change. The other Tasty uses its own value and may disconnect first. Default 30."
+reconnect_window = "Keep reconnecting for"
+reconnect_window_desc = "How long to keep trying to reconnect, counted from when Tasty finds the connection dropped, for example because Disconnect after ran out, the other side closed the connection, or a read or write failed. 0 disables automatic reconnecting. This automatic retry does not apply to connections you end yourself or that the other Tasty force-detached. Default 300."
 
 [settings.file_handler]
 coming_soon = "This sub-tab will be available in a future update."
@@ -414,22 +433,23 @@ input_placeholder = "Executable name (e.g. claude)"
 input_notice = "On: send LF. Off: use the platform's key encoding. Matches executable names exactly, ignoring case and .exe. App detection may take up to one second; launchers such as node are not identified as Claude automatically. Claude Code's plugin adds its default once and preserves your changes."
 heading = "Terminal"
 shell_label = "Shell:"
-shell_not_found_windows = "⚠ Git Bash not found. Please install Git for Windows or set the path to bash manually."
+shell_not_found_windows = "⚠ Git Bash was not found in the default install locations. New terminals cannot start until you install Git for Windows or set the path to its bash.exe."
+shell_not_git_bash = "⚠ The configured shell is not Git Bash. New terminals cannot start until you set the path to bash.exe from Git for Windows."
+shell_missing_windows = "⚠ No file at the configured shell path. New terminals cannot start until you set the path to bash.exe from Git for Windows."
 shell_not_found_unix = "⚠ No shell found at the configured path. Until you set the path to an existing shell, new terminals open with another shell Tasty finds."
 shell_is_directory = "⚠ The configured shell path is a folder. New terminals cannot start until you set the path to a shell program."
 shell_not_executable = "⚠ The configured shell file has no permission to run. New terminals cannot start until you make it executable (chmod +x) or choose another shell."
 shell_confirm = "Use this shell"
-shell_mode_label = "Shell mode:"
-shell_mode_default = "Default (full rc)"
-shell_mode_tasty = "Tasty (Tasty rc)"
 startup_command_label = "Startup command:"
 scrollback_lines_label = "Scrollback lines:"
 confirm_close_label = "Confirm close running process:"
 inherit_cwd_label = "Inherit working directory:"
 reverse_screen_label = "Reverse-screen flash (DECSCNM):"
-bell_notification_label = "Show bell notification:"
+bell_sound_label = "Bell sound:"
 link_modifier_label = "Link click modifier:"
 link_modifier_ctrl = "Ctrl"
+link_modifier_cmd = "Cmd"
+link_modifier_option = "Option"
 link_modifier_alt = "Alt"
 link_modifier_none = "Disable left-click opening"
 allow_clipboard_read_label = "Allow clipboard read (OSC 52):"
@@ -464,10 +484,11 @@ font_scale_mode_tooltip = "Auto: Adjusts font rendering to match monitor DPI.\nS
 custom_font_label = "Custom font file:"
 line_height_label = "Line height:"
 line_height_tooltip = "Line height multiplier. 1.0 = tight (best for ASCII art), 1.2 = comfortable reading."
-ui_scale_label = "UI Scale"
+ui_scale_label = "UI scale"
 ui_scale_small = "Small"
 ui_scale_medium = "Medium"
 ui_scale_large = "Large"
+ui_scale_note = "Scales what is inside every bar (the sidebars, the top bar and the bottom bar), including text, icons and spacing. A sidebar keeps its width step, set in Bars, at every scale, and the top and bottom bars grow taller with it. The title bar, tabs and panes are unaffected. When the UI scale changes, the settings window and the quit confirmation window stay the same size, and their contents scale accordingly. In-app popups and dialogs scale in size and content. Popups with a set size, like the file chooser, keep it. Terminal text size is set separately under Appearance › General › Font size. UI scale has no keyboard shortcut — change it here."
 tab_width_label = "Tab width:"
 tab_font_size_label = "Tab font size:"
 preview_heading = "Preview"
@@ -478,7 +499,6 @@ font_search_placeholder = "Search fonts"
 font_no_match = "No matching fonts"
 font_loading = "Loading fonts…"
 font_family_default = "monospace (default)"
-font_override = "Font override"
 
 [settings.appearance.colors]
 focused_heading = "Focused"
@@ -506,6 +526,8 @@ theme = "Theme"
 colors = "Colors"
 general = "General"
 display = "Display"
+bars = "Bars"
+toolbars = "Toolbars"
 tasty = "Tasty"
 terminal = "Terminal"
 explorer = "Explorer"
@@ -535,6 +557,8 @@ dark = "Dark"
 light = "Light"
 
 [settings.appearance.font]
+custom_font_rejected = "Could not load a font from this path. Using another font."
+family_rejected = "Could not load this font's file. Using another font."
 default_heading = "Default Font Settings"
 default_hint = "Applied to Terminal, Markdown and Explorer alike. Each sub-tab can override individual fields."
 override_heading = "Font override"
@@ -547,13 +571,65 @@ override_size_label = "Font size"
 override_line_height_label = "Line height"
 override_scale_mode_label = "Font DPI scaling"
 
+[settings.bars]
+picture = "Main window"
+hint = "Choose an edge in the picture to edit its bar. A corner button gives that corner to the other bar."
+edge_left = "Left sidebar"
+edge_top = "Top bar"
+edge_right = "Right sidebar"
+edge_bottom = "Bottom bar"
+edge_off = "Off"
+use_bar = "Use this bar:"
+width = "Width:"
+width_narrow = "Narrow"
+width_medium = "Medium"
+width_wide = "Wide"
+widgets = "Widgets"
+widget_logo = "Logo"
+widget_workspaces = "Workspaces"
+widget_notifications = "Notifications"
+widget_toolbar = "Toolbar {}"
+length_fill = "Fill"
+length_fixed = "Fixed"
+move_up = "Move up"
+move_down = "Move down"
+move_to = "Move to"
+remove = "Remove"
+add_widget = "Add widget"
+no_widgets = "No widgets on this bar."
+bar_off = "This bar is off. Turn it on to place widgets on it."
+reason_sidebars_only = "Sidebars only"
+reason_bar_off = "This bar is off"
+reason_placed = "Already placed"
+corner_tl = "Top-left corner"
+corner_tr = "Top-right corner"
+corner_bl = "Bottom-left corner"
+corner_br = "Bottom-right corner"
+corner_taken_by = "Taken by {}"
+
+[settings.toolbars]
+toolbar = "Toolbar:"
+preview = "Preview"
+items = "Items"
+add_item = "Add item"
+kind_menu = "Menu"
+reason_in_toolbar = "Already in this toolbar"
+no_items = "No items in this toolbar."
+no_toolbars = "No toolbar is placed. Add one to a bar in Bars."
+
 [settings.notifications]
 heading = "Notifications"
 enabled = "Notifications enabled"
 sound = "Sound"
 coalesce_interval_label = "Coalesce interval (ms):"
+bell_notification = "Show bell notifications"
 
 [settings.keybindings]
+alt_key_label = "Alt key mapping:"
+alt_key_desc = "Saved shortcuts stay the same. `alt` uses the selected key and `extra` uses the other."
+alt_key_cmd = "Cmd"
+alt_key_option = "Option"
+toggle_child_graph_label = "Toggle child graph:"
 heading = "Keybindings"
 new_workspace_label = "New workspace:"
 close_workspace_label = "Close workspace:"
@@ -569,7 +645,7 @@ split_surface_vertical_label = "Surface split vertical:"
 split_surface_horizontal_label = "Surface split horizontal:"
 toggle_settings_label = "Toggle settings:"
 toggle_notifications_label = "Toggle notifications:"
-toggle_dag_list_label = "Toggle DAG list:"
+toggle_workflow_list_label = "Toggle workflow list:"
 open_port_scanner_label = "Open port scanner:"
 open_remote_tool_label = "Open remote tools:"
 open_preset_window_label = "Open preset window:"
@@ -618,14 +694,11 @@ new_window_label = "New window:"
 minimize_window_label = "Minimize window:"
 maximize_window_label = "Maximize/Zoom window:"
 close_window_label = "Close window:"
-open_markdown_label = "Open Markdown:"
 open_explorer_label = "Open Explorer:"
 convert_surface_label = "Convert Surface:"
-convert_to_markdown_label = "Convert to Markdown:"
 convert_to_explorer_label = "Convert to Explorer:"
 copy_label = "Copy:"
 copy_path_label = "Copy Path:"
-copy_link_label = "Copy link:"
 cut_label = "Cut:"
 select_all_label = "Select All:"
 paste_label = "Paste:"
@@ -657,8 +730,10 @@ toggle_command_palette_label = "Command palette:"
 apply_workspace_preset_label = "Apply workspace preset:"
 apply_tab_preset_label = "Apply tab preset:"
 apply_pane_preset_label = "Apply pane preset:"
-toggle_sidebar_label = "Toggle sidebar:"
-toggle_sidebar_collapse_label = "Collapse sidebar:"
+toggle_left_sidebar_label = "Toggle left sidebar:"
+toggle_right_sidebar_label = "Toggle right sidebar:"
+toggle_top_bar_label = "Toggle top bar:"
+toggle_bottom_bar_label = "Toggle bottom bar:"
 enter_copy_mode_label = "Enter copy mode:"
 tab_switch_modifier_label = "Tab switch modifier:"
 workspace_switch_modifier_label = "Workspace switch modifier:"
@@ -679,6 +754,10 @@ hint_press_key = "Press key combination..."
 hint_press_bare_key = "Press a key (no modifier)..."
 quick_switch_conflict_warning = "Conflicts with existing shortcuts: {}"
 hint_none = "None"
+hint_press_any_key = "Press a key..."
+key_recorder_clear = "Clear"
+key_recorder_cancel = "Cancel"
+key_recorder_tooltip = "Click, then press a key"
 hint_esc_to_clear = "Press Esc to clear a binding, or press a key combination to bind. Use + to add more."
 double_tap_rejected = "Double-tap shortcuts do not run for this action. Press a key combination, or Esc to clear."
 double_tap_unusable = "These saved double-tap shortcuts do not run: {}"
@@ -757,6 +836,7 @@ ie_preview_intro_one = "{} — {} of {} binding differs; {} selected. Apply show
 ie_show_all = "Show all {}"
 
 [settings.keybindings.subtab]
+alt_key = "Alt key"
 general = "General"
 workspace = "Workspace"
 pane = "Pane"
@@ -795,6 +875,16 @@ scrollback_disk_lines_desc = "How many lines disk swap keeps, separate from the 
 no_limit = "no limit"
 disk_lines_range = "Use -1 or a number from 0 to 100000000."
 
+[settings.frame_rate]
+output = "Output frame rate"
+output_desc = "The most frames per second Tasty draws when terminal output changes the screen."
+input = "Input frame rate"
+input_desc = "The most frames per second Tasty draws in response to your input, such as typing. When the screen has not drawn for a frame interval, the next input draws at once, and output the same terminal returns right after your input counts as input."
+caption = "Both are maximums. Tasty never draws faster than the monitor each window is on. The list holds values up to your fastest monitor's refresh rate, plus any saved value above it."
+fps = "{} fps"
+match_monitor = "Match monitor"
+fps_above_monitor = "{} fps (above monitor)"
+
 [quit_modal]
 title = "Close Tasty"
 message = "Would you like to quit or minimize to background?"
@@ -806,7 +896,11 @@ cancel_button = "Cancel"
 [sidebar]
 tools_button = "Tools"
 collapse_button = "Collapse"
+show_button = "Show sidebar"
+show_top_bar_button = "Show top bar"
+show_bottom_bar_button = "Show bottom bar"
 workspaces_heading = "WORKSPACES"
+running_surfaces_tooltip = "Running surfaces: {}"
 
 [context_menu]
 rename_title = "Rename"
@@ -887,6 +981,8 @@ new_window_desc = "Open a new Tasty window"
 [status_bar]
 palette_tooltip = "Open command palette"
 theme_tooltip = "Toggle theme"
+remote_reconnecting = "reconnecting"
+remote_disconnected = "disconnected"
 
 # 호스트 알림 제목도 사용자에게 보이므로 t()로 번역한다.
 [notification]
@@ -902,6 +998,9 @@ pty_exited_removed_title = "Exited headless PTYs removed"
 pty_exited_removed_body = "PTY {} had already exited. Its exit result was kept for 5 minutes and has been removed."
 
 [notification_panel]
+source_plugin = "Plugin {}"
+source_host = "Tasty"
+source_none = "No source"
 errors = "Errors"
 warnings = "Warnings"
 info = "Info"
@@ -1156,6 +1255,9 @@ op_copy_one = "copying {} item"
 op_move = "moving {} items"
 op_move_one = "moving {} item"
 history_busy = "Wait until the file operation in progress finishes"
+local_only_reason = "This action is only available for files and folders on this computer."
+new_tab_remote_reason = "Folders in a mirrored remote explorer can't be opened in a new tab yet."
+undo_remote_reason = "Changes made in a mirrored remote explorer aren't recorded in the undo history, so there's nothing to undo or redo."
 op_rename = "rename"
 op_new_folder = "new folder"
 op_new_file = "new file"
@@ -1262,6 +1364,7 @@ kept_not_in_copy = "Kept {} items that aren't in the copy"
 kept_not_in_copy_one = "Kept {} item that isn't in the copy"
 remove_cancelled = "Cancelled; the original is still there, in whole or in part"
 same_as_copy = "Kept: the copy is the same file as the original"
+still_there_after_trash = "Trash reported success, but it's still there"
 removed_originals = "Removed {} originals"
 removed_originals_one = "Removed {} original"
 more = "and {} more"
@@ -1292,7 +1395,11 @@ renaming = "Renaming on {}…"
 write_needs_update = "Update Tasty on {} to change remote files."
 queue_title = "On {} · one at a time"
 lost_title = "Connection to {} lost · result unknown"
-lost_body = "The {} stopped at the item it was on. Some items may already have changed. The folder reloads when the connection is back."
+write_needs_update_no_host = "Update remote Tasty to change remote files."
+waiting_no_host = "Waiting for remote Tasty"
+renaming_no_host = "Renaming remotely…"
+lost_title_no_host = "Connection to remote Tasty lost · result unknown"
+lost_body = "The “{}” operation stopped at the item it was processing. Some items may already have changed. The folder reloads when the connection is back."
 op_copy = "copy"
 op_move = "move"
 op_trash = "move to Trash"
@@ -1323,6 +1430,11 @@ queue_full = "Script '{}' did not run: the Lua job queue is full"
 unavailable = "Script '{}' did not run: Lua is not available"
 failed = "Script '{}' failed: {}"
 timed_out = "Script '{}' was stopped: it exceeded the time limit"
+
+[empty_surface]
+reason_plugin_disabled = "The '{}' plugin is disabled, so this surface can't be shown."
+reason_plugin_removed = "The '{}' plugin was uninstalled, so this surface can't be shown."
+reason_plugin_disconnected = "The '{}' plugin stopped responding, so this surface can't be shown."
 
 [convert_popup]
 title = "Surface Type"
@@ -1357,16 +1469,35 @@ report_block = "Attempt report limit"
 report_block_desc = "Total note text kept for one task attempt. Notes past it are not stored, only counted."
 
 [settings.misc.subtab]
+child_graph = "Child graph"
 anomaly_detection = "Anomaly detection"
 task_pipeline = "Task pipeline"
-tastyrc = "tastyrc"
 accessibility = "Accessibility"
 performance = "Performance"
+frame_rate = "Frame rate"
+budget = "Resource budget"
 
-[settings.misc.bashrc]
-heading = "Tasty-mode bashrc"
-description = "This is applied when Shell mode is set to Tasty. Tasty's built-in block (OSC 7 emission, UTF-8, PATH) is always prepended automatically and is not shown here."
-reset_button = "Reset to default"
+[settings.budget]
+machine_section = "Machine budget"
+cpu = "CPU"
+cpu_desc = "Enter a core count (2, 0.5) or a millicore count (1500m). Leave blank for no limit."
+memory = "Memory"
+memory_desc = "Enter a value with Ki, Mi, Gi or Ti (base 1024), or enter a byte count without a suffix. Leave blank for no limit."
+measured = "This machine:"
+measured_cores = "{} logical cores"
+measured_memory = "{} total"
+unmeasurable = "Measurement unavailable"
+rounds_to_zero = "This value rounds down to 0 when saved. Tasks that request this resource cannot start."
+lower_note = "Running work continues even if you lower the budget below current usage. Queued requests wait until there’s room in the budget."
+other_instance = "Another Tasty instance on this machine is running with a budget set."
+sessions_section = "Per-session amounts"
+sessions_desc = "Each session counts against the budget at the amounts set for its type, whether you start it or a runner agent task opens it."
+sessions_apply = "Changes apply to sessions started afterward. Running sessions keep the values they started with."
+claude_session = "Claude session"
+codex_session = "Codex session"
+unset = "counts as 0"
+average = "Measured average:"
+average_none = "No measurements yet"
 
 [settings.scripts]
 description = "Register and manage Lua scripts, then assign their shortcuts in Keybindings. Tasty checks each script against the SHA hash saved when you registered it."
@@ -1392,40 +1523,33 @@ trigger_remove = "Remove trigger"
 
 [image_viewer]
 no_image = "No image loaded"
-prev = "Previous image"
-next = "Next image"
-refresh = "Refresh"
-edit = "Edit"
-new_image = "New image"
-save = "Save"
-cancel = "Cancel"
-brush_size = "Brush:"
-color = "Color:"
-new_image_title = "New Image"
-width = "Width:"
-height = "Height:"
-save_path_title = "Save As"
-undo = "Undo"
-redo = "Redo"
 
 [toast]
+font_rejected = "Could not load the font: {}. Using another font."
 action_failed = "Could not complete the requested action."
 layout_failed = "Could not apply the layout change."
 divider_failed = "Could not apply the divider position. Its previous position was restored."
 category_reset_failed = "Could not reset the categories. Settings were not changed."
 remote_connect_failed = "Could not start the remote connection."
-clipboard_wayland_unsupported = "Native Wayland clipboard is not supported; X11 clipboard is unavailable."
+clipboard_wayland_unsupported = "Can't copy or paste with other apps: no XWayland, so Tasty runs on native Wayland. Turn on XWayland outside Tasty, then restart Tasty."
+clipboard_wayland_x_failed = "Can't copy or paste with other apps: Tasty can't reach the X server in DISPLAY and runs on native Wayland. Check the X server or XWayland connection, then restart Tasty."
+clipboard_primary_wayland_unsupported = "Copying with \"* doesn't reach other apps: no XWayland, so Tasty runs on native Wayland. Copy with \"+ instead, or turn on XWayland outside Tasty, then restart Tasty."
+clipboard_primary_wayland_x_failed = "Copying with \"* doesn't reach other apps: Tasty can't reach the X server in DISPLAY and runs on native Wayland. Copy with \"+ instead, or check the X server or XWayland connection, then restart Tasty."
 clipboard_unavailable = "System clipboard is unavailable."
 clipboard_failed = "Clipboard operation failed. Try again."
 clipboard_files_internal_copy = "Files are stored only in this Tasty instance. The system clipboard could not be updated."
 clipboard_files_internal_paste = "Pasting files stored in this Tasty instance. The system clipboard could not be checked."
+clipboard_files_wayland_copy = "Files stay in this Tasty and can only be pasted here: no XWayland, so Tasty runs on native Wayland. Turn on XWayland outside Tasty, then restart Tasty."
+clipboard_files_wayland_paste = "Can't read files copied in other apps. Pasting files kept here. No XWayland, so Tasty runs on native Wayland. Turn on XWayland outside Tasty, then restart Tasty."
+clipboard_files_wayland_x_failed_copy = "Files stay in this Tasty and can only be pasted here: Tasty can't reach the X server in DISPLAY and runs on native Wayland. Check the X server or XWayland connection, then restart Tasty."
+clipboard_files_wayland_x_failed_paste = "Can't read files copied in other apps. Pasting files kept here. Tasty can't reach the X server in DISPLAY and runs on native Wayland. Check the X server or XWayland connection, then restart Tasty."
 input_queue_full = "Too many inputs arrived while Tasty was busy. Some were not accepted. Please try again."
-bashrc_save_failed = "Tasty-mode bashrc was not saved — your edit is not in effect: {}"
 # 설정 변경 결과. 사용자가 바꾼 설정에만 띄운다. {} 에는 영어 사유가 들어간다.
 settings_not_applied = "Settings were not applied: {}"
 settings_not_saved = "Settings are in effect for this session but were not saved, so they will be lost on restart: {}"
 char_limit_notice = "({} character limit)"
 copied = "Copied"
+cut = "Text cut"
 copied_osc52 = "Copied (OSC 52)"
 copied_path = "Path copied"
 copied_files = "Files copied"
@@ -1438,6 +1562,7 @@ screenshot_copied = "Screenshot image and path copied to the clipboard."
 screenshot_path_only = "Screenshot path copied to the clipboard. The image couldn't be copied: {}"
 screenshot_copy_failed = "Screenshot saved, but it couldn't be copied to the clipboard: {}"
 # 캡처 도구가 파일 없이 끝났다. 사용자가 취소했을 수도 있어 오류로 표현하지 않는다.
+screenshot_cancelled = "Screenshot cancelled. The clipboard was not changed."
 screenshot_not_taken = "No screenshot was taken."
 screenshot_tool_unavailable = "No screenshot tool is available: {}"
 screenshot_tool_failed = "The screenshot tool failed: {}"
@@ -1478,6 +1603,7 @@ handler_refused = "Handler '{}' cannot run from a hook: {}"
 not_queued = "'{}' did not run: {}"
 no_injector = "'{}' did not run because Tasty's command channel was not ready."
 spawn_failed = "Could not start '{}': {}"
+shell_not_queued = "'{}' did not run because {} hook commands were already waiting to start."
 sequence = "'{}': {}"
 step_failed = "step {} failed: {}"
 step_not_run = "step {} did not run: {}"
@@ -1527,18 +1653,26 @@ body = "Buttons and menus that need JavaScript may not respond. Allowing applies
 body_remote = "Buttons and menus that need JavaScript may not respond. Allowing applies to this document only, until Tasty restarts. Scripts inside it run; scripts from the network also need remote content allowed."
 action = "Allow for this document"
 reloading = "Reloading with scripts allowed"
-action_loading = "Available when the document finishes loading"
+action_loading = "Available when loading finishes"
 marker_blocked = "Scripts blocked. Click to show the notice again."
 marker_allowed = "Scripts allowed for this document until Tasty restarts"
+title_web = "Scripts on this page are blocked"
+body_web = "This page may use scripts; buttons and menus that need JavaScript may not respond. Allowing applies only to this showing of the page; reloading asks again."
+action_web = "Allow scripts on this page"
+marker_allowed_web = "Scripts allowed for this showing of the page; reloading blocks them again"
 
 [banner.html_remote]
 title = "Remote content in this document is blocked"
 body = "Stylesheets, images, fonts, frames and scripts from the network don't load, so the page may look incomplete. Allowing applies to this document only, until Tasty restarts."
 action = "Allow remote content"
 reloading = "Reloading with remote content allowed"
-action_loading = "Available when the document finishes loading"
+action_loading = "Available when loading finishes"
 marker_blocked = "Remote content blocked. Click for details."
 marker_allowed = "Remote content allowed for this document until Tasty restarts"
+title_web = "Remote content on this page is blocked"
+body_web = "Stylesheets, images, fonts, frames and media from the network are blocked, so the page may look incomplete. Allowing applies only to this showing of the page; reloading blocks remote content again. Permission to run scripts is requested separately."
+body_web_sandbox_off = "Stylesheets, images, fonts, frames, media and scripts from the network are blocked, so the page may look incomplete. Allowing applies only to this showing of the page; reloading blocks remote content again."
+marker_allowed_web = "Remote content allowed for this showing of the page; reloading blocks it again"
 
 [port_scanner]
 heading = "Listening ports"
@@ -1651,6 +1785,7 @@ filter_deselect_all = "Deselect all"
 filter_reset = "Reset"
 filter_apply = "Apply"
 filter_unknown = "unknown"
+filter_empty = "No protocols."
 profile_filter_empty = "No profiles match the selected protocols. Adjust or reset the filter."
 local_ssh_heading = "From ssh config"
 local_ssh_empty = "No hosts in ~/.ssh/config."
@@ -1683,6 +1818,7 @@ attach_profile_missing_hint = "Referenced ssh profile not found."
 err_ssh_ref_empty = "Choose an ssh profile to reference."
 
 [command_palette]
+unavailable_no_surface = "Select a surface to run this command"
 heading = "Command palette"
 placeholder = "Type to search commands…"
 no_results = "No matching commands"
@@ -1712,6 +1848,14 @@ state_db_title = "Recent files and tutorial progress are not being saved"
 state_db_body = "{} Tasty keeps running: terminals and layout restore are not affected, but previously saved recent files and tutorial progress could not be loaded, and changes made in this session are not saved. The file was left as it is."
 memory_fallback_title = "Agent data is kept only until Tasty exits"
 memory_fallback_body = "memory.db could not be opened ({}). Tasty keeps running with a temporary in-memory store: memory entries, agent tasks, approvals, surface metadata, telemetry and sessions saved from now on are lost when Tasty exits. The file was left as it is."
+
+[telemetry_notice]
+anomaly_title = "Anomaly detection: {0} ({1})"
+anomaly_window = "{0}s window"
+anomaly_rss_samples = "{0} rising samples in a row"
+cap_title = "Cost cap reached for '{0}'"
+cap_approval_title = "Cost cap reached for '{0}' — approval required"
+cap_approval_hint = "After approving, run `tasty telemetry cap reset --id {0}` to clear the cap's triggered state."
 
 [db_error]
 title = "Database initialization error"
@@ -1799,7 +1943,7 @@ reason_permission = "You don't have permission to read this directory."
 
 [filepicker.error_conn]
 title = "Connection lost"
-reconnect = "Reconnect"
+reconnect = "Retry"
 session_lost = "The remote session is no longer attached."
 timeout = "The remote host did not respond in time."
 
@@ -1842,8 +1986,8 @@ done = "Done"
 saved = "automatic saving"
 
 [preset.edit]
-dag_id = "DAG ID"
-dag_id_hint = "Leave empty to follow the workspace's active DAG"
+workflow_id = "Workflow ID"
+workflow_id_hint = "Leave empty to follow the workspace's active workflow"
 kind = "Kind"
 cwd = "Working dir"
 startup = "Startup command"
@@ -1903,7 +2047,7 @@ cancel_button = "Cancel"
 
 # 호스트 종류의 표시명. 플러그인 종류는 플러그인의 surface.kind.* 번역을 사용한다.
 [surface.kind]
-dag_graph = "DAG"
+workflow_graph = "Workflow"
 terminal = "Terminal"
 empty = "Empty"
 explorer = "Explorer"
@@ -1913,6 +2057,7 @@ explorer = "Explorer"
 withdrawn = "Can't open a new '{}' surface: the plugin that provides it ({}) is turned off or has not reconnected yet."
 
 [attach]
+path_format_guessed = "Path format guessed as {} (remote Tasty didn't report it)."
 held_title = "Attached elsewhere"
 held_body = "This surface is held by another client."
 held_workspace_title = "Workspace attached elsewhere"
@@ -1953,10 +2098,7 @@ mirror_capture_unconfirmed = "The remote connection ended before the screenshot 
 mirror_disconnected = "The remote connection was lost. The mirror workspace has been closed."
 # 매핑된 워크스페이스와 scrollback을 유지한 채 자동 재연결을 시도한다.
 mirror_reconnecting = "The remote connection was lost. Trying to reconnect…"
-mirror_reconnected = "Reconnected to the remote workspace."
 mirror_desynced = "Part of the remote screen was lost. Fetching it again…"
-# 자동 재시도는 끝났지만 워크스페이스를 다시 선택하면 재시도할 수 있다.
-mirror_reconnect_giveup = "Couldn't reconnect after several attempts. Switch away and back to this workspace to retry."
 # The server closed the mirrored workspace and its processes; the local mirror was removed.
 workspace_closed_on_server = "Closed the workspace on the remote Tasty."
 # The connection is down or reconnecting, so the close was not sent. Nothing changed on the server.
@@ -1973,6 +2115,10 @@ workspace_close_unknown = "The connection ended before the server confirmed the 
 title = "Receiving file"
 # 진행 상황 보기만 닫으며 전송은 계속한다.
 cancel = "Cancel"
+# 다운로드 후 실행의 진행 제목이다.
+title_download_run = "Downloading to open locally"
+# 다운로드를 멈추고 받은 부분을 지운다.
+stop = "Stop download"
 
 [transfer.error]
 title = "Transfer failed"
@@ -1980,15 +2126,54 @@ title = "Transfer failed"
 body_suffix = " could not be received."
 dismiss = "Dismiss"
 retry = "Retry"
+# 다운로드 후 실행의 실패 제목이다.
+title_download_run = "Download failed"
+
+[download_run.dialog]
+title = "No handler on the remote host can open this file"
+description = "Download this file to this computer and open it with the locally configured handler? The file on the remote host stays unchanged."
+single_file = "One file only. Folders are not supported."
+run = "Download and run"
+cancel = "Cancel"
+unsupported_server = "Tasty on the remote host is too old to send files. Update it to use “Download and run”."
+
+[download_run.large]
+title = "Download a file larger than 1 MiB?"
+# {} 는 올림한 크기(예 3.2 MiB)다.
+body = "This file is {} (over 1 MiB). Downloading may take a while."
+
+[download_run.reason]
+directory = "Folders are not supported. “Download and run” supports one file only."
+not_regular = "The target is not a regular file and cannot be downloaded."
+not_found = "The file no longer exists on the remote host."
+permission_denied = "The remote host denied permission to read the file."
+changed = "The file changed on the remote host during the download."
+io = "The remote host could not read the file."
+disconnected = "The connection to the remote host was lost during the download."
+local_write = "The file could not be written on this computer."
+timeout = "The remote host did not respond in time during the download."
+bad_response = "The remote host sent file data in an unexpected format."
+not_attached = "The remote host refused the download because this client is no longer attached to the workspace."
 
 [webview]
 no_page = "No page loaded"
 loading = "Loading…"
 error = "Failed to load"
+native_wayland = "This view can't be shown: no XWayland, so Tasty runs on native Wayland."
+native_wayland_sub = "Turn on XWayland outside Tasty, then restart Tasty."
+native_wayland_x_failed = "This view can't be shown: Tasty can't reach the X server in DISPLAY and runs on native Wayland."
+native_wayland_x_failed_sub = "Check the X server or XWayland connection, then restart Tasty."
+gdk_backend = "GDK_BACKEND in Tasty's launch environment blocks X11, so this view and the tray icon are off."
+gdk_backend_sub = "Remove GDK_BACKEND from Tasty's launch environment, then restart Tasty."
+gtk_init_failed = "GTK failed to initialize, so this view and the tray icon are off."
+
+[ssh.tunnel]
+listener_absent = "Nothing is listening on remote port {}. The remote tasty is not running, or its port file is stale."
 
 [ssh.port_discovery]
 connection_failed = "SSH connection failed (this may be a network or authentication problem)."
 instance_not_running = "No tasty instance appears to be running on the remote host."
+instance_exited = "The remote tasty instance is not running. Its port file was left by an instance that has exited."
 parse_failed = "Could not parse the port reported by the remote host — the remote tasty version may be unexpected."
 timed_out = "The remote host did not respond in time (it may be unreachable, or the connection may be too slow)."
 cancelled = "The port lookup was stopped."
@@ -1997,6 +2182,7 @@ cancelled = "The port lookup was stopped."
 not_found = "Remote tasty not found (target={}, discovery mode={})."
 tunnel_failed = "Remote port {} was found, but the ssh -L tunnel could not be established (target={})."
 no_ipc_response = "Remote port {} was found and the tunnel was established, but the IPC check failed (target={})."
+listener_absent = "Nothing is listening on remote port {} (target={}). The remote tasty is not running, or its port file is stale."
 alive_full = "alive: {} (port {}, version {}, {} workspaces)"
 alive_full_one = "alive: {} (port {}, version {}, {} workspace)"
 alive_version = "alive: {} (port {}, version {})"
@@ -2017,6 +2203,9 @@ header = "Remote workspaces on {} ({} total):"
 row_free = "  #{} {} (panes={}, busy={}) — free"
 row_attached = "  #{} {} (panes={}, busy={}) — attached by client {}"
 
+[cli.remote_disconnect]
+already_disconnected = "Workspace {} was already disconnected. Nothing changed."
+
 [cli.remote_new_workspace]
 create_failed = "Failed to create a workspace on remote (target={})"
 serialize_failed = "Failed to serialize the created remote workspace to JSON"
@@ -2026,12 +2215,10 @@ created = "Created remote workspace #{} '{}' on {} (index={})"
 [cli.remote_profile]
 unknown_shell = "Unknown --shell '{}' (powershell|cmd|bash|zsh|auto)"
 ssh_added = "Added: ssh profile '{}' ({})."
-ssh_updated = "Updated: ssh profile '{}' ({})."
 attach_ref_xor_host = "--ssh-ref and --host cannot be used together. Choose one connection method."
 attach_needs_ref_or_host = "tasty-attach requires --ssh-ref <name> or an inline --host."
 attach_ref_missing = "Warning: the referenced ssh profile '{}' does not exist yet (it can be added later)."
 attach_added = "Added: tasty-attach profile '{}'."
-attach_updated = "Updated: tasty-attach profile '{}'."
 list_empty = "No remote profiles saved (tasty tool remote-profile add-ssh ...)."
 list_header = "NAME             TYPE          HOST/REF                 DETAIL           STATUS"
 not_found = "Remote profile '{}' not found."
@@ -2081,6 +2268,7 @@ tell_no_target = "Error: no target surface. Pass --surface or run inside a tasty
 no_instance = "No running tasty instance found (port file not found at {})"
 home_unresolved = "Could not determine config directory"
 invalid_contents = "Invalid port file contents"
+instance_exited = "The tasty instance that wrote the port file {} is not running (port {}, PID {} has exited or now belongs to another process). The port file is stale."
 
 # 직접 출력하는 문구는 오류·경고 접두어를 포함한다. 나머지는 호출자가 접두어를 붙인다.
 [cli.webhook]
@@ -2093,6 +2281,7 @@ cwd_invalid = "Error: --cwd: {}"
 json_arg_invalid = "Error: {}: not valid JSON: {}"
 close_self_no_surface = "Error: TASTY_SURFACE_ID not set. 'close self' can only be used inside a tasty terminal."
 connect_failed = "Could not connect to tasty instance on port {}: {}. Is tasty running?"
+connect_failed_instance_exited = "Could not connect to tasty instance on port {}: {}. The tasty instance that wrote the port file has exited, so the port file is stale."
 
 # 오류 본문만 번역한다. 접두어는 호출자가 붙인다.
 [cli.cwd_resolve]
@@ -2117,6 +2306,14 @@ scope_required = "Error: must specify a scope. Use --scope <token> or one of --g
 goal_surface_required = "Error: must specify a surface. Use --surface <id>, or run inside a tasty terminal (TASTY_SURFACE_ID)."
 
 [cli.agent]
+workflow_def_error = "Error: {}"
+workflow_def_no_home = "the Tasty data directory could not be determined."
+workflow_def_bad_name = "'{}' is not a valid definition name. Use 1-64 characters of lowercase letters, digits, '_' and '-'."
+workflow_def_bad_version = "'{}' is not a valid version. Use 1-64 characters of letters, digits, '.', '_' and '-', not starting with '.'."
+workflow_def_not_object = "the workflow definition must be a JSON object."
+workflow_def_no_name = "the definition has no `name`. Give one with --name."
+workflow_def_not_found = "no saved workflow definition matches '{}'. See `tasty agent workflow-def-list`."
+workflow_def_delete_needs_version = "give a version as '{}@VERSION', or add --all to delete every version."
 inputs_empty = "Error: --inputs must contain at least one task id"
 command_workspace_id_overridden = "--command JSON's workspace_id({}) differs from the --workspace flag ({}); overridden with {}"
 flag_file_read_failed = "Error: reading {} for {}: {}"
@@ -2125,6 +2322,7 @@ purge_filter_required = "Error: specify --states or --older-than-ms. Deleting ev
 metadata_not_object = "Error: --metadata must be a JSON object to combine with --concurrency-limit"
 metadata_semaphore_conflict = "Error: --metadata already sets 'semaphore' — remove it or drop --concurrency-limit"
 report_address_missing = "Error: no report address. Pass --address, or run this from a process the task runner started (it sets TASTY_TASK_REPORT)."
+input_address_missing = "Error: no input address. Pass --address, or run this from a `run` task the task runner started (it sets TASTY_TASK_INPUT)."
 report_address_invalid = "Error: {}"
 report_usage = """
 Task report: write notes for the task attempt you are running.
@@ -2139,7 +2337,7 @@ The address is the one given to you (an agent instruction shows it as "Report ad
 - An entry over the append limit (1 KiB unless changed in settings) is cut and marked with omit_by_limit. Once the attempt's block is full, further notes are only counted as omitted_appends. Either way the command succeeds and prints nothing, so it does not disturb a command whose standard output is the task's result.
 - Notes are accepted only while the attempt runs. After it ends the address is closed and the command fails.
 - A run task can also print a standard error line that starts with ::tasty-report:: instead of calling this command.
-- Read a report: tasty agent dag-report <dag id> [--task <task id> [--attempt <n>]]"""
+- Read a report: tasty agent workflow-report <workflow id> [--task <task id> [--attempt <n>]]"""
 
 [cli.telemetry]
 tags_not_object = "Error: --tags must be valid JSON object: {}"
@@ -2178,6 +2376,7 @@ frame_tag_mismatch = "frame {}: expected Data tag, got {}"
 frame_echo_mismatch = "frame {}: echo mismatch — sent {}, got {}"
 
 [cli.plugin_cli]
+invalid_children_format = "Invalid --format value '{}': use table or json"
 manifest_skipped = "warning: plugin manifest at {} skipped: {}"
 name_shadows_host_command = "warning: plugin CLI command '{}' was not registered because a built-in tasty command already uses that name"
 no_subcommand = "no subcommand supplied"
@@ -2203,7 +2402,13 @@ enable_waiting = "plugin '{}' is still starting (start generation {}); waiting u
 enable_failed = "plugin '{}' did not start ({}): {}. See tasty plugin logs {} for details."
 enable_cancelled = "plugin '{}' was turned off or restarted before it connected"
 enable_still_starting = "plugin '{}' is still starting after {}s; check tasty plugin show {}"
-unverified_refused = "Warning: plugin '{}' is unverified — {} Tasty can't confirm who made it or that its files are unchanged. A plugin runs as a program with your account's access: it can read and change your files, use the network, and start other programs. Its permissions only limit what it can ask Tasty to do. Nothing was installed.\nIf you trust where it came from, install it anyway with:\n  tasty plugin install --allow-unverified {}"
+review_install = "Install {} {}. {}"
+review_update = "Update {} {}. {}"
+review_remove = "Remove {} {}."
+review_excluded = "Excluded {}. {}"
+review_certified = "The full package is certified."
+review_partial = "One or more plugins could not be updated."
+unverified_refused = "Warning: plugin '{}' is unverified — {} Tasty can't confirm who made it or that its files are unchanged. A plugin runs as a program with your account's access: it can read and change your files, use the network, and start other programs. Nothing was installed.\nIf you trust where it came from, install it anyway with:\n  tasty plugin install --allow-unverified {}"
 unverified_cause_unknown_key = "it is signed by a key that isn't in your trust store."
 unverified_cause_missing_pubkey = "it is signed, but the publisher's public key file (tasty-plugin.toml.pub) is missing or unreadable."
 unverified_cause_unsigned = "it has no signature."
@@ -2234,16 +2439,16 @@ attach_profile_not_found = "tasty-attach profile '{}' not found (tasty tool atta
 surface_workspace_exclusive = "surface and --workspace cannot be used together."
 raw_workspace_exclusive = "--raw cannot be used with workspace attach (multiplexed stream)."
 attach_target_required = "attach target required: <surface_id> or --workspace <id>."
-ssh_profile_exclusive = "--ssh and --profile cannot be used together."
-remote_attach_target_required = "remote attach target required (--ssh or --profile). Local attach is `tasty debug attach` (debug builds)."
-remote_check_target_required = "remote check target required (--ssh or --profile)."
+
+[cli.argv]
+not_utf8 = "Error: argument {} contains invalid UTF-8. The first argument after the program name is numbered 1. Nothing was executed or sent."
+program_not_utf8 = "Error: the program name (argv[0]) contains invalid UTF-8. Nothing was executed or sent."
 
 [cli.attach]
 attached_surface = "attached surface {} (client_id={}, {}x{})"
 attached_workspace = "attached workspace {} (client_id={}, {} terminals, {} placeholders)"
 port_discovery_failed_retry = "remote port discovery failed: {} — retrying with backoff"
 tunnel_failed_retry = "ssh tunnel setup failed: {} — retrying with backoff"
-tunnel_established = "ssh tunnel established: 127.0.0.1:{} -> {}:{}"
 disconnected_reconnect = "Disconnected. Waiting before trying to reconnect."
 send_requires_send_to = "--send in workspace mode requires --send-to <surface_id> (ignored)."
 force_detached = "force-detached by server"
@@ -2255,6 +2460,7 @@ unexpected_first_frame = "expected attach Control frame, got {}"
 rejected = "attach rejected: {}"
 workspace_rejected = "workspace attach rejected: {}"
 unexpected_control_event = "unexpected attach control event: {}"
+incompatible = "the remote Tasty is incompatible with this Tasty, so it was not attached"
 
 [command_index.cap.soft]
 title = "Command history is large"
@@ -2269,7 +2475,6 @@ title = "Command history limit reached"
 body = "This surface hit the command-history limit; new commands are no longer recorded."
 
 [workspace_category]
-heading = "Categories"
 new_category = "New category"
 rename_category = "Rename category"
 delete_category = "Delete category"
@@ -2277,8 +2482,6 @@ collapse_all = "Collapse all"
 expand_all = "Expand all"
 move_to_category = "Move to category"
 add_workspace = "Add workspace"
-collapse = "Collapse"
-expand = "Expand"
 delete_confirm_title = "Delete category?"
 delete_confirm_body = "Delete {}? Its {} workspaces aren't deleted — they move back to Workspaces."
 delete_confirm_body_one = "Delete {}? Its {} workspace isn't deleted — it moves back to Workspaces."
@@ -2301,16 +2504,6 @@ tab_switch = "Switch tabs (number keys show over tabs)"
 workspace_switch = "Switch workspaces (number keys show over workspaces)"
 category_switch = "Switch category (number keys show over category headers)"
 link_click = "Open links with modifier+click"
-
-[remote.refusal]
-# {} 자리에 매핑 대상(프로필 이름 또는 host:port)이 mono 글꼴로 들어간다.
-title = "Remote not attached — {}"
-self = "This mapping points at this Tasty, so it was not attached."
-profile_missing = "No SSH profile with this name."
-unresolved = "The endpoint could not be resolved."
-hint = "Change or remove the mapping for this workspace."
-remove = "Remove mapping"
-dismiss = "Dismiss"
 
 [remote.size_sync]
 # 원격 attach mirror 의 터미널 크기 동기화가 자동 재시도 뒤에도 실패했을 때의 Workspace 배너.
@@ -2353,6 +2546,7 @@ self_instance = "This profile points to this Tasty itself. Attaching to itself i
 try_again = "Try again"
 cancel = "Cancel"
 stop = "Stop"
+chain_badge = "mirror"
 
 [tutorial]
 btn_try = "Try it"
@@ -2365,7 +2559,7 @@ btn_back = "Back"
 btn_skip = "Topics"
 btn_done = "Done"
 topic_basics_title = "Understand the screen"
-topic_basics_desc = "Workspaces, panes, tabs, surfaces and two levels of splitting."
+topic_basics_desc = "Find the workspace list, tools, plugins and settings."
 step_workspace_title = "Workspace"
 step_workspace_body = "A workspace groups the panes and tabs for your work. Switch workspaces in the sidebar."
 step_tab_title = "Tab"
@@ -2377,7 +2571,7 @@ step_surface_body = "A surface displays a terminal or document. Split several su
 
 step_summary_title = "Two kinds of splitting"
 step_summary_body = "Splitting a pane creates an independent tab bar. Splitting a surface divides the current tab. Switching tabs brings back that tab’s surface layout."
-topic_practice_title = "Practice splitting and switching tabs"
+topic_practice_title = "Split a layout"
 topic_practice_desc = "Try both kinds of splitting in a separate workspace."
 step_prepare_title = "Create a practice workspace"
 step_prepare_body = "Create a new terminal workspace with the button below. It stays open after the tutorial: keep using it or close it yourself. Resuming starts with a new practice workspace."
@@ -2388,11 +2582,9 @@ step_new_tab_body = "Use + in the practice pane’s tab bar or your new-tab shor
 step_switch_tab_title = "Return to the first tab"
 step_switch_tab_body = "Click the original tab where you split the surface. Its split layout returns."
 step_split_pane_title = "Split a pane"
-step_split_pane_body = "Split the practice pane using the shortcut below or the tab bar menu. The new area has an independent tab bar."
+step_split_pane_body = "Split the practice pane using the shortcut below or the command palette. The new area has an independent tab bar."
 step_practice_done_title = "You have tried both levels"
 step_practice_done_body = "Each pane has tabs; each tab has a surface layout. Your practice workspace stays open. Return to your work using the sidebar."
-topic_commands_title = "Find commands and shortcuts"
-topic_commands_desc = "Discover the palette and your configured shortcuts."
 step_palette_title = "Open the command palette"
 step_palette_body = "Click the work area, then open the command palette using the shortcut below or Tools. Search by command name. Close the palette to return here."
 step_bindings_title = "Your shortcuts"
@@ -2402,6 +2594,7 @@ step_commands_done_body = "Search the palette for features and customize shortcu
 target_missing = "The target is not visible. Return to the practice workspace or restart from the topic list."
 binding_label = "Current shortcut"
 binding_unset = "Unassigned — use the menu"
+binding_unset_palette = "Unassigned — use the command palette"
 action_done = "Done. Choose Next to continue."
 save_error = "Progress could not be saved. Reopen the list to retry."
 setup_error = "Could not create the practice workspace. Try again."
@@ -2412,19 +2605,92 @@ btn_replay = "Replay"
 status_done = "Completed"
 status_progress = "In progress"
 status_new = "Not started"
+track_basic = "Basic"
+track_advanced = "Advanced"
+track_depth = "In-depth"
+track_custom = "Custom"
+custom_empty = "No enabled plugin provides a tutorial."
+topic_layout_title = "Understand layouts"
+topic_layout_desc = "Explore panes, tabs and surfaces in an example workspace."
+topic_workflow_title = "Organize work with layouts"
+topic_workflow_desc = "Work beside your logs and reuse the layout."
+topic_explore_title = "Browse files with Explorer"
+topic_explore_desc = "Navigate folders and preview files."
+topic_handler_title = "Connect a file handler"
+topic_handler_desc = "Choose how a file format opens."
+topic_capture_title = "Capture a screenshot with Tasty"
+topic_capture_desc = "Capture a region and paste the screenshot."
+topic_pipeline_title = "Use a task pipeline"
+topic_pipeline_desc = "Link tasks and inspect their workflow."
+topic_remote_title = "Use a remote workspace locally"
+topic_remote_desc = "Learn the profile setup and recognize a remote workspace."
+topic_extensions_title = "Customize Tasty with plugins"
+topic_extensions_desc = "Enable a plugin and find its features."
+topic_scripts_title = "Customize Tasty with scripts"
+topic_scripts_desc = "Register a Lua script for a recurring task."
+step_sidebar_list_title = "Workspace list"
+step_sidebar_list_body = "Choose a workspace here to see its work area."
+step_sidebar_groups_title = "Workspace groups"
+step_sidebar_groups_body = "Enable Workspace categories (folders) in Settings → General to group workspaces by project."
+groups_enabled = "Categories are on. Turning off Workspace categories (folders) in Settings → General ungroups the workspaces into one list."
+step_sidebar_tools_title = "Tools"
+step_sidebar_tools_body = "Open Tools to find the command palette, listening ports, or this tutorial."
+step_sidebar_plugins_title = "Plugins"
+step_sidebar_plugins_body = "Manage installed plugins here and enable the ones you use."
+step_sidebar_settings_title = "Settings"
+step_sidebar_settings_body = "Change language, theme, shortcuts and workspace grouping here."
+step_example_intro_title = "Example workspace"
+step_example_intro_body = "This example has two panes. Switching tabs in one leaves the other visible."
+step_arrange_title = "Keep work and logs side by side"
+step_arrange_body = "Keep the log in one pane and work in another. Switch between your work tabs while the log stays visible."
+step_reuse_title = "Reuse the layout"
+step_reuse_body = "Right-click the workspace in the sidebar and save it as a preset. Apply that workspace preset to start with the same layout next time."
+step_browse_title = "Open Explorer"
+step_browse_body = "Run Open Explorer from the command palette. Double-click a folder to see its contents."
+step_preview_title = "Preview a file"
+step_preview_body = "Select a file and turn on preview in the Explorer toolbar. In a narrow pane, look under More."
+step_associate_title = "Choose a format and handler"
+step_associate_body = "In Settings, open File Handlers, find a format you use, and choose its opening action."
+step_open_file_title = "Try the association"
+step_open_file_body = "Save your settings, then double-click a matching file in Explorer. For example, open a Markdown document with Markdown Viewer."
+step_capture_area_title = "Select a capture region"
+step_capture_area_body = "Run Screenshot to Clipboard from the command palette and select the area to capture."
+step_paste_capture_title = "Paste the result"
+step_paste_capture_body = "Read the capture notification, then paste into an app that accepts images. If only the path was copied, open the file at that path."
+step_define_tasks_title = "Connect tasks"
+step_define_tasks_body = "Define one task per step. For example, make Test depend on Build with depends_on. Use bindings when Test needs Build’s output."
+step_inspect_workflow_title = "Inspect the workflow"
+step_inspect_workflow_body = "Submit the v2 graph with tasty agent task-graph-submit and start the runner with task-run. Open Tools → Workflows and select a task to inspect its status and result."
+step_ssh_profile_title = "SSH connection profile"
+step_ssh_profile_body = "Open Tools → Remote connections → Profiles to register the host, user and SSH port. You can follow this guide without connecting."
+step_attach_profile_title = "Attach profile"
+step_attach_profile_body = "Save an Attach profile that references the SSH profile. When you use it, run Tasty on the remote machine, then choose Add remote workspace in the sidebar menu and select its workspace."
+step_remote_badge_title = "Recognize a remote workspace"
+step_remote_badge_body = "In the screenshot, the REMOTE badge under infra marks a remote workspace. Select its row to see that workspace in your local window."
+step_plugin_manager_title = "Choose a plugin"
+step_plugin_manager_body = "Open the highlighted Plugins button and choose an installed plugin. For example, enable Git Viewer to inspect repository changes."
+step_plugin_tools_title = "Find the new tool"
+step_plugin_tools_body = "Open Git Viewer in Tools and select a changed file to inspect its diff. Look under Custom for guides provided by plugins."
+step_register_script_title = "Register a Lua script"
+step_register_script_body = "In Settings → Scripts, choose a Lua file, name it and save. Look for its name in the shortcut settings."
+step_bind_script_title = "Bind a recurring action"
+step_bind_script_body = "Assign a shortcut to call the script while working. To run on an event instead, associate the script with that event in hooks."
 
-[dag.header]
+[workflow.header]
 progress = "{} / {} done"
 refresh = "Refresh now"
-no_dag = "No DAG"
+no_workflow = "No workflow"
 entry = "{} ({} tasks)"
 entry_one = "{} ({} task)"
+# 자리표시자는 종결한 job 수와 전체 job 수다.
+job_progress = "{} / {} jobs done"
 
-[dag.count]
+[workflow.count]
 skipped = "{} skipped"
 not_selected = "({} not selected)"
+not_started = "{} not started"
 
-[dag.runner]
+[workflow.runner]
 running = "Runner · {} running · {} ready"
 idle = "Runner stopped · no work"
 stalled = "Runner stopped · {} ready"
@@ -2433,34 +2699,34 @@ resume_hint_lead = "Resume with:"
 # 사용자가 셸에 붙여 넣는 명령이므로 번역하지 않는다.
 resume_hint_command = "tasty agent task-run --workspace <N> --action start"
 
-[dag.zoom]
+[workflow.zoom]
 in = "Zoom in"
 out = "Zoom out"
 fit = "Fit to view"
 direction = "Toggle direction"
 
-[dag.lod]
+[workflow.lod]
 compact = "names only — zoom in for status"
 block = "status blocks — zoom in for names"
 
-[dag.cycle]
+[workflow.cycle]
 lead = "Cycle detected — the runner will not advance {} tasks:"
 lead_one = "Cycle detected — the runner will not advance {} task:"
 
-[dag.empty]
+[workflow.empty]
 none = "No tasks in this workspace"
 none_hint = "Create one with: `tasty agent task-create --workspace {} ...`"
-missing = "DAG not found: {}"
+missing = "Workflow not found: {}"
 missing_hint = "It may have been deleted. Pick another from the header."
 
-[dag.popup]
-# DAG 목록 popup 의 검색 무매치. 자리표시자는 검색어다.
-no_match = "No DAGs match “{}”"
+[workflow.popup]
+# workflow 목록 popup 의 검색 무매치. 자리표시자는 검색어다.
+no_match = "No workflows match “{}”"
 no_match_hint = "Clear the filter or widen the scope to all workspaces."
 # 검색어 없이 상태 필터·이 워크스페이스만 범위가 목록을 비웠을 때.
-no_match_filtered = "No DAGs match the current filters"
+no_match_filtered = "No workflows match the current filters"
 
-[dag.status]
+[workflow.status]
 waiting = "WAITING"
 ready = "READY"
 running = "RUNNING"
@@ -2471,29 +2737,33 @@ skipped = "SKIPPED"
 not_selected = "NOT SELECTED"
 unknown = "UNKNOWN"
 partially_failed = "PARTIALLY FAILED"
+job_not_started = "Job not started"
 
-[dag.rel]
+[workflow.rel]
 depends_on = "depends on"
 fallback = "fallback"
 reduce = "reduce input"
 binding = "binds input"
 transition = "transition"
+from_job = "job result"
 
-[dag.kind]
+[workflow.kind]
 run = "Run"
 custom = "Custom"
 reduce = "Reduce"
 wait_barrier = "Wait barrier"
 agent = "Agent"
+human_input = "Human input"
 
-[dag.phase]
+[workflow.phase]
 # 실행 중 세부 단계. run 은 라벨 뒤에 붙는 후처리 실행 번호다.
 awaiting_input = "NEEDS INPUT"
 postprocessing = "POSTPROCESS"
 retry_wait = "RETRY WAIT"
 run = " · RUN {}"
+deadline_passed = "Deadline passed"
 
-[dag.tooltip]
+[workflow.tooltip]
 # 노드 호버 첫 줄의 상태 라벨. 카드는 라틴 문자를 대문자로 쓰지만 툴팁은 시안 nodeTitle 처럼 문장형이다.
 waiting = "Waiting"
 ready = "Ready"
@@ -2509,27 +2779,37 @@ awaiting_input = "Needs input"
 postprocessing = "Postprocess"
 retry_wait = "Retry wait"
 run = " · run {}"
+job_not_started = "Job not started"
+deadline_passed = "Deadline passed"
 
-[dag.why]
+[workflow.why]
 # 노드 호버의 이유 줄. lead 의 자리표시자는 이유 문구, awaiting 은 provider 와 대기 시간이다.
 lead = "Why: {}"
 not_selected = "Not selected by the upstream result"
 upstream_failed = "An upstream task did not succeed"
 retry_or_cancel = "Retry or cancel it to let the graph continue."
 awaiting = "Waiting for a person in the {} session · {}"
+# 자리표시자는 job 이름이다.
+job_not_started = "Job {} did not start"
+job_pending = "Waiting for job {} to start"
+# input_* 의 마지막 자리표시자는 기다린 시간이고, declared_agent 의 첫 자리표시자는 provider 다.
+input_node = "Waiting for your answer · {}"
+input_declared_agent = "The {} session requested an answer · {}"
+input_declared_run = "The command requested an answer · {}"
+deadline_passed = "The answer deadline passed at {}"
 
-[dag.on_failure]
+[workflow.on_failure]
 abort = "Abort"
 continue_downstream = "Continue downstream"
 fallback = "Fallback"
 
-[dag.duration]
+[workflow.duration]
 sub_ten = "{}.{}s"
 seconds = "{}s"
 minutes = "{}m {}s"
 hours = "{}h {}m"
 
-[dag.detail]
+[workflow.detail]
 close = "Close details"
 copy = "Copy"
 on_failure = "On failure"
@@ -2547,12 +2827,99 @@ why_unknown = "Why unknown"
 # 자리표시자는 provider 와 대기 시간이다.
 awaiting_notice = "The {} session is waiting for a person · {}. The graph continues after you answer it."
 open_session = "Open session"
+job = "Job"
+job_pending_note = "This task is saved and becomes available when job {} starts. A task that belongs to a run can be referenced only by tasks in the same run."
+job_not_started_note = "Skipped because job {} did not start."
+wait_closed = "Why the wait closed"
 
-[dag_list]
-tools_menu_item = "Task DAGs"
-title = "Task DAGs"
+[workflow.input.closed]
+input_timeout = "No answer received before the deadline"
+cancelled = "Cancelled while waiting for an answer"
+host_restart = "Tasty restarted during the wait, so the session that requested the answer is unavailable"
+
+[workflow.budget]
+label = "Budget wait"
+tooltip = "Waiting for room in the budget"
+why_caption = "Reason for waiting"
+held_for = "Reserved for"
+
+[workflow.budget.why]
+insufficient_cpu = "Not enough CPU left in the budget"
+insufficient_memory = "Not enough memory left in the budget"
+insufficient_both = "Too little CPU and too little memory left in the budget"
+protected_for = "Reserved for a request that has waited longer"
+no_candidate = "Waiting for a budget change because the request exceeds the total budget"
+memory_pressure = "Free system memory below the admission threshold"
+blocked_by_direct = "Capacity reserved for this request in use by sessions you started directly"
+
+[workflow.input]
+# notice_* 의 마지막 자리표시자는 기다린 시간이고, declared_agent 의 첫 자리표시자는 provider 다.
+notice_node = "Waiting for your answer · {}. The graph continues after you answer with the command below."
+notice_declared_agent = "The {} session requested an answer · {}. The graph continues after you answer with the command below."
+notice_declared_run = "The command requested an answer · {}. The graph continues after you answer with the command below."
+prompt = "Question"
+choices = "Choices"
+deadline = "Deadline"
+time_left = "{} left"
+answer_with = "Answer with"
+copy_command = "Copy answer command"
+# 자리표시자는 기한 시각이다.
+deadline_passed_notice = "The deadline passed at {}. Answers are no longer accepted. The wait closes when the runner resumes."
+
+[workflow.run_state]
+open = "open"
+closed = "closed"
+
+[workflow.job_detail.when]
+all_succeeded = "When all prerequisite jobs succeed"
+all_finished = "When all prerequisite jobs finish"
+
+[workflow.job_detail]
+kind_tag = "Job"
+start_condition = "Start condition"
+tasks = "Tasks"
+# 자리표시자는 종결한 task 수와 전체 task 수다.
+tasks_value = "{} / {} finished"
+job_id = "Job id"
+needs = "Depends on"
+needs_none = "No dependencies · starts with the run"
+why_not_started = "Why not started"
+not_started_body = "These prerequisite jobs finished without meeting the start condition, so this job and its tasks never started."
+why_active = "Why still active"
+why_active_body = "This job stays active until all its tasks reach a final state, including those below."
+judgment_pending_notice = "All tasks have reached a final state. The runner stopped before determining this job's result. The result will be determined the next time the runner or Tasty starts."
+
+[workflow.job_why]
+# 자리표시자는 기다리는 선행 job 이름들이다.
+pending = "Waiting for {}"
+not_started = "A prerequisite job finished without meeting the start condition"
+# 자리표시자는 종결하지 않은 task 수다.
+waiting_on = "Unfinished tasks · {}"
+judgment_pending = "The runner stopped before determining the result"
+
+[workflow.job_tooltip]
+pending = "Pending"
+active = "Active"
+succeeded = "Succeeded"
+failed = "Failed"
+cancelled = "Cancelled"
+not_started = "Not started"
+judgment_pending = "Result pending"
+
+[workflow.job_status]
+pending = "Pending"
+active = "Active"
+succeeded = "Succeeded"
+failed = "Failed"
+cancelled = "Cancelled"
+not_started = "Not started"
+judgment_pending = "Result pending"
+
+[workflow_list]
+tools_menu_item = "Workflows"
+title = "Workflows"
 back = "Back to list"
-search_placeholder = "Filter DAGs…"
+search_placeholder = "Filter workflows…"
 status_any = "Any status"
 # 자리표시자는 선택한 상태 개수다.
 status_some = "{} statuses"
@@ -2560,15 +2927,21 @@ status_some_one = "{} status"
 status_all = "All statuses"
 this_workspace_only = "This workspace only"
 row_meta = "{} · {}"
-derived = "derived"
-count = "{} of {} DAGs"
-count_one = "{} of {} DAG"
+count = "{} of {} workflows"
+count_one = "{} of {} workflow"
 close = "Close"
-empty_none = "No DAGs yet"
+empty_none = "No workflows yet"
 empty_none_hint = "Tasks grouped by dependency appear here."
 # 자리표시자는 입력을 기다리는 task 수다.
 awaiting = "{} need input"
 awaiting_one = "{} needs input"
+# 자리표시자는 종결한 job 수와 전체 job 수다.
+job_count = "{}/{} jobs"
+
+[workflow_list.kind]
+run = "run"
+keyed = "keyed"
+connected = "connected"
 
 [fullscreen.blank]
 title = "Fullscreen"
@@ -2581,6 +2954,15 @@ title = "Notifications"
 
 [popup.fullscreen_button]
 tooltip = "Show fullscreen"
+
+# 범위에 들어가지 않아 접힌 팝업이 그 자리에 남기는 보기 버튼.
+[popup.collapsed_button]
+label = "Show popup"
+tooltip = "The popup does not fit in this surface. Press this button to show it over the application window."
+
+[popup.collapse_button]
+label = "Collapse popup"
+tooltip = "Collapse the popup to its show button to use the rest of the window. The popup stays open and keeps your input."
 
 # 권한 상태는 추정값이다. 사용자가 시스템 설정에서 직접 권한을 추가한다.
 [settings.macos_permissions]
@@ -2667,7 +3049,7 @@ help = "Name for the new workspace"
 help = "Working directory for the new workspace"
 
 [cli.help._root.new.workspace.arg.type]
-help = "Surface type: terminal (default), markdown, explorer, html, image, dag_graph"
+help = "Surface type: terminal (default), markdown, explorer, html, image, workflow_graph"
 
 [cli.help._root.new.workspace.arg.file]
 help = "File path (for markdown/image type)"
@@ -2677,15 +3059,6 @@ help = "Directory path (for explorer type)"
 
 [cli.help._root.new.workspace.arg.url]
 help = "URL (for html type)"
-
-[cli.help._root.new.workspace.arg.ssh_profile]
-help = "Map this workspace to a saved SSH profile (a remote machine). When the workspace is activated, the host attaches automatically (SSH tunnel + workspace mirror)"
-
-[cli.help._root.new.workspace.arg.ssh]
-help = "Map to a one-off inline SSH target without a saved profile, e.g. --ssh user@host. Mutually exclusive with `--ssh-profile`"
-
-[cli.help._root.new.workspace.arg.remote_workspace]
-help = "Workspace id on the mapped remote tasty to attach to"
 
 [cli.help._root.new.workspace.arg.category]
 help = "Category to place the workspace in (name or id). Defaults to normal"
@@ -2700,7 +3073,7 @@ about = "Create a new tab in the specified pane"
 help = "Target pane ID (required)"
 
 [cli.help._root.new.tab.arg.type]
-help = "Surface type: terminal (default), markdown, explorer, html, image, dag_graph"
+help = "Surface type: terminal (default), markdown, explorer, html, image, workflow_graph"
 
 [cli.help._root.new.tab.arg.cwd]
 help = "Working directory: where a terminal starts, and the root of an explorer when --path is omitted"
@@ -2848,7 +3221,7 @@ about = "Set a read mark on a surface"
 help = "Surface ID (default: $TASTY_SURFACE_ID, the calling surface)"
 
 [cli.help._root.set.workspace]
-about = "Update workspace name, subtitle, description, or SSH attach mapping"
+about = "Update workspace name, subtitle, description, or category"
 
 [cli.help._root.set.workspace.arg.id]
 help = "Workspace ID (required)"
@@ -2861,18 +3234,6 @@ help = "New subtitle"
 
 [cli.help._root.set.workspace.arg.description]
 help = "New description"
-
-[cli.help._root.set.workspace.arg.ssh_profile]
-help = "Map this workspace to a saved SSH profile (a remote machine)"
-
-[cli.help._root.set.workspace.arg.ssh]
-help = "Map to a one-off inline SSH target, e.g. --ssh user@host"
-
-[cli.help._root.set.workspace.arg.remote_workspace]
-help = "Workspace id on the mapped remote tasty to attach to"
-
-[cli.help._root.set.workspace.arg.clear_mapping]
-help = "Clear the existing SSH attach mapping"
 
 [cli.help._root.set.workspace.arg.category]
 help = "Move this workspace to another category (name or id)"
@@ -2954,7 +3315,7 @@ help = "Target pane: numeric pane ID (only for --level pane)"
 help = "Split direction: vertical (default) or horizontal"
 
 [cli.help._root.split.arg.type]
-help = "Surface type: terminal (default), markdown, explorer, html, image, dag_graph"
+help = "Surface type: terminal (default), markdown, explorer, html, image, workflow_graph, child_graph"
 
 [cli.help._root.split.arg.meta]
 help = "Metadata JSON to set on the new surface (e.g. '{\"nickname\":\"build\"}')"
@@ -2975,8 +3336,8 @@ help = "URL (for html type)"
 about = "Remote (SSH) attach to a surface/workspace on another host — `remote attach`"
 
 [cli.help._root.remote.attach]
-about = "Attach to a remote surface/workspace over SSH (one-shot)"
-long = "Attach to a remote surface/workspace over SSH (one-shot).\n\nOpens an `ssh -L` tunnel and runs the attach session through it; the remote target comes from `--ssh` or `--profile`."
+about = "Attach to a remote surface or workspace using a saved profile"
+long = "Attach to a remote surface or workspace using a saved profile.\n\nUse --profile <NAME> to select a saved tasty-attach profile. The profile supplies connection and port discovery settings."
 
 [cli.help._root.remote.attach.arg.surface]
 help = "Target surface id (given explicitly, never inferred from focus). Mutually exclusive with `--workspace`"
@@ -2996,29 +3357,23 @@ help = "Remote surface id that receives the `--send` input in workspace mode"
 [cli.help._root.remote.attach.arg.raw]
 help = "Raw bridge mode: stdin/stdout passthrough (detach with Ctrl+\\)"
 
-[cli.help._root.remote.attach.arg.ssh]
-help = "Remote SSH target, e.g. --ssh user@host or --ssh gx10. Mutually exclusive with `--profile`"
-
 [cli.help._root.remote.attach.arg.profile]
-help = "Attach using a saved tasty-attach profile name. The profile is resolved from `~/.tasty/remote-profiles.toml` to supply user/port/identity/extra options. Mutually exclusive with `--ssh`. The profile's values replace `--remote-tasty` and `--remote-port-mode`"
-
-[cli.help._root.remote.attach.arg.remote_tasty]
-help = "Path to the tasty binary on the remote host, used by the subcommand step of port discovery (`ssh host <path> port`). Defaults to \"tasty\" (assumed to be on the remote PATH)"
-
-[cli.help._root.remote.attach.arg.remote_port_mode]
-help = "Remote port discovery mode: auto (default) | subcommand | file-unix | file-windows"
+help = "Saved tasty-attach profile name"
 
 [cli.help._root.remote.attach.arg.no_reconnect]
 help = "Disable automatic reconnection (by default the session reconnects with backoff when SSH drops)"
 
 [cli.help._root.remote.attach.arg.into_gui]
-help = "Ask the local GUI to become the client and rebuild the remote workspace as a mirror, without moving focus. With `--ssh` or `--profile` the GUI opens the tunnel itself (`remote.attach` IPC) and the command waits for the connection result. With `--target-port` it connects to a port you already forwarded (`attach.into_gui` IPC) and `--ssh`/`--profile` are not used. Requires `--workspace`, or `--new-workspace` with `--ssh`/`--profile`"
+help = "Ask the local GUI to become the client and rebuild the remote workspace as a mirror, without moving focus. The GUI opens the profile's tunnel and waits for the result. Requires a workspace or --new-workspace"
 
 [cli.help._root.remote.attach.arg.target_port]
 help = "Loopback port of the remote tasty server for `--into-gui` (the port the GUI connects to)"
 
+[cli.help._root.remote.attach.arg.record]
+help = "Connection record file of the remote tasty server for `--target-port`. If omitted, the record is looked up in the current user's known Tasty home directories"
+
 [cli.help._root.remote.attach.arg.new_workspace]
-help = "With `--into-gui`, create a workspace on the remote and mirror it. The reply carries the new remote workspace id. Mutually exclusive with `--workspace` and `--target-port`"
+help = "With `--into-gui`, create a workspace on the remote and mirror it. The reply carries the new remote workspace id. Mutually exclusive with `--workspace`"
 
 [cli.help._root.remote.attach.arg.name]
 help = "Name of the workspace made by `--new-workspace` (remote default if omitted)"
@@ -3030,33 +3385,15 @@ help = "Working directory of the workspace made by `--new-workspace`, as a path 
 about = "Check whether a remote tasty instance is alive over SSH"
 long = "Check whether a remote tasty instance is alive over SSH.\n\nFind the remote port using `tasty port` or the port file, open an `ssh -L` tunnel, and send a `system.info` request. A successful response confirms that the instance is reachable. A connection failure, timeout, invalid response, or error response means the check failed; it does not by itself show that the server stopped. Argument names match `remote attach`."
 
-[cli.help._root.remote.check.arg.ssh]
-help = "Remote SSH target, e.g. --ssh user@host or --ssh gx10. Mutually exclusive with `--profile`"
-
 [cli.help._root.remote.check.arg.profile]
-help = "Check using a saved tasty-attach profile name. The profile is resolved from `~/.tasty/remote-profiles.toml` to supply user/port/identity/extra options. Mutually exclusive with `--ssh`. The profile's values replace `--remote-tasty` and `--remote-port-mode`"
-
-[cli.help._root.remote.check.arg.remote_tasty]
-help = "Path to the tasty binary on the remote host, used by the subcommand step of port discovery (`ssh host <path> port`). Defaults to \"tasty\" (assumed to be on the remote PATH)"
-
-[cli.help._root.remote.check.arg.remote_port_mode]
-help = "Remote port discovery mode: auto (default) | subcommand | file-unix | file-windows"
+help = "Saved tasty-attach profile name"
 
 [cli.help._root.remote.workspaces]
 about = "List the workspaces of a remote tasty instance over SSH"
-long = "List the workspaces of a remote tasty instance over SSH.\n\nConnects to the ssh target or attach profile, fetches the remote `workspace.list` and `attach.list`, and merges them: each workspace is reported with its id, name, pane count, busy flag, and whether another client has it attached. Use this to discover the workspace id that `remote attach --workspace` expects. Read-only; the local user's state (focus etc.) is untouched. `--ssh 127.0.0.1:<port>` connects directly over loopback without a tunnel (local end-to-end checks).\n\nThe local IPC method `remote.workspaces` exposes the same capability."
-
-[cli.help._root.remote.workspaces.arg.ssh]
-help = "Remote SSH target, e.g. --ssh user@host, --ssh gx10, or --ssh 127.0.0.1:45123. Mutually exclusive with `--profile`"
+long = "List the workspaces of a remote tasty instance over SSH.\n\nConnects to the attach profile, fetches the remote `workspace.list` and `attach.list`, and merges them: each workspace is reported with its id, name, pane count, busy flag, and whether another client has it attached. Use this to discover the workspace id that `remote attach --workspace` expects. Read-only; the local user's state (focus etc.) is untouched.\n\nThe local IPC method `remote.workspaces` exposes the same capability."
 
 [cli.help._root.remote.workspaces.arg.profile]
-help = "List using a saved tasty-attach profile name. Mutually exclusive with `--ssh`. The profile's values replace `--remote-tasty` and `--remote-port-mode`"
-
-[cli.help._root.remote.workspaces.arg.remote_tasty]
-help = "Path to the tasty binary on the remote host (used by the subcommand step of port discovery). Defaults to \"tasty\""
-
-[cli.help._root.remote.workspaces.arg.remote_port_mode]
-help = "Remote port discovery mode: auto (default) | subcommand | file-unix | file-windows"
+help = "Saved tasty-attach profile name"
 
 [cli.help._root.remote.workspaces.arg.json]
 help = "Print a JSON array instead of human-readable text (for scripts and UI consumers)"
@@ -3065,17 +3402,8 @@ help = "Print a JSON array instead of human-readable text (for scripts and UI co
 about = "Create a new workspace on a remote tasty instance over SSH"
 long = "Create a new workspace on a remote tasty instance over SSH.\n\nThe write-side counterpart of `remote workspaces`. Pass the printed id to `tasty remote attach --workspace <id>` to create a workspace remotely and attach to it in one go. The remote's active workspace does not change. To also mirror it in the local GUI, use `tasty remote attach --into-gui --new-workspace`."
 
-[cli.help._root.remote.new-workspace.arg.ssh]
-help = "Remote SSH target, e.g. --ssh user@host, --ssh gx10, or --ssh 127.0.0.1:45123. Mutually exclusive with `--profile`"
-
 [cli.help._root.remote.new-workspace.arg.profile]
-help = "Create using a saved tasty-attach profile name. Mutually exclusive with `--ssh`. The profile's values replace `--remote-tasty` and `--remote-port-mode`"
-
-[cli.help._root.remote.new-workspace.arg.remote_tasty]
-help = "Path to the tasty binary on the remote host (used by the subcommand step of port discovery). Defaults to \"tasty\""
-
-[cli.help._root.remote.new-workspace.arg.remote_port_mode]
-help = "Remote port discovery mode: auto (default) | subcommand | file-unix | file-windows"
+help = "Saved tasty-attach profile name"
 
 [cli.help._root.remote.new-workspace.arg.name]
 help = "Name of the new workspace (remote default if omitted)"
@@ -3088,7 +3416,34 @@ help = "Print a JSON object instead of human-readable text (for scripts and agen
 
 [cli.help._root.remote.refusals]
 about = "List recent attach attempts refused because they targeted this instance"
-long = "List recent attach attempts refused because they targeted this instance.\n\nRefusals decided after the endpoint is resolved are listed here: an automatic attach mapping that points at this instance, and a `remote.attach` to an existing workspace that reaches this instance over SSH by host name or LAN IP (that reply is `attaching` and the refusal follows asynchronously). A loopback target on the own port is refused immediately with an error instead. Each entry carries the attempt number (the `attempt` in a `remote.attach` reply), the local workspace of the mapping, the remote workspace id, the port, and whether it was decided over SSH. Up to 32 of the newest refusals are kept until the instance exits. Other connection failures are not listed. Read-only."
+long = "List recent attach attempts refused because they targeted this instance.\n\nRefusals decided after the endpoint is resolved are listed here: a saved remote workspace row whose attach profile points at this instance, and a `remote.attach` to an existing workspace that reaches this instance over SSH by host name or LAN IP (that reply is `attaching` and the refusal follows asynchronously). A loopback target on the own port is refused immediately with an error instead. Each entry carries the attempt number (the `attempt` in a `remote.attach` reply), the local workspace of the saved row (null for a manual request), the remote workspace id, the port, and whether it was decided over SSH. Up to 32 of the newest refusals are kept until the instance exits. Other connection failures are not listed. Read-only."
+
+[cli.help._root.remote.disconnect]
+about = "Detach a mirror from the local GUI and leave the remote workspace running"
+long = "Detach a mirror from the local GUI and leave the remote workspace running.\n\nDoes what the mirror card's \"Disconnect Workspace\" menu item does: the local mirror workspace, its attach session, and its reconnect attempts are cleared, while the remote workspace and its processes keep running. Attach again later with `tasty remote attach --into-gui --workspace <remote id>`. A saved remote workspace row stays in the list; connect it again with `tasty remote connect --workspace <local id>`. The reply carries that remote id. A saved row that has no connection or attempt to cancel (already disconnected, failed, or not connected yet) still succeeds with `disconnected: false` and `already_disconnected: true`, and a notice goes to stderr. Fails with `data.reason` `workspace_not_found` or `not_a_mirror` if the workspace does not exist or is neither a saved row nor a mirror with an attach session; an agent mirror is gone once disconnected. Use `tasty close surface` only when the remote workspace should close too."
+
+[cli.help._root.remote.disconnect.arg.workspace]
+help = "Local id of the mirror workspace (the `[mirror]` entry in `tasty list workspaces`), not the remote id"
+
+[cli.help._root.remote.connect]
+about = "Connect a saved remote workspace row, including one the user disconnected"
+long = "Connect a saved remote workspace row, including one the user disconnected.\n\nClears the user's disconnect on that row and connects it without moving focus. Prints the accepted reply, then waits for the final result and prints it as a second line. An already connected row succeeds at once, and a row that is connecting joins that attempt. Exits with 1 if the result is not a success or does not arrive within 90 seconds. Fails at once if the workspace is not a saved remote workspace row, if its remote workspace is gone, or if its window is closed."
+
+[cli.help._root.remote.connect.arg.workspace]
+help = "Local id of the saved remote workspace row (its entry in `tasty list workspaces`), not the remote id"
+
+[cli.help._root.remote.detach]
+about = "Force-detach remote clients that occupy this instance"
+long = "Force-detach remote clients that occupy this instance.\n\nDoes what the occupancy border's \"Force detach\" button and the sidebar's force-detach confirmation do: the occupancy is released and the server tries to queue a force-detached notice on the holder's connection. A holder that handles the notice ends its mirror without reconnecting, and a saved remote workspace row on that client stays disconnected, even after that client restarts, until someone connects it explicitly. `--workspace` calls `attach.force_detach_workspace` and `--surface` calls `attach.force_detach`; each prints that reply, with `force_detached: false` when nothing held the target. A surface that belongs to an occupied workspace releases that whole workspace, and the reply names it in `workspace_id`. `notified: true` means the notice was put in the holder connection's send queue; it is not a delivery guarantee, because a failed or timed out earlier write ends the connection before the notice is written. `notified: false` has three cases: nothing held the target, so there is no connection to close; the occupancy was released but its connection was already gone; or the send queue was full, so the server closes that connection without the notice once any write in progress ends or reaches its write timeout. A holder that did not get the notice may reconnect as after any lost connection. `--all` reads `attach.list`, detaches every occupied workspace, then every surface still occupied, and prints `{\"workspaces\": [...], \"surfaces\": [...]}` with one reply per call. A target that fails keeps its id and an `error` in its item, the others are still detached, and the command exits with 1. If the list cannot be read again after the workspaces, the error goes in `list_error`, the results so far are printed, and the command exits with 1. The IPC method `attach.list` lists this instance's occupancies, including surfaces held on their own; to leave a mirror on this side, use `tasty remote disconnect`."
+
+[cli.help._root.remote.detach.arg.workspace]
+help = "Id of the occupied workspace on this instance"
+
+[cli.help._root.remote.detach.arg.surface]
+help = "Id of the occupied surface on this instance"
+
+[cli.help._root.remote.detach.arg.all]
+help = "Detach every occupancy listed by `attach.list`"
 
 [cli.help._root.send]
 about = "Send text, key, or queue message"
@@ -3324,38 +3679,56 @@ long = "Print which pane a surface belongs to, and whether it is still in the tr
 [cli.help._root.surface.locate.arg.surface]
 help = "Surface ID (required)"
 
-[cli.help._root.surface.html-script]
+[cli.help._root.surface.open-file]
+about = "Open a file in an existing surface using a registered kind"
+
+[cli.help._root.surface.open-file.arg.surface]
+help = "Target surface ID"
+
+[cli.help._root.surface.open-file.arg.kind]
+help = "Registered file surface kind"
+
+[cli.help._root.surface.open-file.arg.path]
+help = "File path"
+
+[cli.help._root.surface.list-files]
+about = "List open files of a registered surface kind across windows"
+
+[cli.help._root.surface.list-files.arg.kind]
+help = "Registered file surface kind"
+
+[cli.help._root.surface.script-gate]
 about = "Print the script and remote content state of an html surface: what was detected in the current document, whether scripts may run and remote content may load, and the notice states"
 long = "Print the script and remote content state of an html surface: what was detected in the current document, whether scripts may run and remote content may load, and the notice states.\n\nRead-only: the query never shows the banner and never counts as the user viewing the document. The target surface is always given explicitly with --surface. Not available in a headless build."
 
-[cli.help._root.surface.html-script.arg.surface]
+[cli.help._root.surface.script-gate.arg.surface]
 help = "Surface ID (required)"
 
-[cli.help._root.surface.html-script-allow]
+[cli.help._root.surface.script-gate-allow]
 about = "Allow the scripts of the document an html surface shows, as the banner button does, and reload it"
-long = "Allow the scripts of the document an html surface shows, as the banner button does, and reload it.\n\nPass the url and fingerprint printed by html-script so a document replaced after that query is refused instead of allowed. The result field is \"allowed\" or \"already_allowed\". A refusal names its reason: document_changed, loading, no_document or no_fingerprint. Focus, selection and the active tab stay as they are. The target surface is always given explicitly with --surface. Not available in a headless build."
+long = "Allow the scripts of the document an html surface shows, as the banner button does, and reload it.\n\n[file://] Pass the url and fingerprint printed by script-gate so a document replaced after that query is refused instead of allowed. The result field is \"allowed\" or \"already_allowed\". A refusal names its reason: document_changed, loading, no_document or no_fingerprint. Focus, selection and the active tab stay as they are. The target surface is always given explicitly with --surface. Not available in a headless build.\n\nHTTP(S) (fingerprint = null) --url <URL>\n\nHTTP(S) + --fingerprint <HEX> -> document_changed"
 
-[cli.help._root.surface.html-script-allow.arg.surface]
+[cli.help._root.surface.script-gate-allow.arg.surface]
 help = "Surface ID (required)"
 
-[cli.help._root.surface.html-script-allow.arg.url]
-help = "Document url from html-script; refuse if the document differs"
+[cli.help._root.surface.script-gate-allow.arg.url]
+help = "Document url from script-gate; refuse if the document differs"
 
-[cli.help._root.surface.html-script-allow.arg.fingerprint]
-help = "Document fingerprint from html-script; refuse if it differs"
+[cli.help._root.surface.script-gate-allow.arg.fingerprint]
+help = "Document fingerprint from script-gate; refuse if it differs"
 
 [cli.help._root.surface.html-remote-allow]
 about = "Allow remote content (network stylesheets, images, fonts, frames and scripts) for the document an html surface shows, as the remote notice button does, and reload it"
-long = "Allow remote content (network stylesheets, images, fonts, frames and scripts) for the document an html surface shows, as the remote notice button does, and reload it.\n\nThe allowance covers this document only and is separate from the script allowance. Pass the url and fingerprint printed by html-script so a document replaced after that query is refused instead of allowed. The result field is \"allowed\" or \"already_allowed\". A refusal names its reason: unsupported_view, globally_allowed, document_changed, loading, no_document or no_fingerprint. Focus, selection, the active tab and the notice stay as they are. The target surface is always given explicitly with --surface. Not available in a headless build."
+long = "Allow remote content (network stylesheets, images, fonts, frames and scripts) for the document an html surface shows, as the remote notice button does, and reload it.\n\nThe allowance covers this document only and is separate from the script allowance. [file://] Pass the url and fingerprint printed by script-gate so a document replaced after that query is refused instead of allowed. The result field is \"allowed\" or \"already_allowed\". A refusal names its reason: unsupported_view, globally_allowed, document_changed, loading, no_document or no_fingerprint. Focus, selection, the active tab and the notice stay as they are. The target surface is always given explicitly with --surface. Not available in a headless build.\n\nHTTP(S) (fingerprint = null) --url <URL>\n\nHTTP(S) + --fingerprint <HEX> -> document_changed"
 
 [cli.help._root.surface.html-remote-allow.arg.surface]
 help = "Surface ID (required)"
 
 [cli.help._root.surface.html-remote-allow.arg.url]
-help = "Document url from html-script; refuse if the document differs"
+help = "Document url from script-gate; refuse if the document differs"
 
 [cli.help._root.surface.html-remote-allow.arg.fingerprint]
-help = "Document fingerprint from html-script; refuse if it differs"
+help = "Document fingerprint from script-gate; refuse if it differs"
 
 [cli.help._root.surface.html-nav]
 about = "Print the address of the document an html surface shows and whether it can go back or forward in its history"
@@ -3501,6 +3874,28 @@ help = "External parent key instead of a parent surface (see `spawn --parent-ext
 [cli.help._root.terminal.children.arg.workspace]
 help = "Workspace (ID or name) holding the children; needed with --parent-external when several windows are open"
 
+[cli.help._root.terminal.children.arg.format]
+help = "Format: table | json. Default: table (parent ID table)"
+
+[cli.help._root.terminal.tree]
+about = "Show the child tree around a surface: its ancestors and every descendant"
+long = "Show the child tree around a surface: its ancestors and every descendant.\n\nWith `--full-tree`, show everything under the root, including siblings. A parent that is not a surface, such as a Codex thread, is one row and is not followed further. Negotiated attach connections can extend the tree across machines. JSON reports unreachable links in `gaps` and locally omitted parent links in `diagnostics`. A child whose parent has closed appears as a root."
+
+[cli.help._root.terminal.tree.arg.surface]
+help = "Base surface ID (defaults to caller's TASTY_SURFACE_ID)"
+
+[cli.help._root.terminal.tree.arg.parent_external]
+help = "External parent key to use as the base instead of a surface (see `spawn --parent-external`)"
+
+[cli.help._root.terminal.tree.arg.workspace]
+help = "Workspace (ID or name) holding the children; needed with --parent-external when several windows are open"
+
+[cli.help._root.terminal.tree.arg.full_tree]
+help = "Show the whole tree under the root, including siblings"
+
+[cli.help._root.terminal.tree.arg.format]
+help = "Format: table | json. Default: table (parent ID table)"
+
 [cli.help._root.terminal.parent]
 about = "Return the parent surface id for a given child surface"
 
@@ -3555,6 +3950,28 @@ help = "Replace the role label of the child"
 
 [cli.help._root.terminal.respawn.arg.nickname]
 help = "Replace the display nickname of the child"
+
+[cli.help._root.terminal.set-nickname]
+about = "Set or clear the nickname of a running child without restarting it"
+long = "Set or clear the nickname of a running child without restarting it.\n\nChanges only the nickname that `terminal children` shows; the child's terminal, command, and state stay as they are. Pass `--clear` to remove the nickname. The reply carries the parent, child index, child surface ID, and the new nickname (null when cleared). For a child in a remote mirror workspace, only this instance's record changes."
+
+[cli.help._root.terminal.set-nickname.arg.surface]
+help = "Parent surface ID (defaults to the single known parent)"
+
+[cli.help._root.terminal.set-nickname.arg.parent_external]
+help = "External parent key instead of a parent surface (see `spawn --parent-external`)"
+
+[cli.help._root.terminal.set-nickname.arg.workspace]
+help = "Workspace (ID or name) holding the children; needed with --parent-external when several windows are open"
+
+[cli.help._root.terminal.set-nickname.arg.child]
+help = "Child index to rename (the number in `terminal children`, not a surface ID)"
+
+[cli.help._root.terminal.set-nickname.arg.nickname]
+help = "New nickname (1-256 bytes, no control characters)"
+
+[cli.help._root.terminal.set-nickname.arg.clear]
+help = "Remove the nickname instead of setting one"
 
 [cli.help._root.terminal.broadcast]
 about = "Broadcast text to all children of a parent surface"
@@ -3714,9 +4131,6 @@ help = "Remote surface id that receives the `--send` input in workspace mode"
 
 [cli.help._root.debug.attach.arg.raw]
 help = "Raw bridge mode: stdin/stdout passthrough (detach with Ctrl+\\)"
-
-[cli.help._root.debug.attach.arg.force_detach]
-help = "Forcibly detach an occupied surface/workspace (server-side; does not attach)"
 
 [cli.help._root.debug.info]
 about = "Show debug info from the running tasty instance"
@@ -3901,7 +4315,7 @@ about = "Force-open a host popup by id, centered on the focused window"
 help = "Host popup id (e.g. \"tools_menu\", \"port_scanner\", \"command_palette\")"
 
 [cli.help._root.debug.host-popup.open.arg.workspace_scope]
-help = "Open it scoped to the active workspace instead of the window, so the scope visibility gate can be exercised (e.g. \"dag_list\")"
+help = "Open it scoped to the active workspace instead of the window, so the scope visibility gate can be exercised (e.g. \"workflow_list\")"
 
 [cli.help._root.debug.host-popup.open.arg.surface_scope]
 help = "Open it scoped to the focused surface instead of the window, so the surface scrim and the surface boundary inset can be exercised"
@@ -3960,6 +4374,30 @@ help = "Kind: info, success, warning or error"
 [cli.help._root.debug.toast.arg.hint]
 help = "Shortcut keycap shown after the text; repeat for each key"
 
+[cli.help._root.debug.remote-download]
+about = "Reproduce remote file \"Download and run\" on an attach mirror from the CLI: the user's start, over-1-MiB confirmation and cancel (debug builds only)"
+
+[cli.help._root.debug.remote-download.start]
+about = "Start downloading one remote file of a mirror workspace and open it locally when done"
+
+[cli.help._root.debug.remote-download.start.arg.workspace]
+help = "Local id of the mirror workspace"
+
+[cli.help._root.debug.remote-download.start.arg.path]
+help = "File path on the remote host"
+
+[cli.help._root.debug.remote-download.confirm]
+about = "Answer yes to the one-time question for a file over 1 MiB"
+
+[cli.help._root.debug.remote-download.confirm.arg.id]
+help = "Id returned by start"
+
+[cli.help._root.debug.remote-download.cancel]
+about = "Stop a download and remove what was received"
+
+[cli.help._root.debug.remote-download.cancel.arg.id]
+help = "Id returned by start"
+
 [cli.help._root.debug.banner]
 about = "Banner inspection and direct fire/close (debug builds only). Fires a banner without the user-action path (banners only fire from user actions in release), for visual verification of the overlay"
 
@@ -3972,8 +4410,11 @@ about = "Fire a banner by id into a scope"
 [cli.help._root.debug.banner.show.arg.banner_id]
 help = "Banner id (e.g. \"mouse-capture\")"
 
+[cli.help._root.debug.banner.show.arg.origin]
+help = "Origin of the operation that triggered the banner"
+
 [cli.help._root.debug.banner.show.arg.scope]
-help = "Target scope token: view | workspace:<i> | pane:<id> | tab:<pane>:<i> | surface:<id>"
+help = "Target scope token: view | workspace:<id> | pane:<id> | tab:<id> | surface:<id>"
 
 [cli.help._root.debug.banner.close]
 about = "Close a banner by id (promotes the queue head if it was shown)"
@@ -4000,10 +4441,10 @@ about = "Inject a modifier hold (no flags = release). `--elapsed-ms` backdates t
 help = "Hold the ctrl axis"
 
 [cli.help._root.debug.modifier-hint.hold.arg.alt]
-help = "Hold the `alt` token — the physical key differs by platform: Command on macOS, Alt elsewhere"
+help = "Hold the `alt` modifier using the current key mapping"
 
-[cli.help._root.debug.modifier-hint.hold.arg.option]
-help = "Hold the `option` token — the physical key differs by platform: Option on macOS, Win on Windows, Super elsewhere"
+[cli.help._root.debug.modifier-hint.hold.arg.extra]
+help = "Hold the `extra` modifier using the current key mapping"
 
 [cli.help._root.debug.modifier-hint.hold.arg.shift]
 help = "Hold the shift axis"
@@ -4024,7 +4465,7 @@ about = "Force-open the settings modal, optionally on a specific tab/subtab. If 
 help = "Initial L1 tab: general | terminal | appearance | keybindings | file_handler | misc | plugins (default: general)"
 
 [cli.help._root.debug.settings.open.arg.subtab]
-help = "Initial L2 section within the chosen tab (depends on --tab). e.g. appearance: theme|colors|general|display|tasty|terminal; keybindings: general|workspace|pane|tab|surface|clipboard|zoom| image|preset|plugins; general: general|notifications|accessibility; terminal: general|input|mouse_capture|tui|performance; file_handler: extension_mapping| detectors|handlers; misc: scripts|task_pipeline|tastyrc. Unknown keys keep the tab default"
+help = "Initial L2 section within the chosen tab (depends on --tab). e.g. appearance: theme|colors|general|display|tasty|terminal; keybindings: general|workspace|pane|tab|surface|clipboard|zoom| image|preset|plugins; general: general|notifications|accessibility; terminal: general|input|mouse_capture|tui|performance|frame_rate; file_handler: extension_mapping| detectors|handlers; misc: scripts|task_pipeline. Unknown keys keep the tab default"
 
 [cli.help._root.debug.settings.close]
 about = "Close the settings modal without saving (like Cancel). Other modals stay open"
@@ -4139,6 +4580,21 @@ about = "Dump the on-screen rect of a surface in the active tab, in physical pix
 
 [cli.help._root.debug.surface-rect.arg.surface]
 help = "Surface id"
+
+[cli.help._root.debug.set-empty-reason]
+about = "Give an empty surface the reason it became empty because of a plugin (debug builds only). Reproduces the response and model state before any user path sets a reason. The surface must already be empty; the reason is not saved"
+
+[cli.help._root.debug.set-empty-reason.arg.surface]
+help = "Surface id of an empty surface"
+
+[cli.help._root.debug.set-empty-reason.arg.cause]
+help = "Reason code: plugin_disabled, plugin_removed or plugin_disconnected"
+
+[cli.help._root.debug.set-empty-reason.arg.plugin_id]
+help = "Id of the plugin the reason names"
+
+[cli.help._root.debug.set-empty-reason.arg.plugin_name]
+help = "Display name of that plugin"
 
 [cli.help._root.debug.selection]
 about = "Dump the current selection of the focused window (debug builds only)"
@@ -4291,13 +4747,16 @@ help = "Modifier keys egui treats as held from this event on (comma-separated `s
 help = "Target window, main or auxiliary (Settings, Preset, Plugins). Then fx/fy are relative to that whole window and --surface is refused"
 
 [cli.help._root.debug.inject.egui-key]
-about = "Inject a key event into the egui layer"
+about = "Inject a key event into the egui layer as egui-winit delivers a real key. With command held, a pressed C, X or V becomes copy, cut or paste, and paste reads the egui-winit clipboard"
 
 [cli.help._root.debug.inject.egui-key.arg.key]
 help = "egui key name (e.g. `Enter`, `Escape`, `ArrowDown`)"
 
 [cli.help._root.debug.inject.egui-key.arg.pressed]
 help = "Press (default) or release with `--pressed false`. A bare `--pressed` means true"
+
+[cli.help._root.debug.inject.egui-key.arg.modifiers]
+help = "Modifier keys egui treats as held from this key on (comma-separated `shift`, `ctrl`, `alt`, `command`, or `none` to release; omit to keep the held ones)"
 
 [cli.help._root.debug.inject.egui-key.arg.window_id]
 help = "Target window, main or auxiliary (Settings, Preset, Plugins). Omit to send to the focused main window"
@@ -4311,23 +4770,32 @@ help = "Characters to type. Control characters are refused, since the real input
 [cli.help._root.debug.inject.egui-text.arg.window_id]
 help = "Target window, main or auxiliary (Settings, Preset, Plugins). Omit to type into the focused main window"
 
-[cli.help._root.debug.plugin-banner]
-about = "Plugin-contributed banner force-open/close, bypassing the owning plugin. Debug builds only — `debug banner` is the host built-in banner instead"
+[cli.help._root.debug.inject.egui-clipboard]
+about = "Put one egui clipboard edit (paste with text, copy or cut) into a window's egui input, skipping the key bindings that a real key goes through"
 
-[cli.help._root.debug.plugin-banner.open]
+[cli.help._root.debug.inject.egui-clipboard.arg.op]
+help = "Edit to put: paste, copy or cut"
+
+[cli.help._root.debug.inject.egui-clipboard.arg.text]
+help = "Text to paste. Required for paste and not empty; not used by copy or cut"
+
+[cli.help._root.debug.inject.egui-clipboard.arg.window_id]
+help = "Target window, main or auxiliary (Settings, Preset, Plugins). Omit to send to the focused main window"
+
+[cli.help._root.debug.banner.open]
 about = "Force-open a plugin-contributed banner on a surface, skipping the ownership check that a real plugin caller would go through"
 
-[cli.help._root.debug.plugin-banner.open.arg.banner_id]
+[cli.help._root.debug.banner.open.arg.banner_id]
 help = "Banner id declared by the owning plugin"
 
-[cli.help._root.debug.plugin-banner.open.arg.surface]
+[cli.help._root.debug.banner.open.arg.surface]
 help = "Target surface id (defaults to the current surface)"
 
-[cli.help._root.debug.plugin-banner.close]
-about = "Close a plugin banner instance by id"
+[cli.help._root.debug.banner.close-instance]
+about = "Close a host or plugin banner instance by id"
 
-[cli.help._root.debug.plugin-banner.close.arg.instance_id]
-help = "Banner instance id returned by `plugin-banner open`"
+[cli.help._root.debug.banner.close-instance.arg.instance_id]
+help = "Banner instance id shown by `banner list`"
 
 [cli.help._root.debug.webview-history]
 about = "Reproduce a user navigation on an html surface: open an address as if typed into the address bar, or go back, forward, reload or stop. Debug builds only — it stands in for user navigation"
@@ -4346,6 +4814,15 @@ about = "Show the native WebView overlay mode of the last frame and the popup bo
 
 [cli.help._root.debug.webview-overlay.arg.force]
 help = "One of off, hide, opaque, transparent. Omit to only read the state"
+
+[cli.help._root.debug.webview-snapshot]
+about = "Write the native WebView picture of a surface to <path>.png and its document values (the --tasty-bed-focused property, background, scroll) to <path>.json. Both are written asynchronously; wait for the files. Needs no screen recording permission. Debug builds on macOS only"
+
+[cli.help._root.debug.webview-snapshot.arg.surface]
+help = "Target surface ID (defaults to TASTY_SURFACE_ID)"
+
+[cli.help._root.debug.webview-snapshot.arg.path]
+help = "Absolute path without extension"
 
 [cli.help._root.debug.stream-echo]
 about = "Open a streaming channel and verify the server→client push path: send N data frames and expect each one echoed back (debug builds only)"
@@ -4366,7 +4843,7 @@ about = "Open an interactive ssh session using a saved ssh profile (identity and
 help = "Name of the ssh profile to connect with"
 
 [cli.help._root.tool.ssh.arg.command]
-help = "Command to run once on the remote host (interactive shell if omitted), e.g. `tasty tool ssh gb10 --command hostname`"
+help = "Command to run once on the remote host (interactive shell if omitted), e.g. `tasty tool ssh host --command hostname`"
 
 [cli.help._root.tool.remote-profile]
 about = "Manage remote connection profiles (ssh and tasty-attach kinds). Local file, no IPC"
@@ -4591,6 +5068,48 @@ about = "Remove a passkey (for the inline kind, the managed file is deleted too)
 [cli.help._root.tool.passkey.remove.arg.name]
 help = "Passkey name to remove"
 
+[cli.help._root.tool.machine]
+about = "Machines this Tasty can send requests to (`~/.tasty/machines.json`), each reached through a tasty-attach profile. Local file, no IPC"
+
+[cli.help._root.tool.machine.add]
+about = "Register a machine under a name: another machine through a saved tasty-attach profile, or this machine itself with `--this`"
+
+[cli.help._root.tool.machine.add.arg.name]
+help = "Name for the machine: 1-64 characters of lowercase letters, digits, '_' and '-'"
+
+[cli.help._root.tool.machine.add.arg.profile]
+help = "Name of the tasty-attach profile used to reach the machine"
+
+[cli.help._root.tool.machine.add.arg.this]
+help = "Register this machine itself, so that requests sent to the list can also come here. No profile is used"
+
+[cli.help._root.tool.machine.add.arg.labels]
+help = "Label for choosing this machine (repeatable): lowercase letters, digits, '_', '-' and '.'"
+
+[cli.help._root.tool.machine.list]
+about = "Print the registered machines as JSON"
+
+[cli.help._root.tool.machine.remove]
+about = "Remove a machine from the list. The profile is kept"
+
+[cli.help._root.tool.machine.remove.arg.name]
+help = "Name of the machine to remove"
+
+[cli.help._root.tool.machine.status]
+about = "Connect to each machine and print its budget limit and current use as JSON"
+
+[cli.help._root.tool.machine.status.arg.name]
+help = "Name of one machine to ask (default: every registered machine)"
+
+[cli.machine]
+profile_or_this = "Give either --profile <name> or --this."
+added = "Added machine '{}'."
+removed = "Removed machine '{}'."
+not_found = "No machine named '{}'. See `tasty tool machine list`."
+exists = "A machine named '{}' already exists."
+bad_name = "'{}' is not a valid machine name. Use 1-64 characters of lowercase letters, digits, '_' and '-'."
+bad_label = "'{}' is not a valid label. Use 1-64 characters of lowercase letters, digits, '_', '-' and '.'."
+
 [cli.help._root.plugin]
 about = "Manage plugins (list, install, remove, enable, disable, logs)"
 
@@ -4598,14 +5117,14 @@ about = "Manage plugins (list, install, remove, enable, disable, logs)"
 about = "List installed plugins (id, version, enabled, running)"
 
 [cli.help._root.plugin.show]
-about = "Show full manifest, permissions, commands, and runtime state for a plugin"
+about = "Show full manifest, commands, and runtime state for a plugin"
 
 [cli.help._root.plugin.show.arg.id]
 help = "Plugin id"
 
 [cli.help._root.plugin.install]
 about = "Install a plugin from a directory containing tasty-plugin.toml"
-long = "Install a plugin from a directory containing tasty-plugin.toml.\n\nTwo more things happen, and neither is asked about: every permission the manifest declares is granted immediately, and the plugin is enabled and started unless a disabled mark for that id is already on file. Inspect `tasty-plugin.toml` first, or check afterwards with `plugin permissions <id>` and `plugin revoke <id> <permission>`.\n\nA plugin whose signature Tasty cannot check against a trusted key is unverified. It is not installed unless `--allow-unverified` is given, and the refusal explains why. The choice is remembered until the manifest changes or the plugin is removed."
+long = "Install a plugin from a directory containing tasty-plugin.toml.\n\nThe plugin is also enabled and started without asking, unless a disabled mark for that id is already on file. Inspect `tasty-plugin.toml` first.\n\nA plugin whose signature Tasty cannot check against a trusted key is unverified. It is not installed unless `--allow-unverified` is given, and the refusal explains why. The choice is remembered until the manifest changes or the plugin is removed."
 
 [cli.help._root.plugin.install.arg.path]
 help = "Path to plugin directory (must contain tasty-plugin.toml)"
@@ -4625,7 +5144,7 @@ help = "Remove the plugin even if it says it is busy"
 
 [cli.help._root.plugin.upgrade-builtins]
 about = "Re-sync all built-in plugins from the bundle"
-long = "Re-sync all built-in plugins from the bundle.\n\nThe manifest version picks the branch and content decides inside it: a higher bundle version rewrites the whole directory, the same version rewrites only what differs, and an installed version higher than the bundle is skipped without reading content — `--force` is for that last branch. Permissions newly declared by a built-in that changed are granted in the same call."
+long = "Re-sync all built-in plugins from the bundle.\n\nThe manifest version picks the branch and content decides inside it: a higher bundle version rewrites the whole directory, the same version rewrites only what differs, and an installed version higher than the bundle is skipped without reading content — `--force` is for that last branch."
 
 [cli.help._root.plugin.upgrade-builtins.arg.force]
 help = "Overwrite even when installed version >= bundle version"
@@ -4676,30 +5195,6 @@ about = "Diagnose a plugin's manifest — list contributed detectors / handlers 
 
 [cli.help._root.plugin.doctor.arg.id]
 help = "Plugin id (e.g. com.example.foo)"
-
-[cli.help._root.plugin.permissions]
-about = "Show a plugin's manifest permissions and currently granted set"
-
-[cli.help._root.plugin.permissions.arg.id]
-help = "Plugin id"
-
-[cli.help._root.plugin.grant]
-about = "Grant a permission to a plugin (must be declared in its manifest)"
-
-[cli.help._root.plugin.grant.arg.id]
-help = "Plugin id"
-
-[cli.help._root.plugin.grant.arg.permission]
-help = "Permission token (e.g. fs.read, surface.write)"
-
-[cli.help._root.plugin.revoke]
-about = "Revoke a previously-granted permission from a plugin"
-
-[cli.help._root.plugin.revoke.arg.id]
-help = "Plugin id"
-
-[cli.help._root.plugin.revoke.arg.permission]
-help = "Permission token"
 
 [cli.help._root.plugin.grant-agent-permission]
 about = "Grant a temporary permission to an active agent session. Permission lives until TTL expiry or explicit revoke; base permissions (issued at session.issue) are unaffected"
@@ -4840,7 +5335,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.put.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.put.arg.global]
 help = "Alias: `--global` → `global`"
@@ -4882,7 +5377,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.get.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.get.arg.global]
 help = "Alias: `--global` → `global`"
@@ -4906,7 +5401,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.delete.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.delete.arg.global]
 help = "Alias: `--global` → `global`"
@@ -4933,7 +5428,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.exists.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.exists.arg.global]
 help = "Alias: `--global` → `global`"
@@ -4957,7 +5452,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.list.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.list.arg.global]
 help = "Alias: `--global` → `global`"
@@ -4993,7 +5488,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.query.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.query.arg.global]
 help = "Alias: `--global` → `global`"
@@ -5035,7 +5530,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.export.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.export.arg.global]
 help = "Alias: `--global` → `global`"
@@ -5065,7 +5560,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.count.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.count.arg.global]
 help = "Alias: `--global` → `global`"
@@ -5092,7 +5587,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.stats.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.stats.arg.global]
 help = "Alias: `--global` → `global`"
@@ -5120,7 +5615,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.secret.put.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.secret.put.arg.global]
 help = "Alias: `--global` → `global`"
@@ -5162,7 +5657,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.secret.get.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.secret.get.arg.global]
 help = "Alias: `--global` → `global`"
@@ -5186,7 +5681,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.secret.delete.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.secret.delete.arg.global]
 help = "Alias: `--global` → `global`"
@@ -5213,7 +5708,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.secret.exists.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.secret.exists.arg.global]
 help = "Alias: `--global` → `global`"
@@ -5237,7 +5732,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.secret.list.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.secret.list.arg.global]
 help = "Alias: `--global` → `global`"
@@ -5273,7 +5768,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.secret.count.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.secret.count.arg.global]
 help = "Alias: `--global` → `global`"
@@ -5300,7 +5795,7 @@ help = "Alias: `--workspace 7` → `workspace:7`"
 help = "Alias: `--window 42` → `window:42`"
 
 [cli.help._root.memory.secret.stats.arg.account]
-help = "Alias: `--account zilhak` → `account:zilhak`"
+help = "Alias: `--account alice` → `account:alice`"
 
 [cli.help._root.memory.secret.stats.arg.global]
 help = "Alias: `--global` → `global`"
@@ -6149,51 +6644,139 @@ help = "Task id to retry"
 help = "Also reset downstream Skipped/Failed tasks back to Waiting. Refused for typed (contract_version 2) tasks"
 
 [cli.help._root.agent.task-graph]
-about = "Output the task DAG as JSON or Graphviz dot"
+about = "Output the task DAG as a parent ID table, JSON or Graphviz dot"
 
 [cli.help._root.agent.task-graph.arg.workspace_id]
 help = "Workspace id (focus-independent — required)"
 
 [cli.help._root.agent.task-graph.arg.format]
-help = "Format: json | dot. Default: json"
+help = "Format: table | json | dot. Default: table (parent ID table). The table lists every edge source as a parent; use json or dot to see edge kinds"
 
-[cli.help._root.agent.dag-list]
-about = "List every registered DAG. A DAG is derived, not stored: tasks tagged with the same `metadata.dag` string form one explicit group, and the rest are grouped by weak connectivity (`depends_on` / `Fallback.task` / `Reduce.inputs` / `metadata.fallback_of` / v2 `bindings` / v2 `transitions`). Omit `--workspace` to scan every live workspace"
+[cli.help._root.agent.workflow-list]
+about = "List the workflows of the registered tasks, in three kinds. The tasks of a stored workflow run (`workflow-submit`) form one `run` entry. Of the rest, tasks tagged with the same `metadata.workflow` string form one `keyed` group, and the remaining tasks form `connected` groups by weak connectivity (`depends_on` / `Fallback.task` / `Reduce.inputs` / `metadata.fallback_of` / v2 `bindings` / v2 `transitions`). Only runs are stored; the other two are derived. Omit `--workspace` to scan every live workspace"
 
-[cli.help._root.agent.dag-list.arg.workspace_id]
+[cli.help._root.agent.workflow-list.arg.workspace_id]
 help = "Restrict to one workspace. Omitted = every live workspace"
 
-[cli.help._root.agent.dag-list.arg.include_tasks]
-help = "Also include each DAG's task id list (`task_ids`)"
+[cli.help._root.agent.workflow-list.arg.include_tasks]
+help = "Also include each workflow's task id list (`task_ids`)"
 
-[cli.help._root.agent.dag-get]
-about = "Output one DAG (as listed by `dag-list`) as JSON or Graphviz dot — the same node/edge shape as `task-graph`, restricted to that DAG"
+[cli.help._root.agent.workflow-list.arg.request_key]
+help = "List only the workflow runs submitted with this request key (`workflow-submit --request-key`)"
 
-[cli.help._root.agent.dag-get.arg.id]
-help = "DAG id from `dag-list` (`d:<metadata.dag>` or `c:<root task id>`)"
+[cli.help._root.agent.workflow-get]
+about = "Output one workflow (as listed by `workflow-list`) as a parent ID table, JSON or Graphviz dot — the same node/edge shape as `task-graph`, restricted to that workflow. For a stored run (`w:<run id>`) the table output starts with a table of its jobs"
 
-[cli.help._root.agent.dag-get.arg.workspace_id]
+[cli.help._root.agent.workflow-get.arg.id]
+help = "Workflow id from `workflow-list` (`m:<metadata.workflow>` or `c:<root task id>`), or a stored run `w:<run id>`, whose answer adds the job layer (`run`)"
+
+[cli.help._root.agent.workflow-get.arg.workspace_id]
 help = "Restrict the lookup to one workspace. Explicit ids are user-chosen, so two workspaces can carry the same one; pass this to disambiguate"
 
-[cli.help._root.agent.dag-get.arg.format]
-help = "Format: json | dot. Default: json"
+[cli.help._root.agent.workflow-get.arg.format]
+help = "Format: table | json | dot. Default: table (parent ID table). The table lists every edge source as a parent; use json or dot to see edge kinds"
 
-[cli.help._root.agent.dag-report]
-about = "Output a DAG's report: for each task, the automatic part projected from its stored state and the custom notes of every attempt. Standard output and error are left out unless `--include-raw` is given"
+[cli.help._root.agent.workflow-submit]
+about = "Submit a stored workflow run: jobs, each one task graph, that open when the jobs they need have finished and their start condition holds"
+long = "Submit a stored workflow run: jobs, each one task graph, that open when the jobs they need have finished and their start condition holds.\n\nThe whole run is validated first and stored in one atomic write; a run that fails validation stores nothing. Root jobs open right after the run is stored. Run and agent commands without a `workspace_id` get `--workspace`, as in `task-graph-submit`."
 
-[cli.help._root.agent.dag-report.arg.dag]
-help = "DAG id from `dag-list` (`d:<metadata.dag>` or `c:<root task id>`)"
+[cli.help._root.agent.workflow-submit.arg.workspace_id]
+help = "Workspace id (focus-independent — required)"
 
-[cli.help._root.agent.dag-report.arg.workspace_id]
+[cli.help._root.agent.workflow-submit.arg.file]
+help = "Workflow JSON file, or `-` to read standard input"
+
+[cli.help._root.agent.workflow-submit.arg.request_key]
+help = "Request key sent with the submission. Sending the same key again returns the first answer instead of a second run, and the run keeps the key so `workflow-list --request-key` finds it later. Omitted = a new key for this call"
+
+[cli.help._root.agent.workflow-submit.arg.inputs]
+help = "A workflow input as `NAME=VALUE`; the value is sent as a string. Repeat for more inputs. The workflow declares its inputs under `inputs` and tasks read them with a `from_input` binding"
+
+[cli.help._root.agent.workflow-submit.arg.json_inputs]
+help = "A workflow input as `NAME=JSON`, for values that are not strings (numbers, booleans, lists, objects). Repeat for more inputs"
+
+[cli.help._root.agent.workflow-submit.arg.file_inputs]
+help = "A workflow input as `NAME=PATH`; the text of the file is sent as a string. The file is read when the command runs and must be UTF-8. Repeat for more inputs"
+
+[cli.help._root.agent.workflow-submit.arg.task]
+help = "Run only this task, one the workflow declares under `tasks`. Its input fields are filled from `--input`, `--input-file` and `--input-json`; the jobs of the workflow do not run"
+
+[cli.help._root.agent.workflow-run]
+about = "Run a saved workflow definition. Works like `workflow-submit` with the file that `workflow-def-save` stored"
+
+[cli.help._root.agent.workflow-run.arg.workspace_id]
+help = "Workspace id (focus-independent — required)"
+
+[cli.help._root.agent.workflow-run.arg.definition]
+help = "Saved definition as `NAME` or `NAME@VERSION`. Without a version the most recently saved one runs"
+
+[cli.help._root.agent.workflow-run.arg.request_key]
+help = "Request key sent with the submission, as in `workflow-submit`"
+
+[cli.help._root.agent.workflow-run.arg.inputs]
+help = "A workflow input as `NAME=VALUE`; the value is sent as a string. Repeat for more inputs"
+
+[cli.help._root.agent.workflow-run.arg.json_inputs]
+help = "A workflow input as `NAME=JSON`, for values that are not strings. Repeat for more inputs"
+
+[cli.help._root.agent.workflow-run.arg.file_inputs]
+help = "A workflow input as `NAME=PATH`; the text of the file is sent as a string. The file is read when the command runs and must be UTF-8. Repeat for more inputs"
+
+[cli.help._root.agent.workflow-run.arg.task]
+help = "Run only this task, one the definition declares under `tasks`"
+
+[cli.help._root.agent.workflow-def-save]
+about = "Save a workflow definition file under a name and version so it can be run later with `workflow-run`. Definitions are kept as files in the `workflows` folder of the Tasty data directory; saving the same name and version again replaces it"
+
+[cli.help._root.agent.workflow-def-save.arg.file]
+help = "Workflow JSON file, or `-` to read standard input"
+
+[cli.help._root.agent.workflow-def-save.arg.name]
+help = "Name to save under (lowercase letters, digits, `_`, `-`). Omitted = the `name` of the definition"
+
+[cli.help._root.agent.workflow-def-save.arg.save_version]
+help = "Version to save as. Omitted = the `version` of the definition, or `1` when it has none"
+
+[cli.help._root.agent.workflow-def-list]
+about = "List the saved workflow definitions with their versions and files"
+
+[cli.help._root.agent.workflow-def-delete]
+about = "Delete a saved workflow definition"
+
+[cli.help._root.agent.workflow-def-delete.arg.definition]
+help = "Saved definition as `NAME@VERSION`, or `NAME` together with `--all`"
+
+[cli.help._root.agent.workflow-def-delete.arg.all]
+help = "Delete every saved version of the name"
+
+[cli.help._root.agent.workflow-delete]
+about = "Delete a finished workflow run as a whole: its tasks, job records and run record. Tasks of a run cannot be deleted one by one"
+
+[cli.help._root.agent.workflow-delete.arg.workspace_id]
+help = "Workspace id (focus-independent — required)"
+
+[cli.help._root.agent.workflow-delete.arg.run_id]
+help = "Run id (`w-<ms>-<seq>`, or the workflow id `w:<run id>`)"
+
+[cli.help._root.agent.workflow-delete.arg.dry_run]
+help = "Report what would be deleted. Nothing is deleted"
+
+[cli.help._root.agent.workflow-report]
+about = "Output a workflow's report: for each task, the automatic part projected from its stored state and the custom notes of every attempt. Standard output and error are left out unless `--include-raw` is given"
+
+[cli.help._root.agent.workflow-report.arg.workflow]
+help = "Workflow id from `workflow-list` (`m:<metadata.workflow>` or `c:<root task id>`)"
+
+[cli.help._root.agent.workflow-report.arg.workspace_id]
 help = "Restrict the lookup to one workspace. Omitted = every live workspace"
 
-[cli.help._root.agent.dag-report.arg.task]
+[cli.help._root.agent.workflow-report.arg.task]
 help = "Only this task"
 
-[cli.help._root.agent.dag-report.arg.attempt]
+[cli.help._root.agent.workflow-report.arg.attempt]
 help = "Only this attempt of `--task`. An attempt closed by a retry shows the automatic part saved once at that retry (null for an attempt closed before this was saved)"
 
-[cli.help._root.agent.dag-report.arg.include_raw]
+[cli.help._root.agent.workflow-report.arg.include_raw]
 help = "Include the stored standard output and error"
 
 [cli.help._root.agent.report]
@@ -6213,7 +6796,7 @@ about = "Print how to write report notes"
 
 [cli.help._root.agent.task-run]
 about = "Start, stop, or inspect a workspace runner. Starting it twice is idempotent. The host restores saved state at startup but leaves runners stopped"
-long = "Start, stop, or inspect a workspace runner. Starting it twice is idempotent. The host restores saved state at startup but leaves runners stopped.\n\nStopping a runner stops completion checks, not its dispatched processes. Their tasks remain Running. The exception is a running postprocess: it is ended and recorded as cancelled, and its task fails when the runner starts again. Starting again restores handles and checks whether processes are alive or have a saved exit result."
+long = "Start, stop, or inspect a workspace runner. Starting it twice is idempotent. The host restores saved state at startup but leaves runners stopped.\n\nStopping a runner stops completion checks, not its dispatched processes. Their tasks remain Running. The exception is a running postprocess: it is ended and recorded as cancelled, and its task fails when the runner starts again. Starting again restores handles and checks whether processes are alive or have a saved exit result.\n\nStop returns at once. After it, the runner sends no Ready task it has not sent yet. A dispatch, poll, or postprocess cleanup already in progress can keep the runner alive, so there is no upper bound on how long it takes to end. Until it ends, the runner state reads stopping and start does not begin a new runner. Check with the status action until it reads stopped."
 
 [cli.help._root.agent.task-run.arg.workspace_id]
 help = "Workspace id whose runner is being controlled (focus-independent — required)"
@@ -6262,6 +6845,60 @@ help = "Attempt token the instruction named; a submission with another token is 
 
 [cli.help._root.agent.task-submit.arg.output]
 help = "Result JSON. Accepts inline JSON or `@path/to/file.json`"
+
+[cli.help._root.agent.task-answer]
+about = "Answer a task's open input wait. A `human_input` task finishes with the answer as its output. `task-get` shows the open wait, its id and the choices. A wait takes one answer; a second one is rejected with the recorded answer"
+
+[cli.help._root.agent.task-answer.arg.workspace_id]
+help = "Workspace id (focus-independent — required)"
+
+[cli.help._root.agent.task-answer.arg.id]
+help = "Task id"
+
+[cli.help._root.agent.task-answer.arg.wait_id]
+help = "Wait id shown by `task-get` (`<attempt>.<n>`); an answer to another wait is rejected"
+
+[cli.help._root.agent.task-answer.arg.choice]
+help = "Key of the chosen choice, for a wait that lists choices"
+
+[cli.help._root.agent.task-answer.arg.comment]
+help = "Comment recorded with the choice"
+
+[cli.help._root.agent.task-answer.arg.answer]
+help = "Answer JSON, for a wait without choices. Accepts inline JSON or `@path/to/file.json`"
+
+[cli.help._root.agent.task-answer.arg.text]
+help = "Answer as plain text (a JSON string), for a wait without choices"
+
+[cli.help._root.agent.task-await-input]
+about = "Open an input wait from inside a running task and, with `--wait`, block until someone answers it. The task runner gives a `run` task the address in `TASTY_TASK_INPUT`. With `--wait` the answer is written to standard output as JSON and the exit code is 0; if the wait closes without an answer the reason is written to standard error and the exit code is 3. An agent task names its attempt with `--workspace`, `--id`, `--attempt-id` and `--token` from its instruction instead, ends its turn, and gets the answer as its next prompt"
+
+[cli.help._root.agent.task-await-input.arg.address]
+help = "Input address (`TASTY_TASK_INPUT` value). Omitted = read it from the environment"
+
+[cli.help._root.agent.task-await-input.arg.workspace_id]
+help = "Workspace id of the agent task (agent tasks only)"
+
+[cli.help._root.agent.task-await-input.arg.id]
+help = "Agent task id (agent tasks only)"
+
+[cli.help._root.agent.task-await-input.arg.attempt_id]
+help = "Attempt id the instruction named (agent tasks only)"
+
+[cli.help._root.agent.task-await-input.arg.token]
+help = "Attempt token the instruction named (agent tasks only)"
+
+[cli.help._root.agent.task-await-input.arg.prompt]
+help = "What the answerer is asked"
+
+[cli.help._root.agent.task-await-input.arg.choices]
+help = "A choice the answer must be one of, as `KEY` or `KEY=LABEL`. Repeat for each choice; without any the wait takes a free-form answer"
+
+[cli.help._root.agent.task-await-input.arg.timeout_ms]
+help = "Fail the task with `input_timeout` when no answer arrives within this many milliseconds"
+
+[cli.help._root.agent.task-await-input.arg.wait]
+help = "Block until the wait closes (`run` tasks; an agent task gets the answer as a prompt)"
 
 [cli.help._root.agent.task-delete]
 about = "Delete a task. Rejected by default if other tasks still reference it (depends_on / on_failure.fallback.task / reduce.inputs) — the referencing task IDs are returned. `Running` tasks are always rejected regardless of `--cascade`/`--force` (cancel first)"
@@ -6418,6 +7055,65 @@ help = "Workspace id (focus-independent — required)"
 [cli.help._root.agent.semaphore-delete.arg.name]
 help = "Semaphore name to delete"
 
+[cli.help._root.agent.budget-reserve]
+about = "Reserve CPU and memory from this machine's budget for work outside Tasty"
+long = "Reserve CPU and memory from this machine's budget for work outside Tasty.\n\nPrints the reservation as JSON. Without `--wait` the call returns at once with `state` waiting or granted. With `--wait` it keeps asking until the reservation is granted and prints it; a request larger than the whole budget ends at once with exit code 1. The reservation stays after the command ends: it belongs to `--owner-pid` (by default the process that ran this command) or lasts `--ttl-ms`, and `budget-release` returns it. Without a budget every reservation is granted at once."
+
+[cli.help._root.agent.budget-reserve.arg.cpu]
+help = "CPU amount: cores (\"2\", \"0.5\") or millicores (\"500m\")"
+
+[cli.help._root.agent.budget-reserve.arg.memory]
+help = "Memory amount: an integer with Ki, Mi, Gi or Ti, or plain bytes"
+
+[cli.help._root.agent.budget-reserve.arg.holder]
+help = "Who holds the reservation, shown by `budget-list`"
+
+[cli.help._root.agent.budget-reserve.arg.owner_pid]
+help = "Process that owns the reservation. When it ends the reservation is returned. Defaults to the process that ran this command"
+
+[cli.help._root.agent.budget-reserve.arg.ttl_ms]
+help = "Return the reservation after this many milliseconds"
+
+[cli.help._root.agent.budget-reserve.arg.wait]
+help = "Wait until the reservation is granted"
+
+[cli.help._root.agent.budget-get]
+about = "Show one budget reservation and why it waits"
+
+[cli.help._root.agent.budget-get.arg.id]
+help = "Reservation id, as printed by `budget-reserve`"
+
+[cli.help._root.agent.budget-release]
+about = "Return a budget reservation. An id that is already returned does nothing"
+
+[cli.help._root.agent.budget-release.arg.id]
+help = "Reservation id, as printed by `budget-reserve`"
+
+[cli.help._root.agent.budget-list]
+about = "Show this machine's budget, what is in use and every waiting or granted entry"
+
+[cli.help._root.agent.budget-set]
+about = "Set this machine's budget (the `agent.budget_*` settings)"
+long = "Set this machine's budget (the `agent.budget_*` settings).\n\nEach axis is set on its own; an axis without a value has no limit, which is the default. Values round down to millicores and MiB."
+
+[cli.help._root.agent.budget-set.arg.cpu]
+help = "CPU budget: cores (\"8\", \"0.5\") or millicores (\"500m\")"
+
+[cli.help._root.agent.budget-set.arg.memory]
+help = "Memory budget: an integer with Ki, Mi, Gi or Ti, or plain bytes"
+
+[cli.help._root.agent.budget-set.arg.clear_cpu]
+help = "Remove the CPU budget (no CPU limit)"
+
+[cli.help._root.agent.budget-set.arg.clear_memory]
+help = "Remove the memory budget (no memory limit)"
+
+[cli.help._root.agent.budget-set.arg.clear]
+help = "Remove both axes (no limit)"
+
+[cli.help._root.agent.budget-set.arg.session]
+help = "Set what one session of this kind (a provider such as \"claude\" or \"codex\") takes in the ledger instead of the machine budget. The values round up; a cleared axis is 0"
+
 [cli.help._root.agent.lease-acquire]
 about = "Acquire a lease on an arbitrary resource (advisory, cooperative)"
 long = "Acquire a lease on an arbitrary resource (advisory, cooperative).\n\nWhether you got it is not the exit code. `--mode fail` turns a conflict into an error, but `--mode block` succeeds and reports `acquired: false` with the current holder — read that field. Nothing enforces the lease either: it is a marker the participants agree to read.\n\nWithout `--ttl-ms` the lease never expires and only `lease-release` with the same holder id frees it, so a holder that dies keeps the resource. The restart cleanup does not cover that case — it only releases leases a running task holds under its own task id."
@@ -6527,7 +7223,7 @@ help = "Path to dispatch"
 help = "Detection depth: `cheap` (extension, filename glob, directory check) or `deep` (also inspect contents). Ignored when the origin surface belongs to a mirror workspace: the path is a remote file, so only the extension and filename glob are checked. The response still echoes the requested depth"
 
 [cli.help._root.file-handler.dispatch.arg.origin_surface]
-help = "Add the resulting surface as a tab of this surface's pane instead of the focused pane"
+help = "Add the resulting surface as a tab of this surface's pane instead of the focused pane. Without it, a tab handler that cannot open in the focused pane (for example no workspace, or a local file while a mirror workspace is active) opens in a new local workspace instead"
 
 [cli.help._root.file-handler.dispatch.arg.ignore_size_limit]
 help = "Skip the large-file confirmation popup and open immediately"
@@ -6601,7 +7297,7 @@ about = "Reload `~/.tasty/hook-handlers.toml` (user source only; host/plugin una
 
 [cli.help._root.hook-handler.dispatch]
 about = "Manually fire a registered hook handler by id (test / automation entry point)"
-long = "Manually fire a registered hook handler by id (test / automation entry point).\n\nFor an IpcSequence handler, `--body`/`--header`/`--query` fill its `${body.x}`/`${header.x}`/`${query.x}` value slots. Prints the acceptance (with a `run` number) on one line, then waits for the final result and prints it on a second line: `state` is `succeeded`, `partial`, `failed` or `unknown`, `result` says what happened and `steps` lists each step. A shell command handler succeeds once its process starts; `exit_code` is filled once it exits and is not judged. Exits with code 1 unless the final state is `succeeded`."
+long = "Manually fire a registered hook handler by id (test / automation entry point).\n\nFor an IpcSequence handler, `--body`/`--header`/`--query` fill its `${body.x}`/`${header.x}`/`${query.x}` value slots. Prints the acceptance (with a `run` number) on one line, then waits for the final result and prints it on a second line: `state` is `succeeded`, `partial`, `failed` or `unknown`, `result` says what happened and `steps` lists each step. A shell command handler succeeds once its process starts; `exit_code` is filled once it exits and is not judged. Exits with code 1 unless the final state is `succeeded`. If the queue that runs the handler is already full (shell commands share one executor queue with surface and global hooks) or its worker thread cannot be started, the dispatch is refused with an error and nothing runs."
 
 [cli.help._root.hook-handler.dispatch.arg.id]
 help = "Hook handler id to fire (e.g. `host/notify`, `user/wh-...`)"
@@ -6832,6 +7528,9 @@ help = "Save the listener port (1-65535). Applies from the next start"
 [cli.help._root.port]
 about = "Print this instance's IPC port to stdout (first step of the auto remote port-discovery chain, `ssh host tasty port`). Reads the port file only — no IPC"
 
+[cli.help._root.port.arg.record]
+help = "Print the connection record (one JSON line with the port, token and instance ID) instead of just the port number"
+
 [cli.help._root.screenshot]
 about = "Capture a screenshot to a PNG file (focus-independent)"
 long = "Capture a screenshot to a PNG file (focus-independent).\n\nWith `--surface`, captures that terminal surface via an offscreen render at its own grid size — works for background tabs/workspaces and never changes focus or the visible frame. Otherwise captures a whole window: `--window` selects it by ID (see `list windows`); if omitted and only one window is open, that one is used.\n\nAn explicit `--window` may name a window that `list windows` does not show, such as the settings or plugins modal. Only the automatic (no `--window`) choice is limited to main windows, and it never falls back to whichever window happens to be focused."
@@ -6873,10 +7572,11 @@ plugins = "Plugin commands:"
 other = "Other commands:"
 internal = "Internal integration (called by hooks and helpers; not for direct use):"
 plugin_commands = "Commands:"
-agent_tasks = "Tasks and DAGs:"
+agent_tasks = "Tasks and workflows:"
 agent_sync = "Barriers and semaphores:"
 agent_lease = "Leases:"
 agent_rate_limit = "Rate limits:"
+agent_budget = "Machine budget:"
 
 [cli.help_start]
 title = "Getting started:"
@@ -6945,7 +7645,9 @@ tab_title_fallback = "Shell"
 recovery_unresolved = "Resource recovery is unresolved."
 
 [keys]
-os_key_name = "Write Win, Super and Option as `option`, and Cmd as `alt`."
+os_key_name = "Write Alt as `alt` and Win/Super as `extra`."
+os_key_name_macos_cmd_alt = "Write Cmd as `alt` and Option as `extra`."
+os_key_name_macos_option_alt = "Write Option as `alt` and Cmd as `extra`."
 
 [keys.os_reserved]
 windows = "Windows may use {} itself, so Tasty might not receive it."
@@ -7026,6 +7728,7 @@ input = "Input"
 folder = "Folder query"
 markdown = "Document query"
 git = "Git query"
+copy = "Copying to clipboard"
 new_tab = "New tab"
 one = "Waiting for response"
 many = "Waiting for {} responses"
@@ -7041,6 +7744,11 @@ auto_disabled_title = "Plugin '{}' was turned off"
 auto_disabled_body = "It failed to start {} times in a row, so Tasty stopped starting it until you turn it on again. Last error: {}. See tasty plugin logs {} for details."
 reserved_id_title = "Plugin '{}' was not registered"
 reserved_id_body = "Its id uses the com.tasty. prefix, which is reserved for official Tasty plugins. Remove it from Plugins › Attention."
+settings_changed_title = "Plugin '{}' settings were changed"
+settings_changed_body = "Tasty replaced values the plugin can't use:\n{}"
+settings_changed_item = "{}: {} → {}"
+settings_mismatch_title = "Plugin '{}' settings don't match"
+settings_mismatch_body = "{}\nThe plugin runs with these values. Change them in Settings."
 
 
 [notice]
@@ -7120,7 +7828,7 @@ stop = "Stop"
 receiving = "Receiving remote files…"
 paused = "Paused — answer the notice above"
 macos_http = "Remote web pages can’t be shown on this macOS version."
-macos_http_sub = "Requires macOS 14 or later."
+macos_http_sub = "A newer version of macOS is required."
 disconnected_sub = "Reconnect to load this page."
 skipped = "{} skipped"
 waiting = "+{} more waiting"
@@ -7180,3 +7888,226 @@ caption = "The period calls are counted over. Default 60."
 label = "Calls in window:"
 unit = "calls"
 caption = "Calls within the window that count as a burst. Default 1000."
+
+[remote.row.reason]
+chain = "Workspace {} is a mirror from another machine. A mirror cannot be mirrored again."
+profile_missing = "Profile {} no longer exists. It may have been renamed or deleted."
+workspace_missing = "Workspace {} no longer exists on the remote Tasty."
+occupied = "Another client holds workspace {}. It cannot be taken over from here."
+endpoint = "Could not prepare the local tunnel endpoint for profile {}."
+self = "Profile {} points at this Tasty, so it was not connected."
+target_changed = "Profile {} now points at a different Tasty than when the list was opened, so it was not connected. Reopen the list and choose again."
+incompatible = "Profile {} points at a Tasty incompatible with this one, so it was not connected."
+
+[child_graph]
+tools_menu_item = "Open child graph"
+surface_menu_item = "Open child graph"
+kind_name = "Child graph"
+title = "Child graph"
+show_full_tree = "Show full tree"
+base_label = "Base surface"
+base_badge = "Base"
+base_empty = "No terminal surfaces"
+picker.search = "Filter surfaces…"
+picker.no_match = "No matching surfaces"
+picker.window = "Window {}"
+picker.this_window = "This window"
+picker.pane = "Pane {}"
+state.active = "Working"
+state.idle = "Idle"
+state.needs_input = "Needs input"
+state.stale = "Possibly hung"
+state.exited = "Exited"
+state.unknown = "Unknown"
+confidence.confirmed = "Hook confirmed"
+confidence.reported = "Agent reported"
+confidence.heuristic = "Inferred"
+confidence.unobserved = "No signal yet"
+card.external = "External key"
+card.not_attached = "Not mirrored"
+drawer.role = "Role"
+drawer.evidence = "State evidence"
+drawer.surface_id = "Surface ID"
+drawer.cwd = "Working directory"
+drawer.last_report = "Last state report"
+drawer.workspace = "Workspace"
+drawer.attach_profile = "Attach profile"
+drawer.via = "Reached through"
+drawer.last_reached = "Last surface reached"
+drawer.next_try = "Next try"
+drawer.points_back_to = "Loop target"
+drawer.external_key = "External key"
+drawer.external_note = "This key does not identify a surface you can open."
+drawer.read_only_note = "This remote workspace is not mirrored here; you can view details but cannot open the surface from this computer."
+drawer.summary_note = "Details received from {} may be out of date. The graph omits surfaces above this parent."
+drawer.summary_note_no_host = "Details received from the remote host may be out of date. The graph omits surfaces above this parent."
+drawer.last_known_state = "Last known state"
+drawer.summary_received = "Last received"
+drawer.view_workflow = "View workflow"
+drawer.view_workflows = "View workflows ({})"
+drawer.set_base = "Set as base"
+back = "Back to child graph"
+workflow_list_title = "Workflows created by {}"
+empty.none = "No parent or children"
+empty.none_hint = "Children appear when an agent starts one, for example with `tasty claude spawn`."
+empty.base_closed = "Base surface closed"
+reconnect_unavailable = "Reconnect is unavailable because this mirror has no saved remote workspace row."
+reconnect_failed.unreachable_no_host = "Reconnect failed. Remote Tasty could not be reached."
+reconnect_failed.surface_gone_no_host = "Reconnect failed. Base surface {} is no longer in its remote workspace."
+reconnect_failed.held_no_host = "Reconnect failed. Another client holds base surface {} on the remote host."
+remote_restarted = "After Tasty on {} restarted, the graph returned to the restored base surface {}."
+remote_restarted_no_host = "After remote Tasty restarted, the graph returned to the restored base surface {}."
+gap.disconnected = "Disconnected"
+gap.disconnected_note = "This link lost its connection, so the rest of the chain stays hidden until the connection is restored."
+gap.timeout = "No response"
+gap.timeout_note = "The remote host did not respond, so Tasty will retry on the next refresh."
+gap.timeout_note_hop = "The remote host did not respond about this parent. Press Refresh to check again."
+gap.timeout_note_hop_window = "The remote host did not respond about this parent. Open the child graph again to check again."
+gap.unsupported = "No graph support"
+gap.unsupported_note = "Tasty on that host is too old to answer graph queries, so update it there to see the rest of the chain."
+gap.unsupported_note_hop = "Tasty on that host is too old to send details of this parent. Update it there to show this parent here."
+gap.refused = "Access denied"
+gap.refused_note = "That host refused to show this part of the graph to this client."
+gap.limit = "More beyond limit"
+gap.limit_note = "The chain continues past Tasty’s depth or host count limit, so the rest is omitted."
+gap.unverified = "Parent unverified"
+gap.unverified_note = "Tasty cannot verify this parent link (it may come from a different host or have a malformed key), so it skips the link."
+gap.gone = "Surface gone"
+gap.gone_note = "The surface at this end was closed or no longer exists on the remote host."
+gap.pending = "Checking…"
+gap.pending_note = "Tasty is still querying the remote host about this link, as it does just after a remote spawn."
+gap.cycle = "Parent loop"
+gap.cycle_note = "Following the parent links unexpectedly returns to a surface already in this graph, so traversal stops here."
+zoom.direction_fixed = "This graph always flows left to right."
+reconnect = "Reconnect"
+reconnecting = "Reconnecting…"
+
+[remote.row.state]
+connecting = "connecting"
+not_connected = "not connected"
+
+[remote.row.popup]
+connect = "Connect"
+profile = "Profile"
+remote_workspace = "Remote workspace"
+connecting = "Connecting…"
+lost_title = "Connection lost"
+lost_body = "Tasty will keep trying to reconnect for up to {} s."
+gave_up_title = "Reconnection timed out"
+gave_up_body = "Stopped trying to reconnect after {} s."
+user_title = "Disconnected"
+user_body_stay = "You disconnected this workspace. It stays disconnected until you reconnect."
+server_body = "The remote Tasty disconnected this workspace. It stays disconnected until you reconnect."
+held_body = "The remote Tasty disconnected this Tasty from this remote workspace. This workspace will not connect automatically until you connect it."
+idle_title = "Not connected"
+failed_title = "Connection failed"
+closed_title = "Remote workspace closed"
+
+[remote.row.menu]
+disconnect = "Disconnect"
+close_local = "Close locally"
+close_remote = "Close remote workspace…"
+
+[remote.row.close_remote]
+title = "Close remote workspace {}?"
+body = "The workspace and all its processes will end on the remote Tasty for profile {}. This cannot be undone."
+last = "Closing the last tab also closes the workspace on the remote Tasty."
+confirm = "Close remote workspace"
+
+[notify]
+queue_waiting = "surface {0}: {1} queued message(s), latest from surface {2}. Read with: tasty read queue --surface {0}"
+
+[settings.child_graph]
+show_full_tree = "Show full tree"
+show_full_tree_desc = "Sets the initial full tree checkbox state in new child graph popups and surfaces (off by default); changing the checkbox in an open graph affects only that graph."
+
+[graph]
+remote_unsupported_hint_no_host = "Update remote Tasty to view graphs."
+
+[screenshot_region]
+hint_idle = "Drag to select an area of the picture."
+hint_dragging = "Release to copy this area."
+
+[setup]
+step_language = "Language"
+step_appearance = "Appearance"
+step_keybindings = "Keybindings"
+step_shell = "Shell"
+step_cli = "Command line"
+step_plugins = "Plugins"
+step_finish = "Finish"
+language_title = "Choose a language"
+language_sub = "Menus and messages switch languages immediately. Your choice is saved when you finish setup."
+appearance_title = "Choose a theme and font"
+appearance_sub = "You can change these later in Settings › Appearance."
+theme_label = "Theme"
+font_label = "Font"
+size_label = "Size"
+preview_label = "Preview"
+keybindings_title = "Choose a keybinding preset"
+keybindings_sub = "A preset sets all shortcuts at once. You can change individual shortcuts later in Settings › Keybindings."
+shell_integration_on = "Shell integration is enabled for {}."
+shell_integration_pending = "Shell integration for {} turns on when your first terminal starts."
+shell_integration_none = "Tasty has no shell integration for {}. Hooks that wait for a command to finish won't run."
+cli_title = "Use tasty from a terminal"
+cli_sub = "Scripts and agents run the tasty command. You can add it to your PATH here."
+cli_ready = "The tasty command is ready."
+cli_link_plan = "Setup will create the link below."
+cli_create_link = "Create link"
+cli_dir_not_on_path = "The link is in place. Your PATH is missing {}."
+cli_rc_plan = "Setup will add the line below to the end of {}."
+cli_add_line = "Add line"
+cli_rc_unobserved = "Added the line to {}. Shells you open from now on will find tasty."
+cli_other_first = "Another copy of tasty comes first on your PATH."
+cli_other_first_note = "Typing tasty runs that copy. Setup preserves your PATH order."
+cli_conflict = "A file or link already exists at {}. Setup will keep it in place."
+cli_broken_link = "{} points to a file that no longer exists. Remove the link and check again."
+cli_check_again = "Check again"
+cli_failed = "Could not set up the tasty command. {}"
+cli_path_plan = "Setup will add the folder below to the end of your user Path."
+cli_add_to_path = "Add to Path"
+cli_path_unobserved = "Added the folder to your user Path. Terminals you open from now on will find tasty."
+cli_msi = "The Windows installer manages this copy, so setup leaves PATH as is. Run the installer again with its PATH option, or add the folder below to PATH yourself."
+cli_unknown_source = "Setup can't determine how this copy was installed, so it leaves PATH as is. To use tasty from a terminal, add the folder below to PATH yourself."
+effect_kept = "Done. This change is kept even if you cancel setup."
+plugins_title = "Install bundled plugins"
+plugins_sub = "These plugins come with Tasty. Clear the ones you don't want."
+plugins_select_all = "Select all"
+plugins_selected = "{} selected"
+plugins_install = "Install"
+plugins_skip = "Skip"
+plugins_nothing = "Nothing to install."
+plugin_certified = "Certified"
+plugin_uncertified = "Uncertified"
+plugin_uncertified_note = "Tasty can't verify how this plugin was built."
+plugin_installed = "Installed"
+plugins_installed_note = "Installed plugins start when you finish setup. They stay installed if you cancel."
+review_title = "{} settings"
+review_sub = "Check these settings before the plugin first runs. You can change them later in Settings."
+finish_title = "Review and finish"
+finish_sub = "Your settings are saved when you finish."
+summary_cli_ready = "Ready"
+summary_cli_not_set = "Not set up"
+summary_installed = "{} installed"
+summary_skipped = "{} skipped"
+install_later = "To install them later, open Plugins in the sidebar."
+saving = "Saving…"
+save_failed = "Could not save settings. {}"
+back = "Back"
+next = "Next"
+quit = "Quit"
+cancel = "Cancel"
+finish = "Finish"
+start = "Start Tasty"
+try_again = "Try again"
+tools_menu_item = "Setup…"
+settings_label = "First-run setup:"
+settings_button = "Run setup again"
+
+[plugin_auth]
+needs_confirm = "Your system will ask you to confirm."
+waiting = "Waiting for system confirmation…"
+installing = "Installing…"
+canceled = "Confirmation canceled."
+failed = "System confirmation failed. {}"
+unavailable = "Your system has no authentication method available. {}"

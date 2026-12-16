@@ -40,7 +40,7 @@ rename의 새 파일은 원본의 owner·mode·ACL을 payload 쓰기 전에 복�
 
 **PresetView**(`View` + `sealed::Sealed` 직접 구현, modeless, 종류별 1 인스턴스 — [hierarchy](../../concepts/hierarchy.md))는 L1 scope 탭(Workspace/Tab/Pane) 아래 2-depth list→detail 본문이다:
 
-- **좌측 리스트**(196px): 현재 scope 의 저장된 preset 목록. row = 이름 + mono subtitle(workspace 는 저장된 subtitle, 없으면 pane/tab 개수 / tab·pane 은 surface·tab 개수). 선택 row 는 `surface-active` 채움 + 2px accent 좌측 bar. 헤더에 `N presets` + New preset(`+`) 버튼(현재 레이아웃 capture 가 아니라 terminal 1개짜리 최소 preset 생성 — 본문 capture 경로는 컨텍스트 메뉴 저장이 담당). 빈 scope → "저장된 프리셋이 없습니다.".
+- **좌측 리스트**(196px): 현재 scope 의 저장된 preset 목록. row = 이름 + 라벨 글꼴 subtitle(workspace 는 저장된 subtitle, 없으면 pane/tab 개수 / tab·pane 은 surface·tab 개수). 선택 row 는 `surface-active` 채움 + 2px accent 좌측 bar. 헤더에 `N presets` + New preset(`+`) 버튼(현재 레이아웃 capture 가 아니라 terminal 1개짜리 최소 preset 생성 — 본문 capture 경로는 컨텍스트 메뉴 저장이 담당). 빈 scope → "저장된 프리셋이 없습니다.".
 - **우측 detail**: 44px 툴바(좌: preset 이름+subtitle / 우: rename·duplicate·delete 아이콘 + Edit 버튼) 위에 선택 preset 의 **데모 레이아웃 미리보기**(상위 pane split = 카드+gap, 하위 surface split = hairline, leaf = kind 아이콘 + kind명 + 값 요약, mini-tab 클릭 전환 — 구조·구성만, 라이브 내용 렌더 없음). 툴바 rename·duplicate·delete는 파일 명령을 접수한다(rename은 인라인 입력).
   - **leaf 값 요약**: leaf 는 (선택 여부와 무관하게) 가운데 kind 아이콘·kind명 아래에 설정값을 `키 값` 한 줄씩(중앙 정렬, mono) 요약한다. 라벨은 소문자 필드 키(`cwd`·`startup`·`file`·`url` — 설정 화면의 번역 필드 라벨이 아님), 대상 필드는 kind 의 선언 필드(`SurfaceKindRegistry`/fallback, kind 하드코딩 없음)를 순회해 **값이 비지 않은 것만**. path-like 키(`cwd`·`file`)는 앞자름(경로 꼬리 유지), command/url 키(`startup`·`url`)는 뒤자름. 색은 `preset-leaf-label-fg`(text-muted)/`preset-leaf-value-fg`(text-secondary). **degrade**: 박스 <96×72 → 요약 숨김(아이콘+kind명), 짧은 축 <46 → kind명도 숨김(아이콘만). 선택된 leaf 도 같은 요약을 보인다 — 칸 안에는 잘릴 수 있는 폼을 그리지 않는다.
 
@@ -62,7 +62,7 @@ rename의 새 파일은 원본의 owner·mode·ACL을 payload 쓰기 전에 복�
 
 보기 갱신은 선택한 프리셋·모드·목록 스크롤을 바꾸거나 토스트를 띄우지 않는다. 레이아웃이 같으면 mini-tab 등 임시 보기 상태도 유지한다. 레이아웃이 바뀌면 mini-tab은 저장된 active 탭으로 돌아간다. 새 트리와 연결할 안정적인 pane ID가 없기 때문이다. IPC 저장은 메인 창에 다시 그리기를 요청하므로 프리셋 창이 즉시 새 프레임을 받는다고 가정하지 않는다.
 
-캐시와 이전 모드 기록은 `{kind}:{name}`별로 관리한다. 현재·직전 pass에서 사용한 프리셋만 남겨 방문한 만큼 무한히 쌓이지 않게 한다. 같은 프리셋을 한 프레임에서 보기와 편집 양쪽으로 그리는 조합은 아직 지원 대상으로 정하지 않았다. 같은 캐시가 저장소를 따르면서 편집 내용을 유지할 수는 없으며 현재 호출자도 없다. 설정 초안은 `surface_cfg`에 따로 저장한다.
+캐시와 이전 모드 기록은 `{kind}:{name}`별로 관리한다. 현재·직전 pass에서 사용한 프리셋만 남겨 방문한 만큼 무한히 쌓이지 않게 한다. 같은 프리셋을 한 프레임에서 보기와 편집 양쪽으로 그리는 조합은 지원하지 않는다. 같은 캐시가 저장소를 따르면서 편집 내용을 유지할 수는 없으며 현재 호출자도 없다. 설정 초안은 `surface_cfg`에 따로 저장한다.
 
 저장 결과를 기다리는 동안 편집기 입력과 구조 단축키를 막는다. 완료가 확인된 뒤 편집을 계속하며, 일반 실패는 기존 초안·선택·설정 화면을 되살린다. 배치의 앞 변경만 확정됐다면 이를 유지하고 첫 실패를 알린다. 저장이 끝난 View와 동일한 identity에만 완료 표시를 적용한다.
 
@@ -83,7 +83,7 @@ rename의 새 파일은 원본의 owner·mode·ACL을 payload 쓰기 전에 복�
   - **취소**: draft 를 버리고 미리보기로 돌아온다(칸 선택 유지, 디스크 무변경).
   - **키**: `Esc` = 취소(Kind 드롭다운이 열려 있으면 그 드롭다운만 닫는다), 한 줄 입력 안의 `Enter` = 확인(변경이 있을 때만). 다른 popup 과 같이 코드에서 직접 읽는 고정 대화상자 키다 — `KeybindingSettings` 항목이 아니다.
   - **열려 있는 동안**: 왼쪽 preset 리스트와 L1 scope 탭은 `preset-cfg-dim-opacity`(= `state-dim-opacity`)로 흐려지고 입력(클릭·hover·스크롤)을 받지 않는다. "자동 저장"·Done 은 툴바째 사라진다. 구조 편집 단축키는 동작하지 않는다(미리보기를 그리지 않는다). 창 밖에서 선택이 바뀌거나(컨텍스트 메뉴 "…프리셋으로 저장") 창을 닫으면 draft 는 취소와 똑같이 버리고 묻지 않는다.
-  - **kind 드롭다운은 `SurfaceKindRegistry` 를 기준으로 삼는다** — 편집기(`PresetView`)가 main engine 의 공유 `surface_registry` Arc 를 받아 프레임마다 스냅샷(`KindCatalog`)을 파생한다. 후보 목록은 런타임 등록 kind(플러그인 on/off)를 즉시 반영하고, 표시명은 registry 의 `display_name_i18n_key` 로 해석한다. `empty` 는 사용자가 직접 만들 수 없는 내부 kind 라 후보에서 제외한다. 설정 화면이 연 leaf 의 저장본 kind(와 draft 의 kind)가 목록에 없으면(비활성 플러그인 등) 유실 방지로 덧붙는다 — 꺼진 plugin kind 로도 되돌아갈 수 있다. registry 미주입(main window 부재 등)이면 정적 fallback 목록(`terminal`/`markdown`/`image`/`explorer`/`html`)을 사용한다.
+  - **kind 드롭다운은 `SurfaceKindRegistry` 를 기준으로 삼는다** — 편집기(`PresetView`)가 main engine 의 공유 `surface_registry` Arc 를 받아 프레임마다 스냅샷(`KindCatalog`)을 파생한다. 후보 목록은 런타임 등록 kind(플러그인 on/off)를 즉시 반영하고, 표시명은 registry 의 `display_name_i18n_key` 로 해석한다. `empty` 는 사용자가 직접 만들 수 없는 내부 kind 라 후보에서 제외한다. 설정 화면이 연 leaf 의 저장본 kind(와 draft 의 kind)가 목록에 없으면(비활성 플러그인 등) 유실 방지로 덧붙는다 — 꺼진 plugin kind 로도 되돌아갈 수 있다. 등록 정보가 없으면 `terminal`과 `explorer`를 기본 후보로 표시한다. 플러그인의 파일 경로와 URL 입력칸은 등록된 `preset_fields`의 입력 형식과 매개변수 키를 따른다. 플러그인이 꺼지면 전용 입력칸을 숨기고 기존 매개변수를 보존한다.
 - **이름/subtitle 인라인 편집**: 편집 모드에서 툴바의 preset 이름은 텍스트 입력으로, subtitle 은 (Workspace 한정 실제 필드일 때) 입력으로 바뀌어 포커스 해제 시 store 에 commit 된다.
 - **트리 변형**: 편집 모델(`DemoLayout`)은 3계층 전부를 변형한다 — surface split · surface 제거 · 탭 추가(+) · **탭 삭제(×)** · **pane split** · **pane 제거**. 마우스로는 경계 hover-split 존(surface split·4방향·before/after)·remove 핸들(surface 제거)·`+` 버튼(탭 추가)·`×`(탭 삭제)로 트리거되고, 전부(pane split·pane 제거 포함)는 아래 **표준 단축키**로도 실행한다. 모든 변형은 기존 leaf/pane id 를 보존하며 자동 저장된다. 무효 가드: 마지막 surface 제거·마지막 탭 삭제(pane 은 항상 탭 ≥1)·루트 단일 pane 제거는 no-op. pane split 은 **Workspace scope 에서만** 유효(Pane/Tab scope 는 pane 트리가 없어 no-op).
 - **표준 단축키 (focus 기반)**: 편집 모드에서 본체와 동일한 `KeybindingSettings` 단축키로 편집을 조작한다 — 코드에 키를 하드코딩하지 않고 설정 필드를 그대로 매칭한다(§단축키 정책). 대상은 **현재 선택된 surface(leaf)** 와 그 leaf 가 속한 pane 이다. 선택이 없으면 전부 no-op(임의 대상 조작 금지). 텍스트 입력(이름/subtitle) 포커스 중에는 문자 키가 입력으로 가도록 단축키 매칭을 차단한다. surface 설정 화면이 열린 동안에는 단축키가 동작하지 않는다.
@@ -103,7 +103,10 @@ mini-tab strip 은 `tab_bar.rs`, split 라인은 `divider.rs` 위젯을 재사�
 
 ### 적용 — 포커스 규칙
 
+카테고리에서 연 워크스페이스 프리셋 팝업은 적용할 때까지 그 카테고리를 기억한다. 그 사이 탭이나 페인 프리셋을 적용해도 워크스페이스의 대상 카테고리는 유지된다.
+
 - 단축키(`apply_workspace_preset`/`apply_tab_preset`/`apply_pane_preset`, 기본 빈 칸): 적용 popup → 선택 → 새 인스턴스 생성 + **포커스 이동**.
+- 탭·pane 적용 popup은 열 때 대상을 정한다. 탭 프리셋은 그 pane에서 선택된 탭, pane 프리셋은 그 pane이 대상이다. 대상을 통째로 바꾸므로 popup은 대상이 보이는 상위 자리에 연다. 탭 popup은 그 탭의 pane 영역, pane popup은 그 pane이 있는 workspace 범위다. popup이 열린 동안 포커스가 다른 pane으로 옮겨져도 적용은 처음 대상의 pane에 한다. 대상 탭·pane이 닫히면 popup이 보이든 보이지 않든 다음 프레임에 popup을 닫고 대상과 선택을 비운다. 탭 프리셋은 pane이 남고 탭만 닫혀도 닫힌다. 적용하는 순간 대상이 이미 없으면 적용하지 않고 warn 로그를 남긴다. 대상 탭·pane을 찾지 못하면 popup을 열지 않는다. 탭 popup과 pane popup은 대상과 고른 프리셋을 따로 가진다. 한쪽을 열거나 닫아도, 둘이 함께 그려져도 다른 쪽의 대상과 선택은 그대로다. 같은 종류의 popup이 열린 채 다른 탭·pane에서 다시 열면 범위와 대상이 모두 새 요청으로 바뀐다. 범위가 다르면 기존 popup을 닫고 새 범위로 다시 열고, 같은 workspace의 다른 pane처럼 범위가 같으면 popup은 그대로 두고 대상만 바뀐다.
 - **CLI/IPC `preset.apply` 는 항상 `focus: false`** — 포커스 독립 원칙. 단축키 호출만 포커스 이동.
 
 terminal 시작 명령어는 `cd <cwd>\r` 와 합쳐 고정 preset 준비 입력으로 만들어 journal 실행에 전달한다(`src/runtime/preset_plan.rs`).

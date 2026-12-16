@@ -2,6 +2,7 @@
 
 use super::*;
 use std::sync::{Arc, OnceLock, Weak};
+use tasty_utils::test_wait::holds_by_every;
 
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).expect("read a test file")
@@ -24,13 +25,15 @@ fn names(dir: &Path) -> Vec<String> {
 /// 질문이 올라올 때까지 기다린다.
 fn wait_ask(shared: &Shared) -> Ask {
     let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if let Some(ask) = shared.pending_ask() {
-            return ask;
-        }
-        assert!(Instant::now() < deadline, "no conflict question arrived");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let mut ask = None;
+    assert!(
+        holds_by_every(deadline, Duration::from_millis(5), |_| {
+            ask = shared.pending_ask();
+            ask.is_some()
+        }),
+        "no conflict question arrived"
+    );
+    ask.unwrap()
 }
 
 fn spawn_transfer(
@@ -165,16 +168,15 @@ fn replace_for_all_still_asks_again_on_a_folder_conflict() {
         apply_all: true,
     });
     let deadline = Instant::now() + Duration::from_secs(10);
-    let ask = loop {
-        if let Some(ask) = shared.pending_ask().filter(|a| a.name == "assets") {
-            break ask;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the folder conflict was not asked"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    };
+    let mut asked = None;
+    assert!(
+        holds_by_every(deadline, Duration::from_millis(5), |_| {
+            asked = shared.pending_ask().filter(|a| a.name == "assets");
+            asked.is_some()
+        }),
+        "the folder conflict was not asked"
+    );
+    let ask = asked.unwrap();
     assert!(ask.folder_conflict);
     shared.answer(Answer {
         choice: Choice::Skip,
@@ -507,6 +509,11 @@ fn a_partly_removed_source_keeps_the_copy_out_of_undo() {
         std::fs::write(payload.join(name), name).expect("write");
     }
     std::fs::write(payload.join("ro").join("b.txt"), "b").expect("write");
+    // 사본 dst/payload/ro도 복사로 0o555가 되므로 복사 전에 함께 등록한다.
+    let _restore = tasty_test_support::DirModeRestore::of([
+        payload.join("ro"),
+        dst.join("payload").join("ro"),
+    ]);
     let lock = |mode| {
         std::fs::set_permissions(payload.join("ro"), std::fs::Permissions::from_mode(mode))
             .expect("chmod")
@@ -849,6 +856,7 @@ fn a_staging_folder_that_cannot_be_removed_is_reported() {
         })
         .expect("a staging folder while copying");
     let entry = staging.join("entry");
+    let _restore = tasty_test_support::DirModeRestore::of([&entry]);
     // 안의 파일을 지울 수 없게 해 정리를 실패시킨다.
     std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o555)).unwrap();
     pause.shared.cancel();
@@ -933,6 +941,12 @@ pub(crate) fn in_isolated_trash(body: impl FnOnce(&Path)) {
     };
     body(&Path::new(&data).join("Trash/files"));
     std::fs::write(marker, TRASH_PROBE_DONE).expect("write the probe marker");
+}
+
+/// [`run_with_isolated_trash`] 가 띄운 자식인가. 이때만 시험 빌드가 실제 휴지통 구현을 부른다.
+#[cfg(target_os = "linux")]
+pub(crate) fn in_isolated_trash_child() -> bool {
+    std::env::var_os(TRASH_PROBE_ENV).is_some() && std::env::var_os("XDG_DATA_HOME").is_some()
 }
 
 /// 크레이트 이름을 뺀 이 모듈의 시험 경로.

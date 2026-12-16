@@ -1,5 +1,6 @@
 //! Design LoadingOverlay and PendingIndicator. Callers own time, layout and focus.
 use crate::Spinner;
+use crate::tooltip::{Tooltip, TooltipPlacement, tooltip_hover_delay_elapsed};
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
 
@@ -8,7 +9,6 @@ pub enum LoadingPlacement {
     Surface,
     Tab,
     Lnb,
-    Rail,
 }
 
 /// Paint-only overlay: neither allocates layout nor takes keyboard/pointer input.
@@ -41,18 +41,11 @@ pub fn paint_loading_overlay(
         }
         LoadingPlacement::Tab => (rect, theme.loading_overlay_tab_size().value()),
         LoadingPlacement::Lnb => (rect, theme.loading_overlay_lnb_size().value()),
-        LoadingPlacement::Rail => (rect, theme.loading_overlay_rail_size().value()),
     };
     if matches!(placement, LoadingPlacement::Tab | LoadingPlacement::Lnb) {
         ui.painter().rect_filled(slot, 0.0, bed);
     }
-    // LoadingOverlay.jsx specifies a 1.72 viewBox stroke for the rail ring.
-    let spinner = if matches!(placement, LoadingPlacement::Rail) {
-        Spinner::new().stroke(1.72)
-    } else {
-        Spinner::new()
-    };
-    spinner
+    Spinner::new()
         .size(size)
         .color(theme.loading_overlay_indicator().to_egui())
         .still_arc()
@@ -65,6 +58,8 @@ pub struct PendingIndicator<'a> {
     pub compact: bool,
     /// One line per pending kind, each with its own elapsed time.
     pub details: &'a str,
+    /// Draw the detail Tooltip open without hover (gallery specimens).
+    pub open: bool,
 }
 impl PendingIndicator<'_> {
     pub fn show(&self, ui: &mut egui::Ui, theme: &Theme) -> egui::Response {
@@ -161,7 +156,31 @@ impl PendingIndicator<'_> {
                 format!("{} · {}", self.label, self.time),
             )
         });
-        response.on_hover_text(self.details)
+        // A forced bubble is drawn only while the chip and the bubble both fit the clip: the bubble Area is not clipped by a
+        // scroll area and would be pulled to the screen edge.
+        let open = self.open
+            && ui
+                .clip_rect()
+                .contains_rect(rect.union(self.open_bubble_rect(ui, theme, rect)));
+        if open || tooltip_hover_delay_elapsed(ui.ctx(), theme, response.id, response.hovered()) {
+            self.detail_tooltip()
+                .id_source(response.id.with("detail"))
+                .show(ui, theme, response.rect);
+        }
+        response
+    }
+
+    /// Where the open detail bubble lands below `chip` (Tooltip::show bottom placement).
+    fn open_bubble_rect(&self, ui: &egui::Ui, theme: &Theme, chip: egui::Rect) -> egui::Rect {
+        let size = self.detail_tooltip().bubble_size(ui.ctx(), theme);
+        let left = LogicalPx(chip.center().x) - LogicalPx(size.x) * 0.5;
+        let top = LogicalPx(chip.bottom()) + theme.spacing_xs;
+        egui::Rect::from_min_size(egui::pos2(left.value(), top.value()), size)
+    }
+
+    /// The detail lines as the design Tooltip below the chip.
+    pub fn detail_tooltip(&self) -> Tooltip<'_> {
+        Tooltip::new(self.details).placement(TooltipPlacement::Bottom)
     }
 }
 
@@ -182,7 +201,6 @@ mod tests {
                     LoadingPlacement::Surface,
                     LoadingPlacement::Tab,
                     LoadingPlacement::Lnb,
-                    LoadingPlacement::Rail,
                 ] {
                     paint_loading_overlay(
                         ui,
@@ -209,6 +227,7 @@ mod tests {
                     time: "1m 04s",
                     compact: false,
                     details: "Close tab · 1m 04s\nInput · 3s",
+                    open: false,
                 }
                 .show(ui, &theme);
                 let compact = PendingIndicator {
@@ -216,6 +235,7 @@ mod tests {
                     time: "1m 04s",
                     compact: true,
                     details: "Close tab · 1m 04s\nInput · 3s",
+                    open: false,
                 }
                 .show(ui, &theme);
                 assert_eq!(full.rect.height(), theme.pending_indicator_height().value());
@@ -224,5 +244,103 @@ mod tests {
                 assert!(!full.sense.senses_click() && !full.sense.senses_drag());
             });
         }));
+    }
+
+    /// The chip sits in a non-interactable Area as in the app. Hovering it past the tooltip delay
+    /// draws the detail lines in the design Tooltip below the chip, not in egui's own tooltip.
+    #[test]
+    fn hovering_the_chip_opens_the_design_tooltip_below_it() {
+        const DETAILS: &str = "Close tab · 20s\nCopying to clipboard · 3s";
+        let theme = tasty_themes::mocha_fallback();
+        let ctx = egui::Context::default();
+        let mut chip = egui::Rect::NOTHING;
+        let mut bubble_text = None;
+        let mut bubble = None;
+        let mut tooltip_layer = None;
+        let mut chip_id = None;
+        for i in 0..20 {
+            let mut events = Vec::new();
+            if chip.is_positive() {
+                events.push(egui::Event::PointerMoved(chip.center()));
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                time: Some(f64::from(i) * 0.25),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::Area::new(egui::Id::new("chip_area"))
+                    .order(egui::Order::Foreground)
+                    .interactable(false)
+                    .fixed_pos(egui::pos2(400.0, 40.0))
+                    .show(ctx, |ui| {
+                        let response = PendingIndicator {
+                            label: "Waiting for 2 responses",
+                            time: "20s",
+                            compact: false,
+                            details: DETAILS,
+                            open: false,
+                        }
+                        .show(ui, &theme);
+                        chip = response.rect;
+                        chip_id = Some(response.id);
+                    });
+            });
+            bubble_text = out.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == DETAILS => Some((
+                    t.pos,
+                    t.galley.job.sections.first().map(|s| s.format.font_id.size),
+                )),
+                _ => None,
+            });
+            if let Some((at, _)) = bubble_text {
+                // The bubble frame is the raised rect around the detail text.
+                fn raised(
+                    shape: &egui::Shape,
+                    fill: egui::Color32,
+                    at: egui::Pos2,
+                ) -> Option<egui::Rect> {
+                    match shape {
+                        egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| raised(s, fill, at)),
+                        egui::Shape::Rect(r) if r.fill == fill && r.rect.contains(at) => {
+                            Some(r.rect)
+                        }
+                        _ => None,
+                    }
+                }
+                let fill = theme.surface_raised().to_egui();
+                bubble = out.shapes.iter().find_map(|c| raised(&c.shape, fill, at));
+            }
+            // The bubble's own Area: a visible tooltip layer whose rect is the bubble frame.
+            let layer = chip_id.map(|id| {
+                egui::LayerId::new(egui::Order::Tooltip, egui::Id::new(id.with("detail")))
+            });
+            tooltip_layer = layer.and_then(|layer| {
+                ctx.memory(|m| {
+                    m.areas()
+                        .visible_layer_ids()
+                        .contains(&layer)
+                        .then(|| m.area_rect(layer.id))
+                        .flatten()
+                })
+            });
+        }
+        let (_, size) = bubble_text.expect("the hovered chip shows its detail lines");
+        let bubble = bubble.expect("the bubble frame is drawn around the text");
+        let layer_rect = tooltip_layer.expect("the bubble is on its tooltip layer");
+        assert!(
+            layer_rect.contains_rect(bubble),
+            "the bubble {bubble:?} is drawn in the tooltip layer {layer_rect:?}"
+        );
+        assert!(
+            bubble.top() >= chip.bottom(),
+            "bubble {bubble:?} is below the chip {chip:?}"
+        );
+        // The design Tooltip sets caption text; egui's own tooltip would use its body size.
+        assert_eq!(size, Some(theme.font_size_caption.value()));
     }
 }

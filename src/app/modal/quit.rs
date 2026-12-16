@@ -12,6 +12,16 @@ const WINDOW_W: LogicalPx = LogicalPx(400.0);
 const WINDOW_H: LogicalPx = LogicalPx(200.0);
 
 impl App {
+    /// Closing or replacing the modal drops its deadline along with its view.
+    pub(crate) fn quit_deadline(&self) -> Option<std::time::Instant> {
+        self.view
+            .views
+            .get(&self.view.active_modal_id()?)?
+            .as_any()
+            .downcast_ref::<crate::view::QuitView>()?
+            .deadline
+    }
+
     pub(crate) fn handle_quit_requested(&mut self, event_loop: &ActiveEventLoop) {
         let quit_modal_open = self
             .view
@@ -105,7 +115,10 @@ impl App {
         };
 
         let window_id = window.id();
-        let mut modal = crate::view::QuitView::new(gpu, window);
+        let mut modal = {
+            let clipboard = self.window_clipboard(&window);
+            crate::view::QuitView::new(gpu, window, clipboard)
+        };
         crate::view::ui::present_first_frame(&mut modal);
         self.open_modal(Box::new(modal), window_id, crate::view::ModalKind::Quit);
     }

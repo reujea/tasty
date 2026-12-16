@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# merge 커밋 생성을 막는다. fast-forward merge에는 이 훅이 실행되지 않는다.
-# 충돌 해결 후 git commit으로 만드는 merge 커밋은 pre-commit의 M.1에서 검사한다.
+# merge 커밋 생성을 모두 막는다. develop·release·main의 이력은 한 줄이고 브랜치는 fast-forward로만 움직인다.
+# fast-forward merge에는 이 훅이 실행되지 않는다.
+# 충돌 해결 후 git commit으로 만드는 merge 커밋은 pre-commit의 M.1이 막는다.
+# 규칙: docs/dev-guide/branching.md#merge-커밋을-만들지-않는다
 # 설치: git config core.hooksPath .githooks
 set -e
 
@@ -8,6 +10,7 @@ red()    { printf '\033[31m%s\033[0m\n' "$*" >&2; }
 yellow() { printf '\033[33m%s\033[0m\n' "$*" >&2; }
 
 red 'merge 커밋을 만들 수 없습니다. rebase와 fast-forward merge를 사용해 주세요.'
+yellow 'develop·release·main은 fast-forward로만 움직이며, merge 커밋을 허용하는 경우는 없습니다.'
 yellow '현재 merge가 진행 중이므로 먼저 취소해 주세요:'
 yellow '    git merge --abort'
 yellow '그런 다음 작업 브랜치에서 대상 브랜치의 변경을 반영해 주세요:'

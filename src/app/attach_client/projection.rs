@@ -15,16 +15,13 @@ fn stable_mirror_id(
     remote: u32,
     next: impl FnOnce() -> anyhow::Result<u32>,
 ) -> anyhow::Result<u32> {
-    if remote != 0
-        && let Some(id) = ids.get(&remote)
-    {
-        return Ok(*id);
+    if remote == 0 {
+        return next();
     }
-    let id = next()?;
-    if remote != 0 {
-        ids.insert(remote, id);
+    match ids.entry(remote) {
+        std::collections::hash_map::Entry::Occupied(id) => Ok(*id.get()),
+        std::collections::hash_map::Entry::Vacant(slot) => Ok(*slot.insert(next()?)),
     }
-    Ok(id)
 }
 
 pub(super) fn mirror_id_needs(
@@ -79,7 +76,7 @@ pub(super) fn lease_mirror_ids(
 #[allow(clippy::too_many_arguments)] // reason: fixed mirror parser inputs
 fn build_pane_from_json(
     structure_ids: &mut MirrorStructureIds,
-    navigation: &mut crate::state::navigation::NavigationState,
+    navigation: &mut crate::state::navigation::SelectionScratch,
     p: &Value,
     ids: &crate::runtime::id_reservations::ReservedIds,
     map: &HashMap<u32, u32>,
@@ -110,7 +107,7 @@ fn build_pane_from_json(
             markdown,
         )? {
             Some(layout) => layout,
-            None => SurfaceLayout::Leaf(crate::model::SurfaceDescriptor::new(
+            None => SurfaceLayout::leaf(crate::model::SurfaceDescriptor::new(
                 ids.next_surface()?,
                 "empty",
             )),
@@ -124,16 +121,16 @@ fn build_pane_from_json(
             .copied()
             .or_else(|| layout.first_surface_id())
             .unwrap_or(0);
-        let tab = Tab {
-            id: tab_id,
-            name: value
+        let tab = Tab::from_parts(
+            tab_id,
+            value
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or(crate::i18n::t("attach.tab_title_fallback"))
                 .into(),
-            explicit_name: None,
-            layout_opt: Some(layout),
-        };
+            None,
+            Some(layout),
+        );
         if value
             .get("active")
             .and_then(Value::as_bool)
@@ -145,19 +142,19 @@ fn build_pane_from_json(
         tabs.push(tab);
     }
     if tabs.is_empty() {
-        tabs.push(Tab {
-            id: ids.next_tab()?,
-            name: crate::i18n::t("attach.tab_title_fallback").into(),
-            explicit_name: None,
-            layout_opt: Some(SurfaceLayout::Leaf(crate::model::SurfaceDescriptor::new(
+        tabs.push(Tab::from_parts(
+            ids.next_tab()?,
+            crate::i18n::t("attach.tab_title_fallback").into(),
+            None,
+            Some(SurfaceLayout::leaf(crate::model::SurfaceDescriptor::new(
                 ids.next_surface()?,
                 "empty",
             ))),
-        });
+        ));
     }
     let remote = p.get("id").and_then(Value::as_u64).unwrap_or(0) as u32;
     let id = stable_mirror_id(&mut structure_ids.panes, remote, || ids.next_pane())?;
-    let pane = Pane { id, tabs };
+    let pane = Pane::new(id, tabs);
     navigation.initialize_tab(&pane, active);
     Ok(pane)
 }
@@ -165,7 +162,7 @@ fn build_pane_from_json(
 #[allow(clippy::too_many_arguments)] // reason: fixed recursive mirror parser inputs
 fn build_pane_node(
     structure_ids: &mut MirrorStructureIds,
-    navigation: &mut crate::state::navigation::NavigationState,
+    navigation: &mut crate::state::navigation::SelectionScratch,
     node: &Value,
     ids: &crate::runtime::id_reservations::ReservedIds,
     map: &HashMap<u32, u32>,
@@ -228,12 +225,12 @@ fn build_pane_node(
             else {
                 return Ok(None);
             };
-            Some(PaneNode::Split {
-                direction: wire_direction(node),
-                ratio: node.get("ratio").and_then(Value::as_f64).unwrap_or(0.5) as f32,
-                first: Box::new(first),
-                second: Box::new(second),
-            })
+            Some(PaneNode::split(
+                wire_direction(node),
+                node.get("ratio").and_then(Value::as_f64).unwrap_or(0.5) as f32,
+                first,
+                second,
+            ))
         }
         _ => None,
     })
@@ -249,7 +246,7 @@ fn wire_direction(node: &Value) -> SplitDirection {
 #[allow(clippy::too_many_arguments)] // reason: mirror projection and reserved identity inputs
 pub(super) fn build_mirror_workspace(
     structure_ids: &mut MirrorStructureIds,
-    navigation: &mut crate::state::navigation::NavigationState,
+    navigation: &mut crate::state::navigation::SelectionScratch,
     ws_id: u32,
     name: &str,
     tree: &Value,
@@ -305,12 +302,9 @@ pub(super) fn build_mirror_workspace(
             );
             layout = Some(match layout {
                 None => PaneNode::Leaf(pane),
-                Some(first) => PaneNode::Split {
-                    direction: SplitDirection::Horizontal,
-                    ratio: 0.5,
-                    first: Box::new(first),
-                    second: Box::new(PaneNode::Leaf(pane)),
-                },
+                Some(first) => {
+                    PaneNode::split(SplitDirection::Horizontal, 0.5, first, PaneNode::Leaf(pane))
+                }
             });
         }
     }
@@ -343,7 +337,7 @@ struct MirrorLayoutSources<'a> {
     explorer: &'a HashMap<u32, std::path::PathBuf>,
 }
 fn build_layout(
-    navigation: &mut crate::state::navigation::NavigationState,
+    navigation: &mut crate::state::navigation::SelectionScratch,
     node: &Value,
     sources: &MirrorLayoutSources<'_>,
     markdown: &mut MirrorMarkdownLeaves,
@@ -366,7 +360,7 @@ fn build_layout(
             } else {
                 markdown.get(&local).map_or("empty", String::as_str)
             };
-            Some(SurfaceLayout::Leaf(crate::model::SurfaceDescriptor::new(
+            Some(SurfaceLayout::leaf(crate::model::SurfaceDescriptor::new(
                 local, kind,
             )))
         }
@@ -380,20 +374,20 @@ fn build_layout(
             let Some(second) = build_layout(navigation, second, sources, markdown)? else {
                 return Ok(None);
             };
-            let node_id = crate::model::SplitNodeId::allocate();
-            navigation.split_hints.insert(
-                node_id,
+            let split = crate::model::SplitNode::allocate();
+            navigation.set_split_hint(
+                split.id(),
                 node.get("focus_second")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
             );
-            Some(SurfaceLayout::Split {
-                direction: wire_direction(node),
-                ratio: node.get("ratio").and_then(Value::as_f64).unwrap_or(0.5) as f32,
-                first: Box::new(first),
-                second: Box::new(second),
-                node_id,
-            })
+            Some(SurfaceLayout::split(
+                wire_direction(node),
+                node.get("ratio").and_then(Value::as_f64).unwrap_or(0.5) as f32,
+                first,
+                second,
+                split,
+            ))
         }
         _ => None,
     })
@@ -405,4 +399,6 @@ pub(super) struct MirrorMeshInfo {
     pub(super) kind: String,
     pub(super) plugin_id: String,
     pub(super) display_name: String,
+    /// 서버가 실은 `bed_focus`. 싣지 않는 옛 서버면 거짓(띠)이다.
+    pub(super) bed_focus: bool,
 }

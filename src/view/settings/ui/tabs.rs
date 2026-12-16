@@ -3,8 +3,12 @@
 
 mod accessibility;
 mod anomaly_detection;
-mod appearance;
+pub(super) mod appearance;
+mod bars;
+mod budget;
 mod choice;
+mod font_rows;
+mod frame_rate;
 mod general;
 #[cfg(target_os = "macos")]
 mod general_display;
@@ -22,17 +26,20 @@ mod remote_transfer;
 mod task_pipeline;
 mod terminal;
 mod terminal_input;
+mod toolbars;
 
 pub use accessibility::draw_accessibility_tab;
 pub use anomaly_detection::draw_anomaly_detection_tab;
 pub use appearance::draw_appearance_tab;
+pub(crate) use bars::BarBadges;
+pub(crate) use budget::{BudgetFacts, SessionAverage, draw_budget_tab};
+pub use font_rows::PreviewFonts;
+pub use frame_rate::{draw_frame_rate_tab, install_monitor_probe};
 pub use general::draw_general_tab;
 #[cfg(target_os = "macos")]
 pub use general_display::draw_general_display_tab;
 #[cfg(target_os = "macos")]
 pub use macos_permissions::draw_macos_permissions_tab;
-#[cfg(windows)]
-pub use misc::draw_tastyrc_subtab;
 pub use misc::{ScriptsUiState, draw_scripts_subtab};
 pub use notifications::draw_notifications_tab;
 pub use overlay::draw_overlay_tab;
@@ -41,5 +48,7 @@ pub use plugin::draw_plugin_tab;
 pub use remote_attach::draw_remote_attach_tab;
 pub use remote_transfer::draw_remote_transfer_tab;
 pub use task_pipeline::draw_task_pipeline_tab;
+#[cfg(target_os = "macos")]
+pub(super) use terminal::draw_alt_key;
 pub use terminal::{draw_terminal_mouse_capture_tab, draw_terminal_tab, draw_terminal_tui_tab};
 pub use terminal_input::draw_terminal_input_tab;

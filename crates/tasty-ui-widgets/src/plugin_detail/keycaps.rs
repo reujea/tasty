@@ -28,6 +28,7 @@ pub enum PluginKeycapWordStyle {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PluginKeycapStyle {
     pub macos: bool,
+    pub alt_uses_option: bool,
     pub alt: PluginKeycapAltStyle,
     pub option: PluginKeycapWordStyle,
     pub shift: PluginKeycapWordStyle,
@@ -43,6 +44,7 @@ impl PluginKeycapStyle {
         };
         Self {
             macos,
+            alt_uses_option: false,
             alt: match alt {
                 "cmd" => PluginKeycapAltStyle::Cmd,
                 "symbol" => PluginKeycapAltStyle::Symbol,
@@ -93,7 +95,17 @@ pub fn plugin_keycap_parts(chord: &str, style: &PluginKeycapStyle) -> Vec<Plugin
     if !style.macos {
         return keys
             .into_iter()
-            .map(|k| PluginKeycap::Text(title_case(k)))
+            .map(|k| {
+                PluginKeycap::Text(if k.eq_ignore_ascii_case("extra") {
+                    if cfg!(windows) {
+                        "Win".into()
+                    } else {
+                        "Super".into()
+                    }
+                } else {
+                    title_case(k)
+                })
+            })
             .collect();
     }
     let (mut ctrl, mut option, mut shift, mut alt) = (false, false, false, false);
@@ -101,11 +113,14 @@ pub fn plugin_keycap_parts(chord: &str, style: &PluginKeycapStyle) -> Vec<Plugin
     for key in keys {
         match key.to_ascii_lowercase().as_str() {
             "ctrl" => ctrl = true,
-            "option" => option = true,
+            "extra" => option = true,
             "shift" => shift = true,
             "alt" => alt = true,
             _ => rest.push(PluginKeycap::Text(title_case(key))),
         }
+    }
+    if style.alt_uses_option {
+        std::mem::swap(&mut option, &mut alt);
     }
     let word = |style: PluginKeycapWordStyle, text: &str, icon: tasty_icons::Icon| match style {
         PluginKeycapWordStyle::Word => PluginKeycap::Text(text.to_owned()),

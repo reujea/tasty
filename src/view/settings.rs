@@ -1,4 +1,9 @@
+#[cfg(target_os = "linux")]
+mod chrome;
 pub mod ui;
+
+#[cfg(target_os = "linux")]
+pub(crate) use chrome::{decoration_step, fit_window_height};
 
 use std::sync::Arc;
 
@@ -6,7 +11,6 @@ use winit::event::WindowEvent;
 
 use crate::adapters::ui::{LayoutContext, ToastManager, ToastScope};
 use crate::gpu::GpuState;
-use crate::i18n::t;
 use crate::runtime::file_catalog::FormatCatalog as FileFormatRegistry;
 use crate::runtime::file_catalog::HandlerCatalog as FileHandlerRegistry;
 use crate::settings::Settings;
@@ -26,14 +30,45 @@ pub struct SettingsView {
     shown: bool,
     double_tap: crate::double_tap::DoubleTapDetector,
     captured_double_tap: Option<String>,
-    should_close: bool,
-    /// footer Save 로 닫혔는가. plugin override draft 는 이것이 참일 때만 회수된다 —
-    /// Cancel · 창 닫기 · 설정 토글 키로 닫으면 그 draft 는 버려진다.
-    committed: bool,
+    close: SettingsClose,
     original_restore_content: bool,
     /// 창을 열 때의 설정. 저장할 때 창이 바꾸지 않은 값을 그사이 다른 경로가 바꿨는지 가린다.
     opened_settings: Settings,
     pub(crate) toasts: ToastManager,
+    /// This window's clipboard: egui widget copies go through the copy door with it.
+    clipboard: crate::clipboard::terminal::TerminalClipboard,
+    /// Linux는 OS 장식을 끄고 제목 줄·창 가장자리를 앱이 맡는다.
+    #[cfg(target_os = "linux")]
+    chrome: chrome::SettingsChrome,
+    /// 지금 처리하는 창 사건이 저널 보류 뒤 재생된 것인지(`set_input_replayed`).
+    #[cfg(target_os = "linux")]
+    input_replayed: bool,
+}
+
+#[derive(Default)]
+struct SettingsClose {
+    should_close: bool,
+    /// footer Save 로 닫혔는가. plugin override draft 는 이것이 참일 때만 회수된다 —
+    /// Cancel · 창 닫기 · 설정 토글 키로 닫으면 그 draft 는 버려진다.
+    committed: bool,
+}
+
+impl SettingsClose {
+    fn panel_result(&mut self, action: Option<bool>, titlebar_close: bool) {
+        if let Some(committed) = close_outcome(action, titlebar_close) {
+            self.should_close = true;
+            self.committed = committed;
+        }
+    }
+
+    fn refuse_save(
+        &mut self,
+        state: &mut SettingsUiState,
+        blocked: settings_ui::plugin_rules::Blocked,
+    ) {
+        *self = Self::default();
+        state.save_blocked(blocked);
+    }
 }
 
 impl SettingsView {
@@ -54,12 +89,19 @@ impl SettingsView {
     pub fn new(
         gpu: GpuState,
         winit: Arc<winit::window::Window>,
+        clipboard: crate::clipboard::terminal::TerminalClipboard,
         settings: Settings,
         file_format: FileFormatRegistry,
         file_handler: FileHandlerRegistry,
     ) -> Self {
+        settings_ui::install_monitor_probe(&gpu.egui_ctx, &winit);
         Self {
+            #[cfg(target_os = "linux")]
+            chrome: chrome::SettingsChrome::new(&winit),
+            #[cfg(target_os = "linux")]
+            input_replayed: false,
             base: ViewBase::new(gpu, winit),
+            clipboard,
             original_restore_content: settings.general.restore_surface_content,
             opened_settings: settings.clone(),
             settings,
@@ -69,10 +111,23 @@ impl SettingsView {
             shown: false,
             double_tap: crate::double_tap::DoubleTapDetector::new(),
             captured_double_tap: None,
-            should_close: false,
-            committed: false,
+            close: SettingsClose::default(),
             toasts: ToastManager::for_settings_window(),
         }
+    }
+
+    /// halt 중 제목 줄 닫기 버튼 클릭인지. 참이면 호출자가 모달을 닫는다(초안 폐기).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn halted_close_click(&mut self, event: &WindowEvent) -> bool {
+        // halt 동안 이 창의 Resized는 처리하지 않아 GPU 크기가 낡을 수 있다. 실제 창 크기를 읽는다.
+        let width = self.base.winit.inner_size().width;
+        self.chrome.halted_close_click(event, width)
+    }
+
+    /// 다음에 넘길 창 사건이 저널 보류 뒤 재생된 것인지 알린다. 재생된 누름으로는 OS 이동·리사이즈를 시작하지 않는다.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_input_replayed(&mut self, replayed: bool) {
+        self.input_replayed = replayed;
     }
 
     /// 창을 열 때의 설정.
@@ -80,7 +135,33 @@ impl SettingsView {
         &self.opened_settings
     }
 
+    /// 푸터 Save 로 닫히려는 중인가. 앱은 이때만 꺼내기 전에 저장 후보의 관계 규칙을 판정한다.
+    pub(crate) fn closing_with_save(&self) -> bool {
+        self.close.should_close && self.close.committed
+    }
+
+    /// 창을 열 때 복사한 플러그인 설정 페이지.
+    pub(crate) fn plugin_settings_pages(&self) -> &[tasty_host_plugin::SettingsPageEntry] {
+        &self.settings_ui_state.settings_pages
+    }
+
+    /// 관계 규칙이 어긋나 Save 를 거둔다. 창은 열린 채 알림을 세우고 입력 없이 다음 프레임을 그린다. 열 때 값·
+    /// 편집본·초안·단축키 초안·부수 편집 초안은 그대로다.
+    pub(crate) fn refuse_save(&mut self, blocked: settings_ui::plugin_rules::Blocked) {
+        self.close.refuse_save(&mut self.settings_ui_state, blocked);
+        self.base.state.dirty = true;
+        self.base.winit.request_redraw();
+    }
+
     /// Plugins 서브탭에서 표시할 plugin command snapshot을 주입한다.
+    pub(crate) fn open_setup(&mut self) {
+        self.settings_ui_state.setup_only = true;
+        self.settings_ui_state.setup = Some(Box::new(crate::app::first_run::Screen::reopen(
+            &self.base.gpu.egui_ctx,
+            self.settings.clone(),
+        )));
+    }
+
     pub fn set_plugin_shortcuts(&mut self, snapshot: PluginShortcutSnapshot) {
         self.settings_ui_state.plugin_shortcuts = snapshot;
     }
@@ -123,6 +204,16 @@ impl SettingsView {
         self.settings_ui_state.set_plugin_bundle_context(ctx);
     }
 
+    /// 본체 바가 그리는 배지(Plugins 배지 수, 알림 미확인 개수)를 넣는다. App이 창을 열 때와 창 사건마다 부른다.
+    pub(crate) fn set_bar_badges(&mut self, badges: crate::settings_ui::BarBadges) {
+        self.settings_ui_state.bar_badges = badges;
+    }
+
+    /// Resource budget 페이지가 보이는 잰 값을 넣는다. App 이 창을 열 때 부른다.
+    pub(crate) fn set_budget_facts(&mut self, facts: crate::settings_ui::BudgetFacts) {
+        self.settings_ui_state.budget_facts = facts;
+    }
+
     /// Plugin 이 contribute 한 settings sub-page 스냅샷을 주입한다. 모달 오픈 직전에
     /// host App 이 호출. 빈 vec 으로 호출하면 plugin sub-tab 이 사라진다.
     pub fn set_plugin_settings_pages(&mut self, pages: Vec<tasty_host_plugin::SettingsPageEntry>) {
@@ -132,7 +223,7 @@ impl SettingsView {
     pub(crate) fn take_execution_edits(
         &mut self,
     ) -> Option<crate::app::settings_edit::SettingsEdits> {
-        self.committed.then(|| {
+        self.close.committed.then(|| {
             self.settings_ui_state.take_execution_edits(
                 self.original_restore_content && !self.settings.general.restore_surface_content,
             )
@@ -148,7 +239,7 @@ impl SettingsView {
         Option<crate::plugin::registry_state::ShortcutOverride>,
     > {
         let draft = std::mem::take(&mut self.settings_ui_state.plugin_shortcuts_draft);
-        if self.committed {
+        if self.close.committed {
             draft
         } else {
             std::collections::BTreeMap::new()
@@ -157,8 +248,18 @@ impl SettingsView {
 }
 
 impl View for SettingsView {
-    fn poll_local_reads(&mut self, owner: &mut crate::app::local_reads::ReadRequests) {
-        if self.settings_ui_state.poll_local_reads(owner) {
+    fn window_input(
+        &mut self,
+    ) -> Option<(
+        &mut crate::gpu::GpuState,
+        &mut crate::adapters::ui::popup::PopupManager,
+    )> {
+        use crate::view::window_input::WindowPopups;
+        Some((&mut self.base.gpu, self.settings_ui_state.window_popups()))
+    }
+
+    fn poll_directory_reads(&mut self, reader: &mut dyn crate::ports::directory::DirectoryReader) {
+        if self.settings_ui_state.poll_directory_reads(reader) {
             self.mark_dirty();
         }
     }
@@ -177,6 +278,229 @@ impl View for SettingsView {
     }
 
     fn handle_event(&mut self, event: WindowEvent, _ctx: &mut ViewCtx<'_>) -> ViewAction {
+        if matches!(event, WindowEvent::RedrawRequested)
+            && let Some(action) =
+                crate::view::replay_edit_keys(self, Self::handle_replayed_edit_event)
+        {
+            return action;
+        }
+        #[cfg(target_os = "linux")]
+        if self.chrome.take_event(
+            &event,
+            &self.base.winit,
+            chrome::LiveInput {
+                size: self.base.gpu.size(),
+                edit_keys_busy: self.base.gpu.edit_keys_busy(),
+                replayed: self.input_replayed,
+            },
+        ) {
+            return ViewAction::None;
+        }
+        #[cfg(target_os = "linux")]
+        if is_left_press(&event) {
+            self.chrome.note_left_press(self.input_replayed);
+        }
+        self.handle_judged_event(event, None)
+    }
+
+    fn render(&mut self) {
+        if !self.base.state.dirty {
+            return;
+        }
+        self.base.begin_frame();
+
+        let mut settings = self.settings.clone();
+        let reduced_motion = settings.accessibility.reduced_motion;
+        let captured_dt = &mut self.captured_double_tap;
+        let toasts = &mut self.toasts;
+        let mut action: Option<bool> = None;
+
+        let file_format = self.file_format.clone();
+        let file_handler = self.file_handler.clone();
+        #[cfg(target_os = "linux")]
+        let (chrome, winit, size) = (
+            &mut self.chrome,
+            self.base.winit.clone(),
+            self.base.gpu.size(),
+        );
+        // 한 프레임의 패스가 여럿이어도 앞 패스의 닫기 누름을 잃지 않도록 모은다.
+        // 이유: 제목 줄을 그리는 곳이 Linux뿐이라 다른 OS에서는 값이 바뀌지 않는다.
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut titlebar_close = false;
+        let window = &self.base.winit;
+        let ui_state = &mut self.settings_ui_state;
+        let full_output = self
+            .base
+            .gpu
+            .run_window_pass(window, ui_state, |ctx, pass| {
+                // 팝업이 이 패스 키 주인이면 제목 줄도 본문처럼 키를 보지 않는다(본문과 같은 판정,
+                // `PopupManager::window_widget_takes_keys`).
+                #[cfg(target_os = "linux")]
+                {
+                    let titlebar_keys =
+                        crate::view::window_input::WindowPopups::window_popups(pass.state)
+                            .window_widget_takes_keys(ctx);
+                    titlebar_close |= chrome.draw_titlebar(ctx, &winit, size, titlebar_keys);
+                }
+                action = settings_ui::draw_settings_panel(
+                    ctx,
+                    settings_ui::SettingsPanelCtx {
+                        settings: &mut settings,
+                        ui_state: pass.state,
+                        captured_double_tap: captured_dt,
+                        file_format: &file_format,
+                        file_handler: &file_handler,
+                    },
+                );
+
+                let empty_layout = LayoutContext {
+                    active_workspace: 0,
+                    active_workspace_id: 0,
+                    pane_rects: Vec::new(),
+                    surface_rects: Vec::new(),
+                    active_tab_ids: Vec::new(),
+                    workspace_rect: None,
+                    surface_owners: Vec::new(),
+                    tab_content_rects: Vec::new(),
+                };
+                toasts.draw(ctx, &empty_layout, reduced_motion);
+                #[cfg(target_os = "linux")]
+                chrome.finish_pass(ctx, &winit, size);
+            });
+
+        self.settings_ui_state.invalidate_edited_export();
+        self.settings = settings;
+        if titlebar_close && let Some(setup) = &mut self.settings_ui_state.setup {
+            if setup.busy() {
+                return;
+            }
+            setup.cancel();
+        }
+        self.close.panel_result(action, titlebar_close);
+        if let Some(msg) = self.settings_ui_state.take_import_export_toast() {
+            self.toasts.push(
+                msg,
+                crate::adapters::ui::ToastKind::Success,
+                ToastScope::Window,
+            );
+            self.mark_dirty();
+        }
+
+        self.base.finish_egui_frame(full_output);
+        if crate::clipboard::copy::copy_egui_text(
+            &mut self.base.gpu,
+            &mut self.clipboard,
+            &mut self.toasts,
+        ) {
+            self.mark_dirty();
+        }
+
+        // 장식 전환으로 창이 크기를 그 자리에서 바꾸면(Wayland) `Resized`가 오지 않는다. 이 프레임을 낸 뒤
+        // GPU 표면을 새 크기로 맞추고 다시 그린다.
+        #[cfg(target_os = "linux")]
+        if self.chrome.resize_surface(|applied| {
+            self.base.gpu.resize(applied);
+            self.base.gpu.size()
+        }) {
+            self.mark_dirty();
+        }
+
+        self.reveal_after_first_render();
+
+        if self.base.state.dirty {
+            self.base.winit.request_redraw();
+        }
+    }
+}
+
+impl ModalView for SettingsView {
+    fn shown(&self) -> bool {
+        self.shown
+    }
+    fn set_shown(&mut self, v: bool) {
+        self.shown = v;
+    }
+}
+
+impl sealed::Sealed for SettingsView {}
+
+/// 좌버튼 누름인지.
+#[cfg(target_os = "linux")]
+fn is_left_press(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::MouseInput {
+            state: winit::event::ElementState::Pressed,
+            button: winit::event::MouseButton::Left,
+            ..
+        }
+    )
+}
+
+/// 패스의 footer 결과(`panel`: Save면 참, Cancel이면 거짓)와 제목 줄 닫기로 창을 닫는지. 닫으면 초안 저장 여부다.
+/// 제목 줄 닫기는 OS 닫기와 같이 초안을 버린다.
+fn close_outcome(panel: Option<bool>, titlebar_close: bool) -> Option<bool> {
+    match panel {
+        Some(save) => Some(save),
+        None => titlebar_close.then_some(false),
+    }
+}
+
+/// 설정 창 더블탭 하나의 처리.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SettingsTap {
+    /// 설정 열기 더블탭이라 창을 닫는다.
+    Close,
+    /// 녹화가 읽을 캡처로 둔다(창 내용, `double_tap_capture::take_capture`).
+    Capture,
+    Nothing,
+}
+
+/// 설정 창이 검출한 더블탭 `dt` 의 처리. 동작은 메인 창과 같은 거르기(`double_tap_actions`)로 그 사건 경로의
+/// level(`levels`)에 있는 후보만 본다: 메인 창에서 설정을 여는 더블탭(toggle_settings, engine level)은 녹화 중이 아니면
+/// 창을 덮는 팝업 아래에서도 창을 닫는다. 녹화 캡처는 창 내용이라 단계 4 수신 노드가 창 노드일 때(`receives`)만 둔다.
+pub(crate) fn settings_double_tap(
+    kb: &crate::settings::KeybindingSettings,
+    recording: bool,
+    dt: crate::double_tap::DoubleTapKey,
+    levels: crate::adapters::ui::input::key_level::PathLevels,
+    receives: bool,
+) -> SettingsTap {
+    let actions = crate::adapters::ui::input::shortcuts::double_tap::double_tap_actions(
+        kb,
+        Some(levels),
+        dt.binding_str(),
+    );
+    if !recording && actions.contains(&"toggle_settings") {
+        SettingsTap::Close
+    } else if receives {
+        SettingsTap::Capture
+    } else {
+        SettingsTap::Nothing
+    }
+}
+
+impl SettingsView {
+    /// 편집 키 보류가 풀려 다시 온 사건. 재생된 좌버튼 누름은 OS 창 이동을 시작하지 않도록 출처를 적는다.
+    fn handle_replayed_edit_event(
+        &mut self,
+        event: WindowEvent,
+        judged: Option<crate::adapters::ui::input::edit_key::EditKey>,
+    ) -> ViewAction {
+        #[cfg(target_os = "linux")]
+        if is_left_press(&event) {
+            self.chrome.note_left_press(true);
+        }
+        self.handle_judged_event(event, judged)
+    }
+
+    /// 창 이벤트 하나. 편집 키 판정이 가져간 이벤트는 egui와 창 자체 처리 모두 건너뛰고, 보류가 풀리면
+    /// `replay_edit_keys`로 다시 온다. `judged`는 그때 원래 키가 판정받은 편집이다.
+    fn handle_judged_event(
+        &mut self,
+        event: WindowEvent,
+        judged: Option<crate::adapters::ui::input::edit_key::EditKey>,
+    ) -> ViewAction {
         // 녹화 중이면 키보드 이벤트를 egui에 전달하지 않는다.
         // egui가 Cmd+C 등을 시맨틱 커맨드(Copy)로 소비하면 캡처가 안 되기 때문.
         let is_recording = self.settings_ui_state.is_recording();
@@ -184,16 +508,70 @@ impl View for SettingsView {
 
         // RedrawRequested는 아래에서 렌더링한다. egui 입력에도 넣으면 재그리기가 반복된다.
         let is_redraw = matches!(&event, WindowEvent::RedrawRequested);
-        if !skip_egui && !is_redraw {
-            let (_, egui_repaint) = self.base.gpu.handle_egui_event(&self.base.winit, &event);
-            if egui_repaint {
-                self.mark_dirty();
-            }
-        }
+        crate::view::judged_window_event(
+            self,
+            event,
+            judged,
+            !skip_egui && !is_redraw,
+            crate::view::judged_event::WindowOwn {
+                event: Self::own_event,
+                keys: Self::own_shortcut,
+                taps: Some(crate::view::judged_event::WindowTaps {
+                    detector: |view| &mut view.double_tap,
+                    run: Self::run_double_tap,
+                }),
+            },
+            Self::window_input,
+        )
+    }
 
+    /// 창 자체 처리가 이 키 누름을 바인딩으로 쓰는지: 녹화 중이 아닐 때 설정 열기(toggle_settings) 조합이면 그 처리가
+    /// 창을 닫는다(`own_event`). 단계 4 가 이 값을 창 노드의 단축키 후보로 쓴다.
+    fn own_shortcut(&self, event: &winit::event::KeyEvent) -> bool {
+        !self.settings_ui_state.is_recording()
+            && event.state == winit::event::ElementState::Pressed
+            && crate::adapters::ui::input::shortcuts::matches_any_binding(
+                &self.settings.keybindings.toggle_settings,
+                &event.logical_key,
+                self.base.state.modifiers,
+            )
+    }
+
+    /// 단계 11 맨 앞에서 검출한 더블탭 하나(`judged_event::window_tap_front`). 처리가 창을 닫으면 그 결과다.
+    fn run_double_tap(
+        &mut self,
+        dt: crate::double_tap::DoubleTapKey,
+        levels: crate::adapters::ui::input::key_level::PathLevels,
+        receives: bool,
+    ) -> Option<ViewAction> {
+        let recording = self.settings_ui_state.is_recording();
+        match settings_double_tap(&self.settings.keybindings, recording, dt, levels, receives) {
+            SettingsTap::Close => {
+                self.close.should_close = true;
+                Some(ViewAction::Close)
+            }
+            SettingsTap::Capture => {
+                self.captured_double_tap = Some(dt.binding_str().to_string());
+                self.mark_dirty();
+                None
+            }
+            SettingsTap::Nothing => None,
+        }
+    }
+
+    /// 편집 키 판정과 egui를 지난 이벤트의 창 자체 처리.
+    fn own_event(&mut self, event: WindowEvent) -> ViewAction {
+        // egui에 넘기는 일은 입력을 쌓기만 하므로 녹화 상태는 판정 앞에서 읽은 값과 같다.
+        let is_recording = self.settings_ui_state.is_recording();
         match event {
             WindowEvent::CloseRequested => {
-                self.should_close = true;
+                if let Some(setup) = &mut self.settings_ui_state.setup {
+                    if setup.busy() {
+                        return ViewAction::None;
+                    }
+                    setup.cancel();
+                }
+                self.close.should_close = true;
                 return ViewAction::Close;
             }
             WindowEvent::Resized(new_size) => {
@@ -201,6 +579,10 @@ impl View for SettingsView {
                 self.mark_dirty();
             }
             WindowEvent::RedrawRequested => {
+                #[cfg(target_os = "linux")]
+                if self.chrome.decorations_changed(&self.base.winit) {
+                    self.mark_dirty();
+                }
                 self.render();
             }
             WindowEvent::CursorMoved { .. } => {
@@ -224,6 +606,19 @@ impl View for SettingsView {
             WindowEvent::KeyboardInput { ref event, .. } => {
                 use winit::event::ElementState;
 
+                if self.settings_ui_state.setup.is_some()
+                    && event.state == ElementState::Pressed
+                    && event.logical_key
+                        == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
+                {
+                    if let Some(screen) = self.settings_ui_state.setup.as_mut()
+                        && !screen.busy()
+                    {
+                        screen.action = tasty_ui_widgets::SetupAction::Quit;
+                        self.mark_dirty();
+                    }
+                    return ViewAction::None;
+                }
                 // 모달은 자체 키 이벤트를 받으므로 설정 열기 단축키로 여기서 닫는다.
                 // 단축키 녹화 중에는 키를 소비하지 않는다.
                 // Escape는 텍스트 편집 취소와 충돌하므로 별도 닫기 키로 처리하지 않는다.
@@ -236,29 +631,8 @@ impl View for SettingsView {
                         self.base.state.modifiers,
                     )
                 {
-                    self.should_close = true;
+                    self.close.should_close = true;
                     return ViewAction::Close;
-                }
-
-                self.double_tap
-                    .on_key_event(&event.logical_key, event.state == ElementState::Pressed);
-                if event.state == ElementState::Pressed
-                    && let Some(dt) = self.double_tap.take()
-                {
-                    // 메인 창에서 설정을 여는 더블탭은 설정 창 안에서 같은 입력으로 닫는다.
-                    if !is_recording
-                        && self
-                            .settings
-                            .keybindings
-                            .toggle_settings
-                            .iter()
-                            .any(|b| b == dt.binding_str())
-                    {
-                        self.should_close = true;
-                        return ViewAction::Close;
-                    }
-                    self.captured_double_tap = Some(dt.binding_str().to_string());
-                    self.mark_dirty();
                 }
 
                 // 녹화 중이면 winit에서 직접 키 조합 캡처. quick-switch bare-key 슬롯은
@@ -282,96 +656,25 @@ impl View for SettingsView {
             _ => {}
         }
 
-        if self.should_close {
+        if self.close.should_close {
             ViewAction::Close
         } else {
             ViewAction::None
         }
     }
-
-    fn render(&mut self) {
-        if !self.base.state.dirty {
-            return;
-        }
-        self.base.begin_frame();
-
-        let raw_input = self.base.gpu.take_egui_input(&self.base.winit);
-        let mut settings = self.settings.clone();
-        let reduced_motion = settings.accessibility.reduced_motion;
-        let ui_state = &mut self.settings_ui_state;
-        let captured_dt = &mut self.captured_double_tap;
-        let toasts = &mut self.toasts;
-        let mut action: Option<bool> = None;
-
-        let file_format = self.file_format.clone();
-        let file_handler = self.file_handler.clone();
-        let full_output = self.base.gpu.run_egui(raw_input, |ctx| {
-            action = settings_ui::draw_settings_panel(
-                ctx,
-                settings_ui::SettingsPanelCtx {
-                    settings: &mut settings,
-                    ui_state,
-                    captured_double_tap: captured_dt,
-                    file_format: &file_format,
-                    file_handler: &file_handler,
-                },
-            );
-
-            let empty_layout = LayoutContext {
-                active_workspace: 0,
-                active_workspace_id: 0,
-                pane_rects: Vec::new(),
-                surface_rects: Vec::new(),
-                active_tabs: Vec::new(),
-                active_tab_ids: Vec::new(),
-            };
-            toasts.draw(ctx, &empty_layout, reduced_motion);
-        });
-
-        self.settings_ui_state.invalidate_edited_export();
-        self.settings = settings;
-        if action.is_some() {
-            self.should_close = true;
-            self.committed = action == Some(true);
-        }
-        if let Some(msg) = self.settings_ui_state.take_import_export_toast() {
-            self.toasts.push(
-                msg,
-                crate::adapters::ui::ToastKind::Success,
-                ToastScope::Window,
-            );
-            self.mark_dirty();
-        }
-
-        let has_copy = full_output
-            .platform_output
-            .commands
-            .iter()
-            .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(_)));
-        if has_copy {
-            self.toasts.push_info(t("toast.copied"), ToastScope::Window);
-            self.mark_dirty();
-        }
-
-        self.base
-            .gpu
-            .finish_egui_frame(&self.base.winit, full_output);
-
-        self.reveal_after_first_render();
-
-        if self.base.state.dirty {
-            self.base.winit.request_redraw();
-        }
-    }
 }
 
-impl ModalView for SettingsView {
-    fn shown(&self) -> bool {
-        self.shown
-    }
-    fn set_shown(&mut self, v: bool) {
-        self.shown = v;
+#[cfg(test)]
+mod tests {
+    use super::close_outcome;
+
+    /// Given 설정창, When Save로 닫으면 Then 초안을 저장하고, When Cancel이나 제목 줄 닫기로 닫으면 Then 버린다.
+    /// 아무것도 누르지 않으면 닫지 않는다.
+    #[test]
+    fn only_save_keeps_the_draft() {
+        assert_eq!(close_outcome(Some(true), false), Some(true));
+        assert_eq!(close_outcome(Some(false), false), Some(false));
+        assert_eq!(close_outcome(None, true), Some(false), "title bar close");
+        assert_eq!(close_outcome(None, false), None);
     }
 }
-
-impl sealed::Sealed for SettingsView {}

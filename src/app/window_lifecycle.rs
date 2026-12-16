@@ -43,23 +43,58 @@ fn apply_cached_theme(settings: &mut tasty_settings::Settings) -> Option<String>
 /// GPU의 cell 크기가 필요하므로 메인 스레드에서 계산한 뒤 부팅 워커에 정수 크기를 넘긴다.
 pub(super) fn boot_grid_size(
     gpu: &GpuState,
-    sidebar_width: tasty_type_geometry::length::LogicalPx,
+    layout: &tasty_bay_layout::BayLayout,
 ) -> (usize, usize) {
-    let sf = gpu.scale_factor();
-    let size = gpu.size();
-    let sidebar_w = sidebar_width.to_physical(sf);
-    let terminal_rect = crate::model::PhysicalRect {
-        x: sidebar_w,
-        y: tasty_type_geometry::length::PhysicalPx(0.0),
-        width: (tasty_type_geometry::length::PhysicalPx(size.width as f32) - sidebar_w)
-            .max(tasty_type_geometry::length::PhysicalPx(1.0)),
-        height: tasty_type_geometry::length::PhysicalPx(size.height as f32),
-    };
+    boot_grid_for_size(gpu, layout, gpu.size())
+}
+
+pub(super) fn boot_grid_for_size(
+    gpu: &GpuState,
+    layout: &tasty_bay_layout::BayLayout,
+    size: winit::dpi::PhysicalSize<u32>,
+) -> (usize, usize) {
+    let terminal_rect = crate::adapters::ui::bay::initial_terminal_area(
+        tasty_type_geometry::length::PhysicalPx(size.width as f32),
+        tasty_type_geometry::length::PhysicalPx(size.height as f32),
+        layout,
+        gpu.scale_factor(),
+    );
     gpu.grid_size_for_rect(&terminal_rect)
 }
 
+/// Plugin kinds needed by the committed startup tree.
+pub(in crate::app) fn boot_plugin_kinds(
+    engine: &crate::runtime::engine_access::EngineRef<'_>,
+) -> Vec<String> {
+    engine
+        .local_workspaces()
+        .iter()
+        .flat_map(|workspace| workspace.all_surface_ids())
+        .filter_map(|id| {
+            engine
+                .find_surface_by_id(id)
+                .and_then(|surface| {
+                    surface
+                        .as_any()
+                        .downcast_ref::<crate::runtime::surface_restorer::JournalPlaceholder>()
+                })
+                .filter(|surface| {
+                    surface.kind != "terminal"
+                        && engine
+                            .runtime
+                            .surface_registry
+                            .get_live(&surface.kind)
+                            .is_none()
+                })
+                .map(|surface| surface.kind.clone())
+        })
+        .collect()
+}
+
 /// 첫 부팅에서 engine을 세우는 데 함께 옮기는 자원 묶음.
+#[derive(Clone)]
 pub(super) struct FirstBootEngine {
+    pub(super) setup_finished: bool,
     pub(super) cols: usize,
     pub(super) rows: usize,
     pub(super) factory: crate::waker::SharedWakerFactory,
@@ -68,6 +103,8 @@ pub(super) struct FirstBootEngine {
     pub(super) runner_registry: Arc<tasty_task_runtime::RunnerRegistry>,
     pub(super) layout_slot: crate::core::layout_persistence::LayoutSlotId,
     pub(super) registries: crate::runtime::registries::RuntimeRegistries,
+    /// `begin_boot`가 저장에 넣은 최종 snapshot. 저장 결과와 관계없이 engine은 이 값으로 시작한다.
+    pub(super) settings: crate::settings::Settings,
     #[cfg(debug_assertions)]
     pub(super) input_simulation_enabled: bool,
 }
@@ -82,7 +119,12 @@ pub(super) fn build_engine_and_plugins(
     plugin::PluginManager,
 )> {
     // 엔진이 첫 셸을 만들기 전에 활성 플러그인의 상속 환경변수 제거 규칙을 반영한다.
-    let mut mgr = prepare_plugin_manager(boot.factory.clone(), &boot.registries, gauges);
+    let mut mgr = prepare_plugin_manager(
+        boot.factory.clone(),
+        &boot.registries,
+        gauges,
+        boot.setup_finished,
+    );
     let engine = build_core_state_first_boot(boot)?;
     start_plugin_manager(&mut mgr);
     Ok((engine, mgr))
@@ -103,6 +145,7 @@ fn build_core_state_first_boot(
     boot: FirstBootEngine,
 ) -> anyhow::Result<crate::runtime::engine_session::EngineSession> {
     let FirstBootEngine {
+        setup_finished: _,
         memory_access,
         cols,
         rows,
@@ -111,6 +154,7 @@ fn build_core_state_first_boot(
         runner_registry,
         layout_slot,
         registries,
+        settings,
         #[cfg(debug_assertions)]
         input_simulation_enabled,
     } = boot;
@@ -127,6 +171,7 @@ fn build_core_state_first_boot(
             memory: memory_access,
             runner_registry,
         },
+        settings,
         registries,
     )?;
     engine.runtime.waker_factory = Some(factory);
@@ -152,6 +197,7 @@ fn prepare_plugin_manager(
     factory: crate::waker::SharedWakerFactory,
     registries: &crate::runtime::registries::RuntimeRegistries,
     gauges: crate::app::services::PluginGauges,
+    setup_finished: bool,
 ) -> plugin::PluginManager {
     let mut mgr = plugin::PluginManager::with_registries(
         factory,
@@ -171,7 +217,9 @@ fn prepare_plugin_manager(
     ));
     let t3 = std::time::Instant::now();
     // 번들 갱신을 먼저 마쳐야 갱신된 매니페스트의 선언이 첫 셸에 적용된다.
-    plugin::install_builtins_if_needed(&mut mgr);
+    if !setup_finished {
+        plugin::install_builtins_if_needed(&mut mgr);
+    }
     // namespace 해석에 같은 공유 표를 넘긴다. 이후 refresh_packages가 이 표를 갱신한다.
     mgr.install_namespace_table_once();
     mgr.refresh_packages();
@@ -224,15 +272,13 @@ impl WindowCreationTarget {
 
 impl App {
     /// 없는 engine·매니저만 초기화하며 새 engine은 기존 engine의 공용 상태를 공유한다.
+    /// 새 engine은 `settings`로 시작한다. 같은 창의 GPU 생성과 같은 값을 넘긴다.
     pub(super) fn ensure_engine_and_plugins(
         &mut self,
-        gpu: &GpuState,
-        sidebar_width: tasty_type_geometry::length::LogicalPx,
+        (cols, rows): (usize, usize),
+        settings: &crate::settings::Settings,
     ) -> anyhow::Result<()> {
-        let (cols, rows) = boot_grid_size(gpu, sidebar_width);
-        let factory: crate::waker::SharedWakerFactory = Arc::new(
-            crate::waker_factory_winit::WinitWakerFactory::new(self.view.proxy.clone()),
-        );
+        let factory: crate::waker::SharedWakerFactory = self.terminal_waker();
         let layout_slot = self.claim_free_layout_slot();
 
         let prepared_plugins = self.plugin_manager.is_none().then(|| {
@@ -240,6 +286,7 @@ impl App {
                 factory.clone(),
                 &self.services.registries,
                 self.services.plugin_gauges(),
+                false,
             )
         });
 
@@ -268,6 +315,7 @@ impl App {
                         memory: self.services.memory_access().clone(),
                         runner_registry: Arc::clone(self.services.tasks.runner_registry()),
                     },
+                    settings.clone(),
                     self.services.registries.clone(),
                 )?;
                 engine.runtime.waker_factory = Some(factory.clone());
@@ -285,6 +333,7 @@ impl App {
                 engine
             } else {
                 build_core_state_first_boot(FirstBootEngine {
+                    setup_finished: false,
                     cols,
                     rows,
                     factory: factory.clone(),
@@ -293,6 +342,7 @@ impl App {
                     runner_registry: Arc::clone(self.services.tasks.runner_registry()),
                     layout_slot,
                     registries: self.services.registries.clone(),
+                    settings: settings.clone(),
                     #[cfg(debug_assertions)]
                     input_simulation_enabled: self.state.input_simulation_enabled,
                 })?
@@ -325,47 +375,26 @@ impl App {
             state
                 .tool_registry
                 .set_plugin_items(mgr.plugin_tool_items());
+            state
+                .tool_registry
+                .set_surface_popups(mgr.plugin_surface_popup_ids());
             // 이후 목록 갱신을 기다리지 않고 첫 화면부터 플러그인 명령을 표시한다.
             state.palette_plugin_commands = mgr.plugin_palette_commands();
+            state
+                .tutorial
+                .set_plugin_guides(&super::plugin_glue::palette_commands::tutorial_guides(mgr));
         }
         Ok(state)
     }
 
     pub(super) fn boot_required_plugin_kinds(&self) -> Vec<String> {
-        let Some(engine) = self.engines.pending() else {
-            return Vec::new();
-        };
-        engine
-            .local_workspaces()
-            .iter()
-            .flat_map(|workspace| workspace.all_surface_ids())
-            .filter_map(|id| {
-                engine
-                    .find_surface_by_id(id)
-                    .and_then(|surface| {
-                        surface
-                            .as_any()
-                            .downcast_ref::<crate::runtime::surface_restorer::JournalPlaceholder>()
-                    })
-                    .filter(|surface| {
-                        surface.kind != "terminal"
-                            && engine
-                                .runtime
-                                .surface_registry
-                                .get_live(&surface.kind)
-                                .is_none()
-                    })
-                    .map(|surface| surface.kind.clone())
-            })
-            .collect()
+        self.engines
+            .pending()
+            .map_or_else(Vec::new, |engine| boot_plugin_kinds(&engine))
     }
 
     pub(super) fn boot_pump_step_plugins_registered(&mut self, needed: &[String]) -> bool {
-        let hello_pairs = if let Some(mgr) = self.plugin_manager.as_mut() {
-            mgr.pump(std::time::Instant::now())
-        } else {
-            Vec::new()
-        };
+        let hello_pairs = self.pump_plugin_manager(std::time::Instant::now());
         self.finalize_plugin_hello(hello_pairs);
         let Some(engine) = self.engines.pending() else {
             return false;
@@ -373,21 +402,6 @@ impl App {
         needed
             .iter()
             .all(|k| engine.runtime.surface_registry.get_live(k).is_some())
-    }
-
-    pub(super) fn boot_pump_step_remote_restores_done(&mut self) -> bool {
-        let still_pending = if let Some(mgr) = self.plugin_manager.as_mut() {
-            let hello_pairs = mgr.pump(std::time::Instant::now());
-            if !hello_pairs.is_empty() {
-                self.finalize_plugin_hello(hello_pairs);
-            }
-            self.plugin_manager
-                .as_ref()
-                .is_some_and(|m| m.has_pending_surface_restores())
-        } else {
-            false
-        };
-        !still_pending
     }
 
     /// 새 engine을 창에 배정하기 전 임시 관계로 둔다. 임시 engine은 하나뿐이다.
@@ -409,7 +423,8 @@ impl App {
         if let Some(engine) = self.engines.window_engine_mut(wid) {
             engine.runtime.http_viewer_available = false;
         }
-        let crate::view::main::MainView { state, .. } = *main;
+        let crate::view::main::MainView { mut state, .. } = *main;
+        state.banners.retain_instances(|_| false);
         if self.engines_mut().park(wid, state).is_none() {
             tracing::error!("parking window {wid:?} without an engine relation");
         }
@@ -419,8 +434,12 @@ impl App {
     pub(crate) fn retire_main_window(
         &mut self,
         wid: winit::window::WindowId,
-        main: Box<crate::view::main::MainView>,
+        mut main: Box<crate::view::main::MainView>,
     ) {
+        // 아래 세 갈래 모두 이 MainViewState를 버린다. 버리기 전에 그 창에 결속한 plugin 팝업과
+        // 그 자식 파일 피커를 이 state에서 바로 닫는다.
+        // 마지막 창은 park_main_window가 state를 보관하므로 여기로 오지 않고 결속도 남는다.
+        self.close_retired_window_popups(&mut main.state);
         if let Some(id) = self.engines.of_window(wid)
             && let Some(session) = self.engines.session_mut(id)
         {
@@ -484,8 +503,13 @@ impl App {
         if let Some(engine) = self.engines.get_mut(engine) {
             engine.runtime.http_viewer_available =
                 crate::webview::http_viewer_available(window.as_ref());
+            tracing::info!(
+                available = engine.runtime.http_viewer_available,
+                "remote HTTP viewer availability"
+            );
         }
-        state.tutorial.persistence = self.tutorial_progress.client();
+        state.tutorial_history.client = self.tutorial_progress.client();
+        let focus = state.window_focus.clone();
         let main = window::main::MainView::new(
             gpu,
             state,
@@ -497,7 +521,7 @@ impl App {
         main.webview_key_bridge
             .set_modal_open(self.view.is_modal_active());
         self.view.views.insert(window_id, Box::new(main));
-        self.engines.attach_window(window_id, engine);
+        self.engines.attach_window(window_id, engine, focus);
         self.view.focused_view_id =
             focus_after_register(self.view.focused_view_id, window_id, origin);
         let scripts = self.autofire_scripts();
@@ -511,7 +535,7 @@ impl App {
             };
             mgr.emit_host_event("window.created", &payload, EventScope::System);
             crate::hooks::lua::fire(
-                self.lua_engine.as_ref(),
+                crate::app::dispatch::lua_commands::lua_send!(self).as_ref(),
                 crate::hooks::lua::AutofireCtx {
                     scripts: &scripts,
                     guard: &mut self.lua_autofire,
@@ -548,7 +572,7 @@ impl App {
             );
         }
 
-        let window = match event_loop.create_window(attrs) {
+        let window = match self.with_native_resources(|_, _| event_loop.create_window(attrs)) {
             Ok(w) => Arc::new(w),
             Err(e) => {
                 return Err(self.notify_window_creation_failed(
@@ -573,11 +597,10 @@ impl App {
             );
         }
 
-        let settings = self
-            .services
-            .latest_settings()
-            .cloned()
-            .unwrap_or_else(crate::settings::Settings::load);
+        let settings = settings_for_new_engine(
+            self.services.latest_settings(),
+            crate::settings::Settings::load,
+        );
         let (settings, invalid_theme_name, changed) = normalize_window_settings(settings);
         if changed {
             self.services
@@ -602,8 +625,11 @@ impl App {
             );
             (state, engine)
         } else {
-            self.ensure_engine_and_plugins(&gpu, settings.appearance.scaled_sidebar_width())
-                .map_err(|error| error.to_string())?;
+            self.ensure_engine_and_plugins(
+                boot_grid_size(&gpu, &crate::adapters::ui::bay::boot_layout(&settings)),
+                &settings,
+            )
+            .map_err(|error| error.to_string())?;
             let engine = self
                 .engines
                 .pending_id()
@@ -691,6 +717,15 @@ impl App {
     }
 }
 
+/// 새 창의 GPU와 engine이 함께 쓸 설정. 이번 실행에서 적용한 snapshot이 있으면 저장이 실패했거나
+/// 아직 쓰이지 않았어도 그 값을 쓰고, 제출 이력이 없을 때만 파일을 읽는다.
+fn settings_for_new_engine(
+    latest: Option<&crate::settings::Settings>,
+    load: impl FnOnce() -> crate::settings::Settings,
+) -> crate::settings::Settings {
+    latest.cloned().unwrap_or_else(load)
+}
+
 fn normalize_window_settings(
     mut settings: crate::settings::Settings,
 ) -> (crate::settings::Settings, Option<String>, bool) {
@@ -756,7 +791,10 @@ fn new_window_attributes(origin: WindowRequestOrigin) -> winit::window::WindowAt
     let mut attrs = WindowAttributes::default()
         .with_title(title)
         .with_inner_size(winit::dpi::LogicalSize::new(1280, 720))
-        .with_min_inner_size(winit::dpi::LogicalSize::new(640, 480));
+        .with_min_inner_size(winit::dpi::LogicalSize::new(
+            crate::adapters::ui::bay::MIN_WINDOW_SIZE.0,
+            crate::adapters::ui::bay::MIN_WINDOW_SIZE.1,
+        ));
     if let Some(icon) = crate::app_icon::winit_window_icon() {
         attrs = attrs.with_window_icon(Some(icon));
     }
@@ -772,7 +810,11 @@ pub(crate) fn main_view_class(
     #[cfg(windows)]
     {
         use winit::platform::windows::WindowAttributesExtWindows;
-        attrs.with_class_name(crate::platform::single_instance_windows::MAIN_VIEW_CLASS)
+        // WebView2 영역을 열기 전부터 부모 표면에 카드가 그려져 있어야 한다.
+        // WS_CLIPCHILDREN이 있으면 그 부분에 한 프레임 동안 빈 배경이 보인다.
+        attrs
+            .with_clip_children(false)
+            .with_class_name(crate::platform::single_instance_windows::MAIN_VIEW_CLASS)
     }
     #[cfg(not(windows))]
     {
@@ -781,7 +823,13 @@ pub(crate) fn main_view_class(
 }
 
 #[cfg(test)]
+mod new_engine_settings_tests;
+
+#[cfg(test)]
 mod register_focus_tests;
+// X11 EventLoop 도우미로 App 을 세우는 시험이라 Linux 에서만 컴파일한다.
+#[cfg(all(test, target_os = "linux"))]
+mod settings_conform_tests;
 
 #[cfg(test)]
 mod tests {

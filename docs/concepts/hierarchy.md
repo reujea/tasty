@@ -24,7 +24,7 @@ tasty 화면 구조는 객체 계층 하나와, 그 위의 **두 레벨 레이�
 **EngineSession**은 한 engine의 구조 projection(`CoreState`), 휘발성 도메인 상태(`LiveDomainState`), 실행 자원(`EngineRuntime`), task·hook·observer·remote 범위를 소유한다. engine은 창 없이도 살아 있을 수 있다. headless는 App과 EngineSession을 실행하며 로컬 View를 만들지 않는다.
 ## 구조 계층 = CoreState 도메인 (GUI 없이도 구성)
 
-구조 계층은 `CoreState`가 제공하는 Workspace·Pane·Tab·Surface 읽기 트리다. 로컬 구조의 원본은 journal의 `JournalModel`이며 확정 batch를 projection에 적용한다. 실행 surface와 Terminal/Pty는 EngineRuntime에 있고 트리에는 descriptor가 있다. headless도 같은 명령·실행 경계를 사용하고, GUI의 MainView는 EngineRead로 값을 조회한다. 동작은 [작업 영역 문서](../features/work-area/index.md)를 따른다.
+구조 계층은 `CoreState`가 제공하는 Workspace·Pane·Tab·Surface 읽기 트리다. 로컬 구조의 원본은 journal의 `JournalModel`이며 확정 batch를 projection에 적용한다. 트리 leaf는 descriptor와 실행 surface 객체 칸을 들고, Terminal/Pty는 EngineRuntime(`TerminalStore`)에 있다. headless도 같은 명령·실행 경계를 사용하고, GUI의 MainView는 EngineRead로 값을 조회한다. 동작은 [작업 영역 문서](../features/work-area/index.md)를 따른다.
 
 ```
 CoreState   도메인 트리 — headless 에서도 구성·동작
@@ -34,7 +34,7 @@ CoreState   도메인 트리 — headless 에서도 구성·동작
             └── Surface   최하위. 타입(Terminal/Markdown/…)을 가짐.
 ```
 
-GUI에서는 MainView와 EngineSession의 관계를 App의 EngineRegistry가 관리한다. MainView는 구조나 실행 자원을 직접 소유하지 않는다. 선택·viewport·편집 draft는 View에 남으며, EngineRead는 이를 바꾸거나 실행 자원을 제어하는 포트가 아니다. 창이 사라져도 parked 또는 retiring engine은 수명이 끝날 때까지 유지된다([multi-window](../architecture/multi-window.md#engine-registry와-parked--pty-생존)).
+GUI에서는 App의 EngineRegistry에서 MainView의 창 루트가 EngineSession을 소유한다. MainView는 구조나 실행 자원을 직접 소유하지 않는다. viewport·편집 draft는 View에, 선택은 그 세션 트리 노드의 선택 칸에 있으며, EngineRead는 이를 바꾸거나 실행 자원을 제어하는 포트가 아니다. 창이 사라져도 parked 또는 retiring engine은 수명이 끝날 때까지 유지된다([multi-window](../architecture/multi-window.md#engine-registry와-parked--pty-생존)).
 - **Workspace** — 도메인의 최상위 컨테이너. (GUI 에선) 한 MainView 가 여러 워크스페이스를 갖고 사이드바에서 전환한다.
 - **Pane** — 독립적인 탭 바를 가진 화면 영역. 위치는 **상위 레이아웃**으로 결정되고 탭 전환과 무관하게 고정된다. tmux/iTerm2 에 대응 개념이 없는 tasty 고유 설계.
 - **Tab** — Pane 안의 탭 하나. 내부에 Surface 들의 **하위 레이아웃**을 가진다. 탭 전환 시 하위 레이아웃 전체가 함께 전환된다.
@@ -58,7 +58,7 @@ GUI에서는 MainView와 EngineSession의 관계를 App의 EngineRegistry가 관
 | `markdown` | `com.tasty.markdown` plugin (`rendering=webview`) | 마크다운 뷰어 | 네이티브 WebView overlay — plugin 이 sanitize HTML 문서를 생성(`RemoteSurface`) |
 | `image` | `com.tasty.image` plugin (`rendering=egui-mesh`) | 이미지 뷰어/편집 | plugin 자가 렌더 mesh (비트맵=egui 텍스처) |
 | `explorer` | **host 내장** | 파일 탐색기 | egui |
-| `dag_graph` | **host 내장** | agent task DAG 뷰 | egui |
+| `workflow_graph` | **host 내장** | agent workflow 뷰 | egui |
 | `html` | `com.tasty.html` plugin (`rendering=webview`) | HTML/웹 뷰어 | 네이티브 WebView overlay (`RemoteSurface`) |
 
 Surface는 호스트 내장, egui-mesh 플러그인, webview 플러그인으로 나뉜다. 호스트 내장은 `register_builtin_kinds`로 등록한다. egui-mesh는 허용된 플러그인이 자기 프로세스에서 만든 mesh를 호스트가 합성한다. webview는 호스트의 `RemoteSurface`와 네이티브 WebView를 사용한다. 등록·렌더 분기의 공통 규칙은 [작업 영역의 Surface 종류](../features/work-area/index.md#surface-종류), kind마다의 명세는 [Surface 종류 문서](../surfaces/index.md)를 참고한다.
@@ -66,4 +66,5 @@ Surface는 호스트 내장, egui-mesh 플러그인, webview 플러그인으로 
 ## 관련
 
 - [actors.md](actors.md) — 이 구조를 사용하는 주체 (로컬/AI/원격)
+- [상태 모델](state-model/index.md) — 각 계층의 상태 축과 전이, 계층 사이의 집계·제한
 - View 내부 오버레이: [`design/systems/popup.md`](../design/systems/popup.md) · [`design/systems/toast.md`](../design/systems/toast.md). 모달 계열 View 는 위 "View 의 종류" 표 참조.

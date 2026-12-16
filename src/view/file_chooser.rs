@@ -7,9 +7,11 @@
 //! 기능 문서: docs/features/native-file-picker/index.md.
 
 #[cfg(test)]
+mod directory_tests;
+#[cfg(test)]
 mod folder_tests;
 mod window;
-pub(crate) use window::{WindowFileChooser, folder_size, owns_input, register, start_directory};
+pub(crate) use window::{WindowFileChooser, folder_size, register, start_directory};
 
 use crate::adapters::ui::popup::file_picker::save;
 #[cfg(test)]
@@ -21,13 +23,10 @@ use tasty_type_appearance::theme::Theme;
 // 크기는 메인 창 파일 피커와 같은 상수를 읽는다 — 저장 모드도 같은 640×480 프레임이다.
 use crate::adapters::ui::popup::file_picker::{
     CrumbView, FilePickerAction, FilePickerEntryView, FilePickerMode, FilePickerProps, FpViewState,
-    POPUP_HEIGHT, POPUP_WIDTH, crumb_label, draw_file_picker_view, matches_filters, path_ancestors,
+    POPUP_HEIGHT, POPUP_WIDTH, crumb_label, draw_picker, matches_filters, path_ancestors,
 };
 use crate::core::fs_list::DirEntryInfo;
 use crate::i18n::{t, t_count_template};
-
-/// 설정 창 `PopupManager` 에 등록되는 id.
-pub(crate) const FILE_CHOOSER_POPUP_ID: &str = "local_file_chooser";
 
 /// 무엇을 고르는가.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,15 +71,25 @@ struct ChooserSession {
     current_dir: PathBuf,
     entries: Vec<DirEntryInfo>,
     load: FpViewState,
-    query: Option<crate::app::local_reads::Query<Vec<DirEntryInfo>>>,
+    query: Option<crate::ports::directory::DirectoryRead>,
     /// 선택된 행. 저장 모드에서는 비었거나 `[save_name]`(나열된 파일) 둘 중 하나다.
     selected: Vec<String>,
+    /// 행 포커스·링·예약 스크롤(메인 피커와 같은 타입). 디렉터리를 옮기면 지운다.
+    row_focus: crate::state::FpRowFocus,
     /// 확장자 필터(점 없이). 비면 필터 없음. 디렉토리는 거르지 않는다.
     filters: Vec<String>,
     /// 저장 모드의 파일명 입력.
     save_name: String,
     /// 호출처가 정한 타이틀. 없으면 모드 기본 문구.
     title: Option<&'static str>,
+}
+
+/// [`LocalFileChooser::draw`] 한 번의 결과.
+pub(crate) struct ChooserDraw {
+    /// 팝업을 닫아야 한다.
+    pub(crate) done: bool,
+    /// 그린 숨은 경로 메뉴의 egui popup id. 그 메뉴를 그리지 않은 프레임에는 None이다.
+    pub(crate) child_menu: Option<egui::Id>,
 }
 
 /// 독립 View가 소유하는 파일 선택 상태. 한 번에 하나만 열린다.
@@ -99,14 +108,14 @@ impl LocalFileChooser {
         self.session.as_ref().is_some_and(ChooserSession::is_folder)
     }
 
-    pub(crate) fn poll_local_reads(
+    pub(crate) fn poll_directory_reads(
         &mut self,
-        owner: &mut crate::app::local_reads::ReadRequests,
+        reader: &mut dyn crate::ports::directory::DirectoryReader,
     ) -> bool {
         let Some(session) = &mut self.session else {
             return false;
         };
-        if let Some(result) = session.query.as_mut().and_then(|query| query.poll(owner)) {
+        if let Some(result) = session.query.as_mut().and_then(|query| query.poll(reader)) {
             session.query = None;
             session.accept_read(result);
             return true;
@@ -147,6 +156,7 @@ impl LocalFileChooser {
             load: FpViewState::Empty,
             query: None,
             selected: Vec::new(),
+            row_focus: Default::default(),
             filters,
             save_name,
             title: None,
@@ -171,6 +181,15 @@ impl LocalFileChooser {
         }
     }
 
+    /// 시험용: 열린 선택의 디렉토리 읽기를 빈 목록으로 끝낸다(확정할 수 있는 상태).
+    #[cfg(test)]
+    pub(crate) fn read_empty_for_test(&mut self) {
+        if let Some(s) = self.session.as_mut() {
+            s.query = None;
+            s.accept_read(Ok(Vec::new()));
+        }
+    }
+
     /// popup 이 view 밖의 경로(타이틀바 ✕)로 닫혔을 때 — 미확정이면 취소로 남긴다.
     pub(crate) fn cancel(&mut self) {
         if let Some(s) = self.session.take() {
@@ -187,19 +206,32 @@ impl LocalFileChooser {
         }
     }
 
-    /// popup 콘텐츠. 닫혀야 하면 `true`.
-    pub(crate) fn draw(&mut self, ui: &mut egui::Ui, th: &Theme, owns_escape: bool) -> bool {
+    /// popup 콘텐츠. 닫혀야 하면 `done`이 참이다. `child_menu`는 그린 숨은 경로 메뉴의 egui popup id이고,
+    /// 호출자가 자기 인스턴스로 등록한다.
+    /// `keys` 는 관리자가 이 인스턴스에 넘긴 키 통로이고 폴더 키를 읽는다. Esc 취소는 선언대로 중앙 단계가 한다.
+    pub(crate) fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        th: &Theme,
+        keys: &mut crate::adapters::ui::popup::keys::PopupKeys,
+    ) -> ChooserDraw {
         let Some(s) = self.session.as_mut() else {
-            return true;
+            return ChooserDraw {
+                done: true,
+                child_menu: None,
+            };
         };
-        let action = draw_view(ui, th, s, owns_escape);
-        match s.apply(action) {
+        let (actions, child_menu) = draw_view(ui, th, s, keys);
+        // 조작은 순서대로 적용하고 결과가 나면 뒤 조작은 버린다.
+        let outcome = actions.into_iter().find_map(|a| s.apply(a));
+        let done = match outcome {
             Some(o) => {
                 self.finish(o);
                 true
             }
             None => false,
-        }
+        };
+        ChooserDraw { done, child_menu }
     }
 
     fn finish(&mut self, outcome: FileChooserOutcome) {
@@ -236,7 +268,10 @@ impl ChooserSession {
     /// 현재 디렉터리 조회를 요청한다. 이전 receipt와 선택은 버린다.
     fn reload(&mut self) {
         self.selected.clear();
-        self.query = Some(crate::app::local_reads::directory(self.current_dir.clone()));
+        self.row_focus = Default::default();
+        self.query = Some(crate::ports::directory::DirectoryRead::new(
+            self.current_dir.clone(),
+        ));
         self.entries.clear();
         self.load = FpViewState::Loading;
     }
@@ -322,17 +357,50 @@ impl ChooserSession {
             FilePickerAction::None => None,
             FilePickerAction::ClearSelection => {
                 self.selected.clear();
+                self.row_focus = Default::default();
+                None
+            }
+            FilePickerAction::HideRing => {
+                self.row_focus.ring = false;
+                None
+            }
+            FilePickerAction::ShowRing { scroll } => {
+                self.row_focus.show_ring(scroll);
+                None
+            }
+            FilePickerAction::FocusRow {
+                name,
+                select,
+                scroll,
+            } => {
+                if select {
+                    self.selected = vec![name.clone()];
+                }
+                self.row_focus.place(name, true, Some(scroll));
+                None
+            }
+            // Space 는 클릭처럼 고르되 이미 고른 폴더를 다시 눌러도 선택을 풀지 않는다.
+            FilePickerAction::PickRow { name, scroll } => {
+                if !(self.is_folder() && self.selected.first() == Some(&name)) {
+                    self.apply(FilePickerAction::Select(name.clone()));
+                }
+                self.row_focus.place(name, true, Some(scroll));
                 None
             }
             FilePickerAction::Cancel => Some(FileChooserOutcome::Cancelled),
             // 단일 클릭은 선택만 한다. 저장 모드의 이름 칸은 파일을 골랐을 때만 바꾼다.
             FilePickerAction::Select(name) => {
+                // 행 클릭은 행 포커스를 그 행으로 옮기고 링을 숨긴다.
+                self.row_focus.place(name.clone(), false, None);
                 if self.is_folder() {
                     if !self.is_dir_entry(&name) {
                         return None;
                     }
+                    // 고른 폴더를 다시 누르면 선택을 풀고 행 포커스도 지운다. 다음 → 는 무동작, ↓ 는 첫 폴더, ↑ 는 끝
+                    // 폴더다(선택을 풀던 기존 동작).
                     if self.selected.first() == Some(&name) {
                         self.selected.clear();
+                        self.row_focus = Default::default();
                         return None;
                     }
                 }
@@ -381,6 +449,10 @@ impl ChooserSession {
             }
             FilePickerAction::Confirm if self.is_save() => self.confirm_save(),
             FilePickerAction::Confirm => {
+                // 열기 확정은 footer 버튼과 같이 목록이 Loaded 일 때만이다.
+                if !matches!(self.load, FpViewState::Loaded) {
+                    return None;
+                }
                 let [name] = self.selected.as_slice() else {
                     return None;
                 };
@@ -423,9 +495,12 @@ impl ChooserSession {
 fn draw_view(
     ui: &mut egui::Ui,
     th: &Theme,
-    s: &ChooserSession,
-    owns_escape: bool,
-) -> FilePickerAction {
+    s: &mut ChooserSession,
+    keys: &mut crate::adapters::ui::popup::keys::PopupKeys,
+) -> (Vec<FilePickerAction>, Option<egui::Id>) {
+    // 예약 스크롤은 이번 프레임에 한 번 건다.
+    let scroll_to = s.row_focus.scroll_to.take();
+    let s = &*s;
     let crumbs: Vec<CrumbView> = s
         .ancestors()
         .iter()
@@ -487,12 +562,18 @@ fn draw_view(
     let props = FilePickerProps {
         theme: th,
         remote_host: None,
+        unnamed_host_label: "",
         crumbs: &crumbs,
         state: s.load.clone(),
         entries: &entries,
         selected: &s.selected,
+        focus_row: s.row_focus.row.as_deref(),
+        // 키 포커스가 없는 인스턴스는 링을 숨긴다.
+        ring: s.row_focus.ring && keys.receives(),
+        // 로컬 전용이라 세션 소실이 없다.
+        up_enabled: true,
+        scroll_to,
         mode,
-        owns_escape,
         title_label: s.title(),
         name_field_label: t(if s.is_folder() {
             "picker.folder.label"
@@ -525,13 +606,13 @@ fn draw_view(
         filters: &s.filters,
         filter_showing: t("filepicker.filter_showing"),
     };
-    let out = draw_file_picker_view(ui, &props);
+    let out = draw_picker(ui, &props, keys, s.is_folder());
     crate::adapters::ui::popup::report_header_drag_rect(
         ui.ctx(),
-        FILE_CHOOSER_POPUP_ID,
+        crate::adapters::ui::popup::file_picker::FILE_PICKER_POPUP_ID,
         out.header_rect,
     );
-    out.action
+    (out.actions, out.hidden_crumbs_menu)
 }
 
 #[cfg(test)]
@@ -540,29 +621,40 @@ mod tests {
 
     const C: &str = "test_consumer";
 
-    fn tempdir() -> PathBuf {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "tasty-settings-file-chooser-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
+    /// 시험 폴더와 그 소유 객체. 앞 값이 drop될 때(단언 실패·panic 포함) 지워진다.
+    fn tempdir() -> (tempfile::TempDir, PathBuf) {
+        let owned = tempfile::Builder::new()
+            .prefix("tasty-settings-file-chooser-")
+            .tempdir()
+            .expect("mkdir");
+        let dir = owned.path().to_path_buf();
         std::fs::create_dir_all(dir.join("sub")).expect("mkdir");
         std::fs::write(dir.join("a.lua"), "x").expect("write");
         std::fs::write(dir.join("b.txt"), "x").expect("write");
-        dir
+        (owned, dir)
+    }
+
+    use crate::ports::directory::{DirectoryReader, DirectoryRequest};
+
+    struct DiskReader;
+    impl DirectoryReader for DiskReader {
+        fn submit_directory(&mut self, request: DirectoryRequest) -> Result<(), DirectoryRequest> {
+            let result = crate::core::fs_list::read_dir_entries(&request.path);
+            assert!(request.reply.send(result).is_ok());
+            Ok(())
+        }
     }
 
     fn settle(session: &mut ChooserSession) {
         if let Some(mut query) = session.query.take() {
-            let mut owner = crate::app::local_reads::LocalReads::default();
-            let result = owner.finish(&mut query);
-            session.accept_read(result);
-            while owner.poll_shutdown() != 0 {
-                std::thread::yield_now();
-            }
+            session.accept_read(
+                query
+                    .poll(&mut DiskReader)
+                    .expect("synchronous test reader"),
+            );
         }
     }
+
     fn session(chooser: &mut LocalFileChooser) -> &mut ChooserSession {
         let session = chooser.session.as_mut().expect("open session");
         settle(session);
@@ -571,7 +663,7 @@ mod tests {
 
     #[test]
     fn open_mode_confirms_existing_file_and_hands_path_to_consumer() {
-        let dir = tempdir();
+        let (_owned, dir) = tempdir();
         let mut ch = LocalFileChooser::default();
         ch.begin_at(C, FileChooserMode::Open, Vec::new(), dir.clone());
         assert!(session(&mut ch).load == FpViewState::Loaded);
@@ -587,13 +679,12 @@ mod tests {
             Some(FileChooserOutcome::confirmed(dir.join("a.lua")))
         );
         assert_eq!(ch.take_outcome(C), None, "결과는 한 번만 가져간다");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// 필터에서 제외된 파일이나 디렉터리를 파일로 확정하지 않는다.
     #[test]
     fn directories_and_filtered_out_files_are_not_confirmable() {
-        let dir = tempdir();
+        let (_owned, dir) = tempdir();
         let mut ch = LocalFileChooser::default();
         ch.begin_at(C, FileChooserMode::Open, vec!["lua".into()], dir.clone());
         let s = session(&mut ch);
@@ -602,7 +693,6 @@ mod tests {
             s.apply(FilePickerAction::ConfirmEntry("b.txt".into())),
             None
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// 디자인 제스처 표 전 갈래 — 저장/열기 두 모드 × 파일/폴더 두 종류.
@@ -615,7 +705,7 @@ mod tests {
     /// 그리고 **확정**: 열기 모드에서 폴더를 고른 채 확정하면 들어간다(키보드로 내려가는 길).
     #[test]
     fn the_gesture_table_holds_in_both_modes() {
-        let dir = tempdir();
+        let (_owned, dir) = tempdir();
 
         // ── 열기 모드 ────────────────────────────────────────────────
         let mut ch = LocalFileChooser::default();
@@ -679,13 +769,11 @@ mod tests {
             s.save_name, "b.txt",
             "저장 모드의 파일 더블클릭은 이름 칸을 채워야 한다"
         );
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn navigation_moves_into_and_back_up() {
-        let dir = tempdir();
+        let (_owned, dir) = tempdir();
         let mut ch = LocalFileChooser::default();
         ch.begin_at(C, FileChooserMode::Open, Vec::new(), dir.clone());
         let s = session(&mut ch);
@@ -699,12 +787,11 @@ mod tests {
         let root_idx = 0;
         s.apply(FilePickerAction::NavigateTo(root_idx));
         assert_eq!(s.current_dir.parent(), None, "첫 경로 항목은 루트다");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn unreadable_directory_is_an_error_state_not_a_hang() {
-        let dir = tempdir();
+        let (_owned, dir) = tempdir();
         let mut ch = LocalFileChooser::default();
         ch.begin_at(
             C,
@@ -714,12 +801,11 @@ mod tests {
         );
         assert!(matches!(session(&mut ch).load, FpViewState::ErrorPerm(_)));
         assert_eq!(session(&mut ch).confirm_save(), None);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn save_mode_joins_typed_name_and_rejects_path_like_names() {
-        let dir = tempdir();
+        let (_owned, dir) = tempdir();
         let mut ch = LocalFileChooser::default();
         ch.begin_at(
             C,
@@ -755,7 +841,6 @@ mod tests {
         s.apply(FilePickerAction::Select("sub".into()));
         assert_eq!(s.save_name, "b.txt");
         assert_eq!(s.selected, vec!["sub".to_string()]);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn save_session(dir: &Path) -> LocalFileChooser {
@@ -775,7 +860,7 @@ mod tests {
     /// 이름을 돌려주고, 고른 행은 풀린다.
     #[test]
     fn save_mode_has_one_target_the_name_field() {
-        let dir = tempdir();
+        let (_owned, dir) = tempdir();
         let mut ch = save_session(&dir);
         let s = session(&mut ch);
 
@@ -801,37 +886,34 @@ mod tests {
             s.apply(FilePickerAction::Confirm),
             Some(FileChooserOutcome::confirmed(dir.join("a2.lua")))
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// 고른 이름과 같은 값으로의 편집(예: 같은 글자를 지웠다 다시 씀)은 선택을 유지한다.
     #[test]
     fn save_mode_keeps_selection_while_the_name_still_matches() {
-        let dir = tempdir();
+        let (_owned, dir) = tempdir();
         let mut ch = save_session(&dir);
         let s = session(&mut ch);
         s.apply(FilePickerAction::Select("a.lua".into()));
         s.apply(FilePickerAction::EditName("a.lua".into()));
         assert_eq!(s.selected, vec!["a.lua".to_string()]);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// 직접 입력한 이름이 나열된 파일과 같아도 덮어쓰기 상태다(판정은 나열된 폴더 조회).
     #[test]
     fn typed_existing_name_is_an_overwrite() {
-        let dir = tempdir();
+        let (_owned, dir) = tempdir();
         let mut ch = save_session(&dir);
         let s = session(&mut ch);
         s.apply(FilePickerAction::EditName("b.txt".into()));
         assert!(s.overwrites());
         assert!(s.selected.is_empty());
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// 저장 모드에서 파일 행 더블클릭은 확정하지 않는다 — 덮어쓰기 경고를 건너뛰는 길이다.
     #[test]
     fn save_mode_double_click_fills_the_name_instead_of_confirming() {
-        let dir = tempdir();
+        let (_owned, dir) = tempdir();
         let mut ch = save_session(&dir);
         let s = session(&mut ch);
         assert_eq!(
@@ -840,16 +922,14 @@ mod tests {
         );
         assert_eq!(s.save_name, "a.lua");
         assert!(s.overwrites());
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn external_close_leaves_a_cancel_outcome() {
-        let dir = tempdir();
+        let (_owned, dir) = tempdir();
         let mut ch = LocalFileChooser::default();
         ch.begin_at(C, FileChooserMode::Open, Vec::new(), dir.clone());
         ch.cancel();
         assert_eq!(ch.take_outcome(C), Some(FileChooserOutcome::Cancelled));
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

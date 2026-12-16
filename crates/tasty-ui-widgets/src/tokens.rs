@@ -27,13 +27,17 @@ pub const TAB_CONTENT_PADDING: i8 = SIZING.spacing_lg.0 as i8;
 // 1px·2px는 지원 배율에서 반올림 결과가 같고, 3px·4px도 고정 보정값으로 유지한다.
 // 요소 크기처럼 배율을 따라야 하는 값은 이 상수 대신 Theme 접근자로 관리한다.
 
+/// 폭 360px = DTCG `primitive.size-360`. 역할 토큰이 없는 폼·팝업 폭(셸 설정 폼, 저장된 원격 행 연결
+/// 팝업)이 쓴다. 배율 전 값이다.
+pub const SIZE_360: LogicalPx = LogicalPx(360.0);
+
 /// 구조 간격 1px = DTCG `primitive.size-1`.
 /// 예: 사이드바 WorkspaceRow subtitle 의 margin-top (디자인 chrome.jsx
 /// `marginTop: var(--tasty-size-1)`).
 pub const STRUCT_GAP_1: LogicalPx = LogicalPx(1.0);
 
 /// 구조 간격 2px = DTCG `primitive.size-2`.
-/// 예: 사이드바 도구 리스트/collapsed rail 의 gap (디자인 chrome.jsx
+/// 예: 사이드바 도구 리스트의 gap (디자인 chrome.jsx
 /// `gap: var(--tasty-size-2)`).
 pub const STRUCT_GAP_2: LogicalPx = LogicalPx(2.0);
 
@@ -73,7 +77,7 @@ pub const CLIPBOARD_CENTER_ICON_SIZE: f32 = 28.0;
 
 /// 튜토리얼 스텝 행의 인덱스 캡 ↔ 본문 가로 간격. 디자인 전사값 10 으로 그리드
 /// 밖이고, 같은 프레임의 `inner_margin` 이 쓰는 10(= `spacing_xs * 2.5`)과 짝이다.
-/// 본체 `adapters/ui/tutorial/topic_popup.rs` 와 갤러리 specimen 이 같이 읽는다.
+/// `tasty-tutorial`의 주제 목록 와 갤러리 specimen 이 같이 읽는다.
 pub const TUTORIAL_STEP_GAP_X: f32 = 10.0;
 
 // 대응하는 디자인 반경 토큰이 없는 값이다. 가까운 토큰으로 바꾸면 화면이 달라지므로 그대로 유지한다.
@@ -153,6 +157,15 @@ pub const FH_TARGET_MONO_ADVANCE: LogicalPx = LogicalPx(6.0);
 /// 글자 폭을 측정할 수 없을 때 사용하는 상한. 가용 폭을 위 증가분으로 나눈 값이다.
 pub const FH_TARGET_ELIDE_FALLBACK: usize = 65;
 
+/// 원격 표지 옆 경로의 글자 수를 잴 수 없을 때의 상한. 호스트 글자가 상한(160)일 때
+/// 남는 상자 206(390 − 12 − 4 − 160 − 8)을 6 으로 나눈 값이다.
+pub const FH_TARGET_ELIDE_FALLBACK_REMOTE: usize = 34;
+
+/// 원격 표지의 재연결 상태 단어 폭을 잴 수 없을 때, UI sans 로 그리는 언어(ja · zh-Hans)의 글자당 폭.
+/// 정본 cc85136 overlays-dialogs/index.jsx:336 Meta 'path cap, unmeasured'의 '12 per character in ja and
+/// zh-Hans'(再接続中 48, 重新连接中 60)다. caption 글자 크기(11)에서 계산되지 않고 대응하는 역할 토큰도 없다.
+pub const FH_STATUS_WORD_EM_UNMEASURED: LogicalPx = LogicalPx(12.0);
+
 /// Recent 그룹 행 글리프의 흐리기. 디자인 `opacity: dim && !plugin ? 0.8 : 1` — plugin
 /// 행은 mauve 가 출처 표시라 흐리지 않는다.
 pub const FH_RECENT_DIM_OPACITY: f32 = 0.8;
@@ -161,3 +174,9 @@ pub const FH_RECENT_DIM_OPACITY: f32 = 0.8;
 /// (시안 `flex: 1 1 var(--tasty-size-240)`). 이보다 좁으면 버튼이 설명 아래로 내려간다.
 /// 역할 토큰이 없는 배치 경계라 여기 두고, 그리는 쪽이 UI 배율을 곱한다.
 pub const FH_INTRO_TEXT_MIN: LogicalPx = LogicalPx(240.0);
+
+/// 개수를 숫자로 보이는 상한 = `semantic.count-display-max` = 99. 워크스페이스 배지·실행 중 개수·
+/// 알림 배지가 이 값 하나를 따르고, 넘으면 `99+`로 줄인다. 숫자 토큰은 Theme 접근자가 생성되지 않고,
+/// 이 크레이트는 플러그인 SDK가 쓰는 플러그인 폐포라 tasty-design-tokens를 일반 의존성으로 두지 않는다.
+/// 토큰 값과의 일치는 시험이 확인한다.
+pub const COUNT_DISPLAY_MAX: usize = 99;

@@ -361,20 +361,17 @@ pub(super) fn cap_matches_untriggered(cap: &CostCap, ev: &TelemetryEvent) -> boo
 /// Pause/RequireApproval의 이후 IPC 차단은 check_cap_block이 담당한다.
 pub(super) fn fire_cap_action(
     core: &mut AppServices,
-    window: &mut dyn crate::ipc::window_port::IpcWindow,
-    out: &mut crate::ipc::window_port::IntentOutbox,
+    window: &mut crate::ipc::request_scope::GateScope,
     engine: &mut crate::runtime::engine_access::EngineMut<'_>,
     cap: &CostCap,
     current: f64,
 ) {
     match cap.action {
-        CapAction::Notify => fire_notify(window, out, engine, cap, current),
-        CapAction::RequireApproval => {
-            fire_require_approval(core, window, out, engine, cap, current)
-        }
+        CapAction::Notify => fire_notify(window, cap, current),
+        CapAction::RequireApproval => fire_require_approval(core, window, engine, cap, current),
         CapAction::Pause => {
             // 차단은 진입 검사에서 하고 여기서는 사용자에게 이유를 알린다.
-            fire_notify(window, out, engine, cap, current);
+            fire_notify(window, cap, current);
             tracing::info!(
                 "cap triggered (action {:?}): cap={} agent={} metric={} value={} threshold={}",
                 cap.action,
@@ -388,12 +385,42 @@ pub(super) fn fire_cap_action(
     }
 }
 
+/// cap 알림·승인 본문의 기계 판독 필드. 언어와 관계없이 같은 글자로 둔다(docs/dev-guide/i18n.md "하드코딩 허용 예외").
+pub(super) fn cap_fields(cap: &CostCap, current: f64) -> String {
+    format!(
+        "agent={} metric={} value={} ≥ threshold={} (window={:?}, cap={})",
+        cap.agent, cap.metric, current, cap.threshold, cap.window, cap.id,
+    )
+}
+
+/// cap notify 알림의 제목과 본문을 만든다. 본문은 [`cap_fields`]만이다.
+pub(super) fn cap_notify_text(
+    cap: &CostCap,
+    current: f64,
+    title_template: &str,
+) -> (String, String) {
+    let title = tasty_i18n::fill_args(title_template, &[cap.metric.as_str()]);
+    (title, cap_fields(cap, current))
+}
+
+/// cap 승인 요청의 제목과 본문을 만든다. 본문은 [`cap_fields`] 뒤에 `. `과 번역된 해제 안내를 같은 줄로 잇는다.
+/// 제품 경로는 `telemetry_notice.*` 키로 읽은 틀을, 시험은 언어 파일에서 읽은 틀을 넘긴다.
+pub(super) fn cap_approval_text(
+    cap: &CostCap,
+    current: f64,
+    title_template: &str,
+    hint_template: &str,
+) -> (String, String) {
+    let title = tasty_i18n::fill_args(title_template, &[cap.metric.as_str()]);
+    let hint = tasty_i18n::fill_args(hint_template, &[cap.id.as_str()]);
+    (title, format!("{}. {hint}", cap_fields(cap, current)))
+}
+
 /// 처음 상한에 도달하면 승인을 요청한다. 승인 후 cap.reset으로 해제해야 호출을 재개한다.
 /// triggered가 있는 동안 재발행하지 않는다. reset 후 다시 상한에 도달하면 새로 요청한다.
 pub(super) fn fire_require_approval(
     core: &mut AppServices,
-    window: &mut dyn crate::ipc::window_port::IpcWindow,
-    out: &mut crate::ipc::window_port::IntentOutbox,
+    window: &mut crate::ipc::request_scope::GateScope,
     engine: &mut crate::runtime::engine_access::EngineMut<'_>,
     cap: &CostCap,
     current: f64,
@@ -401,11 +428,11 @@ pub(super) fn fire_require_approval(
     let ws_id = engine
         .workspace_at(window.active_workspace_index(engine))
         .map(|w| w.id);
-    let title = format!("Cap '{}' — 승인 필요", cap.metric);
-    let body = format!(
-        "agent={} metric={} value={} ≥ threshold={} (window={:?}, cap={}). \
-         승인하면 `tasty telemetry cap reset --id {}` 으로 해제하세요.",
-        cap.agent, cap.metric, current, cap.threshold, cap.window, cap.id, cap.id,
+    let (title, body) = cap_approval_text(
+        cap,
+        current,
+        crate::i18n::t("telemetry_notice.cap_approval_title"),
+        crate::i18n::t("telemetry_notice.cap_approval_hint"),
     );
     let req = tasty_approval::ApprovalRequest {
         id: tasty_approval::ApprovalId::generate(),
@@ -435,10 +462,12 @@ pub(super) fn fire_require_approval(
         Ok(transition) => {
             transition.record.detach(core.memory_access());
             let change = transition.change;
-            // 먼저 발생한 알림보다 승인 팝업이 앞서지 않도록 outbox를 먼저 창 큐로 옮긴다.
-            window.enqueue_intents(std::mem::take(out));
+            // cap은 agent 단위라 활성 workspace는 표시 위치일 뿐이다.
             #[cfg(feature = "gui")]
-            window.enqueue_approval_popup(engine, &change.record);
+            window.enqueue_approval_popup(
+                &change.record,
+                crate::app::command::NotificationBelonging::Placed,
+            );
             tracing::info!(
                 "cap require_approval: issued approval id={} for cap={}",
                 change.record.request.id.as_str(),
@@ -454,34 +483,23 @@ pub(super) fn fire_require_approval(
     }
 }
 
-/// IPC를 거치지 않고 활성 workspace에 알림 intent를 추가한다.
+/// 요청을 받은 엔진에 알림 intent를 추가한다.
 pub(super) fn fire_notify(
-    window: &mut dyn crate::ipc::window_port::IpcWindow,
-    out: &mut crate::ipc::window_port::IntentOutbox,
-    engine: &mut crate::runtime::engine_access::EngineMut<'_>,
+    window: &mut crate::ipc::request_scope::GateScope,
     cap: &CostCap,
     current: f64,
 ) {
-    let Some(ws) = engine.workspace_at(window.active_workspace_index(engine)) else {
-        tracing::warn!("cap notify: no active workspace, skipping cap {}", cap.id);
-        return;
-    };
-    let ws_id = ws.id;
-    let title = format!("Cap '{}' 임계 도달", cap.metric);
-    let body = format!(
-        "agent={} metric={} value={} ≥ threshold={} (window={:?}, cap={})",
-        cap.agent, cap.metric, current, cap.threshold, cap.window, cap.id,
-    );
-    out.push(
-        crate::app::command::DomainIntent::PushNotification {
-            level: crate::notification::NotificationLevel::Warning,
-            ws_id,
-            surface_id: 0,
-            title,
-            body,
-            source: "telemetry.cap".to_string(),
-            merge: crate::app::command::NotificationMerge::Coalesce,
-        }
-        .from_system(),
-    );
+    let (title, body) = cap_notify_text(cap, current, crate::i18n::t("telemetry_notice.cap_title"));
+    window.notify(crate::app::command::NotificationPush {
+        level: crate::notification::NotificationLevel::Warning,
+        ws_id: 0,
+        surface_id: 0,
+        title,
+        body,
+        source: "telemetry.cap".to_string(),
+        merge: crate::app::command::NotificationMerge::Coalesce,
+        terminal_event: false,
+        belonging: crate::app::command::NotificationBelonging::Placed,
+        sound: true,
+    });
 }

@@ -4,8 +4,8 @@ use std::sync::{Arc, mpsc};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    platform::{run_on_demand::EventLoopExtRunOnDemand, x11::EventLoopBuilderExtX11},
+    event_loop::{ActiveEventLoop, ControlFlow},
+    platform::run_on_demand::EventLoopExtRunOnDemand,
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
     window::{Window as WinitWindow, WindowId},
 };
@@ -80,6 +80,8 @@ impl Fixture {
             self.outcome = Some(outcome);
             events.exit();
         }
+        // holds_by 로 바꾸지 않는다. 다음 poll 은 이벤트 루프의 다음 콜백에서만 돌 수 있어 이 자리에서
+        // 기한 뒤 한 번 더 읽을 길이 없다.
         assert!(
             Instant::now() < self.deadline,
             "fixture deadline: held={} moves={} released={}",
@@ -166,6 +168,8 @@ fn receiver(
         let mut source = 0;
         let mut received = Vec::new();
         let mut incremental = false;
+        // holds_by 로 바꾸지 않는다. 이벤트를 꺼내면 소비되고 각 이벤트에 응답을 보내는 진행이라,
+        // 기한 뒤 관측만 하는 읽기를 둘 수 없다.
         while Instant::now() < deadline {
             let Some(event) = conn.poll_for_event().unwrap() else {
                 std::thread::sleep(Duration::from_millis(2));
@@ -290,11 +294,7 @@ fn real_winit_gesture_drives_xdnd_copy() {
         ready: tx,
         deadline: Instant::now() + Duration::from_secs(15),
     };
-    let mut event_loop = EventLoop::builder()
-        .with_x11()
-        .with_any_thread(true)
-        .build()
-        .unwrap();
+    let mut event_loop = crate::x11_test_loop::x11_event_loop::<()>();
     event_loop.run_app_on_demand(&mut fixture).unwrap();
     let received = receiver.join().unwrap();
     assert!(

@@ -1,6 +1,6 @@
 //! Theme 토큰으로 채움·외곽선·투명 버튼을 그린다.
 //! 호버와 누름 상태는 애니메이션 없이 바로 반영한다.
-//! 별도 굵은 글꼴을 등록하지 않으므로 글꼴 굵기 대신 색으로 강조를 구분한다.
+//! 굵은 UI family(`tasty-ui-bold`, D2Coding Bold)는 등록돼 있지만 버튼은 regular로 그리고, 강조는 글꼴 굵기 대신 색으로 구분한다.
 //! disabled는 opacity를 곱하지 않는다. 모든 variant가 같은 중립 상자와 disabled ink로 그려진다.
 
 use tasty_type_appearance::theme::Theme;
@@ -57,6 +57,62 @@ fn on_banner_surface(ui: &egui::Ui) -> bool {
     in_banner_surface(ui.ctx())
 }
 
+/// 키 누름만 오고 뗌은 오지 않는 표면이라는 문맥을 기록하는 egui 임시 데이터 키. 값은 중첩 깊이다.
+fn press_only_keys_id() -> egui::Id {
+    egui::Id::new("tasty_ui_widgets::button::press_only_keys")
+}
+
+/// `content`가 `ctx`에 그리는 동안 키 뗌이 오지 않는 표면 문맥을 연다. 호스트는 plugin pane의
+/// egui-mesh surface에 키 누름만 보내므로 egui의 `key_down`이 풀리지 않는다. plugin SDK의
+/// `EguiMeshSurface`가 매 프레임을 이것으로 감싼다. 끝나면 이전 깊이로 돌아간다.
+pub fn press_only_keys_ctx<R>(ctx: &egui::Context, content: impl FnOnce() -> R) -> R {
+    let id = press_only_keys_id();
+    let prev = ctx.data(|d| d.get_temp::<u32>(id)).unwrap_or(0);
+    ctx.data_mut(|d| d.insert_temp(id, prev + 1));
+    let out = content();
+    ctx.data_mut(|d| d.insert_temp(id, prev));
+    out
+}
+
+/// `ctx`에 지금 키 뗌이 오지 않는 표면 문맥이 열려 있는지.
+pub fn keys_are_press_only(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<u32>(press_only_keys_id()))
+        .unwrap_or(0)
+        > 0
+}
+
+/// Render a plugin surface with the host's activation-key repeat information.
+pub fn pane_button_keys_ctx<R>(
+    ctx: &egui::Context,
+    repeat_only: bool,
+    content: impl FnOnce() -> R,
+) -> R {
+    let id = press_only_keys_id().with("repeated_activation");
+    let prev = ctx.data_mut(|data| {
+        let prev = data.get_temp::<bool>(id).unwrap_or(false);
+        data.insert_temp(id, repeat_only);
+        prev
+    });
+    let result = press_only_keys_ctx(ctx, content);
+    ctx.data_mut(|data| data.insert_temp(id, prev));
+    result
+}
+
+/// 포커스된 버튼에서 Space·Enter가 눌린 상태인지. 뗌이 오는 표면에서는 누르고 있는 동안이고,
+/// 뗌이 오지 않는 표면([`press_only_keys_ctx`])에서는 누름 사건이 든 패스에서만이다.
+fn key_held(ui: &egui::Ui) -> bool {
+    let press_only = keys_are_press_only(ui.ctx());
+    ui.input(|i| {
+        [egui::Key::Space, egui::Key::Enter].into_iter().any(|key| {
+            if press_only {
+                i.key_pressed(key)
+            } else {
+                i.key_down(key)
+            }
+        })
+    })
+}
+
 /// Button 빌더.
 pub struct Button<'a> {
     label: &'a str,
@@ -75,6 +131,12 @@ pub struct Button<'a> {
     danger_ink: bool,
     /// 놓인 바탕. raised 위 ghost는 글자가 button-ghost-raised-fg다. 다른 variant는 같다.
     ground: crate::Ground,
+    /// 키보드 포커스 링을 버튼이 직접 그린다(기본). 링을 다른 조건으로 그리는 호출자는 끈다.
+    focus_ring: bool,
+    /// 할당 직후 이 버튼에 egui 포커스를 요청한다(초기 포커스). 같은 패스에 링이 그려진다.
+    request_focus: bool,
+    /// Secondary를 닫힌 Select 트리거로 쓴다. 쉴 때만 채움·테두리가 select-bg·select-border다.
+    select_rest: bool,
 }
 
 impl<'a> Button<'a> {
@@ -90,7 +152,29 @@ impl<'a> Button<'a> {
             trailing_icon: None,
             danger_ink: false,
             ground: crate::Ground::Panel,
+            focus_ring: true,
+            request_focus: false,
+            select_rest: false,
         }
+    }
+
+    /// 참이면 Secondary 버튼을 닫힌 Select 트리거로 그린다: 쉴 때(hover·눌림이 아닐 때) 채움은 select-bg, 테두리는
+    /// select-border다. hover·눌림·disabled와 다른 variant는 그대로다.
+    pub fn select_rest(mut self, on: bool) -> Self {
+        self.select_rest = on;
+        self
+    }
+
+    /// 키보드 포커스 링을 그릴지(기본 참). 접힌 팝업처럼 링 조건이 다른 호출자가 끈다.
+    pub fn focus_ring(mut self, focus_ring: bool) -> Self {
+        self.focus_ring = focus_ring;
+        self
+    }
+
+    /// 참이면 이번 패스에 버튼을 할당하자마자 egui 포커스를 요청한다. 링 판정보다 앞이라 첫 표시 패스에 링이 있다.
+    pub fn request_focus(mut self, request: bool) -> Self {
+        self.request_focus = request;
+        self
     }
 
     /// 놓인 바탕(시안 `ground`). surface-raised 카드 위 ghost는 `Ground::Raised`.
@@ -228,9 +312,20 @@ impl<'a> Button<'a> {
         } else {
             egui::Sense::hover()
         };
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(desired_w, height), sense);
+        let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(desired_w, height), sense);
+        filter_activation(ui, &mut resp, false);
+        // 초기 포커스는 할당 직후 요청한다(즉시 반영되어 이 패스의 링 판정에 든다).
+        request_initial_focus(&resp, self.request_focus && self.enabled);
 
-        let pressed = resp.is_pointer_button_down_on();
+        // 포커스된 버튼에서 Space·Enter가 눌린 상태(`key_held`)도 포인터 누름과 같은 눌림 상태다.
+        // 뗌이 오는 표면에서는 누르고 있는 동안이고, 뗌이 오지 않는 표면에서는 누름 사건이 든 패스에서만이다.
+        let key_look = resp.has_focus() && key_held(ui);
+        // 뗌이 오지 않는 표면에서는 다음 패스가 이 모양을 지운다. 같은 패스에서 누름 사건이 소비되면
+        // egui가 남은 사건으로 다음 패스를 요청하지 않으므로 여기서 직접 요청한다.
+        if key_look && keys_are_press_only(ui.ctx()) {
+            ui.ctx().request_repaint();
+        }
+        let pressed = resp.is_pointer_button_down_on() || key_look;
         let (fill, border, fg) = if !self.enabled {
             // accent 채움은 빠지고 모든 variant가 같은 중립 상자를 쓴다. Ghost는 상자가 없다.
             let fg = theme.button_disabled_fg().to_egui();
@@ -280,21 +375,9 @@ impl<'a> Button<'a> {
                     )
                 }
                 ButtonVariant::Secondary => {
-                    let (edge, label) = if pressed {
-                        (theme.border_default(), theme.text_on_active())
-                    } else if resp.hovered() {
-                        (
-                            theme.button_secondary_border_hover(),
-                            theme.text_on_active(),
-                        )
-                    } else {
-                        (theme.button_secondary_border(), theme.button_fg())
-                    };
-                    (
-                        Some(theme.button_secondary_bg().to_egui()),
-                        Some(edge.to_egui()),
-                        label.to_egui(),
-                    )
+                    let (bg, edge, label) =
+                        secondary_colors(theme, pressed, resp.hovered(), self.select_rest);
+                    (Some(bg.to_egui()), Some(edge.to_egui()), label.to_egui())
                 }
                 ButtonVariant::Ghost => {
                     let f = ghost_label(theme, self.ground, resp.hovered(), pressed);
@@ -363,7 +446,66 @@ impl<'a> Button<'a> {
             paint(ui, irect, icon_col);
         }
 
+        // 키보드 포커스: 상자에서 focus-ring-offset 띄운 컨트롤 링(정본 base.css `:focus-visible`), 색은 바탕으로 정한다.
+        let ring = self.focus_ring && crate::focus_ring::shows_focus(ui, &resp, self.enabled);
+        paint_ring_if(ui, theme, ring, rect, radius, self.ground);
+
         resp
+    }
+}
+
+/// `request`이면 이 버튼에 키보드 포커스를 요청한다.
+fn request_initial_focus(resp: &egui::Response, request: bool) {
+    if request {
+        resp.request_focus();
+    }
+}
+
+/// `ring`이면 버튼 상자에 컨트롤 포커스 링을 그린다.
+fn paint_ring_if(
+    ui: &egui::Ui,
+    theme: &Theme,
+    ring: bool,
+    rect: egui::Rect,
+    radius: f32,
+    ground: crate::Ground,
+) {
+    if ring {
+        crate::focus_ring::paint_control_ring(
+            ui.painter(),
+            theme,
+            rect,
+            radius,
+            crate::focus_ring::control_ring_gap(theme),
+            crate::focus_ring::control_ring_color(theme, ground),
+        );
+    }
+}
+
+/// Secondary 버튼의 상태별 채움·테두리·글자색. 눌림·hover가 앞서고, 쉴 때 `select_rest`면 select-bg·select-border다.
+fn secondary_colors(
+    theme: &Theme,
+    pressed: bool,
+    hovered: bool,
+    select_rest: bool,
+) -> (
+    tasty_type_appearance::color::HexColor,
+    tasty_type_appearance::color::HexColor,
+    tasty_type_appearance::color::HexColor,
+) {
+    let bg = theme.button_secondary_bg();
+    if pressed {
+        (bg, theme.border_default(), theme.text_on_active())
+    } else if hovered {
+        (
+            bg,
+            theme.button_secondary_border_hover(),
+            theme.text_on_active(),
+        )
+    } else if select_rest {
+        (theme.select_bg(), theme.select_border(), theme.button_fg())
+    } else {
+        (bg, theme.button_secondary_border(), theme.button_fg())
     }
 }
 
@@ -385,9 +527,317 @@ fn ghost_label(
     }
 }
 
+pub(crate) fn filter_activation(ui: &egui::Ui, resp: &mut egui::Response, stepper: bool) {
+    let keys = if resp.has_focus() {
+        ui.input(|input| ButtonActivation::from_events(&input.events))
+    } else {
+        ButtonActivation::default()
+    };
+    keys.apply(ui, resp, stepper);
+}
+
+/// Activation events supplied by the owner of a control's keyboard input.
+#[derive(Default)]
+pub struct ButtonActivation(Vec<(egui::Key, bool, bool)>);
+
+impl ButtonActivation {
+    pub fn from_events(events: &[egui::Event]) -> Self {
+        Self(
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::Key {
+                        key: key @ (egui::Key::Enter | egui::Key::Space),
+                        pressed,
+                        repeat,
+                        ..
+                    } => Some((*key, *pressed, *repeat)),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    /// Keep pointer and accessibility actions intact. Only the focused stepper that
+    /// saw the initial key down may repeat Enter or activate on Space release.
+    pub fn apply(&self, ui: &egui::Ui, resp: &mut egui::Response, stepper: bool) {
+        use egui::{Key, response::Flags};
+        let flag = Flags::FAKE_PRIMARY_CLICKED;
+        let id = resp.id.with("activation_keys");
+        let focused = resp.has_focus() && resp.enabled();
+        let mut held = if focused && stepper {
+            ui.data(|d| d.get_temp::<(bool, bool)>(id))
+                .unwrap_or_default()
+        } else {
+            (false, false)
+        };
+        let repeat_only = ui.ctx().data(|d| {
+            d.get_temp::<bool>(press_only_keys_id().with("repeated_activation"))
+                .unwrap_or(false)
+        });
+        let mut saw = false;
+        let mut fire = false;
+        if focused {
+            for (key, pressed, repeat) in &self.0 {
+                let repeat = *repeat || (*pressed && repeat_only);
+                saw |= *pressed;
+                if !stepper {
+                    fire |= *pressed && !repeat;
+                    continue;
+                }
+                match key {
+                    Key::Enter => {
+                        if !repeat {
+                            held.0 = *pressed;
+                        }
+                        fire |= *pressed && held.0;
+                    }
+                    _ => {
+                        if !pressed {
+                            fire |= held.1;
+                            held.1 = false;
+                        } else if !repeat {
+                            held.1 = true;
+                        }
+                    }
+                }
+            }
+        }
+        if stepper {
+            ui.data_mut(|d| d.insert_temp(id, held));
+        }
+        if (saw && !fire) || (!stepper && repeat_only) {
+            resp.flags.remove(flag);
+        } else if stepper && fire {
+            resp.flags.insert(flag);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activation_belongs_to_the_original_press() {
+        for (stepper, pane) in [(false, false), (true, false), (true, true), (false, true)] {
+            for key in [egui::Key::Enter, egui::Key::Space] {
+                let ctx = egui::Context::default();
+                let theme = latte();
+                let frame = |pressed: Option<bool>, repeat: bool| {
+                    let events = pressed
+                        .map(|pressed| egui::Event::Key {
+                            key,
+                            pressed,
+                            repeat,
+                            physical_key: None,
+                            modifiers: Default::default(),
+                        })
+                        .into_iter()
+                        .collect();
+                    let mut click = false;
+                    let _frame = ctx.run(
+                        egui::RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            let draw = || {
+                                egui::CentralPanel::default().show(ctx, |ui| {
+                                    let r = if stepper {
+                                        crate::IconButton::new().stepper(true).show(
+                                            ui,
+                                            &theme,
+                                            &|_, _, _| {},
+                                        )
+                                    } else {
+                                        Button::new("Open").show(ui, &theme)
+                                    };
+                                    r.request_focus();
+                                    click = r.clicked();
+                                })
+                            };
+                            if pane {
+                                pane_button_keys_ctx(ctx, repeat, draw);
+                            } else {
+                                let mut draw = draw;
+                                draw();
+                            }
+                        },
+                    );
+                    click
+                };
+                frame(None, false);
+                if pane {
+                    assert!(!frame(Some(true), true));
+                    assert!(!frame(Some(false), false));
+                }
+                let release = stepper && key == egui::Key::Space;
+                assert_eq!(frame(Some(true), false), !release);
+                assert_eq!(frame(Some(true), true), stepper && !release);
+                assert_eq!(frame(Some(false), false), release);
+                assert_eq!(frame(Some(true), false), !release);
+            }
+        }
+    }
+
+    fn latte() -> Theme {
+        let file = tasty_themes::ThemeFile::parse(tasty_themes::LATTE_TOML_TEXT).expect("latte");
+        let (partial, is_light) = file.to_partial();
+        let mut colors = tasty_themes::mocha_fallback_colors();
+        colors.apply_partial(&partial);
+        Theme::with_colors(colors, is_light.unwrap_or(true))
+    }
+
+    /// 쉬는 Secondary 버튼 하나를 그리고 그 상자의 채움·테두리 색을 돌려준다.
+    fn rest_box(theme: &Theme, select_rest: bool) -> (egui::Color32, egui::Color32) {
+        let ctx = egui::Context::default();
+        let mut boxes = Vec::new();
+        for _ in 0..2 {
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    Button::new("Open")
+                        .variant(ButtonVariant::Secondary)
+                        .select_rest(select_rest)
+                        .show(ui, theme);
+                });
+            });
+            let rects: Vec<egui::epaint::RectShape> = out
+                .shapes
+                .into_iter()
+                .filter_map(|c| match c.shape {
+                    egui::Shape::Rect(r) => Some(r),
+                    _ => None,
+                })
+                .collect();
+            // Button은 채움과 테두리를 따로 그린다. 테두리 사각형과 같은 자리의 채움 사각형을 짝짓는다.
+            boxes = rects
+                .iter()
+                .filter(|r| r.stroke.width > 0.0)
+                .map(|edge| {
+                    let fill = rects
+                        .iter()
+                        .find(|r| r.rect == edge.rect && r.stroke.width == 0.0)
+                        .map_or(egui::Color32::TRANSPARENT, |r| r.fill);
+                    (fill, edge.stroke.color)
+                })
+                .collect();
+        }
+        assert_eq!(boxes.len(), 1, "{boxes:?}");
+        boxes[0]
+    }
+
+    /// 쉬는 Secondary 버튼은 button-secondary 채움·테두리다. `select_rest`를 켠 버튼만 select-bg·select-border다.
+    #[test]
+    fn only_a_select_rest_secondary_button_takes_the_select_tokens_at_rest() {
+        for theme in [tasty_themes::mocha_fallback(), latte()] {
+            // 한 테마에서는 select-border와 button-secondary-border가 같은 값이라 채움·테두리 짝으로 가른다.
+            assert_ne!(
+                (theme.select_bg(), theme.select_border()),
+                (theme.button_secondary_bg(), theme.button_secondary_border())
+            );
+            assert_eq!(
+                rest_box(&theme, false),
+                (
+                    theme.button_secondary_bg().to_egui(),
+                    theme.button_secondary_border().to_egui()
+                ),
+                "기본 Secondary"
+            );
+            assert_eq!(
+                rest_box(&theme, true),
+                (theme.select_bg().to_egui(), theme.select_border().to_egui()),
+                "select_rest"
+            );
+        }
+    }
+
+    fn key(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// 첫 패스에 포커스를 준 Primary 버튼을 패스마다 `frames`의 사건으로 그린다. 패스마다 눌림 덮개
+    /// (button-overlay-active 채움)를 그렸는지와 클릭했는지를 돌려준다. `press_only`면 매 패스를 뗌이 오지
+    /// 않는 표면 문맥으로 감싼다.
+    fn press_frames(press_only: bool, frames: &[Vec<egui::Event>]) -> Vec<(bool, bool)> {
+        let theme = tasty_themes::mocha_fallback();
+        let overlay = theme.button_overlay_active().to_egui_premultiplied();
+        let ctx = egui::Context::default();
+        let mut out = Vec::new();
+        for (n, events) in std::iter::once(&Vec::new()).chain(frames).enumerate() {
+            let raw = egui::RawInput {
+                events: events.clone(),
+                ..Default::default()
+            };
+            let mut clicked = false;
+            let full = ctx.run(raw, |ctx| {
+                let mut draw = || {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        clicked = Button::new("Run")
+                            .request_focus(n == 0)
+                            .show(ui, &theme)
+                            .clicked();
+                    });
+                };
+                if press_only {
+                    press_only_keys_ctx(ctx, draw);
+                } else {
+                    draw();
+                }
+            });
+            let pressed_look = full.shapes.iter().any(|c| {
+                matches!(&c.shape, egui::Shape::Rect(r) if r.fill == overlay && r.stroke.width == 0.0)
+            });
+            if n > 0 {
+                out.push((pressed_look, clicked));
+            }
+        }
+        out
+    }
+
+    /// 뗌이 오지 않는 표면에서는 Space·Enter 누름의 눌림 덮개가 누른 패스에만 있고 다음 패스에 풀린다.
+    /// 뗌이 오는 표면에서는 뗌 패스까지 남는다. 두 표면 모두 클릭은 누른 패스에 한 번이다.
+    #[test]
+    fn a_key_press_look_ends_next_pass_only_where_releases_never_come() {
+        for k in [egui::Key::Space, egui::Key::Enter] {
+            let frames = [
+                vec![key(k, true)],
+                Vec::new(),
+                vec![key(k, false)],
+                Vec::new(),
+            ];
+            assert_eq!(
+                press_frames(true, &frames),
+                [(true, true), (false, false), (false, false), (false, false)],
+                "{k:?} 뗌 없는 표면"
+            );
+            assert_eq!(
+                press_frames(false, &frames),
+                [(true, true), (true, false), (false, false), (false, false)],
+                "{k:?} 뗌 있는 표면"
+            );
+        }
+    }
+
+    #[test]
+    fn press_only_keys_marks_only_its_own_scope_and_nests() {
+        let ctx = egui::Context::default();
+        let _output = ctx.run(egui::RawInput::default(), |ctx| {
+            assert!(!keys_are_press_only(ctx));
+            press_only_keys_ctx(ctx, || {
+                assert!(keys_are_press_only(ctx));
+                press_only_keys_ctx(ctx, || assert!(keys_are_press_only(ctx)));
+                assert!(keys_are_press_only(ctx));
+            });
+            assert!(!keys_are_press_only(ctx));
+        });
+    }
 
     #[test]
     fn banner_surface_marks_only_its_own_scope_and_nests() {

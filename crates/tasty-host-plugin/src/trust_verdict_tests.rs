@@ -43,10 +43,7 @@ fn each_unverified_state_gets_its_own_cause() {
 
     let short_sig = plugin_dir(MANIFEST);
     std::fs::write(short_sig.path().join("tasty-plugin.toml.sig"), [0u8; 32]).expect("sig");
-    assert!(matches!(
-        cause(short_sig.path()),
-        UnverifiedCause::SignatureError { .. }
-    ));
+    assert!(matches!(judge(short_sig.path()), TrustVerdict::Mismatch(_)));
 
     let no_pub = plugin_dir(MANIFEST);
     sign(no_pub.path(), &sk);
@@ -71,10 +68,8 @@ fn each_unverified_state_gets_its_own_cause() {
     sign(wrong_pub.path(), &sk);
     write_pub(wrong_pub.path(), &other);
     assert_eq!(
-        cause(wrong_pub.path()),
-        UnverifiedCause::SignatureError {
-            cause: PUBKEY_MISMATCH.to_string()
-        }
+        judge(wrong_pub.path()),
+        TrustVerdict::Mismatch(PUBKEY_MISMATCH.to_string())
     );
 }
 
@@ -117,7 +112,6 @@ fn undo_restores_only_the_records_of_that_id() {
     let _home = HomeEnvGuard::tasty_home();
     let entry = |byte: u8| KnownPluginEntry {
         pubkey: KnownPluginEntry::encode_pubkey(&[byte; 32]),
-        permissions: vec!["fs.read".into()],
         trusted_at: "2026-10-01T00:00:00Z".into(),
         publisher_fingerprint: String::new(),
     };
@@ -170,7 +164,6 @@ fn trusting_the_matching_key_makes_the_plugin_trusted() {
         "com.example.trust",
         KnownPluginEntry {
             pubkey: KnownPluginEntry::encode_pubkey(&pubkey),
-            permissions: vec!["fs.read".into()],
             trusted_at: "2026-10-19T00:00:00Z".into(),
             publisher_fingerprint: fingerprint,
         },

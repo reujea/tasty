@@ -12,6 +12,25 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use crate::core::child_parent::ParentKey;
+use crate::runtime::layout_stream::{DisplayId, LayoutStream};
+
+/// 시작 정리가 남길 레이아웃 소유자: 다시 열 수 있거나 열린 메인 슬롯과 디스플레이 레이아웃.
+#[cfg(feature = "gui")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct KeepOwners {
+    pub(crate) slots: HashSet<u32>,
+    pub(crate) displays: HashSet<DisplayId>,
+}
+
+#[cfg(feature = "gui")]
+impl KeepOwners {
+    fn keeps(&self, owner: LayoutStream) -> bool {
+        match owner {
+            LayoutStream::Slot(slot) => self.slots.contains(&slot),
+            LayoutStream::Display(id) => self.displays.contains(&id),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChildEntry {
@@ -61,15 +80,19 @@ pub struct RegistryData {
     /// Immutable loaded/committed view; never recursively retains older baselines.
     #[serde(skip)]
     pub(super) baseline: Option<Arc<Self>>,
-    /// 항목 surface 가 속한 레이아웃 슬롯. 슬롯 engine 의 소유 판정과 시작 시 정리에 쓴다.
+    /// 항목 surface 가 속한 메인 레이아웃 슬롯. 슬롯 engine 의 소유 판정과 시작 시 정리에 쓴다.
+    /// 한 surface 는 이 표와 `display_of` 중 한 곳에만 있다.
     #[serde(default)]
     pub(super) slot_of: HashMap<u32, u32>,
+    /// 항목 surface 가 속한 디스플레이 윈도우 레이아웃. 한 surface 는 이 표와 `slot_of` 중 한 곳에만 있다.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(super) display_of: HashMap<u32, DisplayId>,
     /// 이 engine 이 소유한 surface. 저장 병합과 정리의 범위를 정한다.
     #[serde(skip)]
     pub(super) owned: HashSet<u32>,
-    /// 이 engine 의 레이아웃 슬롯. [`Self::bind_slot`] 로 정한다.
+    /// 이 engine 의 영속 레이아웃. [`Self::bind_owner`] 로 정한다.
     #[serde(skip)]
-    pub(super) slot: Option<u32>,
+    pub(super) owner: Option<LayoutStream>,
     /// External 부모의 자식 목록. 항목은 자식 surface 의 소유를 따른다.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub(super) external_children: HashMap<String, Vec<ChildEntry>>,
@@ -84,6 +107,10 @@ pub struct RegistryData {
     /// 다른 engine 의 예약까지 받으므로 상한으로 쓰지 않는다.
     #[serde(skip)]
     pub(super) removed_external_top: HashMap<String, u32>,
+    /// 시작 정리를 파일에 쓰지 못했다는 표시. 프로세스의 모든 사본이 같은 표시를 나눠 보고, 다음 저장 명령이
+    /// 파일을 다시 읽은 직후 그 정리를 함께 적용한 뒤 파일을 바꾸는 데 성공하면 지운다.
+    #[serde(skip)]
+    pub(super) forget_remote_origins_pending: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl RegistryData {
@@ -133,15 +160,36 @@ impl RegistryData {
                 if self.parent_of_child(child.child_surface_id).is_some() {
                     return Err("surface already has a child relationship".into());
                 }
+                if self.is_self_or_descendant(&parent, child.child_surface_id) {
+                    return Err(format!(
+                        "surface {} is parent {parent} or one of its ancestors; adopting it would create a cycle",
+                        child.child_surface_id
+                    ));
+                }
                 child.index = self.allocate_index(&parent)?;
                 let index = child.index;
                 self.register_child(parent, child);
                 Ok(Some(index))
             }
+            persistence::Operation::ForgetRemoteOrigins => {
+                self.forget_remote_origins();
+                Ok(None)
+            }
             persistence::Operation::Forget(child) => {
                 self.unregister_child_by_surface(child);
                 Ok(None)
             }
+            persistence::Operation::SetNickname {
+                parent,
+                index,
+                surface,
+                nickname,
+            } => self
+                .set_child_nickname(&parent, index, surface, nickname)
+                .map(|_| None)
+                .ok_or_else(|| {
+                    format!("child {index} is no longer surface {surface}; nickname not saved")
+                }),
             #[cfg(feature = "gui")]
             persistence::Operation::ReleaseOwned(gone) => {
                 self.drop_surfaces(&gone);
@@ -157,7 +205,7 @@ impl RegistryData {
             }
             #[cfg(feature = "gui")]
             persistence::Operation::Prune(keep) => {
-                self.prune_slots(&keep);
+                self.prune_owners(&keep);
                 Ok(None)
             }
             #[cfg(feature = "gui")]
@@ -171,17 +219,67 @@ impl RegistryData {
         }
     }
 
-    /// 이 engine 의 슬롯을 정하고 그 슬롯의 항목을 소유한다. 슬롯이 없는 engine(headless)은 한
-    /// 프로세스에 하나뿐이므로 읽은 항목을 모두 소유한다. 시작 복원이 슬롯을 바꾸면 다시 부른다.
+    /// 메인 슬롯 engine 의 [`Self::bind_owner`].
     pub(crate) fn bind_slot(&mut self, slot: Option<u32>) {
-        self.slot = slot;
+        self.bind_owner(slot.map(LayoutStream::Slot));
+    }
+
+    /// 이 engine 의 영속 레이아웃을 정하고 그 레이아웃의 항목을 소유한다. 영속 레이아웃이 없는
+    /// engine(headless)은 한 프로세스에 하나뿐이므로 읽은 항목을 모두 소유한다. 시작 복원이 레이아웃을
+    /// 바꾸면 다시 부른다.
+    pub(crate) fn bind_owner(&mut self, owner: Option<LayoutStream>) {
+        self.owner = owner;
         self.owned.clear();
         let mine: Vec<u32> = self
             .surfaces()
             .into_iter()
-            .filter(|s| slot.is_none() || self.slot_of.get(s) == slot.as_ref())
+            .filter(|s| owner.is_none() || self.owner_of(*s) == owner)
             .collect();
         self.owned.extend(mine);
+    }
+
+    /// 항목 surface 가 속한 레이아웃. 소속 표시가 없는 이전 형식 항목은 `None`이다.
+    pub(super) fn owner_of(&self, surface: u32) -> Option<LayoutStream> {
+        self.slot_of
+            .get(&surface)
+            .map(|slot| LayoutStream::Slot(*slot))
+            .or_else(|| {
+                self.display_of
+                    .get(&surface)
+                    .map(|id| LayoutStream::Display(*id))
+            })
+    }
+
+    /// surface 의 소속을 `owner` 하나로 적는다. 다른 표의 소속은 지운다.
+    pub(super) fn tag_owner(&mut self, surface: u32, owner: LayoutStream) {
+        match owner {
+            LayoutStream::Slot(slot) => {
+                self.display_of.remove(&surface);
+                self.slot_of.insert(surface, slot);
+            }
+            LayoutStream::Display(id) => {
+                self.slot_of.remove(&surface);
+                self.display_of.insert(surface, id);
+            }
+        }
+    }
+
+    /// 소속 표시를 `keep` 이 참인 surface 만 남긴다.
+    pub(super) fn retain_owner_tags(&mut self, keep: impl Fn(&u32) -> bool) {
+        self.slot_of.retain(|surface, _| keep(surface));
+        self.display_of.retain(|surface, _| keep(surface));
+    }
+
+    /// 지금 있는 항목 중 이 engine 이 소유한 것에 이 engine 의 레이아웃 소속을 적는다.
+    pub(super) fn tag_owned_present(&mut self) {
+        let present = self.surfaces();
+        self.retain_owner_tags(|surface| present.contains(surface));
+        if let Some(owner) = self.owner {
+            let owned: Vec<u32> = present.intersection(&self.owned).copied().collect();
+            for surface in owned {
+                self.tag_owner(surface, owner);
+            }
+        }
     }
 
     /// 항목 어디에든 나오는 surface.
@@ -212,33 +310,35 @@ impl RegistryData {
         empty.len() as u32
     }
 
-    /// 시작 복원이 끝난 뒤 한 번 부른다. 파일을 다시 읽고, 슬롯 표시가 없는 이전 형식의 항목을 이
-    /// engine 의 슬롯에 넣어 소유한 뒤, `keep`(다시 열 수 있거나 열린 슬롯) 밖의 슬롯에 속한 항목을
-    /// 지우고 쓴다.
+    /// 시작 복원이 끝난 뒤 한 번 부른다. 파일을 다시 읽고, 소속 표시가 없는 이전 형식의 항목을 이
+    /// engine 의 레이아웃에 넣어 소유한 뒤, `keep`(다시 열 수 있거나 열린 슬롯·디스플레이 레이아웃) 밖의
+    /// 레이아웃에 속한 항목을 지우고 쓴다.
     #[cfg(feature = "gui")]
     #[cfg(test)]
-    pub(crate) fn forget_slots_except(&mut self, keep: &HashSet<u32>) {
+    pub(crate) fn forget_owners_except(&mut self, keep: &KeepOwners) {
         if let Err(error) = self.persist(persistence::Operation::Prune(keep.clone())) {
             tracing::warn!(%error, "child-terminal registry slots were not pruned");
         }
     }
 
     #[cfg(feature = "gui")]
-    fn prune_slots(&mut self, keep: &HashSet<u32>) {
-        if let Some(slot) = self.slot {
+    fn prune_owners(&mut self, keep: &KeepOwners) {
+        if let Some(owner) = self.owner {
+            // 두 표 어디에도 소속이 없는 이전 형식 항목만 이 engine 에 넣는다.
             for surface in self.surfaces() {
-                if let std::collections::hash_map::Entry::Vacant(tag) = self.slot_of.entry(surface)
-                {
-                    tag.insert(slot);
+                if self.owner_of(surface).is_none() {
+                    self.tag_owner(surface, owner);
                     self.owned.insert(surface);
                 }
             }
         }
         let gone: HashSet<u32> = self
-            .slot_of
-            .iter()
-            .filter(|(_, slot)| !keep.contains(slot))
-            .map(|(surface, _)| *surface)
+            .surfaces()
+            .into_iter()
+            .filter(|surface| {
+                self.owner_of(*surface)
+                    .is_some_and(|owner| !keep.keeps(owner))
+            })
             .collect();
         self.drop_surfaces(&gone);
     }
@@ -272,7 +372,7 @@ impl RegistryData {
         self.parent_of.retain(|child, _| !gone.contains(child));
         self.last_state_report_at
             .retain(|surface, _| !gone.contains(surface));
-        self.slot_of.retain(|surface, _| !gone.contains(surface));
+        self.retain_owner_tags(|surface| !gone.contains(surface));
         for (parent, list) in self.external_children.iter_mut() {
             note_removed(&mut self.removed_external_top, parent, list, |c| {
                 gone.contains(&c.child_surface_id)
@@ -372,6 +472,113 @@ impl RegistryData {
         self.owned.insert(entry.child_surface_id);
         f(entry);
         true
+    }
+
+    /// 부모·번호의 자식이 아직 `surface`일 때만 nickname을 바꾸고 이전 값을 돌려준다. 그 사이 번호가 다른
+    /// 자식에게 넘어갔거나 관계가 사라졌으면 None이고 아무것도 바꾸지 않는다.
+    pub(super) fn set_child_nickname(
+        &mut self,
+        parent: &ParentKey,
+        index: u32,
+        surface: u32,
+        nickname: Option<String>,
+    ) -> Option<Option<String>> {
+        let list = list_in(&mut self.children, &mut self.external_children, parent)?;
+        let entry = list
+            .iter_mut()
+            .find(|c| c.index == index && c.child_surface_id == surface)?;
+        Some(std::mem::replace(&mut entry.nickname, nickname))
+    }
+
+    /// `parent` 가 `child` 자신이거나 `child` 의 자손인지. surface 부모 사슬만 따라가고 External 부모에서
+    /// 멈춘다. 이전 버전이 저장한 순환에서도 끝나도록 지난 surface 를 기억한다.
+    fn is_self_or_descendant(&self, parent: &ParentKey, child: u32) -> bool {
+        let ParentKey::Surface(start) = parent else {
+            return false;
+        };
+        let mut at = *start;
+        let mut seen = HashSet::new();
+        while seen.insert(at) {
+            if at == child {
+                return true;
+            }
+            let Some(up) = self.parent_of.get(&at) else {
+                return false;
+            };
+            at = *up;
+        }
+        false
+    }
+
+    /// surface 부모 사슬의 순환에 든 surface(작은 것부터).
+    ///
+    /// surface 마다 걸음 하나에 한 번만 오르고, 걸음이 끝나면 지나온 surface 를 끝난 것으로 둔다. 끝난
+    /// surface 에 닿으면 그 위는 이미 본 사슬이라 멈춘다. 그래서 surface 수에 비례하는 조회로 끝난다.
+    fn surfaces_in_parent_cycles(&self) -> Vec<u32> {
+        let mut done: HashSet<u32> = HashSet::new();
+        let mut found = std::collections::BTreeSet::new();
+        for start in self.parent_of.keys() {
+            let mut path = Vec::new();
+            let mut position: HashMap<u32, usize> = HashMap::new();
+            let mut at = *start;
+            loop {
+                if done.contains(&at) {
+                    break;
+                }
+                if let Some(pos) = position.get(&at) {
+                    found.extend(path[*pos..].iter().copied());
+                    break;
+                }
+                position.insert(at, path.len());
+                path.push(at);
+                let Some(up) = self.parent_of.get(&at) else {
+                    break;
+                };
+                at = *up;
+            }
+            done.extend(path);
+        }
+        found.into_iter().collect()
+    }
+
+    /// 원격 출처 부모(`attach:`) 키가 남아 있는지.
+    fn has_remote_origins(&self) -> bool {
+        let remote = tasty_ipc::agent_child::is_attach_parent;
+        self.external_children.keys().any(|key| remote(key))
+            || self.external_next_index.keys().any(|key| remote(key))
+            || self.external_parent_of.values().any(|key| remote(key))
+    }
+
+    /// 원격 출처 부모(`attach:`)의 목록·다음 번호와 그 자식의 관계·상태를 지운다. 출처 번호는 서버 프로세스
+    /// 메모리에서만 발급하므로 이전 프로세스의 키는 같은 번호의 새 출처와 겹친다. 자식 surface 는 닫지 않고
+    /// 부모 없는 surface 로 남는다.
+    pub(super) fn forget_remote_origins(&mut self) {
+        let remote = tasty_ipc::agent_child::is_attach_parent;
+        let mut stale: HashSet<u32> = self
+            .external_parent_of
+            .iter()
+            .filter(|(_, key)| remote(key))
+            .map(|(child, _)| *child)
+            .collect();
+        for (key, list) in &self.external_children {
+            if remote(key) {
+                stale.extend(list.iter().map(|c| c.child_surface_id));
+            }
+        }
+        self.external_children.retain(|key, _| !remote(key));
+        self.external_next_index.retain(|key, _| !remote(key));
+        self.removed_external_top.retain(|key, _| !remote(key));
+        self.external_parent_of.retain(|_, key| !remote(key));
+        for child in stale {
+            if self.parent_of_child(child).is_some() {
+                continue;
+            }
+            self.idle.remove(&child);
+            self.needs_input.remove(&child);
+            self.idle_intents.remove(&child);
+            self.needs_input_intents.remove(&child);
+            self.last_state_report_at.remove(&child);
+        }
     }
 
     pub fn parent_of_child(&self, child_surface: u32) -> Option<ParentKey> {
@@ -560,6 +767,7 @@ impl RegistryData {
         self.needs_input.retain(|sid, _| !dead(sid));
         self.last_state_report_at.retain(|sid, _| !dead(sid));
         self.slot_of.retain(|sid, _| !dead(sid));
+        self.display_of.retain(|sid, _| !dead(sid));
         summary.removed_parents += self.drop_empty_external();
 
         summary
@@ -575,8 +783,8 @@ pub fn now_epoch_ms() -> u64 {
 }
 
 /// 첫 engine 을 만들기 전에 한 번 부른다. 레이아웃을 복원하지 않으면(`restore_layout = false`)
-/// 이전 실행의 surface 는 어느 창에도 돌아오지 않으므로 관계를 모두 버린다. 복원하면 슬롯을 다 알게 된
-/// 뒤 [`RegistryData::forget_slots_except`] 가 정리한다.
+/// 이전 실행의 surface 는 어느 창에도 돌아오지 않으므로 관계를 모두 버린다. 복원하면 레이아웃을 다 알게
+/// 된 뒤 [`RegistryData::forget_owners_except`] 가 정리한다.
 #[cfg(feature = "gui")]
 #[cfg(test)]
 pub(crate) fn clear_on_boot(settings: &crate::settings::Settings) {
@@ -595,11 +803,13 @@ pub(crate) fn clear_on_boot(settings: &crate::settings::Settings) {
 }
 
 /// Keep the load usable for observation while refusing all writes after an invalid initial read.
+/// 프로세스 시작 뒤 첫 읽기(`Hub::prepare`)이므로 이전 프로세스의 원격 출처 관계를 여기서 파일에서도 지운다.
 pub(super) fn read_file(path: &std::path::Path) -> RegistryData {
     persistence::read(path)
         .map(|mut value| {
             value.checkpoint();
-            value
+            warn_saved_parent_cycles(&value);
+            forget_remote_origins_on_disk(path, value)
         })
         .unwrap_or_else(|error| {
             tracing::warn!(%error, "child-terminal registry load failed; protecting original");
@@ -608,6 +818,37 @@ pub(super) fn read_file(path: &std::path::Path) -> RegistryData {
                 ..Default::default()
             }
         })
+}
+
+/// 이전 버전이 저장한 surface 부모 사슬의 순환은 끊지 않고 경고만 남긴다. 걷는 쪽은 지난 surface 를 기억해 멈춘다.
+fn warn_saved_parent_cycles(value: &RegistryData) {
+    let surfaces = value.surfaces_in_parent_cycles();
+    if !surfaces.is_empty() {
+        tracing::warn!(
+            ?surfaces,
+            "child-terminal registry has a saved parent cycle; keeping it"
+        );
+    }
+}
+
+/// 지울 원격 출처 관계가 있을 때만 파일에 반영한다. 쓰지 못해도 그 관계는 이 프로세스의 값에서 지운다. 남기면
+/// 같은 번호를 받은 새 출처의 자식으로 판정된다. 그때는 다음 저장 명령이 정리를 이어받도록 표시를 남긴다.
+fn forget_remote_origins_on_disk(path: &std::path::Path, value: RegistryData) -> RegistryData {
+    if !value.has_remote_origins() {
+        return value;
+    }
+    let operation = persistence::Operation::ForgetRemoteOrigins;
+    match persistence::Command::new(path.to_owned(), value.clone(), operation).execute() {
+        Ok(outcome) => outcome.registry,
+        Err(error) => {
+            tracing::warn!(%error, "previous remote origin children were not forgotten on disk");
+            let mut value = value;
+            value.forget_remote_origins();
+            value.forget_remote_origins_pending =
+                Some(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+            value
+        }
+    }
 }
 
 /// 뺀 External 자식의 index 로 그 부모의 상한(index + 1 최댓값)을 올린다.
@@ -1014,6 +1255,73 @@ mod tests {
         registry
     }
 
+    #[cfg(feature = "gui")]
+    fn display_window(id: u32) -> RegistryData {
+        let mut registry = RegistryData::load();
+        registry.bind_owner(Some(LayoutStream::Display(DisplayId(id))));
+        registry
+    }
+
+    #[cfg(feature = "gui")]
+    fn keep_slots(slots: &[u32]) -> KeepOwners {
+        KeepOwners {
+            slots: slots.iter().copied().collect(),
+            displays: HashSet::new(),
+        }
+    }
+
+    /// 디스플레이 engine 은 같은 번호의 메인 슬롯 항목을 소유하지 않고, 자기 항목은 디스플레이 소속으로 적는다.
+    #[cfg(feature = "gui")]
+    #[test]
+    fn display_child_terminals_do_not_claim_slot_entries() {
+        let _home = tasty_test_support::IsolatedHome::new();
+        let mut main = window(1);
+        main.register_child(7, entry(8, 0));
+        main.save();
+        let mut display = display_window(1);
+        display.register_child(9, entry(10, 0));
+        display.save();
+
+        assert_eq!(display_window(1).owned, live(&[9, 10]));
+        assert_eq!(window(1).owned, live(&[7, 8]));
+        let disk = RegistryData::load();
+        assert_eq!(disk.slot_of.get(&7), Some(&1));
+        assert_eq!(disk.slot_of.get(&9), None);
+        assert_eq!(disk.display_of.get(&9), Some(&DisplayId(1)));
+        assert_eq!(disk.display_of.get(&7), None);
+    }
+
+    /// 시작 정리는 장부의 디스플레이 레이아웃에 속한 관계를 남기고, 그 항목을 첫 창의 슬롯에 넣지 않는다.
+    #[cfg(feature = "gui")]
+    #[test]
+    fn boot_keeps_child_relations_of_display_engines() {
+        let _home = tasty_test_support::IsolatedHome::new();
+        let mut main = window(1);
+        main.register_child(7, entry(8, 0));
+        main.save();
+        let mut kept = display_window(3);
+        kept.register_child(9, entry(10, 0));
+        kept.save();
+        let mut retired = display_window(4);
+        retired.register_child(11, entry(12, 0));
+        retired.save();
+        let mut closed = window(2);
+        closed.register_child(13, entry(14, 0));
+        closed.save();
+
+        boot(true);
+        let keep = KeepOwners {
+            slots: [1].into_iter().collect(),
+            displays: [DisplayId(3)].into_iter().collect(),
+        };
+        window(1).forget_owners_except(&keep);
+        assert_eq!(children_on_disk(), [(7, 8), (9, 10)]);
+        let disk = RegistryData::load();
+        assert_eq!(disk.display_of.get(&9), Some(&DisplayId(3)));
+        assert_eq!(disk.slot_of.get(&9), None);
+        assert_eq!(display_window(3).owned, live(&[9, 10]));
+    }
+
     /// 설정의 `restore_layout` 으로 시작 시 정리를 부른다.
     #[cfg(feature = "gui")]
     fn boot(restore_layout: bool) {
@@ -1107,7 +1415,7 @@ mod tests {
 
         boot(true);
         assert_eq!(children_on_disk(), [(7, 8), (1026, 1028), (1540, 1542)]);
-        window(1).forget_slots_except(&[1, 2].into_iter().collect());
+        window(1).forget_owners_except(&keep_slots(&[1, 2]));
         assert_eq!(children_on_disk(), [(7, 8), (1026, 1028)]);
         assert_eq!(window(1).single_parent(&live(&[])), Some(7));
     }
@@ -1352,7 +1660,7 @@ mod tests {
         second.release_owned();
         assert_eq!(external_on_disk(), [(p(), 0, 1027), (p(), 2, 2055)]);
 
-        first.forget_slots_except(&[1].into_iter().collect());
+        first.forget_owners_except(&keep_slots(&[1]));
         assert_eq!(external_on_disk(), [(p(), 0, 1027)]);
         let disk = RegistryData::load();
         assert_eq!(disk.external_next_index.get("codex:p"), Some(&3));
@@ -1362,6 +1670,49 @@ mod tests {
         first.release_owned();
         assert_eq!(external_on_disk(), []);
         assert!(RegistryData::load().external_next_index.is_empty());
+    }
+
+    fn adopt(reg: &mut RegistryData, parent: ParentKey, child: u32) -> Result<Option<u32>, String> {
+        reg.apply_operation(persistence::Operation::Adopt(parent, entry(child, 0)))
+    }
+
+    #[test]
+    fn adopt_refuses_a_parent_cycle_and_leaves_the_registry_unchanged() {
+        let mut reg = RegistryData::default();
+        adopt(&mut reg, 10.into(), 20).unwrap();
+        adopt(&mut reg, 20.into(), 30).unwrap();
+        let before = serde_json::to_value(&reg).unwrap();
+
+        assert!(adopt(&mut reg, 20.into(), 10).is_err());
+        assert!(adopt(&mut reg, 30.into(), 10).is_err());
+        assert!(adopt(&mut reg, 10.into(), 10).is_err());
+        assert_eq!(serde_json::to_value(&reg).unwrap(), before);
+
+        assert_eq!(adopt(&mut reg, 30.into(), 40), Ok(Some(0)));
+        assert_eq!(adopt(&mut reg, ext("codex:p"), 10), Ok(Some(0)));
+    }
+
+    /// 이전 버전이 저장한 순환이 있어도 부모 사슬 걷기는 끝나고, 순환 밖 자식은 받는다.
+    #[test]
+    fn adopt_terminates_on_a_cycle_already_saved() {
+        let mut reg = RegistryData::default();
+        reg.register_child(1, entry(2, 0));
+        reg.register_child(2, entry(1, 0));
+
+        assert_eq!(adopt(&mut reg, 1.into(), 5), Ok(Some(0)));
+    }
+
+    #[test]
+    fn a_deep_chain_ending_in_a_cycle_reports_only_the_cycle() {
+        let mut reg = RegistryData::default();
+        for child in 1..=1_000 {
+            reg.register_child(child + 1, entry(child, 0));
+        }
+        reg.register_child(1_002, entry(1_001, 0));
+        reg.register_child(1_003, entry(1_002, 0));
+        reg.register_child(1_001, entry(1_003, 0));
+
+        assert_eq!(reg.surfaces_in_parent_cycles(), [1_001, 1_002, 1_003]);
     }
 }
 

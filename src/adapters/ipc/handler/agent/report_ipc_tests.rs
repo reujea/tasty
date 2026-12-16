@@ -72,13 +72,13 @@ fn with_store<R>(memory: &Memory, f: impl FnOnce(&mut tasty_agent::TaskStore) ->
 }
 
 #[test]
-fn a_running_attempt_takes_notes_by_its_address_and_the_dag_report_shows_them() {
+fn a_running_attempt_takes_notes_by_its_address_and_the_workflow_report_shows_them() {
     let (mut core, memory) = core();
     call(
         &mut core,
         "agent.task_graph_submit",
         json!({"workspace_id": 1, "graph": {"contract_version": 2, "tasks": [
-            {"id": "a", "metadata": {"dag": "rep"}, "output_schema": {"type": "int64"},
+            {"id": "a", "metadata": {"workflow": "rep"}, "output_schema": {"type": "int64"},
              "command": {"kind": "run", "workspace_id": 1, "command": ["true"]}}]}}),
     );
     // runner 의 dispatch 와 Running 전이를 저장소로 만든다.
@@ -126,10 +126,10 @@ fn a_running_attempt_takes_notes_by_its_address_and_the_dag_report_shows_them() 
     // 시험 상태에는 살아 있는 workspace 가 없어 workspace 를 직접 준다.
     let report = call(
         &mut core,
-        "agent.dag_report",
-        json!({"id": "d:rep", "workspace_id": 1}),
+        "agent.workflow_report",
+        json!({"id": "m:rep", "workspace_id": 1}),
     );
-    assert_eq!(report["dag"], json!("d:rep"), "{report}");
+    assert_eq!(report["workflow"], json!("m:rep"), "{report}");
     let task = &report["tasks"][0];
     assert_eq!(task["task_id"], json!("a"));
     assert_eq!(task["auto"]["kind"], json!("run"));
@@ -140,16 +140,16 @@ fn a_running_attempt_takes_notes_by_its_address_and_the_dag_report_shows_them() 
     // 회차 하나만 고르려면 task 가 필요하다.
     let e = call_raw(
         &mut core,
-        "agent.dag_report",
-        json!({"id": "d:rep", "workspace_id": 1, "attempt": 1}),
+        "agent.workflow_report",
+        json!({"id": "m:rep", "workspace_id": 1, "attempt": 1}),
     )
     .error
     .expect("rejected");
     assert_eq!(e.code, -32602);
     let e = call_raw(
         &mut core,
-        "agent.dag_report",
-        json!({"id": "d:rep", "workspace_id": 1, "task": "nope"}),
+        "agent.workflow_report",
+        json!({"id": "m:rep", "workspace_id": 1, "task": "nope"}),
     )
     .error
     .expect("rejected");

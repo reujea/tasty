@@ -6,10 +6,10 @@
 
 > **Tasty** is a cross-platform, GPU-accelerated terminal emulator designed for AI coding agents. It coordinates multiple agents, runs without a GUI, and lets agents use IPC/CLI commands with explicit target IDs across Windows, macOS, and Linux. (Detailed docs are in Korean — start at [`docs/index.md`](docs/index.md).)
 
-[![Version](https://img.shields.io/badge/version-0.13.4-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.16.2-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](#license)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)](docs/installation.md)
-[![Workspace](https://img.shields.io/badge/workspace-63%20crates-orange)](crates/)
+[![Workspace](https://img.shields.io/badge/workspace-62%20crates-orange)](crates/)
 
 People can work with the keyboard and mouse while agents perform their own tasks through IPC/CLI. Agent commands do not depend on which terminal the user has focused.
 
@@ -21,14 +21,14 @@ Every Tasty API strictly separates **user actions** (keyboard/mouse/native OS in
 
 - **Cross-platform** — Windows / macOS / Linux, all native (winit + wgpu).
 - **GPU-accelerated rendering** — cell-based shaders, stable prepare/draw even with 10+ surfaces.
-- **Hexagonal architecture** — model + ports + adapters + view + host_api separation, 63-crate workspace.
+- **Hexagonal architecture** — model + ports + adapters + view + host_api separation, 62-crate workspace.
 - **Agent control** — IPC/CLI commands use target IDs and preserve the user’s focus. Input simulation is available only in debug builds.
 
 ## Main Systems
 
 Three systems are built on top of the terminal. All three work from both the GUI and the CLI.
 
-### Agent orchestration with a task DAG
+### Agent orchestration with a workflow
 
 Agents hand work to other agents, and Tasty runs it in order.
 
@@ -37,7 +37,7 @@ Agents hand work to other agents, and Tasty runs it in order.
 - A finished task's output can be passed into a later task as input. A reduce task merges several results into one: first success, all, JSON merge, text concatenation, or a custom command.
 - Semaphores limit how many agents run at once, leases mark a resource as taken, barriers wait until several agents have arrived, and rate limits throttle calls.
 - A Claude or Codex child can be a node in the graph. The default completion states are idle or needs_input for Claude, and idle for Codex. Codex approval waits do not complete the node. A child exit invokes the failure policy.
-- Progress shows as a live graph in a tab (`tasty new tab --type dag_graph`) and as JSON or Graphviz dot from the CLI.
+- Progress shows as a live graph in a tab (`tasty new tab --type workflow_graph`) and as JSON or Graphviz dot from the CLI.
 
 Details: [`docs/features/agent-collaboration/index.md`](docs/features/agent-collaboration/index.md)
 
@@ -45,8 +45,8 @@ Details: [`docs/features/agent-collaboration/index.md`](docs/features/agent-coll
 
 - Every plugin runs as a separate OS process and talks to the host over local TCP with JSON messages. The host checks that each plugin still responds, and one that stops responding is listed under "needs attention" in the plugin window.
 - Plugins are set up to exit when the host exits, using a Job Object on Windows, a parent-death signal on Linux, and an SDK watchdog on macOS.
-- A plugin can add CLI subcommands, IPC namespaces, its own surface types (rendered by the plugin itself or shown in a web view), popups and tool menu entries, file handlers, settings pages, hook events, and completion rules for DAG tasks.
-- Permissions such as file read and write, process spawn, network, clipboard, and terminal read and write are declared in the manifest and granted at install time. Manifests are signed with ed25519, and a plugin with an unknown key or changed permissions has to be trusted again.
+- A plugin can add CLI subcommands, IPC namespaces, its own surface types (rendered by the plugin itself or shown in a web view), popups and tool menu entries, file handlers, settings pages, hook events, and completion rules for workflow tasks.
+- The manifest is the plugin's contract with the host. It declares what the plugin adds and which events it subscribes to and publishes, and the host checks it for conflicts and duplicates at install and load time. Manifests are signed with ed25519, and a plugin with an unknown key or without verification asks for confirmation before it is installed.
 - The Markdown, Image, HTML, Git, and Clipboard viewers and the Claude Code and Codex integrations that ship with Tasty are plugins built on the same SDK as third-party ones.
 
 Details: [`docs/features/plugin-system/index.md`](docs/features/plugin-system/index.md), [`docs/dev-guide/plugin-development.md`](docs/dev-guide/plugin-development.md)
@@ -65,11 +65,11 @@ Details: [`docs/features/remote-attach/index.md`](docs/features/remote-attach/in
 
 Full instructions: [`docs/installation.md`](docs/installation.md).
 
-Grab prebuilt binaries for macOS (DMG), Windows (MSI), and Linux (AppImage, etc.) from **[GitHub Releases](https://github.com/zilhak/tasty/releases/latest)**. The source tree can be ahead of the latest release, so build from source below if you need the newest features.
+Grab prebuilt binaries for macOS (DMG), Windows (MSI), and Linux (AppImage, etc.) from **[GitHub Releases](https://github.com/tasty-terminal/tasty/releases/latest)**. The source tree can be ahead of the latest release, so build from source below if you need the newest features.
 
 ```bash
 # Build from source (all platforms)
-git clone https://github.com/zilhak/tasty.git
+git clone https://github.com/tasty-terminal/tasty.git
 cd tasty
 cargo build --release
 ./target/release/tasty
@@ -77,17 +77,17 @@ cargo build --release
 
 ## Key Features
 
-- **Orchestrate multiple AI agents in one terminal** — a task DAG plus barrier / semaphore / lease / reduce / rate-limit collaboration primitives coordinate parallel work ([`docs/features/agent-collaboration/index.md`](docs/features/agent-collaboration/index.md))
+- **Orchestrate multiple AI agents in one terminal** — a workflow plus barrier / semaphore / lease / reduce / rate-limit collaboration primitives coordinate parallel work ([`docs/features/agent-collaboration/index.md`](docs/features/agent-collaboration/index.md))
 - **Runs fully headless** — create, tear down, and drive surface I/O with CLI/IPC alone, so it drops straight into CI/server environments (headless build: `cargo build --no-default-features`; the flag `--headless` does not make a GUI build headless, [`docs/features/headless-pty/index.md`](docs/features/headless-pty/index.md))
 - **Select and copy with the keyboard alone** — vi-style copy mode (hjkl movement, visual selection, search) with GPU cursor visualization ([`docs/features/clipboard/index.md`](docs/features/clipboard/index.md))
 - **Produce installers in one step** — `cargo build --profile dist` plus a Justfile wrapper auto-builds DMG / MSI / AppImage
-- **Extend it yourself with plugins** — an SDK with a manifest schema and a permission system ([`docs/features/plugin-system/index.md`](docs/features/plugin-system/index.md))
+- **Extend it yourself with plugins** — an SDK with a manifest schema and signature-based trust ([`docs/features/plugin-system/index.md`](docs/features/plugin-system/index.md))
 - **Share context between agents** — Blackboard / Plan / Cache let multiple agents exchange the same working context ([`docs/design/systems/memory.md`](docs/design/systems/memory.md))
 - **Pinpoint output per shell command** — recognizes shell prompt boundaries to capture exactly "this command's output" ([`docs/features/terminal-output/index.md`](docs/features/terminal-output/index.md))
 - **Watch terminal output live and trigger follow-up work** — parses PTY output lines and writes the results to memory or files ([`docs/features/terminal-output/index.md`](docs/features/terminal-output/index.md))
 - **Cap agent token spend automatically** — tracks and aggregates usage, auto-blocking once a cost cap is exceeded ([`docs/features/telemetry/index.md`](docs/features/telemetry/index.md))
 - **Theme it your way** — a user-customizable theme system built on a 4px grid and a 14px font-size ceiling ([`docs/features/themes/index.md`](docs/features/themes/index.md))
-- **Run several child Claude instances and get notified as each finishes** — spawn/tell return immediately, and a completion notification arrives automatically whenever a child goes idle, needs input, or exits ([`docs/plugins/claude/index.md`](docs/plugins/claude/index.md))
+- **Run several child Claude instances and get notified as each finishes** — spawn/tell return immediately, and a completion notification arrives automatically whenever a child goes idle, needs input, or exits ([Claude plugin documentation](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/docs/plugins/claude/index.md))
 
 ## Documentation
 
@@ -101,7 +101,7 @@ cargo build --release
 
 ## Architecture
 
-A hexagonal architecture (model + ports + adapters + view + host_api separation) across a 63-crate workspace. Full structure: [`docs/architecture/`](docs/architecture/).
+A hexagonal architecture (model + ports + adapters + view + host_api separation) across a 62-crate workspace. Full structure: [`docs/architecture/`](docs/architecture/).
 
 ## License
 

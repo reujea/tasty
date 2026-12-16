@@ -38,7 +38,7 @@
 
 펜스드 코드블록 언어가 `mermaid` 인 블록(` ```mermaid `)은 `code.language-mermaid` 로 살아남아
 [mermaid.js](https://github.com/mermaid-js/mermaid)(MIT, 오프라인 vendor —
-`crates/tasty-plugin-markdown/assets/mermaid.min.js` + `NOTICE.md`)로 렌더된다. 문서에 mermaid
+`tasty-official-plugins/crates/tasty-plugin-markdown/assets/mermaid.min.js` + `NOTICE.md`)로 렌더된다. 문서에 mermaid
 블록이 하나도 없으면 이 스크립트는 아예 삽입되지 않는다(수 MB 번들이라 불필요한 문서에 매번
 인라인하는 낭비를 피함). 테마는 `Theme.is_light` 에 따라 mermaid 내장 `default`/`dark` 팔레트로
 매핑되며, 테마 전환 시 문서 전체가 재생성되므로(`reload_all_webviews`) 별도 런타임 재테마
@@ -53,7 +53,7 @@ class="math math-display">`(원본 LaTeX 소스가 HTML-escape된 텍스트)로 
 할 필요가 없다). 실제 수식 렌더링은 mermaid와 동일한 클래스의 작업(브라우저 JS
 라이브러리, 필요한 문서에만 신뢰된 스크립트 삽입)으로
 [KaTeX](https://katex.org)(MIT, 오프라인 vendor —
-`crates/tasty-plugin-markdown/assets/katex.min.{js,css}` + `assets/fonts/KaTeX_*.woff2` +
+`tasty-official-plugins/crates/tasty-plugin-markdown/assets/katex.min.{js,css}` + `assets/fonts/KaTeX_*.woff2` +
 `NOTICE.md`)가 수행한다. 문서에 math span이 하나도 없으면 이 스크립트(JS+CSS+폰트 합쳐 약
 1MB)는 아예 삽입되지 않는다 — mermaid/highlight.js와 동일한 조건부 삽입 절약 패턴.
 
@@ -108,7 +108,7 @@ macOS·Windows에서 실제 실행한 결과는 없다.
 펜스드 코드블록(` ```rust ` 등)은 `sanitize_fence_lang` 이 언어 토큰을 `[A-Za-z0-9_+-]` 로 정규화한
 `code.language-<lang>` class 를 그대로 유지한 채 렌더되고, 실제 토큰 강조는 **브라우저**에서
 [highlight.js](https://highlightjs.org)(BSD-3-Clause, 오프라인 vendor —
-`crates/tasty-plugin-markdown/assets/highlight.min.js` + `NOTICE.md`, 36개 언어를 포함하는
+`tasty-official-plugins/crates/tasty-plugin-markdown/assets/highlight.min.js` + `NOTICE.md`, 36개 언어를 포함하는
 "common" 번들)가 수행한다. 서버(syntect 등) 대신 브라우저를 택한 이유는
 `sanitize_html`(`render.rs`)의 태그/속성 화이트리스트를 건드릴 필요가 없고, mermaid 가 이미
 증명한 "신뢰된 wrapper 에 조건부 스크립트 삽입" 패턴을 그대로 재사용할 수 있기 때문이다.
@@ -128,7 +128,7 @@ macOS·Windows에서 실제 실행한 결과는 없다.
   HTML-escape 해 둔 상태라 하이라이팅을 거쳐도 그대로 비활성 텍스트로 남는다.
 - **테마 연동**: highlight.js 자체 내장 테마(github.css 등)는 vendor 하지 않는다 — 대신
   `hljs-*` token class 를 이 plugin 이 이미 쓰는 Catppuccin 스타일 `Theme` hue 필드(`mauve`/
-  `blue`/`green`/`peach`/`teal`/`lavender`/`red` 등)에 매핑한 CSS 규칙(`render.rs::hljs_css`,
+  `blue`/`green`/`peach`/`teal`/`lavender`/`red` 등)에 매핑한 CSS 규칙(`render/style.rs::hljs_css`,
   `theme_css` 에 상시 포함)으로 직접 칠한다. highlight.js 는 색을 전혀 모르고 토큰 분류만
   하므로, mermaid 처럼 라이트/다크를 스크립트에 baked-in 할 필요가 없다 — 테마 전환 시 문서
   전체가 재생성되며 `theme_css` 가 다시 계산될 뿐이다. vendor 된 고정 팔레트(GitHub 색 등)
@@ -190,6 +190,16 @@ Jekyll/Hugo/Obsidian/Zettlr 등에서 흔히 붙이는 메타데이터 블록이
 감수한 트레이드오프다. 인라인 코드(`` `--` ``)와 펜스드 코드블록 내부 텍스트, 그리고 백슬래시로
 이스케이프한 문장부호(`\"`, `\-\-`)는 이 치환의 영향을 받지 않고 원문 그대로 남는다.
 
+## 글자와 채움 색
+
+`render/style.rs::theme_css`가 문서의 글자와 채움을 토큰에서 읽는다. 아래 값은 포커스로 바뀌지 않는다.
+
+- 링크와 목차 링크: `--md-link` = `accent-primary-raised`.
+- 인용 글자: `--md-quote-fg` = `md-quote-fg`. 투명도를 쓰지 않는다.
+- 찾기 적중: `md-find-hit-bg` 위 `md-find-hit-fg`, 현재 적중은 `md-find-current-bg` 위 `md-find-current-fg`. 적중 글자색은 `<mark>`에 직접 지정하므로 링크 색을 덮는다.
+- 표: 머리 칸 `md-table-header-bg` 위 `md-table-header-fg`, 본문 칸 글자 `md-table-cell-fg`, 격자 `md-table-border`.
+- 없는 위키 링크와 문서 상태 제목: `accent-danger-raised`.
+
 ## 인용 막대 두께
 
 일반 인용문의 왼쪽 막대는 `md_quote_bar_width()`(2px, `selection_edge_width`를 가리키는 hairline)를
@@ -243,17 +253,17 @@ blockquote 로 폴백). 이 경우를 포함한 모든 콜아웃 인식·렌더�
 붙은 문법(`[!note]+ 제목`처럼)도 Obsidian 문법으로 자연히 인식된다**.
 
 헤더 레이블(기본 타입 라벨 또는 커스텀 제목)은 `render/callout.rs::CALLOUT_KINDS`가 plugin 자신의
-`Translator`로 UI 언어에 맞게 조회한다(`markdown.alert.<type>`, `lang/{en,ko,ja}.toml`) —
+`Translator`로 UI 언어에 맞게 조회한다(`markdown.alert.<type>`, `lang/{en,ko,ja,zh-Hans}.toml`) —
 마커 없는 구조는 `blockquote` 첫 자식인 빈 span(`.tasty-callout-label`)의 `data-label` 속성 + `::before`의 `content:
 attr(data-label)`로 반영하고, `<details>` 구조는 `<summary>` 안의 실제 텍스트 노드로
 반영한다(어느 쪽이든 커스텀 제목이 있으면 그 텍스트가 기본 라벨을 대체). 마커 없는 라벨은 글자 노드가 아니라 찾기에 잡히지 않고 선택·복사 문자열에도 들어가지 않는다. `<details>` 라벨은 찾기에 잡히고 선택 문자열에도 들어간다. 기본 라벨에만 UI 언어 `lang` 을 붙인다(아래 [앱 문구의 한자 형태](#앱-문구의-한자-형태)). `blockquote` 에 붙이면 본문으로 상속되므로 라벨 요소에 붙인다. 아이콘은
-`tasty-icons`의 canonical 글리프를 각 kind 의 accent 색으로 만든 SVG data URI 로
+`tasty-icons`의 canonical 글리프를 각 kind 의 raised 강조색(`CalloutKind::raised`)으로 만든 SVG data URI 로
 `background-image` 에 심는다(`render/callout.rs::alert_icon_data_uri`, 15개 타입이 7개 기존
 semantic accent(`accent_primary`/`accent_info`/`accent_success`/`accent_warning`/
 `accent_attention`/`accent_danger`/`accent_agent`)를 나눠 쓴다 — 전용 색 토큰 신설 없음,
-겹치는 조합은 아이콘·라벨 텍스트로 구분). 상자 바탕은 종류 색을 `tint-fill-alpha`(0.12, CSS 알파 31)로 칠한다(`render/callout.rs::tint_fill_alpha`). highlight.js 의 diff 추가·삭제 줄 배경도 같은 알파로 `accent_success`·`accent_danger`를 칠한다.
+겹치는 조합은 아이콘·라벨 텍스트로 구분). 제목·아이콘·접힘 마커는 그 강조색의 raised 단계(`accent-<hue>-raised`)로, 왼쪽 막대와 채움은 강조색 그대로 칠한다. 콜아웃 본문은 두 형태 모두 `text-primary`(`--md-callout-fg`)이며 인용 글자색을 물려받지 않는다. 상자 바탕은 종류 색을 `tint-fill-alpha`(0.12, CSS 알파 31)로 칠한다(`render/callout.rs::tint_fill_alpha`). highlight.js 의 diff 추가·삭제 줄 배경도 같은 알파로 `accent_success`·`accent_danger`를 칠한다.
 
-콜아웃 머리는 접힘 마커 → 종류 아이콘 → 라벨 순서이고 사이 간격은 `md_callout_icon_gap()`(space-xs 4)이다. 종류 아이콘은 `icon_glyph_size_md`(16)이며, 마커 없는 콜아웃의 라벨은 아이콘과 간격만큼(`calc(var(--md-callout-icon) + var(--md-callout-icon-gap))`, 20) 들여 쓴다. 접히는 콜아웃은 브라우저 기본 `<details>` 마커를 숨기고(`list-style:none`, `::-webkit-details-marker{display:none}`) summary 배경에 종류 색 chevron을 `md_callout_marker_size()`(icon-size-sm 14) 크기로 그린다. 닫혀 있으면 `chevronRight`, 열리면 `chevronDown`이다(`render/callout.rs::alert_css`). 세 값은 `theme_css()`가 `--md-callout-icon`·`--md-callout-icon-gap`·`--md-callout-marker`로 쓴다.
+콜아웃 머리는 접힘 마커 → 종류 아이콘 → 라벨 순서이고 사이 간격은 `md_callout_icon_gap()`(space-xs 4)이다. 종류 아이콘은 `icon_glyph_size_md`(16)이며, 마커 없는 콜아웃의 라벨은 아이콘과 간격만큼(`calc(var(--md-callout-icon) + var(--md-callout-icon-gap))`, 20) 들여 쓴다. 접히는 콜아웃은 브라우저 기본 `<details>` 마커를 숨기고(`list-style:none`, `::-webkit-details-marker{display:none}`) summary 배경에 제목과 같은 raised 색 chevron을 `md_callout_marker_size()`(icon-size-sm 14) 크기로 그린다. 닫혀 있으면 `chevronRight`, 열리면 `chevronDown`이다(`render/callout.rs::alert_css`). 세 값은 `theme_css()`가 `--md-callout-icon`·`--md-callout-icon-gap`·`--md-callout-marker`로 쓴다.
 
 태그가 없거나 지원하지 않는 종류의 Markdown 인용문은 일반 인용문으로 남는다.
 콜아웃 변환은 파서 이벤트와 인용문 첫 줄을 처리한다. Raw HTML에 class만 넣었다고
@@ -333,14 +343,14 @@ Obsidian 스타일 `[[문서명]]`/`[[문서명|표시텍스트]]` 문법을 인
 - **파일 해석**: 현재 마크다운 파일과 **정확히 같은 디렉토리**(`base_dir`)에서 `<문서명>.md` 를
   대소문자까지 정확히 일치하는 파일명으로만 찾는다 — 일반 상대링크(`classify_link`)와 동일한
   디렉토리 규칙이고, 차이는 위키링크가 확장자 없는 이름만 주므로 `.md` 를 자동으로 붙인다는 점뿐이다.
-  존재 여부는 렌더링 시점에 동기 `std::path::Path::exists()` 한 번으로만 확인한다(이 crate 는 이미
-  `fs.read` 권한을 갖고 있어 별도 권한 확대 없음).
+  존재 여부는 렌더링 시점에 동기 `std::path::Path::exists()` 한 번으로만 확인한다(plugin 프로세스의
+  직접 파일 접근이라 호스트 IPC 를 거치지 않는다).
 - **찾은 경우**: 일반 상대링크 `[text](문서명.md)` 와 완전히 동일한 모양의 `Tag::Link` 를 만들어
   기존 파이프라인에 그대로 흘린다 — 클릭 시 nav-fragment → `main.rs::dispatch_file_link` 로 이어지는
   기존 파일 열기 경로를 그대로 탄다(위키링크 전용 클릭 처리 없음).
 - **못 찾은 경우**: 링크 자체는 그대로 만든다(destination 을 지우지 않음) — 클릭하면
   `dispatch_file_link` 의 기존 "존재하지 않는 파일은 로그만 남기고 조용히 무시" 경로를 그대로 탄다.
-  다만 `.tasty-wikilink-missing` 스팬으로 감싸 시각적으로만 구분한다(점선 밑줄 + `accent-danger`
+  다만 `.tasty-wikilink-missing` 스팬으로 감싸 시각적으로만 구분한다(점선 밑줄 + `accent-danger-raised`
   색). `span`/`class` 는 이미 `sanitize_html` 화이트리스트에
   열려 있어(수식 렌더링 절 참조) 이 기능을 위한 sanitizer 변경은 없다.
 - **`base_dir` 자체가 없는 경우**(저장 안 된 버퍼 등) — 일반 상대링크가 `classify_link` 에서
@@ -382,10 +392,10 @@ Obsidian 스타일 `[[문서명]]`/`[[문서명|표시텍스트]]` 문법을 인
   한 번 더 파싱해 미리 센다 — 정의가 소스 상 참조보다 **앞에** 올 수 있어(`[^a]: ...`가 `[^a]`
   참조들보다 먼저 오는 문서도 유효), 단일 순방향 패스만으로는 정의 종료 시점에 최종 참조 횟수를
   알 수 없기 때문.
-- **`aria-label`** — 참조는 `markdown.footnote.ref_aria`("각주 N으로 이동"), backlink 는 참조가
+- **`aria-label`** — 참조는 `markdown.footnote.ref_aria`("N번 각주로 이동"), backlink 는 참조가
   1회면 `markdown.footnote.backlink_aria`("각주 N에서 본문으로 돌아가기"), 2회 이상이면
   `markdown.footnote.backlink_aria_nth`("각주 N의 M번째 참조로 돌아가기")로 어느 참조인지 구분한다.
-  `lang/{en,ko,ja}.toml` 세 파일에 키가 있다. `sanitize_html` 은 `a` 태그에 한해 `aria-label` 을
+  `lang/{en,ko,ja,zh-Hans}.toml` 네 파일에 키가 있다. `sanitize_html` 은 `a` 태그에 한해 `aria-label` 을
   허용한다(모든 태그가 아니라 실제 필요한 `a` 로 범위를 좁힘).
 - **id 안전화** — 각주 이름의 공백을 피하고 유니코드를 일관되게 표현하도록
   `percent_encode_fragment`(nav-fragment/아이콘 data URI 와 동일한 헬퍼)로 인코딩한다 — 충돌 없는
@@ -435,8 +445,8 @@ CSS 클래스(`--md-space-sm` 배수)로 표현된다. 접기/펼치기는 `nav_
 하네스는 같은 HTML을 같은 엔진의 기본 설정으로 배치한다. 호스트가 WebView에 주는 zoom·JS 게이트·콘텐츠 필터는 재현하지 않는다.
 뷰포트 1000×800에서 긴 문서를 끝까지 스크롤한 뒤와 앵커 이동 뒤에 주소창 `rect.top`이 0인지
 (`scrollTop`으로 실제 스크롤도 확인한다), 짧은 문서의 `body` 높이가 800인지를 본다.
-GTK3는 디스플레이가 있어야 하므로 이 시험은 `#[ignore]`이고, `check-headless`의 관측용 단계가
-xvfb-run 안에서 이름으로 실행한다([CI 가이드](../../../dev-guide/ci-gates.md#webview-레이아웃-시험)).
+GTK3는 디스플레이가 있어야 하므로 이 시험은 `#[ignore]`이고, 공식 플러그인 레포의 CI(`tasty-official-plugins/.github/workflows/ci.yml` 의 `test (linux, webview layout)` 단계)가
+xvfb-run 안에서 이름으로 실행한다.
 macOS(WKWebView)·Windows(WebView2)의 실제 레이아웃 결과는 확인되지 않았다.
 
 모든 heading 에 `scroll-margin-top:calc(var(--md-addr-bar-h) + var(--md-space-sm))` 을 줘, 앵커
@@ -518,11 +528,12 @@ macOS·Windows의 실제 실행 결과는 확인되지 않았다.
 (`render.rs::find_bar_html`/`find_in_page_script`). 페이지는 host 설정을 받지 않으므로 plugin 이
 문서를 만들 때마다 `settings.get_keybinding {action:"find"}` 로 바인딩을 읽어
 `KeyboardEvent` 판정 값(`render/find_keys.rs` — US 물리 키 `code` 와 정확한 modifier, macOS 는
-`alt`→Command·`option`→Option)으로 바꿔 스크립트에 넣는다. 설정이 저장한 바인딩은 modifier 유무와
-관계없이 모두 넣는다. `ctrl`·`alt`·`option` 이 없고 F1~F24 가 아닌 바인딩(`f`·`shift+f`·`enter` 등)은
+기본 `alt`→Command·`extra`→Option, `mac_alt_key=option`이면 두 키를 맞바꿈)으로 바꿔 스크립트에 넣는다. 설정이 저장한 바인딩은 modifier 유무와
+관계없이 모두 넣는다. `ctrl`·`alt`·`extra` 이 없고 F1~F24 가 아닌 바인딩(`f`·`shift+f`·`enter` 등)은
 글자 입력과 겹치므로, 입력칸(input·textarea·select·contenteditable)에 포커스가 있거나 IME 조합 중일 때는
-찾기로 가로채지 않는다. `F3`·`Shift+F3` 같은 기능 키는 어디서나 찾기를 연다. 조회에 실패하면 경고를 남기고 기본 프리셋 값(`ctrl+f`·`alt+f`)을
-쓴다. 사용자가 설정을 저장해 `find` 가 바뀌면 host 가 `command.host_shortcut_changed`
+찾기로 가로채지 않는다. `F3`·`Shift+F3` 같은 기능 키는 어디서나 찾기를 연다. 찾기 키는 문서 스크립트가 window capture 단계에서
+받아 기본 동작과 이후 전파를 막는다. 이 스크립트보다 먼저 등록된 window capture 처리기만 그 keydown 을 받는다. 조회에 실패하면 경고를 남기고 기본 프리셋 값(`ctrl+f`·`alt+f`)을
+쓴다. 사용자가 설정을 저장해 `find`의 조합이나 물리 키가 바뀌면 host 가 `command.host_shortcut_changed`
 (`action_ids` 에 `find`)를 발행하고 plugin 은 열린 문서를 모두 다시 만든다. 검색 자체는
 markdown plugin 문서에 내장된 신뢰 스크립트만으로 동작한다(네이티브 find API
 (`WebKitFindController`/`WKWebView.find`/WebView2 `Find`)는 세 엔진이 정규식/전체단어 지원이
@@ -589,9 +600,21 @@ Linux(WebKitGTK 2.50.4, Noto Sans CJK 전 변종 설치, 전용 Xvfb) 측정값�
 - OS 로케일이 `en_US`일 때 찾기 막대에 `ko`·`ja`를 표시하면 ▲▼ 버튼 글리프의 대체 글꼴이 바뀌어 다른 로케일과 같은 모양이 된다.
 - 언어팩 코드의 `_`는 `lang`에 그대로 들어간다. `lang="zh_CN"`의 계산된 locale은 `zh_CN`이고 한자 형태는 `zh-Hans`, `zh-CN`과 픽셀이 같다. `ko_KR`, `ja_JP`도 `ko`, `ja`와 같다.
 
-현재 한계: 네이티브 tooltip은 앱 문구지만 Linux(WebKitGTK)에서 측정한 결과 `lang`이 닿지 않아 OS 로케일의 형태를 따른다. 위 측정에서 중국어 간체 UI의 tooltip은 `zh_CN` 외 로케일에서 일본어 형태다. 고치려면 HTML tooltip이 필요하므로 Windows와 macOS를 측정한 뒤 정한다.
+Windows(WebView2, Windows 11 Pro 10.0.26200)와 macOS(WKWebView, macOS 27.2.1)는 OS 로케일이 한국어일 때만 쟀다. 앱 언어는 `zh-Hans`이고 격리 debug 인스턴스다. 같은 WebView2에서 기준 글자를 `lang` 없음·`ja`·`ko`·`zh-Hans`로 그리면 `zh-Hans`만 간체 형태이고 나머지 셋은 일본어 형태다.
 
-이 코드는 모든 OS에 공통이지만 Windows(WebView2)와 macOS(WKWebView), 글꼴 구성이 다른 Linux에서는 표시 결과를 측정하지 않았다. 이 절의 동작은 이 측정 범위의 사실이며 다른 WebView에서 같다고 확인하지 않았다. 접는 콜아웃 `summary`는 `ko_KR`·`zh_CN`에서 캡처했고 `ja_JP`·`en_US`에서는 캡처하지 않았다. 원격 상태, 큰 파일, 불러오기 실패, 복사 버튼, 이미지 실패 문구의 형태는 캡처하지 않았고 표시 여부만 시험으로 확인한다. WebView 내용은 `ui.screenshot`에 담기지 않으므로 형태 확인은 [OS 화면 캡처](../../../ai-verification/screenshot-methods.md#os-화면-캡처)로 한다.
+| 대상 | Windows `ko-KR` | macOS `ko_KR` |
+|---|---|---|
+| 포커스한 주소 칸 `input` | 간체 형태 | 간체 형태 |
+| 찾기 칸 | 측정하지 못했다 | 간체 형태 |
+| 목차 버튼, 기본 콜아웃 라벨, 이미지 실패 안내, 빈 문서 안내 | □ 없음 | □ 없음 |
+| 포커스 전 경로 표시, 문서 본문 | 일본어 형태 | 일본어 형태 |
+| 네이티브 tooltip(`title`) | 측정하지 못했다 | 일본어 형태(`lang`이 `ja`·`zh-Hans`·없음 모두) |
+
+Windows의 찾기 칸은 OS 합성 Ctrl+F와 찾기 아이콘 클릭으로 찾기 막대가 열리지 않았고, 네이티브 tooltip은 합성 hover로 뜨지 않아 재지 못했다.
+
+현재 한계: 네이티브 tooltip은 앱 문구지만 Linux(WebKitGTK)와 macOS(WKWebView)에서 측정한 결과 `lang`이 닿지 않아 OS 로케일의 형태를 따른다. 위 측정에서 중국어 간체 UI의 tooltip은 Linux `zh_CN` 외 로케일과 macOS `ko_KR`에서 일본어 형태다. 고치려면 HTML tooltip이 필요하다. Windows(WebView2)의 tooltip은 측정하지 못했다.
+
+이 코드는 모든 OS에 공통이다. Windows(WebView2)와 macOS(WKWebView)는 한국어 OS 로케일만 쟀고 일본어·중국어·영어 로케일과 글꼴 구성이 다른 Linux에서는 표시 결과를 측정하지 않았다. 이 절의 동작은 이 측정 범위의 사실이며 다른 로케일과 WebView에서 같다고 확인하지 않았다. 접는 콜아웃 `summary`는 `ko_KR`·`zh_CN`에서 캡처했고 `ja_JP`·`en_US`에서는 캡처하지 않았다. 원격 상태, 큰 파일, 불러오기 실패, 복사 버튼, 이미지 실패 문구의 형태는 캡처하지 않았고 표시 여부만 시험으로 확인한다. WebView 내용은 `ui.screenshot`에 담기지 않으므로 형태 확인은 [OS 화면 캡처](../../../ai-verification/screenshot-methods.md#os-화면-캡처)로 한다.
 
 ## 디자인 토큰 매핑
 

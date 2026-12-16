@@ -39,7 +39,7 @@ impl MainView {
             crate::i18n::t("terminal_context_menu.copy_surface_id"),
         )];
         items.push(MenuItem::separator());
-        self.push_surface_move_items(&mut items);
+        Self::push_surface_move_items(self.state.pending_move, &mut items);
         self.open_native_menu(engine, x, y, &items, move |this, engine, result| {
             // 메뉴가 열려 있는 동안 대상 surface 가 닫혔을 수 있다.
             if !engine.has_surface(surface_id) {
@@ -47,16 +47,13 @@ impl MainView {
             }
             let payload = match result {
                 Some(ITEM_COPY_SURFACE_ID) => {
-                    let copied = match this.clipboard.set_text(&surface_id.to_string()) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            this.state.clipboard_error_toast(
-                                &e,
-                                crate::adapters::ui::ToastScope::Surface(surface_id),
-                            );
-                            false
-                        }
-                    };
+                    let copied = this.copy_text(
+                        &surface_id.to_string(),
+                        false,
+                        crate::clipboard::copy::CopyToast::Copied,
+                        Vec::new(),
+                        crate::adapters::ui::ToastScope::Surface(surface_id),
+                    );
                     selected_payload(surface_id, ITEM_NAME_COPY, Some(copied), page_x, page_y)
                 }
                 Some(item) => match this.choose_surface_move(surface_id, item) {

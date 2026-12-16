@@ -14,6 +14,8 @@ fn repo_root() -> PathBuf {
 
 /// debug 빌드에만 있는 인자의 키. release 조합에서는 컴파일된 도움말에 슬롯이 없으므로 대조에서 뺀다.
 const DEBUG_ONLY_KEYS: &[&str] = &[
+    "cli.help._root.remote.attach.arg.target_port.help",
+    "cli.help._root.remote.attach.arg.record.help",
     "cli.help._root.arg.launch.help",
     "cli.help._root.arg.enable_input_simulation.help",
 ];

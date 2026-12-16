@@ -1,7 +1,7 @@
 //! 플러그인 자식 프로세스와 양방향 채널.
 //! spawn은 자식을 실행한 뒤 연결 대기를 별도 스레드에 맡긴다.
 //! 연결 전 요청은 큐에 쌓이며, 연결 뒤 송수신 스레드가 처리한다.
-//! 수신 시각을 last_pong에 기록해 무응답 여부를 판단한다.
+//! 수신 시각을 last_pong에 기록하고, 매니저가 미응답 ping 송신 시각과 비교해 무응답을 판정한다.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -114,6 +114,7 @@ pub(crate) fn try_send_request<T>(
 pub struct PluginProcess {
     /// Async replies must identify this owner rather than a later process with the same plugin ID.
     reply_binding: Arc<()>,
+    pub(crate) approval_revision: Option<[u8; 32]>,
     pub plugin_id: String,
     child: Option<Child>,
     /// 직렬화한 요청 줄. 바이트 상한을 검사한 결과를 writer가 그대로 쓴다.
@@ -124,6 +125,9 @@ pub struct PluginProcess {
     pub resp_rx: MeteredReceiver<PluginResponse>,
     pub event_rx: MeteredReceiver<PluginEvent>,
     last_pong: Arc<Mutex<Instant>>,
+    /// 답을 받지 못한 가장 오래된 ping의 송신 시각(Ping 발화의 격자 시각). 메인 스레드만 읽고 쓴다.
+    /// 첫 ping 전에는 None이라 무응답 판정을 하지 않는다.
+    ping_owed_since: Option<Instant>,
     /// 보조 핸들 채널 상태. 첫 사용 시 Pending → Ready 전이하며 reader 스레드 시작.
     handle_state: Mutex<HandleStreamState>,
     /// reader 스레드가 누적하는 dirty rect. `Some(rect)`는 union된 영역, `None`은
@@ -134,6 +138,8 @@ pub struct PluginProcess {
     connect: Arc<connect::ConnectSlot>,
     /// 연결 완료 시각부터 요청 deadline을 계산한다. None이면 아직 연결 중이다.
     connected_at: Option<Instant>,
+    /// 이 프로세스의 초기화 단계. 새 프로세스는 처음부터 다시 잡는다.
+    start_phase: crate::start_phase::StartPhaseCell,
 }
 
 #[cfg(test)]
@@ -150,11 +156,19 @@ impl PluginProcess {
         self.connected_at = None;
     }
 
-    /// 실제 대기 없이 무응답 상태를 시험하도록 마지막 수신 시각을 과거로 옮긴다.
-    pub(crate) fn backdate_pong_for_test(&self, by: Duration) {
-        let mut last = self.last_pong.lock().expect("fresh mutex");
-        *last = Instant::now()
+    /// 실제 대기 없이 수신 시각을 시험하도록 마지막 수신 시각을 과거로 옮긴다.
+    pub(crate) fn set_pong_for_test(&self, at: Instant) {
+        *self.last_pong.lock().expect("fresh mutex") = at;
+    }
+
+    /// 답하지 않은 ping을 `by` 전에 보낸 상태로 만든다. 마지막 수신은 그 송신보다 이르다.
+    pub(crate) fn owe_ping_for_test(&mut self, by: Duration) {
+        let sent = Instant::now()
             .checked_sub(by)
+            .expect("the clock goes back far enough");
+        self.ping_owed_since = Some(sent);
+        *self.last_pong.lock().expect("fresh mutex") = sent
+            .checked_sub(Duration::from_secs(1))
             .expect("the clock goes back far enough");
     }
 }
@@ -209,6 +223,7 @@ impl PluginProcess {
         );
         Self {
             reply_binding: Arc::new(()),
+            approval_revision: None,
             plugin_id: plugin_id.into(),
             child: None,
             req_tx,
@@ -216,10 +231,12 @@ impl PluginProcess {
             resp_rx,
             event_rx,
             last_pong: Arc::new(Mutex::new(Instant::now())),
+            ping_owed_since: None,
             handle_state: Mutex::new(HandleStreamState::Unavailable),
             dirty_rects: Arc::new(Mutex::new(HashMap::new())),
             connect: connect::ConnectSlot::reported(),
             connected_at: Some(Instant::now()),
+            start_phase: Default::default(),
         }
     }
 }
@@ -253,6 +270,32 @@ impl PluginProcess {
         reaper: &crate::reaper::PluginReaper,
         ledger: &Arc<ChannelLedger>,
     ) -> anyhow::Result<Self> {
+        let _launch = if cfg!(debug_assertions) {
+            None
+        } else {
+            let home = package
+                .dir
+                .parent()
+                .and_then(std::path::Path::parent)
+                .ok_or_else(|| anyhow::anyhow!("plugin directory unavailable"))?;
+            Some(crate::install_approval::file_lock(home, false)?)
+        };
+        crate::package_files::certificate::verify(&package.dir)
+            .map_err(|error| anyhow::anyhow!("plugin artifact mismatch: {error:#}"))?;
+        crate::install_approval::record::require_current(&package.dir, &package.manifest.id)?;
+        let approval_revision = if let Some(home) = package
+            .dir
+            .parent()
+            .and_then(std::path::Path::parent)
+            .filter(|_| !cfg!(debug_assertions))
+        {
+            Some(crate::install_approval::record::revision(
+                home,
+                &package.manifest.id,
+            )?)
+        } else {
+            None
+        };
         let token = generate_token();
         std::fs::create_dir_all(log_dir).ok();
         let log_path = log_dir.join(format!("{}.log", sanitize_id(&package.manifest.id)));
@@ -331,6 +374,7 @@ impl PluginProcess {
         };
         Ok(Self {
             reply_binding: Arc::new(()),
+            approval_revision,
             plugin_id: package.manifest.id.clone(),
             child: Some(child),
             req_tx,
@@ -338,10 +382,12 @@ impl PluginProcess {
             resp_rx,
             event_rx,
             last_pong,
+            ping_owed_since: None,
             handle_state: Mutex::new(initial_state),
             dirty_rects: Arc::new(Mutex::new(HashMap::new())),
             connect,
             connected_at: None,
+            start_phase: Default::default(),
         })
     }
 
@@ -499,6 +545,15 @@ impl PluginProcess {
     }
 
     /// A non-owning token for replies delayed by a host commit or another asynchronous boundary.
+    /// 이 프로세스의 지금 초기화 단계.
+    pub fn start_phase(&self) -> crate::start_phase::PluginStartPhase {
+        self.start_phase.get()
+    }
+
+    pub(crate) fn start_phase_cell(&self) -> &crate::start_phase::StartPhaseCell {
+        &self.start_phase
+    }
+
     pub fn reply_binding(&self) -> std::sync::Weak<()> {
         Arc::downgrade(&self.reply_binding)
     }
@@ -562,13 +617,22 @@ impl PluginProcess {
         }
     }
 
-    pub fn since_last_pong(&self) -> Duration {
-        tasty_utils::poison::recover_mutex(
+    /// 수신 스레드가 마지막으로 응답을 받은 시각. ping 응답이 아니어도 갱신된다.
+    pub fn last_pong_at(&self) -> Instant {
+        *tasty_utils::poison::recover_mutex(
             self.last_pong.lock(),
             LAST_PONG_WHAT,
             &LAST_PONG_POISONED,
         )
-        .elapsed()
+    }
+
+    /// 답을 받지 못한 가장 오래된 ping의 송신 시각.
+    pub(crate) fn ping_owed_since(&self) -> Option<Instant> {
+        self.ping_owed_since
+    }
+
+    pub(crate) fn set_ping_owed_since(&mut self, sent: Option<Instant>) {
+        self.ping_owed_since = sent;
     }
 
     /// 종료를 요청하고 자식 핸들을 PendingShutdown으로 옮긴다. 여기서는 기다리지 않는다.
@@ -632,6 +696,9 @@ impl PendingShutdown {
     /// deadline 전에는 try_wait로 확인하고 살아 있으면 None을 반환한다.
     /// deadline을 넘었거나 확인에 실패하면 kill과 wait를 호출하므로 이 경로는 기다릴 수 있다.
     pub fn poll(&mut self) -> Option<ShutdownOutcome> {
+        self.poll_at(Instant::now())
+    }
+    fn poll_at(&mut self, now: Instant) -> Option<ShutdownOutcome> {
         let Some(child) = self.child.as_mut() else {
             return Some(ShutdownOutcome::NoChild);
         };
@@ -640,7 +707,7 @@ impl PendingShutdown {
                 self.child = None;
                 Some(ShutdownOutcome::Graceful)
             }
-            Ok(None) if Instant::now() <= self.deadline => None,
+            Ok(None) if now <= self.deadline => None,
             // deadline 초과. 강제 종료로 넘어간다.
             Ok(None) => Some(self.force_kill()),
             // 종료 상태를 읽지 못하면 강제 종료를 시도한다.
@@ -725,8 +792,11 @@ impl ShutdownBatch {
 
     /// 이번 순회에서 종료 처리를 마친 플러그인의 결과를 반환한다.
     pub fn poll(&mut self) -> Vec<ShutdownReport> {
+        self.poll_at(Instant::now())
+    }
+    fn poll_at(&mut self, now: Instant) -> Vec<ShutdownReport> {
         let mut done = Vec::new();
-        self.pending.retain_mut(|p| match p.poll() {
+        self.pending.retain_mut(|p| match p.poll_at(now) {
             Some(outcome) => {
                 done.push(ShutdownReport {
                     plugin_id: p.plugin_id.clone(),
@@ -844,6 +914,10 @@ fn set_locale_env(
     face: Option<OsString>,
 ) {
     let (locale, font) = locale_env_for_child(locale, font);
+    #[cfg(target_os = "linux")]
+    if let Some(module) = tasty_utils::process::SESSION_GTK_IM_MODULE.get() {
+        cmd.env("GTK_IM_MODULE", module);
+    }
     cmd.env("TASTY_LOCALE", locale);
     // 번호는 경로와 한 쌍이다. 경로가 없으면 상속된 번호도 지운다.
     let face = font.as_ref().and(face);
@@ -888,7 +962,7 @@ fn inject_plugin_data_env(
     };
     // Resolve in the host before the child changes CWD, as tasty-settings does
     // for shell integration. No canonicalization: the home need not exist yet.
-    let home = std::path::absolute(home)?;
+    let home = tasty_utils::path_resolve::resolve_native_path(&home).map_err(io::Error::other)?;
     let data_dir = home.join("plugin-data").join(&package.manifest.id);
     let config_path = home
         .join("plugin-config")
@@ -1760,36 +1834,35 @@ mod shutdown_tests {
         }
     }
 
-    /// 응답 없는 자식 3개의 deadline 이 겹쳐야 한다 — 직렬이면 3×300ms 이상
-    /// 걸린다. 개별 타임아웃 의미론(각자 deadline 까지 기다린 뒤 force kill)은
-    /// `reason = killed` 로 유지되는지 함께 본다.
+    /// The third deadline must be serviced while both earlier children still
+    /// wait. The next pass expires both together, without timing OS reaping.
     #[test]
     fn shutdown_batch_waits_concurrently() {
         let children: Vec<Child> = (0..3).map(|_| spawn_test_child(true)).collect();
-        let deadline = Instant::now() + Duration::from_millis(300);
+        let now = Instant::now();
         let handles = children
             .into_iter()
             .enumerate()
-            .map(|(i, c)| pending(&format!("slow-{i}"), c, deadline))
+            .map(|(i, child)| {
+                let deadline = if i == 2 {
+                    now
+                } else {
+                    now + Duration::from_secs(20)
+                };
+                pending(&format!("slow-{i}"), child, deadline)
+            })
             .collect();
-
         let mut batch = ShutdownBatch::new(handles);
         assert_eq!(batch.total(), 3);
-
-        let t = Instant::now();
-        let reports = batch.wait();
-        let elapsed = t.elapsed();
-
+        let first = batch.poll_at(now + Duration::from_secs(1));
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].plugin_id, "slow-2");
+        assert_eq!(first[0].outcome, ShutdownOutcome::Killed);
+        assert!(!batch.is_done());
+        let rest = batch.poll_at(now + Duration::from_secs(21));
+        assert_eq!(rest.len(), 2);
+        assert!(rest.iter().all(|r| r.outcome == ShutdownOutcome::Killed));
         assert!(batch.is_done());
-        assert_eq!(reports.len(), 3);
-        assert!(
-            reports.iter().all(|r| r.outcome == ShutdownOutcome::Killed),
-            "deadline 을 넘긴 자식은 force kill 이어야 한다"
-        );
-        assert!(
-            elapsed < Duration::from_millis(700),
-            "대기가 겹치지 않았다 (직렬이면 900ms 이상): {elapsed:?}"
-        );
     }
 
     /// 스스로 종료하는 자식은 deadline 을 소모하지 않고 graceful 로 빠진다.

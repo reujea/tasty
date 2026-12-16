@@ -1,30 +1,14 @@
-//! A View-owned instance of the host picker PopupDef, with local receipt storage.
-use super::{FILE_CHOOSER_POPUP_ID, FileChooserMode, FileChooserOutcome, LocalFileChooser};
-use crate::adapters::ui::popup::{PopupDef, PopupManager, defs};
+//! 창이 자기 `PopupManager`에 연 파일 피커 정의의 인스턴스와 그 결과 보관.
+use super::{FileChooserMode, FileChooserOutcome, LocalFileChooser};
+use crate::adapters::ui::popup::file_picker::{FILE_PICKER_POPUP_ID, report_hidden_crumbs_menu};
+use crate::adapters::ui::popup::{PopupManager, defs};
 use std::path::PathBuf;
 use tasty_type_geometry::length::LogicalPx;
 
+/// 본창 파일 피커 정의를 창의 관리자에 등록한다. 콘텐츠는 창이 그린다.
 pub(crate) fn register(popups: &mut PopupManager) {
-    let base = defs::find(crate::adapters::ui::popup::file_picker::FILE_PICKER_POPUP_ID)
-        .expect("file picker PopupDef");
-    let def = PopupDef {
-        id: FILE_CHOOSER_POPUP_ID,
-        title_key: base.title_key,
-        title_fn: base.title_fn,
-        default_size: base.default_size,
-        sizer: base.sizer,
-        default_scope: base.default_scope.clone(),
-        close_on_outside_click: base.close_on_outside_click,
-        headless: base.headless,
-        sticky_focus: base.sticky_focus,
-        drag_handle: base.drag_handle,
-        resizable: base.resizable,
-        min_size: base.min_size,
-        draw_fn: base.draw_fn,
-        fullscreen_stage: base.fullscreen_stage,
-        on_close: base.on_close,
-    };
-    popups.register_def(&def, 1.0);
+    let def = defs::find(FILE_PICKER_POPUP_ID).expect("file picker PopupDef");
+    popups.register_def(def, 1.0);
 }
 
 pub(crate) fn folder_size() -> egui::Vec2 {
@@ -36,27 +20,17 @@ pub(crate) fn start_directory(value: &str) -> PathBuf {
     let home = directories::BaseDirs::new()
         .map(|d| d.home_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from("/"));
-    let path = if value == "~" {
-        home.clone()
-    } else if let Some(tail) = value.strip_prefix("~/") {
-        home.join(tail)
-    } else {
-        PathBuf::from(value)
+    let Ok(path) = tasty_utils::path_resolve::resolve_path(value) else {
+        return home;
     };
-    let directory = if path.is_dir() {
-        Some(path)
+    if path.is_dir() {
+        path
     } else {
-        path.parent().filter(|p| p.is_dir()).map(PathBuf::from)
-    };
-    directory
-        .and_then(|path| {
-            if path.is_absolute() {
-                Some(path)
-            } else {
-                std::env::current_dir().ok().map(|cwd| cwd.join(path))
-            }
-        })
-        .unwrap_or(home)
+        path.parent()
+            .filter(|p| p.is_dir())
+            .map(PathBuf::from)
+            .unwrap_or(home)
+    }
 }
 
 pub(crate) struct WindowFileChooser {
@@ -82,7 +56,7 @@ impl std::fmt::Debug for WindowFileChooser {
 }
 impl WindowFileChooser {
     pub(crate) fn is_open(&self) -> bool {
-        self.popups.is_open(FILE_CHOOSER_POPUP_ID)
+        self.popups.is_open(FILE_PICKER_POPUP_ID)
     }
     pub(crate) fn open(
         &mut self,
@@ -95,64 +69,92 @@ impl WindowFileChooser {
         }
         self.chooser
             .begin_at(consumer, mode, Vec::new(), start_directory(value));
-        if let Some(p) = self.popups.get_mut(FILE_CHOOSER_POPUP_ID) {
+        if let Some(p) = self.popups.get_mut(FILE_PICKER_POPUP_ID) {
             p.title = self.chooser.title().to_owned();
-            p.size = if self.chooser.is_folder() {
+            p.set_needed_size(if self.chooser.is_folder() {
                 folder_size()
             } else {
                 super::chooser_size()
-            };
+            });
         }
         // intent-exempt: user Browse in an independent View opens its own registered PopupDef.
-        self.popups.open_centered_focused(FILE_CHOOSER_POPUP_ID);
+        self.popups.open_centered_focused(
+            FILE_PICKER_POPUP_ID,
+            crate::model::popup_kind::PopupScope::Window,
+        );
         true
     }
     pub(crate) fn cancel(&mut self) {
         self.chooser.cancel();
         // intent-exempt: the owning editor invalidated this View-local request.
-        self.popups.close(FILE_CHOOSER_POPUP_ID);
+        self.popups.close(FILE_PICKER_POPUP_ID);
     }
-    pub(crate) fn poll(&mut self, owner: &mut crate::app::local_reads::ReadRequests) -> bool {
-        self.chooser.poll_local_reads(owner)
+    pub(crate) fn poll(
+        &mut self,
+        reader: &mut dyn crate::ports::directory::DirectoryReader,
+    ) -> bool {
+        self.chooser.poll_directory_reads(reader)
     }
+    /// 팝업을 그리기 전에 패스마다 이번 패스 키 주인을 정한다(`PopupManager::window_widget_takes_keys`).
     pub(crate) fn draw(&mut self, ctx: &egui::Context) {
-        let owns_escape = self.is_open();
-        let mut finished = false;
+        self.popups.window_widget_takes_keys(ctx);
         let chooser = &mut self.chooser;
-        let result = self.popups.draw(
-            ctx,
-            &mut |id, ui| {
-                if id == FILE_CHOOSER_POPUP_ID {
-                    finished |= chooser.draw(ui, &crate::theme::theme(), owns_escape);
-                }
-            },
-            None,
-            &[],
-        );
-        if finished {
-            // intent-exempt: local chooser's completed response closes its own View popup.
-            self.popups.close(FILE_CHOOSER_POPUP_ID);
-        }
-        // Raw View-local drawing returns close receipts instead of dispatching MainViewState hooks.
-        let queued = self.popups.take_closed_queue();
-        if result.closed.contains(&FILE_CHOOSER_POPUP_ID) || queued.contains(&FILE_CHOOSER_POPUP_ID)
-        {
+        let closed = self.popups.draw_view_local(ctx, &mut |cx, ui, _| {
+            if cx.id != FILE_PICKER_POPUP_ID {
+                return false;
+            }
+            let drawn = chooser.draw(ui, &crate::theme::theme(), &mut cx.keys);
+            report_hidden_crumbs_menu(ui, cx.instance, drawn.child_menu);
+            drawn.done
+        });
+        // 응답을 끝낸 뒤 닫혔으면 결과가 남고, 그 밖의 경로로 닫혔으면 취소다.
+        if closed.contains(&FILE_PICKER_POPUP_ID) {
             self.chooser.cancel();
         }
     }
     pub(crate) fn take_outcome(&mut self, consumer: &'static str) -> Option<FileChooserOutcome> {
         self.chooser.take_outcome(consumer)
     }
-    pub(crate) fn mark_input_owner(&self, ctx: &egui::Context) {
-        ctx.data_mut(|d| {
-            d.insert_temp(
-                egui::Id::new("view_local_file_chooser_open"),
-                self.is_open(),
-            )
-        });
+    /// 이 창의 W1 값. `record`는 직전 패스 뒤의 포커스 기록이다.
+    #[cfg(test)]
+    pub(crate) fn key_owner(
+        &self,
+        ctx: &egui::Context,
+        record: crate::adapters::ui::popup::window_keys::WindowFocusRecord,
+    ) -> Option<crate::adapters::ui::popup::PopupInstanceId> {
+        self.popups.window_key_owner(ctx, record)
     }
 }
-pub(crate) fn owns_input(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(egui::Id::new("view_local_file_chooser_open")))
-        .unwrap_or(false)
+
+impl crate::view::window_input::WindowPopups for WindowFileChooser {
+    fn window_popups(&mut self) -> &mut PopupManager {
+        &mut self.popups
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Given 창의 파일 선택, When 열면, Then 본창 파일 피커 정의의 인스턴스이고 그 선언의 모양을 쓴다.
+    #[test]
+    fn the_view_chooser_is_an_instance_of_the_file_picker_declaration() {
+        let mut window = WindowFileChooser::default();
+        assert!(window.open("view_chooser_test", FileChooserMode::Open, "~"));
+        let shown = window
+            .popups
+            .instances_of(FILE_PICKER_POPUP_ID)
+            .next()
+            .expect("an open file picker instance");
+        let mut main = PopupManager::new();
+        main.register_def(
+            defs::find(FILE_PICKER_POPUP_ID).expect("file picker PopupDef"),
+            1.0,
+        );
+        let declared = main
+            .get_mut(FILE_PICKER_POPUP_ID)
+            .expect("registered file picker")
+            .look();
+        assert_eq!(shown.look(), declared);
+    }
 }

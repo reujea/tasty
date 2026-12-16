@@ -3,7 +3,7 @@
 //! 대응 토큰이 없는 구조값은 이유가 드러나는 이름의 상수로 둔다.
 //! 색 생성자 호출은 clippy disallowed_methods도 검사한다.
 //!
-//! 이 크레이트는 GUI 의존성이 없으며 doc-guards.yml의 경로 필터 없는 main push·PR와
+//! 이 크레이트는 GUI 의존성이 없으며 doc-guards.yml의 경로 필터 없는 develop·release·main push·PR와
 //! crossplatform-check.yml의 Windows 잡에서 실행된다. 전체 구성은 docs/dev-guide/ci-gates.md를 따른다.
 //! 컴파일만으로는 실행되지 않는다. 직접 확인하려면 cargo test -p tasty-doc-guards --test design_token_adherence --locked를 쓴다.
 //!
@@ -24,6 +24,7 @@ const SCAN_ROOTS: &[&str] = &[
     "src/gfx/gpu",
     "crates/tasty-gallery/src",
     "crates/tasty-ui-widgets/src",
+    "crates/tasty-sidebar/src",
     // 공용 egui 어댑터의 리터럴은 여러 UI 호출부에 영향을 주므로 함께 검사한다.
     "crates/tasty-egui-theme/src",
 ];
@@ -35,10 +36,16 @@ const COLOR_SCAN_ROOTS: &[&str] = &[
     "src/adapters/ui",
     "src/gfx/gpu",
     "crates/tasty-ui-widgets/src",
+    "crates/tasty-sidebar/src",
 ];
 
 /// host UI의 글리프만 검사한다. 기호 견본이 있는 갤러리와 위젯·플러그인은 제외한다.
-const GLYPH_SCAN_ROOTS: &[&str] = &["src/view", "src/adapters/ui", "src/gfx/gpu"];
+const GLYPH_SCAN_ROOTS: &[&str] = &[
+    "src/view",
+    "src/adapters/ui",
+    "src/gfx/gpu",
+    "crates/tasty-sidebar/src",
+];
 
 /// 갤러리는 egui 전역 zoom으로 리터럴도 확대하므로 길이 검사에서 제외한다(docs/concepts/typed-length.md).
 const LENGTH_SETTER_SCAN_ROOTS: &[&str] = &[
@@ -46,6 +53,7 @@ const LENGTH_SETTER_SCAN_ROOTS: &[&str] = &[
     "src/adapters/ui",
     "src/gfx/gpu",
     "crates/tasty-ui-widgets/src",
+    "crates/tasty-sidebar/src",
     "crates/tasty-egui-theme/src",
 ];
 

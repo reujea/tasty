@@ -5,7 +5,9 @@ use std::cell::RefCell;
 
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
-use tasty_ui_widgets::{ControlSize, IconButton, IconButtonVariant, PathField, surface_bed};
+use tasty_ui_widgets::{
+    ControlSize, IconButton, IconButtonVariant, PathField, RowParent, surface_bed,
+};
 
 use super::explorer_sidebar::{FAVS_FEW, SIDEBAR_W, TREE_SHORT, two_region};
 use super::explorer_tab_bar::strip;
@@ -106,6 +108,10 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
                 "28 (Detail) · table-cell-height — the shared Table",
             ),
             (
+                "row name",
+                "ellipsis at its Name cell end or at the pane's clip edge, whichever comes first · room = clip edge − name start",
+            ),
+            (
                 "detail header",
                 "shared Table header — UI font · table-header-font-size 11 · weight medium · caps",
             ),
@@ -150,9 +156,14 @@ pub fn draw(ui: &mut egui::Ui, theme: &Theme) {
                 theme.surface_active().to_egui(),
             ),
             TokenChip::new(
-                "accent-warning",
-                "favorite star",
-                theme.accent_warning().to_egui(),
+                "accent-warning-glyph",
+                "filled star at rest",
+                theme.accent_warning_glyph().to_egui(),
+            ),
+            TokenChip::new(
+                "accent-warning-on-active",
+                "filled star on selected row",
+                theme.accent_warning_on_active().to_egui(),
             ),
             TokenChip::new(
                 "accent-primary",
@@ -340,7 +351,8 @@ fn body(ui: &mut egui::Ui, theme: &Theme, body_h: LogicalPx, focused: bool, salt
             let id = format!("explorer_surface_detail_{salt}");
             SELECTED.with(|s| {
                 let mut sel = s.borrow_mut();
-                if let Some(i) = detail_table(ui, theme, ROWS, *sel, body_h, &id) {
+                let parent = RowParent::bed(focused);
+                if let Some(i) = detail_table(ui, theme, ROWS, *sel, body_h, &id, parent) {
                     *sel = i;
                 }
             });

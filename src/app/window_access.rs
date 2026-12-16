@@ -1,7 +1,7 @@
 //! 모달을 제외한 MainView와 engine의 대상 자원을 찾는다.
 //!
-//! engine은 모두 App의 [`EngineRegistry`]에 있고 창·parked·임시는 관계 상태다.
-//! 어느 관계든 [`EngineId`]로 식별한다. engine만 다루는 순회는
+//! engine 세션은 모두 App의 [`EngineRegistry`] 안 루트(창·parked·임시 등) 하나가 소유한다.
+//! 어느 루트에 있든 [`EngineId`]로 식별한다. engine만 다루는 순회는
 //! [`EngineScan`]·[`EngineScanMut`]을 거친다. 창 View 작업이 함께 필요한 창 루프와
 //! 창 ID로 고른 engine 접근은 `window_pairs`·`window_pair`로 MainView와 engine을 함께 빌린다.
 //! engine 소유 구조가 바뀌면 이 두 타입과 [`engines_mut!`]를 함께 고친다.
@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use winit::window::WindowId;
 
 use crate::app::App;
-use crate::app::engine_registry::{EngineRegistry, ParkedView};
+use crate::app::engine_registry::{EngineRegistry, ResolvedRoot, SplitById};
 use crate::core::layout_persistence::LayoutSlotId;
 use crate::runtime::engine_session::EngineId;
 use crate::state::MainViewState;
@@ -79,12 +79,12 @@ impl<'a> EngineScan<'a> {
     }
 
     pub(crate) fn parked(self) -> impl Iterator<Item = EngineRef<'a>> {
-        self.engines.parked_sessions().map(|(_, _, e)| e)
+        self.engines.parked_engines().map(|(_, e)| e)
     }
 
     /// parked engine과 그 id. 보관 순서다.
     pub(crate) fn parked_with_ids(self) -> impl Iterator<Item = (EngineId, EngineRef<'a>)> {
-        self.engines.parked_sessions().map(|(id, _, e)| (id, e))
+        self.engines.parked_engines()
     }
 
     pub(crate) fn parked_sessions(
@@ -121,13 +121,12 @@ impl<'a> EngineScan<'a> {
     }
 }
 
-/// [`EngineScanMut`]이 한 번에 나눠 빌린 필드. engine 참조는 id별로 한 번만 꺼낸다.
+/// [`EngineScanMut`]이 한 번에 나눠 빌린 필드. engine 참조는 루트별로 한 번만 꺼낸다.
 struct SplitMut<'a> {
     views: &'a mut ViewMap,
-    by_id: HashMap<EngineId, EngineMut<'a>>,
-    by_window: &'a HashMap<WindowId, EngineId>,
-    parked: &'a mut Vec<ParkedView>,
-    pending: Option<EngineId>,
+    windows: HashMap<WindowId, (EngineId, EngineMut<'a>)>,
+    parked: Vec<(EngineId, &'a mut MainViewState, EngineMut<'a>)>,
+    pending: Option<EngineMut<'a>>,
 }
 
 /// 창·parked·임시 engine을 가변으로 순회한다. 순서와 1회 방문 성질은 [`EngineScan`]과 같다.
@@ -151,11 +150,14 @@ impl<'a> EngineScanMut<'a> {
     }
 
     fn split(self) -> SplitMut<'a> {
-        let (by_id, by_window, parked, pending) = self.engines.split_by_id();
+        let SplitById {
+            windows,
+            parked,
+            pending,
+        } = self.engines.split_by_id();
         SplitMut {
             views: self.views,
-            by_id,
-            by_window,
+            windows,
             parked,
             pending,
         }
@@ -166,15 +168,14 @@ impl<'a> EngineScanMut<'a> {
         self,
     ) -> impl Iterator<Item = (WindowId, &'a mut MainView, EngineMut<'a>)> {
         let SplitMut {
-            views,
-            mut by_id,
-            by_window,
-            ..
+            views, mut windows, ..
         } = self.split();
         views.iter_mut().filter_map(move |(wid, w)| {
-            let id = by_window.get(wid)?;
+            if !windows.contains_key(wid) {
+                return None;
+            }
             let main = w.as_main_mut()?;
-            by_id.remove(id).map(|e| (*wid, main, e))
+            windows.remove(wid).map(|(_, e)| (*wid, main, e))
         })
     }
 
@@ -183,15 +184,14 @@ impl<'a> EngineScanMut<'a> {
         self,
     ) -> impl Iterator<Item = (EngineId, &'a mut MainView, EngineMut<'a>)> {
         let SplitMut {
-            views,
-            mut by_id,
-            by_window,
-            ..
+            views, mut windows, ..
         } = self.split();
         views.iter_mut().filter_map(move |(wid, w)| {
-            let id = *by_window.get(wid)?;
+            if !windows.contains_key(wid) {
+                return None;
+            }
             let main = w.as_main_mut()?;
-            by_id.remove(&id).map(|e| (id, main, e))
+            windows.remove(wid).map(|(id, e)| (id, main, e))
         })
     }
 
@@ -205,28 +205,27 @@ impl<'a> EngineScanMut<'a> {
     pub(crate) fn sessions(self) -> impl Iterator<Item = (&'a mut MainViewState, EngineMut<'a>)> {
         let SplitMut {
             views,
-            mut by_id,
-            by_window,
+            mut windows,
             parked,
             ..
         } = self.split();
         let windowed: Vec<(&'a mut MainViewState, EngineMut<'a>)> = views
             .iter_mut()
             .filter_map(|(wid, w)| {
-                let id = by_window.get(wid)?;
+                if !windows.contains_key(wid) {
+                    return None;
+                }
                 let main = w.as_main_mut()?;
-                by_id.remove(id).map(|e| (&mut main.state, e))
+                windows.remove(wid).map(|(_, e)| (&mut main.state, e))
             })
             .collect();
-        windowed.into_iter().chain(
-            parked
-                .iter_mut()
-                .filter_map(move |p| by_id.remove(&p.engine).map(|e| (&mut p.state, e))),
-        )
+        windowed
+            .into_iter()
+            .chain(parked.into_iter().map(|(_, state, e)| (state, e)))
     }
 
     pub(crate) fn parked(self) -> impl Iterator<Item = EngineMut<'a>> {
-        self.engines.parked_sessions_mut().map(|(_, _, e)| e)
+        self.engines.parked_engines_mut()
     }
 
     /// parked 항목의 id·MainViewState·engine. id는 `DispatchSource::Engine`에 싣는 값이다.
@@ -269,65 +268,53 @@ impl<'a> EngineScanMut<'a> {
     pub(crate) fn windows_and_pending(self) -> impl Iterator<Item = EngineMut<'a>> {
         let SplitMut {
             views,
-            mut by_id,
-            by_window,
+            mut windows,
             pending,
             ..
         } = self.split();
         let views: &'a ViewMap = views;
         let windowed: Vec<EngineMut<'a>> = views
             .keys()
-            .filter_map(|wid| by_window.get(wid).and_then(|id| by_id.remove(id)))
+            .filter_map(|wid| windows.remove(wid).map(|(_, e)| e))
             .collect();
-        windowed
-            .into_iter()
-            .chain(pending.and_then(move |id| by_id.remove(&id)))
+        windowed.into_iter().chain(pending)
     }
 
     /// 창 → parked 순서. 임시 engine은 제외한다.
     pub(crate) fn windowed_and_parked(self) -> impl Iterator<Item = EngineMut<'a>> {
         let SplitMut {
             views,
-            mut by_id,
-            by_window,
+            mut windows,
             parked,
             ..
         } = self.split();
         let views: &'a ViewMap = views;
         let windowed: Vec<EngineMut<'a>> = views
             .keys()
-            .filter_map(|wid| by_window.get(wid).and_then(|id| by_id.remove(id)))
+            .filter_map(|wid| windows.remove(wid).map(|(_, e)| e))
             .collect();
-        let parked: &'a Vec<ParkedView> = parked;
         windowed
             .into_iter()
-            .chain(parked.iter().filter_map(move |p| by_id.remove(&p.engine)))
+            .chain(parked.into_iter().map(|(_, _, e)| e))
     }
 
     /// 요청이 가리킨 engine과 그 MainViewState. 창이 있으면 그 창의 ViewBase도 준다.
     pub(crate) fn resolve(self, id: EngineId) -> Option<DispatchCtx<'a>> {
-        let SplitMut {
-            views,
-            mut by_id,
-            by_window,
-            parked,
-            ..
-        } = self.split();
-        let engine = by_id.remove(&id)?;
-        if let Some((wid, _)) = by_window.iter().find(|(_, e)| **e == id) {
-            let MainView { state, base, .. } = views.get_mut(wid)?.as_main_mut()?;
-            return Some(DispatchCtx {
+        match self.engines.resolve_root(id)? {
+            ResolvedRoot::Window(wid, engine) => {
+                let MainView { state, base, .. } = self.views.get_mut(&wid)?.as_main_mut()?;
+                Some(DispatchCtx {
+                    state,
+                    engine,
+                    view: Some(base),
+                })
+            }
+            ResolvedRoot::Parked(state, engine) => Some(DispatchCtx {
                 state,
                 engine,
-                view: Some(base),
-            });
+                view: None,
+            }),
         }
-        let p = parked.iter_mut().find(|p| p.engine == id)?;
-        Some(DispatchCtx {
-            state: &mut p.state,
-            engine,
-            view: None,
-        })
     }
 
     /// 마지막 창을 닫거나 백그라운드로 보낼 때 창 관계를 parked로 바꾼다. 뒤에 붙인다.
@@ -390,18 +377,26 @@ impl App {
             .and_then(|w| w.as_main_mut())
     }
 
-    /// 안내는 포커스가 모달에 있어도 다른 MainView에 표시할 수 있다.
+    /// 안내는 포커스가 모달에 있어도 다른 MainView에 표시할 수 있다. 포커스 창이 작업 공간 창이면 그 창, 아니면
+    /// 첫 메인 창이다.
     pub(crate) fn notice_window_mut(&mut self) -> Option<&mut view::main::MainView> {
-        let id = match self.focused_window() {
-            Some(_) => self.view.focused_view_id,
-            None => self
-                .view
-                .views
-                .iter()
-                .find(|(_, w)| w.as_main().is_some())
-                .map(|(id, _)| *id),
-        }?;
+        let id = self.notice_window_id()?;
         self.view.views.get_mut(&id).and_then(|w| w.as_main_mut())
+    }
+
+    /// `notice_window_mut`의 대상 창 ID. 포커스 창은 engine이 붙은 작업 공간 창일 때만 쓴다.
+    pub(crate) fn notice_window_id(&self) -> Option<WindowId> {
+        let focused = self.focused_window().and(self.view.focused_view_id);
+        view::main::role::focused_or_first_main(focused, &self.window_roles())
+    }
+
+    /// 창마다 역할(작업 공간 창이 아니면 `None`). 순서는 창 맵의 순회 순서다.
+    pub(crate) fn window_roles(&self) -> Vec<(WindowId, Option<view::main::role::WindowRole>)> {
+        self.view
+            .views
+            .iter()
+            .map(|(id, w)| (*id, w.window_role()))
+            .collect()
     }
 
     pub(crate) fn main_windows_iter_mut(
@@ -410,12 +405,41 @@ impl App {
         self.view.views.values_mut().filter_map(|w| w.as_main_mut())
     }
 
+    /// 역할이 Main인 창 수. 디스플레이 윈도우는 세지 않는다.
     pub(crate) fn main_window_count(&self) -> usize {
-        self.view
-            .views
-            .values()
-            .filter(|w| w.as_main().is_some())
-            .count()
+        view::main::role::count_in(
+            view::main::role::RoleScope::MainOnly,
+            self.view.views.values().map(|w| w.window_role()),
+        )
+    }
+
+    /// 작업 공간을 가진 창(메인·디스플레이) 수. 마지막 창 판정이 쓴다.
+    pub(crate) fn workspace_window_count(&self) -> usize {
+        view::main::role::count_in(
+            view::main::role::RoleScope::Workspace,
+            self.view.views.values().map(|w| w.window_role()),
+        )
+    }
+
+    /// `target`을 닫은 뒤 남는 작업 공간 창 수. `target`이 작업 공간 창이면 1을 뺀다.
+    pub(crate) fn remaining_workspace_windows_after_close(&self, target: WindowId) -> usize {
+        view::main::role::remaining_after_close(target, &self.window_roles())
+    }
+
+    /// 닫기 요청(일반·halt)의 입구 판정. `target`이 창 맵에 없으면(이미 닫힌 창의 늦은 `CloseWindow`, IPC
+    /// `window.close`가 먼저 지운 창) 셈을 하지 않고 요청을 버린다. 종료 흐름에도, 닫기 통지에도 가지 않는다.
+    pub(crate) fn close_request_targets_an_open_window(&self, target: WindowId) -> bool {
+        let open = self.view.views.contains_key(&target);
+        if !open {
+            tracing::debug!(window = ?target, "close request for a window that is already closed; ignored");
+        }
+        open
+    }
+
+    /// `target`을 닫아도 작업 공간 창이 남는지. 일반 닫기·halt 닫기는 남지 않으면 종료 흐름으로 가고, IPC 닫기는
+    /// 거절한다.
+    pub(crate) fn close_keeps_a_workspace_window(&self, target: WindowId) -> bool {
+        self.remaining_workspace_windows_after_close(target) > 0
     }
 
     /// 새 engine이 공용 레지스트리·ID 발급기를 공유할 기존 engine을 찾는다. 창을 먼저, parked를 나중에 본다.
@@ -472,78 +496,18 @@ impl App {
         )
     }
 
-    pub(crate) fn find_main_with_pane(&self, pane_id: u32) -> Option<WindowId> {
-        self.engines()
-            .windows()
-            .find(|(_, e)| e.has_pane(pane_id))
-            .map(|(wid, _)| wid)
-    }
-
-    pub(crate) fn find_main_with_tab(&self, tab_id: u32) -> Option<WindowId> {
-        self.engines()
-            .windows()
-            .find(|(_, e)| e.find_pane_for_tab(tab_id).is_some())
-            .map(|(wid, _)| wid)
-    }
-
-    /// PTY 레지스트리는 engine별로 있으므로 ID의 소유 창을 전체 MainView에서 찾는다.
-    pub(crate) fn find_main_with_headless_pty(&self, pty_id: u32) -> Option<WindowId> {
-        self.engines()
-            .windows()
-            .find(|(_, e)| e.runtime.terminals.answers_for_standalone(pty_id))
-            .map(|(wid, _)| wid)
-    }
-
     pub(crate) fn find_main_with_resource(
         &self,
         rid: crate::core::request_target::ResourceId,
     ) -> Option<WindowId> {
-        use crate::core::request_target::Kind;
-        // 범위를 넘는 ID를 잘라 다른 자원으로 바꾸지 않는다.
-        let narrow = u32::try_from(rid.id).ok();
-        match rid.kind {
-            Kind::Surface => narrow.and_then(|id| self.find_main_with_surface(id)),
-            Kind::Workspace => narrow.and_then(|id| self.find_main_with_workspace(id)),
-            Kind::Pane => narrow.and_then(|id| self.find_main_with_pane(id)),
-            Kind::Tab => narrow.and_then(|id| self.find_main_with_tab(id)),
-            Kind::HeadlessPty => narrow.and_then(|id| self.find_main_with_headless_pty(id)),
-            Kind::Hook | Kind::GlobalHook | Kind::Observer | Kind::Category => {
-                self.find_main_with_engine_resource(rid)
-            }
-        }
-    }
-
-    /// hook·observer 등은 parked 라우팅과 같은 engine_has_resource 판정을 사용한다.
-    fn find_main_with_engine_resource(
-        &self,
-        rid: crate::core::request_target::ResourceId,
-    ) -> Option<WindowId> {
-        self.engines()
-            .windows()
-            .find(|(_, e)| crate::core::request_target::engine_has_resource(e, rid))
-            .map(|(wid, _)| wid)
-    }
-
-    /// 전체 창에서 숫자 ID를 먼저 찾고 없으면 이름을 찾는다.
-    /// 같은 이름이 여러 창에 있으면 HashMap 순회 순서로 고르지 않고 거절한다.
-    pub(crate) fn find_main_with_workspace_target(
-        &self,
-        target: &str,
-    ) -> Result<Option<WindowId>, String> {
-        if let Ok(id) = target.parse::<u32>()
-            && let Some(wid) = self.find_main_with_workspace(id)
-        {
-            return Ok(Some(wid));
-        }
-        find_workspace_by_name(
-            self.engines().windows().map(|(wid, e)| (wid, e.core)),
-            target,
-        )
+        self.engines
+            .sessions
+            .window_with_resource(self.view.views.keys().copied(), rid)
     }
 }
 
 /// 이름이 일치하는 창이 없으면 Ok(None), 하나면 해당 창, 여럿이면 Err다.
-fn find_workspace_by_name<'a>(
+pub(super) fn find_workspace_by_name<'a>(
     windows: impl Iterator<Item = (WindowId, &'a crate::core::CoreState)>,
     target: &str,
 ) -> Result<Option<WindowId>, String> {
@@ -848,7 +812,11 @@ mod tests {
     fn window_relation_without_a_view_is_not_scanned() {
         let mut reg = EngineRegistry::default();
         let id = with_pending(&mut reg, engine_with_workspace_name("w"));
-        reg.attach_window(WindowId::from(1u64), id);
+        reg.attach_window(
+            WindowId::from(1u64),
+            id,
+            crate::state::focus_node::WindowFocus::new(),
+        );
         let views = HashMap::new();
         let scan = EngineScan::from_fields(&views, &reg);
         assert!(scan.windows().next().is_none());
@@ -901,6 +869,42 @@ mod tests {
         );
     }
 
+    /// `resolve`는 parked 루트에는 View 없이 닿고, 창 루트는 그 창의 MainView가 있을 때만 닿는다.
+    /// 임시·철거 대기 루트와 없는 id에는 닿지 않는다. (MainView를 가진 창 갈래는 창 View가 필요해
+    /// 이 시험 밖이다. 그 갈래는 `window_key_gate_call_sites` 가드가 본문으로 고정한다.)
+    #[test]
+    fn resolve_reaches_only_window_and_parked_roots() {
+        let (mut reg, ids) = parked(&["p0", "p1"]);
+        let windowed = with_pending(&mut reg, engine_with_workspace_name("w"));
+        reg.attach_window(
+            WindowId::from(1u64),
+            windowed,
+            crate::state::focus_node::WindowFocus::new(),
+        );
+        let retiring = with_pending(&mut reg, engine_with_workspace_name("r"));
+        assert!(reg.begin_retiring_pending(retiring));
+        let pending = with_pending(&mut reg, engine_with_workspace_name("tmp"));
+        let gone = crate::runtime::engine_session::EngineId::for_test();
+        let mut views = HashMap::new();
+        let mut scan = EngineScanMut::from_fields(&mut views, &mut reg);
+        let ctx = scan.reborrow().resolve(ids[1]).expect("parked 루트");
+        assert!(ctx.view.is_none());
+        assert_eq!(
+            ctx.engine.workspace_at(0).map(|w| w.name.clone()),
+            Some("p1".into())
+        );
+        assert!(
+            scan.reborrow().resolve(windowed).is_none(),
+            "창 View가 없는 창 루트"
+        );
+        assert!(scan.reborrow().resolve(pending).is_none(), "임시 루트");
+        assert!(
+            scan.reborrow().resolve(retiring).is_none(),
+            "철거 대기 루트"
+        );
+        assert!(scan.reborrow().resolve(gone).is_none(), "없는 id");
+    }
+
     #[test]
     fn park_appends_and_unpark_takes_the_oldest() {
         let (mut reg, ids) = parked(&["p0"]);
@@ -908,7 +912,7 @@ mod tests {
         let (state, engine_session) = named_fixture("p1");
         let p1 = with_pending(&mut reg, engine_session);
         let w = WindowId::from(1u64);
-        reg.attach_window(w, p1);
+        reg.attach_window(w, p1, crate::state::focus_node::WindowFocus::new());
         let mut scan = EngineScanMut::from_fields(&mut views, &mut reg);
         assert_eq!(scan.reborrow().park(w, state), Some(p1));
         let (first, _) = scan.reborrow().unpark_first().expect("보관한 항목");
@@ -917,11 +921,19 @@ mod tests {
             scan.reborrow().unpark_first().is_none(),
             "임시 engine이 창에 붙기 전에는 다음 항목을 꺼내지 않는다"
         );
-        reg.attach_window(WindowId::from(2u64), first);
+        reg.attach_window(
+            WindowId::from(2u64),
+            first,
+            crate::state::focus_node::WindowFocus::new(),
+        );
         let mut scan = EngineScanMut::from_fields(&mut views, &mut reg);
         let (second, _) = scan.reborrow().unpark_first().expect("보관한 항목");
         assert_eq!(second, p1);
-        reg.attach_window(WindowId::from(3u64), second);
+        reg.attach_window(
+            WindowId::from(3u64),
+            second,
+            crate::state::focus_node::WindowFocus::new(),
+        );
         assert!(
             EngineScanMut::from_fields(&mut views, &mut reg)
                 .unpark_first()
@@ -985,7 +997,7 @@ mod tests {
         );
 
         let w = WindowId::from(1u64);
-        reg.attach_window(w, p0);
+        reg.attach_window(w, p0, crate::state::focus_node::WindowFocus::new());
         let mut scan = EngineScanMut::from_fields(&mut views, &mut reg);
         scan.reborrow().park(w, view_restore);
         let (_, e) = scan
@@ -1035,3 +1047,8 @@ mod tests {
         assert_eq!(pick_free_slot(&[1, 2], &slots(&[1, 2, 5])), 6);
     }
 }
+
+// X11 이벤트 루프로 App 을 만드는 시험이라 Linux 에서만 컴파일한다(preset_shutdown_tests 와 같다).
+#[cfg(all(test, target_os = "linux", feature = "gui"))]
+#[path = "window_access_role_tests.rs"]
+mod role_tests;

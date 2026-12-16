@@ -3,7 +3,7 @@
 - **Status**: Implemented
 - **주체**: 로컬 사용자(GUI 직접) · AI Agent(IPC/CLI 로 내부 surface/tab/workspace 조작) · 원격 접속 사용자(내부 surface/workspace 점유)
 - **설계**: 없음
-- **코드**: `src/view/main.rs`, `src/view/main/`, `src/app/window_lifecycle.rs`
+- **코드**: `crates/tasty-view/src/`, `src/view/main.rs`, `src/app/window_lifecycle.rs`
 - **화면**: [아래 절](#화면)
 
 ## 목적
@@ -16,11 +16,42 @@ tasty 의 주 윈도우. 워크스페이스를 호스팅하고 사이드바·탭
 
 `MainView` 는 UI 상태(`MainViewState`)를 보유하고, 창에 연결된 도메인 트리(`CoreState` — Workspace › Pane › Tab › Surface)를 표시한다. `CoreState` 는 App 이 소유하며 창 ID 로 찾아 MainView 에 넘긴다. 한 MainView 가 **여러 Workspace** 를 갖고 사이드바에서 전환한다 (계층·두 레벨 레이아웃은 [hierarchy](../../concepts/hierarchy.md)).
 
+### 모듈 경계와 실행 스레드
+
+```mermaid
+flowchart LR
+    subgraph native["네이티브 창 스레드"]
+        Win["winit 창과 OS 입력"]
+        Input["tasty-view<br/>네이티브 입력 순서와 수신자 지정<br/>키 인코딩·선택·vi·IME"]
+        Panels["앱의 egui 패널과 플러그인·WebView 어댑터"]
+        Paint["tasty-view MainView::paint<br/>일반·전체화면 합성, 터미널·egui GPU 패스"]
+        Cells["tasty-cell-renderer<br/>셀 인스턴스와 글리프 atlas"]
+        Win --> Input --> Panels
+        Paint --> Cells
+    end
+    subgraph session["같은 프로세스의 세션"]
+        Gate["IPC 인증과 요청 기한"]
+        Journal["구조 journal과 멱등 응답"]
+        Roots["SessionRoots<br/>원래 EngineSession과 PTY"]
+        Gate --> Journal --> Roots
+        Gate --> Roots
+    end
+    TCP["기존·신규 TCP 연결"] --> Gate
+    Panels -->|"사용자 명령"| Journal
+    Roots -->|"프레임 준비 중 읽기"| Panels
+    Panels -->|"보이는 셀과 선택 좌표"| Paint
+    Gate -.->|"창 작업과 원래 응답 채널"| Win
+```
+
+`MainViewState`는 창별 탐색·팝업·편집 상태를 가진다. 앱은 프레임을 준비할 때 해당 세션을 읽고 가시 행을 캡처한다. GPU 패스는 이 행을 소유하고 선택·IME·검색 값은 호출 중에만 빌린다. 창과 GPU 사이에는 함수 호출을 사용한다.
+
+창이 OS 이벤트를 기다리거나 GPU 장치 생성·표면 구성·획득·제출에 들어가면 `tasty-session-owner`가 같은 세션과 저널, TCP 수신기를 맡는다. 처리한 구조 변경은 원래 저널에 확정한다. 창 전용 캡처는 원래 요청 채널로 복귀하며, 그동안 다른 연결에서 탭과 PTY를 조작할 수 있다. 부팅 때도 같은 소유자가 최초 세션의 저장·복원을 진행해 창에서 로딩 진행 상황을 표시할 수 있다.
+
 ### 멀티 윈도우
 
 `create_new_window` 로 **MainView 를 여러 개** 띄울 수 있다. 각 MainView 는 독립 winit Window(1:1)이고 자기 `MainViewState` 를 가지며 독립 EngineSession의 구조 projection이 연결된다. View 는 `views: HashMap<WindowId, Box<dyn View>>`, engine 은 `App.engines` 가 관리한다([multi-window](../../architecture/multi-window.md#engine-registry와-parked--pty-생존)).
 
-release는 같은 데이터 홈에 프로세스 하나만 둔다. 같은 홈으로 다시 실행하면 두 번째 프로세스는 창을 만들지 않는다. 사용자 실행 증거가 있으면 실행 중인 MainView를 다시 보이고 OS에 활성화를 요청하며, 없으면 `tasty new window`와 같은 새 MainView 하나를 요청한다([같은 홈의 다시 실행](../layout-persistence/index.md#같은-홈의-다시-실행)).
+release는 같은 데이터 홈에 프로세스 하나만 둔다. 같은 홈으로 다시 실행하면 두 번째 프로세스는 창을 만들지 않는다. 사용자 실행 증거가 있고 살아 있는 MainView가 있으면(네이티브 Wayland는 실행기 토큰과 컴포지터의 `xdg_activation_v1` 제공도 있어야 한다) 그 활성화를 OS에 요청하고(Windows·X11은 보이기·최소화 해제도 요청한다), 그 조건이 안 되면 새 창 경로로 처리한다. 증거가 없으면 `tasty new window`와 같은 새 MainView 하나를 요청한다([같은 홈의 다시 실행](../layout-persistence/index.md#같은-홈의-다시-실행)).
 
 ### headless 와의 관계
 
@@ -28,7 +59,7 @@ MainView는 EngineRead와 자기 View 상태로 그리는 GUI다. headless는 Ma
 
 ### 크롬 합성
 
-화면은 **사이드바 + 작업 영역(탭 스트립 + surface 들) + 상태바** 로 구성되고, 윈도우 테두리는 CSD 타이틀바다. 각 영역의 상세는 화면 문서에서 하위 feature 로 연결한다.
+화면은 **사이드바 + 작업 영역(탭 스트립 + surface 들) + 상태바** 로 구성되고, 설정으로 켠 **상단바·하단바**가 더해질 수 있다. 윈도우 테두리는 CSD 타이틀바다. 사이드바와 상·하 바는 같은 Bay 배치에서 자리를 받는다([Bay 레이아웃](../../dev-guide/bay-layout.md#메인-창)). 각 영역의 상세는 화면 문서에서 하위 feature 로 연결한다.
 
 ### 입력
 
@@ -60,7 +91,7 @@ MainView는 EngineRead와 자기 View 상태로 그리는 GUI다. headless는 Ma
 - 렌더: `src/view/main/redraw.rs` (`handle_redraw` 경로. `View::render` 는 trait 호환용 빈 구현).
 - 멀티 윈도우 생성: `src/app/window_lifecycle.rs` `create_new_window` → `views.insert`.
 - 다시 실행 요청 처리: `src/app/external_activation.rs`(실행 중 쪽), `src/boot/single_instance/`(두 번째 프로세스·인스턴스 파일·D-Bus).
-- 사이드바/크롬: `src/adapters/ui/sidebar/`.
+- 사이드바/크롬: `src/adapters/ui/sidebar/`(래퍼), `src/adapters/ui/bars.rs`(상단바·하단바 래퍼), `crates/tasty-sidebar/`(뷰와 위젯).
 
 ## 화면
 
@@ -85,12 +116,16 @@ MainView는 EngineRead와 자기 View 상태로 그리는 GUI다. headless는 Ma
 └──────────┴───────────────────────────────────┘
 ```
 
+상단바·하단바를 켜면 상단바는 타이틀바 아래에, 하단바는 상태바 아래 창 맨 아래에 선다. 그림은 기본 배치(바 꺼짐)다.
+
 ### 영역
 
 - **타이틀바** (최상단, OS별 CSD) → [`features/window-chrome/`](../window-chrome/index.md)
-- **사이드바** (좌측, 전체 높이) → [`features/sidebar/`](../sidebar/index.md)
+- **상단바** (타이틀바 아래, 켰을 때만) → [`features/top-bottom-bars/`](../top-bottom-bars/index.md)
+- **사이드바** (좌측 또는 우측) → [`features/sidebar/`](../sidebar/index.md). 세로 길이는 모서리 소유를 따른다: 사이드바가 모서리를 가지면(기본) 타이틀바 아래부터 창 아래 끝까지이고, 상·하 바가 모서리를 가지면 그 바 사이다.
 - **작업 영역** (중앙) — Workspace/Pane/Tab/Surface 도메인 + 두 레벨 레이아웃 → [`features/work-area/`](../work-area/index.md). 탭 스트립 시각은 [`features/workspace-tabs/`](../workspace-tabs/index.md).
-- **상태바** (하단) → [`features/workspace-status-bar/`](../workspace-status-bar/index.md)
+- **상태바** (작업 영역 하단. 하단바가 있으면 그 바로 위) → [`features/workspace-status-bar/`](../workspace-status-bar/index.md)
+- **하단바** (창 맨 아래, 켰을 때만) → [`features/top-bottom-bars/`](../top-bottom-bars/index.md)
 
 ### 상태별 시각
 

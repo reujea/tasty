@@ -24,6 +24,8 @@ fn ctx_on(memory: Arc<Mutex<dyn MemoryStorage>>) -> RunnerContext {
         agent_turns: Default::default(),
         completion: Arc::new(crate::completion::fixture::Resolver::default()),
         report_limits: Default::default(),
+        budget: Default::default(),
+        host_dispatch_timeout: crate::runner_host::HOST_DISPATCH_TIMEOUT,
     }
 }
 
@@ -46,6 +48,7 @@ fn task(marker: &std::path::Path) -> Task {
         on_failure: OnFailure::Abort,
         metadata: serde_json::json!({"semaphore": {"name": "gpu"}}),
         reserved_for_fallback: false,
+        created_by_surface: None,
         contract: None,
         typed_result: None,
         graph_id: None,
@@ -115,13 +118,12 @@ fn an_unknown_permit_acquire_spawns_nothing_and_the_next_tick_runs_once() {
 
     assert!(matches!(exec.dispatch(&task), DispatchOutcome::Started(_)));
     let deadline = Instant::now() + Duration::from_secs(10);
-    while runs(&marker) == 0 {
-        assert!(
-            Instant::now() < deadline,
-            "the confirmed attempt did not run"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    assert!(
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(10), |_| runs(
+            &marker
+        ) > 0),
+        "the confirmed attempt did not run"
+    );
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(runs(&marker), 1, "one attempt runs once");
     assert_eq!(holders(&memory), 1);

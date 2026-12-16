@@ -43,7 +43,19 @@ pub(crate) trait View: sealed::Sealed + std::any::Any {
     fn handle_event(&mut self, event: WindowEvent, ctx: &mut ViewCtx<'_>) -> ViewAction;
     fn render(&mut self);
 
-    fn poll_local_reads(&mut self, _owner: &mut crate::app::local_reads::ReadRequests) {}
+    fn poll_directory_reads(&mut self, _reader: &mut dyn crate::ports::directory::DirectoryReader) {
+    }
+
+    /// 팝업 관리자를 가진 별도 창의 GPU 와 관리자. 사건 입구(`judged_window_event`, 별도 창 debug 키 주입)가 끊기·결속·
+    /// Esc 적용에 쓴다. 관리자가 없는 창은 `None` 이다.
+    fn window_input(
+        &mut self,
+    ) -> Option<(
+        &mut crate::gpu::GpuState,
+        &mut crate::adapters::ui::popup::PopupManager,
+    )> {
+        None
+    }
 
     /// MainView 다운캐스트. MainView가 아니면 `None`.
     fn as_main(&self) -> Option<&MainView> {
@@ -51,6 +63,36 @@ pub(crate) trait View: sealed::Sealed + std::any::Any {
     }
     fn as_main_mut(&mut self) -> Option<&mut MainView> {
         self.as_any_mut().downcast_mut::<MainView>()
+    }
+
+    /// 작업 공간을 가진 창(MainView)의 역할. 모달·preset 같은 다른 창은 `None`이다. 창을 고르거나 세는 자리는
+    /// `as_main()` 대신 이 값과 `crate::view::main::role::RoleScope`로 범위를 밝힌다.
+    fn window_role(&self) -> Option<crate::view::main::role::WindowRole> {
+        self.as_main().map(MainView::role)
+    }
+
+    /// `scope`에 드는 작업 공간 창이면 그 MainView. 여러 창 가운데 하나를 고르는 자리는 `as_main()` 대신 이것으로
+    /// 범위를 밝힌다.
+    fn main_in(&self, scope: crate::view::main::role::RoleScope) -> Option<&MainView> {
+        self.as_main()
+            .filter(|main| scope.admits(Some(main.role())))
+    }
+    fn main_in_mut(&mut self, scope: crate::view::main::role::RoleScope) -> Option<&mut MainView> {
+        self.as_main_mut()
+            .filter(|main| scope.admits(Some(main.role())))
+    }
+
+    /// 역할이 Main인 MainView. 디스플레이 윈도우는 `None`이다.
+    // 쓰는 곳은 Linux gui 시험(window_access_role_tests)뿐이다. 그 밖의 조합에서는 아직 부르는 곳이 없다.
+    #[cfg_attr(
+        not(all(test, target_os = "linux", feature = "gui")),
+        expect(
+            dead_code,
+            reason = "no caller needs a main-only MainView borrow until display windows open"
+        )
+    )]
+    fn as_main_window(&self) -> Option<&MainView> {
+        self.main_in(crate::view::main::role::RoleScope::MainOnly)
     }
 
     /// `std::any::Any` 다운캐스트용.

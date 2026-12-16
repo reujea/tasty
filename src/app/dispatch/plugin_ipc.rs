@@ -10,11 +10,13 @@ impl App {
     /// 원 process가 살아 있는 호출은 모든 실행 분기 전에 공통 게이트를 통과한다.
     /// 권한용 ensure_allowed만 따로 호출하지 않는다.
     /// 다른 플러그인의 namespace 호출은 비동기로 전달하며 그 응답을 기다린다.
-    pub(crate) fn process_plugin_ipc_calls(&mut self) {
+    /// 대기 중인 호출을 하나라도 꺼냈으면 true를 반환한다.
+    pub(crate) fn process_plugin_ipc_calls(&mut self) -> bool {
         let calls = match self.plugin_manager.as_mut() {
             Some(mgr) => mgr.take_pending_plugin_calls(),
-            None => return,
+            None => return false,
         };
+        let took_any = !calls.is_empty();
         for call in calls {
             if !self
                 .plugin_manager
@@ -39,6 +41,7 @@ impl App {
             }
             self.dispatch_plugin_call(call, caller, request, Default::default(), false);
         }
+        took_any
     }
 
     /// 게이트를 통과한 호출을 실행 분기로 보낸다. 게이트가 writer 결과를 기다리면 호출을 보관하고,
@@ -98,12 +101,59 @@ impl App {
                 return;
             }
         };
+        if let Some(refusal) = ipc::handler::refuse_outside_plugin_start(
+            &call.method,
+            call.start_phase,
+            &caller,
+            call.call_id.into(),
+        ) {
+            if let (Some(mgr), Some(e)) = (self.plugin_manager.as_mut(), refusal.error) {
+                mgr.send_plugin_call_result(&call, None, Some(e.message), Some(e.code));
+            }
+            return;
+        }
+        #[cfg(feature = "gui")]
+        {
+            let decision = self.remote_row_use(&request);
+            if decision != crate::app::auto_attach::row_use::RowUse::Pass {
+                let gated = crate::app::request_gate::Gated::Plugin {
+                    call,
+                    request,
+                    progress,
+                };
+                self.hold_for_remote_row(gated, decision);
+                return;
+            }
+        }
         if call.method == tasty_plugin_protocol::METHOD_HOST_SHARED_BUFFER_CREATE {
             self.handle_ipc_shared_buffer_create(&call);
             return;
         }
         if call.method == "popup.close" {
             self.handle_ipc_popup_close(&call);
+            return;
+        }
+        if call.method == tasty_plugin_protocol::METHOD_POPUP_DECLARE {
+            self.handle_ipc_popup_declare(&call);
+            return;
+        }
+        if call.method == tasty_plugin_protocol::METHOD_POPUP_SHOW {
+            self.handle_ipc_popup_show(&call);
+            return;
+        }
+        if call.method == tasty_plugin_protocol::METHOD_BANNER_DECLARE {
+            if let Some(mgr) = self.plugin_manager.as_mut() {
+                let result = super::plugin_banner::declare_banner(mgr, &call);
+                match result {
+                    Ok(()) => mgr.send_plugin_call_result(&call, Some(json!({})), None, None),
+                    Err(e) => mgr.send_plugin_call_result(
+                        &call,
+                        None,
+                        Some(format!("banner.declare: {e}")),
+                        Some(-32602),
+                    ),
+                }
+            }
             return;
         }
         if call.method == "banner.open" {
@@ -120,6 +170,10 @@ impl App {
         }
         if call.method == "webview.context_menu" {
             self.handle_ipc_webview_context_menu(&call);
+            return;
+        }
+        if call.method == "webview.set_zoom" {
+            self.handle_ipc_webview_set_zoom(&call);
             return;
         }
         // 자기 namespace 요청은 호스트 구현으로 위임할 수 있어 다른 플러그인 요청만 forward한다.
@@ -153,7 +207,7 @@ impl App {
     /// 외부 IPC와 같은 메서드다. 메인 루프가 답하는 system.info로 대상 포트의 상대를 확인하므로
     /// engine 처리기 대신 App 층에서 판정한 뒤 답한다.
     fn defer_plugin_attach_into_gui(&mut self, call: &PendingPluginCall) -> bool {
-        if call.method != "attach.into_gui" {
+        if !cfg!(debug_assertions) || call.method != "attach.into_gui" {
             return false;
         }
         self.plugin_dispatch_attach_into_gui(call);
@@ -287,28 +341,23 @@ impl App {
 
     /// 권한은 진입부 게이트, surface 소유권은 open_plugin_banner에서 검사한다.
     fn handle_ipc_banner_open(&mut self, call: &PendingPluginCall) {
-        let (result, error) = {
-            let banner_id = call.params.get("banner_id").and_then(|v| v.as_str());
-            // 범위를 넘는 ID를 잘라 다른 surface ID로 바꾸지 않는다.
-            let surface_id =
-                crate::adapters::ipc::handler::params::read_u32(&call.params, "surface_id");
-            match (banner_id, surface_id) {
-                (Some(bid), Ok(Some(sid))) => {
-                    let bid = bid.to_string();
-                    match self.open_plugin_banner(Some(&call.plugin_id), &bid, sid) {
-                        Ok(iid) => (Some(json!({ "instance_id": iid })), None),
-                        Err(e) => (None, Some(e)),
-                    }
-                }
-                (_, Err(msg)) => (None, Some(format!("banner.open: {msg}"))),
-                _ => (
-                    None,
-                    Some("banner.open: missing 'banner_id' or 'surface_id'".to_string()),
-                ),
-            }
-        };
+        let result =
+            serde_json::from_value::<tasty_plugin_protocol::BannerShowParams>(call.params.clone())
+                .map_err(|e| format!("banner.open: {e}"))
+                .and_then(|p| {
+                    self.open_plugin_banner(
+                        Some((&call.plugin_id, p.origin_request_id)),
+                        &p.banner_id,
+                        p.target,
+                    )
+                });
         if let Some(mgr) = self.plugin_manager.as_mut() {
-            mgr.send_plugin_call_result(call, result, error, None);
+            match result {
+                Ok(iid) => {
+                    mgr.send_plugin_call_result(call, Some(json!({"instance_id":iid})), None, None)
+                }
+                Err(e) => mgr.send_plugin_call_result(call, None, Some(e), Some(-32602)),
+            }
         }
     }
 
@@ -348,21 +397,32 @@ impl App {
         call: &PendingPluginCall,
         checked: &ipc::handler::CheckedRequest<'_>,
     ) {
-        let response = match self.dispatch_checked(checked) {
-            ipc::handler::Handled::Now(response) => response,
-            ipc::handler::Handled::Later(deferred) => {
-                self.services
-                    .defer_reply(deferred, ipc::handler::ReplyTo::plugin(call));
-                return;
-            }
-        };
-        // 원래 오류 코드를 보존해야 인자 오류가 일반 서버 오류로 바뀌지 않는다.
-        let (result, error, code) = match response.error {
-            Some(err) => (None, Some(err.message), Some(err.code)),
-            None => (response.result, None, None),
-        };
-        if let Some(mgr) = self.plugin_manager.as_mut() {
-            mgr.send_plugin_call_result(call, result, error, code);
+        let (handled, root) = self.dispatch_checked(checked);
+        if let ipc::handler::Handled::Accepted(accepted) = handled {
+            self.finish_accepted(call, accepted, root);
+            return;
+        }
+        finish_plugin_call(
+            &mut self.services,
+            self.plugin_manager.as_mut(),
+            call,
+            handled,
+        );
+    }
+
+    /// 회신을 큐에 넣은 뒤에만 실어 둔 Intent를 요청을 처리한 문맥(`root`)에서 실행한다. 넣지 못하면
+    /// 그 Intent만 버린다 — 실패는 회신 쪽 경고 한 줄로 남는다.
+    pub(in crate::app) fn finish_accepted(
+        &mut self,
+        call: &PendingPluginCall,
+        accepted: ipc::handler::Accepted,
+        root: Option<crate::app::engine_registry::RootId>,
+    ) {
+        let response = accepted.response.clone();
+        if send_accepted_reply(self.plugin_manager.as_mut(), call, response) {
+            self.run_accepted_intents(root, accepted.into_intents());
+        } else {
+            accepted.withdraw();
         }
     }
 
@@ -370,11 +430,12 @@ impl App {
     pub(crate) fn plugin_caller(call: &PendingPluginCall) -> ipc::caller::CallerContext {
         ipc::caller::CallerContext::Plugin {
             plugin_id: call.plugin_id.clone(),
-            permissions: call.permissions.clone(),
         }
     }
 
-    fn plugin_call_request(call: &PendingPluginCall) -> ipc::protocol::JsonRpcRequest {
+    pub(in crate::app) fn plugin_call_request(
+        call: &PendingPluginCall,
+    ) -> ipc::protocol::JsonRpcRequest {
         ipc::protocol::JsonRpcRequest {
             caller_agent_id: None,
             response_timeout_ms: None,
@@ -386,6 +447,50 @@ impl App {
             session_token: None,
         }
     }
+}
+
+pub(in crate::app) fn finish_plugin_call(
+    services: &mut crate::app::services::AppServices,
+    manager: Option<&mut crate::plugin::PluginManager>,
+    call: &PendingPluginCall,
+    handled: ipc::handler::Handled,
+) {
+    let response = match handled {
+        ipc::handler::Handled::Now(response) => response,
+        ipc::handler::Handled::Later(deferred) => {
+            services.defer_reply(deferred, ipc::handler::ReplyTo::plugin(call));
+            return;
+        }
+        // 기본 처리 경로(`handle_ipc_default_dispatch`)만 접수 결과를 받는다.
+        ipc::handler::Handled::Accepted(accepted) => accepted.outside_plugin_call(),
+    };
+    // 원래 오류 코드를 보존해야 인자 오류가 일반 서버 오류로 바뀌지 않는다.
+    let (result, error, code) = match response.error {
+        Some(err) => (None, Some(err.message), Some(err.code)),
+        None => (response.result, None, None),
+    };
+    if let Some(mgr) = manager {
+        mgr.send_plugin_call_result(call, result, error, code);
+    }
+}
+
+/// 즉시 접수의 성공 회신을 송신 큐에 넣는다. 넣었으면 true다. 실패 경고는 매니저가 남긴다.
+pub(in crate::app) fn send_accepted_reply(
+    manager: Option<&mut crate::plugin::PluginManager>,
+    call: &PendingPluginCall,
+    response: ipc::protocol::JsonRpcResponse,
+) -> bool {
+    let Some(manager) = manager else {
+        tracing::warn!(
+            "plugin {}: accepted call {} has no plugin manager to reply through",
+            call.plugin_id,
+            call.call_id
+        );
+        return false;
+    };
+    manager
+        .try_send_plugin_call_response(call, response)
+        .is_ok()
 }
 
 #[cfg(test)]
@@ -525,31 +630,48 @@ mod tests {
             gate < intercept,
             "원문에서 게이트({gate})가 인터셉트({intercept})보다 뒤에 있다."
         );
+        // 분기는 공유 버퍼 생성과 `webview.set_zoom` 둘이다.
         assert_eq!(
             body.matches("call.method ==").count(),
-            1,
+            2,
             "헤드리스의 메서드명 분기 수가 달라졌다. 각 분기가 게이트 뒤에 있는지 확인한다."
         );
     }
 
-    /// 허용·거절을 모두 확인하며 실제 매니페스트 변경에 영향받지 않도록 합성 권한을 사용한다.
+    /// 플러그인은 권한 토큰 없이 통과하고, 같은 메서드를 Agent 는 토큰이 있어야 부른다.
     #[test]
-    fn the_gate_denies_without_the_token_and_allows_with_it() {
-        let without = crate::ipc::caller::CallerContext::Plugin {
+    fn the_gate_passes_a_plugin_without_tokens_but_not_an_agent() {
+        use crate::ipc::caller::CallerContext;
+        let plugin = CallerContext::Plugin {
             plugin_id: "test.synthetic".into(),
-            permissions: HashSet::from([Permission::SurfaceRead]).into(),
         };
-        let with = crate::ipc::caller::CallerContext::Plugin {
-            plugin_id: "test.synthetic".into(),
-            permissions: HashSet::from([Permission::UiBanner]).into(),
+        let agent = |perms: &[Permission]| CallerContext::Agent {
+            agent_id: "child:1".into(),
+            permissions: perms.iter().cloned().collect::<HashSet<_>>().into(),
         };
         assert!(
-            without.ensure_allowed("banner.open").is_err(),
-            "ui.banner 없이 banner.open 이 통과했다"
+            plugin.ensure_allowed("banner.open").is_ok(),
+            "설치된 플러그인의 banner.open 이 거절됐다"
         );
         assert!(
-            with.ensure_allowed("banner.open").is_ok(),
-            "ui.banner 권한이 있는 호출도 거절됐다. 허용 입력이 통과하는지 확인한다."
+            agent(&[Permission::SurfaceRead])
+                .ensure_allowed("banner.open")
+                .is_err(),
+            "ui.banner 없는 Agent 의 banner.open 이 통과했다"
+        );
+        assert!(
+            agent(&[Permission::UiBanner])
+                .ensure_allowed("banner.open")
+                .is_ok(),
+            "ui.banner 가 있는 Agent 도 거절됐다"
         );
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "plugin_ipc_redraw_tests.rs"]
+mod redraw_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "plugin_ipc_accept_tests.rs"]
+mod accept_tests;

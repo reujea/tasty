@@ -6,30 +6,22 @@
 
 use tasty_type_appearance::color::HexColor;
 use tasty_type_appearance::theme::Theme;
-use tasty_type_geometry::length::LogicalPx;
 
 use std::borrow::Cow;
 
 use crate::button::{Button, ButtonVariant};
-use crate::chip::{TagVariant, tag};
+use crate::chip::TagVariant;
 use crate::control::ControlSize;
 use crate::icon_button::{IconButton, IconButtonVariant};
 use crate::input::Input;
 use crate::plugin_avatar::{PluginAvatarSize, plugin_avatar};
-use crate::tokens::STRUCT_GAP_3;
 use crate::tooltip::{Tooltip, tooltip_hover_delay_elapsed};
 
-/// 신뢰 상자와 액션 바의 가로 여백, 카드와 신뢰 상자 사이 간격.
-/// 디자인 `plugins_window.jsx`의 `--tasty-size-14`·`gap: 14`이며 역할 토큰이 없다.
-pub const PLUGIN_ADD_INSET: LogicalPx = LogicalPx(14.0);
-
-/// 신뢰 판정 여섯 가지. 상자 톤은 추가가 무엇을 하는지를 나타낸다.
+/// 신뢰 판정 다섯 가지. 상자 톤은 추가가 무엇을 하는지를 나타낸다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PluginTrustKind {
     /// 신뢰 목록의 키로 서명됐다. 그대로 추가한다.
     Trusted,
-    /// 신뢰한 게시자지만 권한이 늘었다. 추가하면 새 권한 묶음을 신뢰한다.
-    PermissionsChanged,
     /// 미인증 — 신뢰 목록에 없는 키다. 추가하면 공개 키 파일의 키도 신뢰한다.
     UnknownKey,
     /// 미인증 — 서명은 있지만 공개 키 파일이 없거나 읽을 수 없다.
@@ -43,16 +35,12 @@ pub enum PluginTrustKind {
 impl PluginTrustKind {
     /// 미인증 네 가지. 같은 danger 상자·위험 문단을 쓰고, 사용자가 명시적으로 골라야 추가한다.
     pub fn is_unverified(self) -> bool {
-        !matches!(
-            self,
-            PluginTrustKind::Trusted | PluginTrustKind::PermissionsChanged
-        )
+        !matches!(self, PluginTrustKind::Trusted)
     }
 
     fn tone(self, theme: &Theme) -> HexColor {
         match self {
             PluginTrustKind::Trusted => theme.accent_success(),
-            PluginTrustKind::PermissionsChanged => theme.accent_warning(),
             _ => theme.accent_danger(),
         }
     }
@@ -60,7 +48,6 @@ impl PluginTrustKind {
     fn glyph_color(self, theme: &Theme) -> HexColor {
         match self {
             PluginTrustKind::Trusted => theme.plugin_trust_glyph_success(),
-            PluginTrustKind::PermissionsChanged => theme.plugin_trust_glyph_warning(),
             _ => theme.plugin_trust_glyph_danger(),
         }
     }
@@ -68,7 +55,6 @@ impl PluginTrustKind {
     fn glyph(self) -> tasty_icons::Icon {
         match self {
             PluginTrustKind::Trusted => tasty_icons::SHIELD_CHECK,
-            PluginTrustKind::PermissionsChanged => tasty_icons::ALERT_TRIANGLE,
             _ => tasty_icons::ALERT_CIRCLE,
         }
     }
@@ -77,9 +63,7 @@ impl PluginTrustKind {
     pub fn shows_fingerprint(self) -> bool {
         matches!(
             self,
-            PluginTrustKind::PermissionsChanged
-                | PluginTrustKind::UnknownKey
-                | PluginTrustKind::MissingPubkey
+            PluginTrustKind::UnknownKey | PluginTrustKind::MissingPubkey
         )
     }
 }
@@ -108,7 +92,7 @@ pub fn plugin_trust_box(
         ))
         .corner_radius(theme.corner_radius.value())
         .inner_margin(egui::Margin::symmetric(
-            PLUGIN_ADD_INSET.value() as i8,
+            theme.plugins_inset().value() as i8,
             theme.spacing_md.value() as i8,
         ))
         .show(ui, |ui| {
@@ -128,7 +112,7 @@ pub fn plugin_trust_box(
                 });
                 return;
             }
-            // 600 굵기는 굵은 UI 글꼴이 없어 크기로 근사한다.
+            // 600 굵기는 크기로 근사한다. 굵은 UI family(`tasty-ui-bold`, D2Coding Bold)는 등록돼 있지만 이 자리는 regular다.
             ui.horizontal(|ui| {
                 glyph_cell(ui, kind, glyph, kind.glyph_color(theme).to_egui());
                 ui.label(
@@ -180,8 +164,6 @@ pub struct PluginManifestCardView<'a> {
     pub id: &'a str,
     pub authors: &'a [String],
     pub description: &'a str,
-    pub permissions_label: &'a str,
-    pub permissions: &'a [String],
     pub surface_kinds_label: &'a str,
     pub surface_kinds: &'a [String],
     pub source_label: &'a str,
@@ -189,7 +171,7 @@ pub struct PluginManifestCardView<'a> {
     pub homepage_label: &'a str,
     /// 비어 있으면 Homepage 줄을 그리지 않는다.
     pub homepage: &'a str,
-    /// 권한·surface 종류가 없을 때의 문구.
+    /// surface 종류가 없을 때의 문구.
     pub none: &'a str,
 }
 
@@ -201,7 +183,7 @@ pub struct PluginManifestCardOutput {
 }
 
 /// 매니페스트 카드. identity 줄(아바타 lg · 이름 + 버전 Tag · id · 작성자), 설명,
-/// Permissions·Surface kinds Tag 목록, Source, Homepage를 `space-md` 간격으로 쌓는다.
+/// Surface kinds Tag 목록, Source, Homepage를 `space-md` 간격으로 쌓는다.
 pub fn plugin_manifest_card(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -212,7 +194,7 @@ pub fn plugin_manifest_card(
         .fill(theme.surface_raised().to_egui())
         .stroke(egui::Stroke::new(
             theme.border_width.value(),
-            theme.border_default().to_egui(),
+            theme.border_strong().to_egui(),
         ))
         .corner_radius(theme.corner_radius.value())
         .inner_margin(egui::Margin::same(theme.spacing_lg.value() as i8))
@@ -232,13 +214,6 @@ pub fn plugin_manifest_card(
                     .wrap(),
                 );
             }
-            tag_list(
-                ui,
-                theme,
-                view.permissions_label,
-                view.permissions,
-                view.none,
-            );
             tag_list(
                 ui,
                 theme,
@@ -313,11 +288,13 @@ fn homepage_link(ui: &mut egui::Ui, theme: &Theme, url: &str) -> egui::Response 
     ui.painter()
         .galley(rect.min, layout(color.to_egui()), color.to_egui());
     if resp.has_focus() {
-        ui.painter().rect_stroke(
+        crate::focus_ring::paint_control_ring(
+            ui.painter(),
+            theme,
             rect,
             theme.corner_radius_sm.value(),
-            egui::Stroke::new(theme.focus_ring_width.value(), theme.border_focus()),
-            egui::StrokeKind::Outside,
+            crate::focus_ring::control_ring_gap(theme),
+            theme.border_focus().to_egui(),
         );
     }
     resp
@@ -338,7 +315,7 @@ fn identity(ui: &mut egui::Ui, theme: &Theme, view: &PluginManifestCardView<'_>)
                         .size(theme.font_size_max.value())
                         .color(theme.text_primary().to_egui()),
                 );
-                tag(
+                crate::tag_mono(
                     ui,
                     theme,
                     &format!("v{}", view.version),
@@ -346,7 +323,7 @@ fn identity(ui: &mut egui::Ui, theme: &Theme, view: &PluginManifestCardView<'_>)
                     false,
                 );
             });
-            ui.add_space(STRUCT_GAP_3.value());
+            ui.add_space(theme.plugins_manifest_meta_gap().value());
             let resp = ui.add(
                 egui::Label::new(
                     egui::RichText::new(id_line(view.id, view.authors))
@@ -377,15 +354,15 @@ fn id_line(id: &str, authors: &[String]) -> String {
     }
 }
 
-/// mono 대문자 머리글. 디자인 `Mono`(micro, text-muted, caps, `letter-spacing-caps`).
-pub fn mono_header(ui: &mut egui::Ui, theme: &Theme, text: &str) {
+/// 대문자 머리글(font-label). 디자인 `Mono`(micro, text-muted, caps, `letter-spacing-caps`).
+pub fn label_header(ui: &mut egui::Ui, theme: &Theme, text: &str) {
     let size = theme.font_size_micro;
     let mut job = egui::text::LayoutJob::default();
     job.append(
         &text.to_uppercase(),
         0.0,
         egui::TextFormat {
-            font_id: egui::FontId::monospace(size.value()),
+            font_id: crate::label_font(size.value()),
             color: theme.text_muted_raised().to_egui(),
             extra_letter_spacing: theme.letter_spacing_caps(size).value(),
             ..Default::default()
@@ -398,7 +375,7 @@ pub fn mono_header(ui: &mut egui::Ui, theme: &Theme, text: &str) {
 fn mono_field(ui: &mut egui::Ui, theme: &Theme, label: &str, value: impl FnOnce(&mut egui::Ui)) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = theme.spacing_xs.value();
-        mono_header(ui, theme, label);
+        label_header(ui, theme, label);
         value(ui);
     });
 }
@@ -408,7 +385,7 @@ fn tag_list(ui: &mut egui::Ui, theme: &Theme, label: &str, items: &[String], non
     let gap = theme.spacing_sm.value();
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = gap;
-        mono_header(ui, theme, label);
+        label_header(ui, theme, label);
         if items.is_empty() {
             ui.label(
                 egui::RichText::new(none)
@@ -420,7 +397,7 @@ fn tag_list(ui: &mut egui::Ui, theme: &Theme, label: &str, items: &[String], non
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
             for item in items {
-                tag(ui, theme, item, TagVariant::Default, false);
+                crate::tag_mono(ui, theme, item, TagVariant::Default, false);
             }
         });
     });
@@ -428,7 +405,7 @@ fn tag_list(ui: &mut egui::Ui, theme: &Theme, label: &str, items: &[String], non
 
 /// 액션 바 문구와 상태.
 pub struct PluginAddBarView<'a> {
-    /// 왼쪽 문구. 추가할 수 없으면 이유, 아니면 부여할 권한 수. 매니페스트가 없으면 빈 문자열.
+    /// 왼쪽 문구. 추가할 수 없으면 이유, 아니면 빈 문자열.
     pub left: &'a str,
     pub cancel: &'a str,
     /// 추가 버튼 문구. 매니페스트를 확인하기 전에는 `None`이다. 추가 중에도 바뀌지 않는다.
@@ -462,7 +439,7 @@ pub fn plugin_add_bar(
     let mut clicks = PluginAddBarClicks::default();
     let response = egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(
-            PLUGIN_ADD_INSET.value() as i8,
+            theme.plugins_inset().value() as i8,
             theme.spacing_md.value() as i8,
         ))
         .show(ui, |ui| {
@@ -491,14 +468,13 @@ pub fn plugin_add_bar(
                                 .show(ui, theme)
                                 .clicked();
                         }
-                        let cancel = Button::new(view.cancel)
+                        // 초기 포커스는 할당 직후 요청해 첫 표시 패스에 링이 있다.
+                        clicks.cancel = Button::new(view.cancel)
                             .variant(ButtonVariant::Ghost)
                             .enabled(!view.busy)
-                            .show(ui, theme);
-                        if view.focus_cancel && !view.busy {
-                            cancel.request_focus();
-                        }
-                        clicks.cancel = cancel.clicked();
+                            .request_focus(view.focus_cancel && !view.busy)
+                            .show(ui, theme)
+                            .clicked();
                         if view.busy {
                             ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
@@ -570,7 +546,7 @@ pub fn plugin_fingerprint_line(
             let caption = theme.font_size_caption.value();
             ui.label(
                 egui::RichText::new(view.label)
-                    .monospace()
+                    .family(crate::label_font_family())
                     .size(caption)
                     .color(theme.plugin_trust_body_fg().to_egui()),
             );
@@ -644,7 +620,7 @@ pub fn plugin_signature_invalid_detail(
 
 /// 경로 선택 블록의 문구.
 pub struct PluginAddPickerView<'a> {
-    /// mono 머리글. 디자인 `Plugin folder`.
+    /// 머리글. 디자인 `Plugin folder`.
     pub label: &'a str,
     pub placeholder: &'a str,
     /// 폴더 선택 버튼 라벨.
@@ -667,7 +643,7 @@ pub struct PluginAddPickerOutput {
     pub verify: bool,
 }
 
-/// 경로 선택 블록. mono 머리글, mono 입력(폴더 아이콘) + 폴더 선택(secondary) + Verify(primary),
+/// 경로 선택 블록. 머리글, mono 입력(폴더 아이콘) + 폴더 선택(secondary) + Verify(primary),
 /// 설명 문단을 `space-sm` 간격으로 쌓는다. 폭은 `measure-xl` 이 상한이다.
 pub fn plugin_add_path_picker(
     ui: &mut egui::Ui,
@@ -683,7 +659,7 @@ pub fn plugin_add_path_picker(
         |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = theme.spacing_sm.value();
-            mono_header(ui, theme, view.label);
+            label_header(ui, theme, view.label);
             ui.allocate_ui_with_layout(
                 egui::vec2(width, ControlSize::Md.height(theme)),
                 egui::Layout::right_to_left(egui::Align::Center),
@@ -858,7 +834,7 @@ fn hint_slot_frame(
         .corner_radius(theme.corner_radius.value())
         .inner_margin(egui::Margin::symmetric(
             theme.spacing_lg.value() as i8,
-            PLUGIN_ADD_INSET.value() as i8,
+            theme.plugins_inset().value() as i8,
         ))
         .show(ui, |ui| {
             // 바깥 폭이 `width`가 되도록 안쪽 여백과 테두리를 뺀다.
@@ -916,8 +892,6 @@ mod tests {
                         id: "com.a.b",
                         authors: &[],
                         description: "",
-                        permissions_label: "Permissions",
-                        permissions: &[],
                         surface_kinds_label: "Surface kinds",
                         surface_kinds: &[],
                         source_label: "Source",
@@ -941,11 +915,85 @@ mod tests {
         );
     }
 
+    fn latte() -> Theme {
+        let file = tasty_themes::ThemeFile::parse(tasty_themes::LATTE_TOML_TEXT).expect("latte");
+        let (partial, is_light) = file.to_partial();
+        let mut colors = tasty_themes::mocha_fallback_colors();
+        colors.apply_partial(&partial);
+        Theme::with_colors(colors, is_light.unwrap_or(true))
+    }
+
+    fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| flatten(s, out)),
+            other => out.push(other.clone()),
+        }
+    }
+
+    /// 매니페스트 카드는 raised 카드라 외곽이 border-strong이다. 이름 글자를 품는 가장 작은 테두리를 본다.
+    #[test]
+    fn the_manifest_card_edges_with_border_strong() {
+        for theme in [tasty_themes::mocha_fallback(), latte()] {
+            let strong = theme.border_strong().to_egui();
+            assert_ne!(strong, theme.border_default().to_egui());
+            let ctx = egui::Context::default();
+            let mut shapes = Vec::new();
+            for _ in 0..2 {
+                let out = ctx.run(egui::RawInput::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        plugin_manifest_card(
+                            ui,
+                            &theme,
+                            &PluginManifestCardView {
+                                name: "Git helper",
+                                version: "1.0.0",
+                                id: "com.a.b",
+                                authors: &[],
+                                description: "",
+                                surface_kinds_label: "Surface kinds",
+                                surface_kinds: &[],
+                                source_label: "Source",
+                                source: "/tmp/p",
+                                homepage_label: "Homepage",
+                                homepage: "",
+                                none: "None",
+                            },
+                        );
+                    });
+                });
+                shapes.clear();
+                out.shapes
+                    .iter()
+                    .for_each(|c| flatten(&c.shape, &mut shapes));
+            }
+            let name = shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Text(t) if t.galley.text() == "Git helper" => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .expect("이름이 그려져야 한다");
+            let edge = shapes
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.rect.contains_rect(name) => {
+                        Some((r.rect.area(), r.stroke.color))
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, c)| c)
+                .expect("카드 테두리");
+            assert_eq!(edge, strong);
+        }
+    }
+
     #[test]
     fn only_signature_errors_and_trusted_boxes_have_no_fingerprint() {
         assert!(!PluginTrustKind::Trusted.shows_fingerprint());
         assert!(PluginTrustKind::UnknownKey.shows_fingerprint());
-        assert!(PluginTrustKind::PermissionsChanged.shows_fingerprint());
         assert!(PluginTrustKind::MissingPubkey.shows_fingerprint());
         assert!(!PluginTrustKind::SignatureError.shows_fingerprint());
     }

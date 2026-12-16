@@ -9,7 +9,7 @@
 원본의 미완 effect는 성공으로 만들지 않으며 저장된 복원 명령을 다시 실행하지 않는다.
 임시 상태는 legacy 자료를 재수입하지 않는 새 기본 workspace다. 원본 크기가 커도 정상 복원이
 가능하면 그대로 복원한다. 실제 저장 오류는 실패로 남기고 원인을 알린다.
-다른 프로세스가 같은 홈을 쓰는 경우(홈 사용 중)와 임시 저장소도 실패한 경우는 부팅 오류 화면에 남는다. 엔진이 저장소에 묶인 뒤의 실행 중 halt는 이 경로를 쓰지 않고 [실행 중 halt 안내](#실행-중-halt-안내)로 알린다.
+다른 프로세스가 같은 홈을 쓰는 경우(홈 사용 중)는 빌드에 따라 다르다. release GUI는 실행 중인 Tasty에 요청을 넘기고 끝날 수 있고(이때 같은 홈의 `launch.log`·`launch.log.lock`을 쓴다), debug GUI는 부팅 오류 화면에 남고, 헤드리스는 화면 없이 stderr 문구와 실패 종료 코드로 끝난다([데이터 홈 단일 소유](#데이터-홈-단일-소유)). 임시 저장소도 실패한 경우는 GUI에서 부팅 오류 화면에 남는다. 엔진이 저장소에 묶인 뒤의 실행 중 halt는 이 경로를 쓰지 않고 [실행 중 halt 안내](#실행-중-halt-안내)로 알린다.
 
 - **Status**: Implemented
 - **주체**: 로컬 사용자 (설정 토글)
@@ -103,27 +103,29 @@ headless 빌드(`--no-default-features`)는 레이아웃을 영속하지 않는�
 
 #### 데이터 홈 단일 소유
 
-GUI 부팅은 가장 먼저 데이터 홈의 구조 저널 writer 잠금(`<홈>/structure/journal.db.writer-lock`)을 얻는다. 잠금이 잡혀 있으면 저널 worker의 writer 잠금과 같은 재시도 구간(`WRITER_LOCK_WAIT`, 2초) 동안 10ms부터 두 배씩 최대 100ms 간격으로 다시 시도한다. 비정상 종료한 이전 인스턴스의 잠금이 그 안에 풀리면 그대로 부팅한다. 재시도는 창을 만들기 전에 끝나므로 멈춘 창이 보이지 않는다. 호스트 로그 파일, `memory.db`, 설정 저장, 플러그인, 테마, 저널, 슬롯 파일, IPC, 트레이보다 앞선다.
+GUI와 헤드리스 부팅은 가장 먼저 데이터 홈의 구조 저널 writer 잠금(`<홈>/structure/journal.db.writer-lock`) 선점을 시도한다. release GUI는 그 전에 `tasty.instance`가 살아 있는 인스턴스를 가리키면 재시도 없이 잡혀 있는 것으로 본다(아래 "같은 홈의 다시 실행"). 잠금이 잡혀 있으면 저널 worker의 writer 잠금과 같은 재시도 구간(`WRITER_LOCK_WAIT`, 2초) 동안 10ms부터 두 배씩 최대 100ms 간격으로 다시 시도한다. 비정상 종료한 이전 인스턴스의 잠금이 그 안에 풀리면 그대로 부팅한다. 재시도는 창을 만들기 전에 끝나므로 멈춘 창이 보이지 않는다. 호스트 로그 파일, `memory.db`, 웹훅, 설정 저장, 플러그인, 테마, 저널, 슬롯 파일, IPC, 트레이보다 앞선다.
 
 - Given 다른 프로세스가 같은 홈의 writer 잠금을 재시도 구간 내내 쥐고 있을 때, When release GUI를 실행하면, Then 두 번째 프로세스는 창 없이 실행 중인 Tasty에 요청을 넘기고 끝난다(아래 "같은 홈의 다시 실행").
 - Given debug GUI를 실행할 때, Then 증거 환경변수(`XDG_ACTIVATION_TOKEN`·`DESKTOP_STARTUP_ID`)를 시작 직후 지우고, 잠금을 얻으면 `tasty.instance`를 쓰고 종료 때 지우는 것은 release와 같다. 두 번째 실행을 넘기는 동작과 D-Bus 등록만 release 전용이다.
 - Given 같은 조건에서, When debug GUI를 실행하면, Then 그 홈의 파일을 만들거나 바꾸지 않고 창과 GPU만 만들어 "이미 사용 중인 데이터 폴더" 부팅 오류 화면(`boot.home_in_use.*`)을 띄운다. 본문에 홈 경로를 넣고 같은 문구를 `tracing::error!`로 stderr에 남긴다. Quit 버튼이나 창 닫기로 종료 코드 1로 끝난다.
-- Given 잠금을 얻었을 때, When 부팅이 이어지면, Then 그 잠금을 저널 worker에 넘겨 저장소가 그 잠금으로 writer가 된다. 저널 schema migration은 잠금을 쥔 뒤에만 실행된다.
-- Given 잠금 시도를 판정할 수 없을 때(홈을 알 수 없거나 잠금 파일을 쓸 수 없음), When 부팅이 이어지면, Then 저널 worker가 저장소를 연 뒤 다시 잠근다. 이때 잠금이 이미 쥐어져 있거나 다른 프로세스가 저널 binding(`journal.binding-lock`)을 writer 잠금과 같은 재시도 구간 내내 초기화하고 있으면 worker는 실패 종류를 "홈 사용 중"으로 보내고, 부팅 오류 화면은 엔진 오류 대신 같은 "이미 사용 중" 문구를 고른다. 오류 문자열은 해석하지 않는다.
+- Given 같은 조건에서, When 헤드리스를 실행하면, Then 실행 중인 인스턴스의 홈 파일(`notify/`, `tasty.port`, 호스트 로그, `memory.db`, 설정, 웹훅, 플러그인 폴더, 저널)을 만들거나 바꾸지 않고 "이미 사용 중인 데이터 폴더" 문구(`boot.home_in_use.*`, 본문에 홈 경로)를 stderr에 직접 쓴 뒤 종료 코드 1로 끝난다. 로그 필터(`TASTY_LOG`)와 관계없이 출력한다. 실행 중인 인스턴스는 기본 포트 파일로 계속 찾을 수 있다.
+- Given 잠금을 얻었을 때(GUI·헤드리스), When 부팅이 이어지면, Then 그 잠금을 저널 worker에 넘겨 저장소가 그 잠금으로 writer가 된다. 저널 schema migration은 잠금을 쥔 뒤에만 실행된다.
+- Given 잠금 시도를 판정할 수 없을 때(홈을 알 수 없거나 잠금 파일을 쓸 수 없음), When 부팅이 이어지면, Then 저널 worker가 저장소를 연 뒤 다시 잠근다. 이때 잠금이 이미 쥐어져 있거나 다른 프로세스가 저널 binding(`journal.binding-lock`)을 writer 잠금과 같은 재시도 구간 내내 초기화하고 있으면 worker는 실패 종류를 "홈 사용 중"으로 보내고, GUI의 부팅 오류 화면은 엔진 오류 대신 같은 "이미 사용 중" 문구를 고른다. 오류 문자열은 해석하지 않는다. 헤드리스는 이 경우 지금까지의 부팅 단계를 거친 뒤 엔진 부팅 오류로 끝난다. 그 사이의 단계는 홈을 바꿀 수 있으므로 위의 무변경 보장은 잠금이 잡혀 있음을 확인한 경우(`Held`)에만 해당한다.
 - Given 같은 프로세스가 fork한 자식이 exec 전까지 방금 놓은 binding 잠금의 열린 파일 설명을 공유할 때, When worker가 저장소를 다시 열면, Then 재시도 구간 안에 풀리는 잠금을 기다려 얻고 "홈 사용 중"으로 보내지 않는다. writer 잠금도 같은 이유로 같은 재시도를 쓴다.
 
-헤드리스 빌드는 첫머리 선점을 하지 않는다. 같은 홈의 두 번째 헤드리스 프로세스는 저널 worker의 잠금에서 시작에 실패한다.
+무변경 보장은 이미 실행 중인 인스턴스의 홈에 대한 것이다. 빈 홈을 두 프로세스가 동시에 처음 쓰면, 잠금을 얻지 못한 쪽이 `structure/`나 잠금 파일을 먼저 만들었을 수 있다. 선점은 기존 잠금 파일을 자르지 않는다.
 
 #### 같은 홈의 다시 실행
 
-release는 같은 홈에 프로세스 하나만 둔다. 잠금을 얻은 인스턴스는 `<홈>/tasty.instance`에 PID·프로세스 시작 시각을 쓰고, IPC 서버가 열리면 포트를 넣어 다시 쓴다(임시 파일 뒤 rename). 정상 종료 때 저널 잠금을 놓기 전에 지운다. Linux release는 세션 버스에 `io.github.zilhak.tasty`(정규화한 기본 홈) 또는 `io.github.zilhak.tasty.h<정규화 경로 해시>`(다른 홈) 이름으로 `org.freedesktop.Application`을 등록한다. debug는 `TASTY_DEBUG_SINGLE_INSTANCE=1`일 때만 등록한다.
+release GUI는 같은 홈에 프로세스 하나만 두고 두 번째 실행의 요청을 실행 중인 인스턴스에 넘긴다. 인스턴스 기록은 GUI 공통이다. 잠금을 얻은 GUI 인스턴스(debug·release)는 `<홈>/tasty.instance`에 PID·프로세스 시작 시각을 쓰고, IPC 서버가 열리면 포트를 넣어 다시 쓴다(임시 파일 뒤 rename). 정상 종료 때 저널 잠금을 놓기 전에 지운다. 헤드리스는 이 파일을 쓰지 않는다. 비정상 종료로 남은 파일은 두 번째 실행과 CLI가 PID와 시작 시각으로 알아본다. CLI는 그 판별로 남은 포트 파일을 구분한다([남은 포트 파일](../remote-attach/index.md#남은-포트-파일)). Linux release는 세션 버스에 `io.github.tasty_terminal.tasty`(정규화한 기본 홈) 또는 `io.github.tasty_terminal.tasty.h<정규화 경로 해시>`(다른 홈) 이름으로 `org.freedesktop.Application`을 등록한다. debug는 `TASTY_DEBUG_SINGLE_INSTANCE=1`일 때만 등록한다.
 
 - Given 잠금이 다른 프로세스에 있고 인스턴스 파일의 PID·시작 시각이 살아 있는 프로세스와 같고 포트가 있을 때, When release GUI를 사용자 실행 증거 없이 실행하면, Then `window.create`로 새 View 하나를 요청하고 종료 코드 0으로 끝난다. 새 View는 `tasty new window`와 같은 에이전트 창이며 슬롯 규칙도 같다.
-- Given 같은 조건에서 실행기가 준 `XDG_ACTIVATION_TOKEN`·`DESKTOP_STARTUP_ID`(Linux)나 `AllowSetForegroundWindow` 성공(Windows)이 있을 때, When release GUI를 실행하면, Then 실행 중인 Tasty가 숨기거나 최소화한 View를 다시 보이고 마지막 포커스 View의 활성화를 OS에 요청한다. MainView가 없으면 새 창을 연다. 두 번째 프로세스는 종료 코드 0으로 끝난다.
-- Given Wayland에서 실행기 토큰이 있을 때, When release GUI를 실행하면, Then 실행 중인 Tasty가 그 토큰으로 마지막 포커스 View의 활성화를 컴포지터에 요청한다(`xdg_activation_v1`). 앞으로 올릴지는 컴포지터가 정한다.
-- Given Wayland에서 실행기 토큰 없이 `DESKTOP_STARTUP_ID`만 있을 때, When 증거가 있는 다시 실행을 받으면, Then 기존 View는 그대로 두고 토큰 없는 새 창 하나를 연다. 앞으로 올 근거가 없으므로 컴포지터가 정한다.
-- Given Wayland에서 실행기 토큰이 있지만 컴포지터가 `xdg_activation_v1`을 제공하지 않을 때, When 다시 실행을 받으면, Then 기존 View는 그대로 두고 토큰을 실은 새 창 하나를 연다.
-- Given Wayland에서 실행기 토큰이 있고 MainView가 없을 때, When 다시 실행을 받으면, Then 토큰을 새 창의 생성 속성에만 싣는다. X11처럼 등록 뒤 활성화를 다시 요청하지 않는다(토큰은 한 번 쓰면 무효가 될 수 있다).
+- Given 같은 조건의 X11(XWayland 포함)·Windows에서 실행기가 준 `XDG_ACTIVATION_TOKEN`·`DESKTOP_STARTUP_ID`(Linux)나 `AllowSetForegroundWindow` 성공(Windows)이 있을 때, When release GUI를 실행하면, Then 실행 중인 Tasty가 모든 View에 보이기와 최소화 해제를 요청하고 마지막 포커스 View(없으면 가장 작은 id의 MainView)의 활성화를 OS에 요청한다. MainView가 없으면 새 창 경로로 처리한다(만드는 중인 창과 Windows 두 번째 프로세스의 처리는 [포커스 정책](../../design/policies/focus.md#같은-홈으로-다시-실행했을-때-release-단일-실행)). 두 번째 프로세스는 종료 코드 0으로 끝난다.
+- Given 실행 중인 Tasty가 네이티브 Wayland 백엔드로 떠 있고(`DISPLAY`가 없거나 X 연결에 실패한 경우, [선택 규칙](../../design/systems/linux-display-backend.md#선택-규칙)) MainView가 있으며 컴포지터가 `xdg_activation_v1`을 제공하고 실행기 토큰이 있을 때, When release GUI를 실행하면, Then 실행 중인 Tasty가 그 토큰으로 마지막 포커스 View(없으면 가장 작은 id의 MainView)의 활성화를 컴포지터에 요청한다. 창 숨김·최소화 상태는 Tasty가 바꾸지 못한다(winit이 보이기·최소화 해제를 무시한다). 최소화한 창이 다시 보일지와 앞으로 올릴지는 컴포지터가 정한다.
+- Given 네이티브 Wayland 백엔드에서 실행기 토큰 없이 `DESKTOP_STARTUP_ID`만 있을 때, When 증거가 있는 다시 실행을 받으면, Then 기존 View는 그대로 두고 토큰 없는 새 창 경로로 처리한다. 앞으로 올 근거가 없으므로 컴포지터가 정한다.
+- Given 네이티브 Wayland 백엔드에서 실행기 토큰이 있지만 컴포지터가 `xdg_activation_v1`을 제공하지 않을 때, When 다시 실행을 받으면, Then 기존 View는 그대로 두고 토큰을 가진 채 새 창 경로로 처리한다. 새 창의 생성 속성에 토큰을 실어도 컴포지터가 프로토콜을 제공하지 않으므로 활성화 요청은 나가지 않는다.
+- Given 네이티브 Wayland 백엔드에서 실행기 토큰이 있고 MainView도 만드는 중인 창도 없을 때, When 다시 실행을 받으면, Then 토큰을 새 창의 생성 속성에만 싣는다. X11처럼 등록 뒤 활성화를 다시 요청하지 않는다(토큰은 한 번 쓰면 무효가 될 수 있다).
+- Given 네이티브 Wayland 백엔드에서 만드는 중인 창이 있을 때, When 새 창 경로로 가는 다시 실행을 받으면, Then 창을 더 만들지 않고 이 요청과 토큰을 남기지 않는다.
 - Given 인스턴스 파일의 PID·시작 시각이 살아 있는 프로세스와 같고 포트가 있을 때, When release GUI를 실행하면, Then writer 잠금 재시도(`WRITER_LOCK_WAIT`)를 기다리지 않고 바로 넘긴다.
 - Given 인스턴스 파일이 없거나 포트가 없거나 PID·시작 시각이 맞지 않을 때, When release GUI를 실행하면, Then 잠금 재시도 뒤 20초까지 기다린다. 그 사이 잠금이 풀리면 평소처럼 부팅한다.
 - Given 넘기는 중에 연결이 끊기거나 D-Bus 이름 소유자가 사라졌을 때, When 기록의 프로세스가 더 이상 살아 있지 않으면, Then 두 번째 프로세스는 기한을 기다리지 않고 기록과 writer 잠금을 다시 확인하고, 잠금을 얻으면 평소처럼 부팅한다(실행 요청이 사라지지 않는다).
@@ -161,9 +163,28 @@ Parked engine은 슬롯을 점유하지만 윈도우 ID가 없어 `window.list`�
 
 윈도우 정리에서 legacy scrollback `.bin`을 따로 지우지는 않는다. 남아 있는 슬롯의 참조와 다음 부팅의 GC 결과에 따라 정리된다.
 
+### 디스플레이 윈도우 레이아웃 저장
+
+디스플레이 윈도우 레이아웃은 메인 슬롯과 섞이지 않는 자기 stream을 쓴다. 이름은 `LayoutStream`(`src/runtime/layout_stream.rs`) 하나가 만들고 해석한다.
+
+| 대상 | 메인 창 | 디스플레이 윈도우 |
+|---|---|---|
+| 구조 stream | `structure:slot-<n>` | `structure:display-<n>` |
+| View 기록 키 | `view:slot-<n>` | `view:display-<n>` |
+| View 파일 폴더 | `structure/views/slot-<n>/` | `structure/views/display-<n>/` |
+
+- 장부: journal은 슬롯 장부와 따로 디스플레이 장부를 둔다. 부팅 때 받은 확정 구조와 이후 publication이 채우고, 부팅 손상 명부에 든 디스플레이 stream은 손상으로 적는다. 슬롯 배정은 슬롯 장부만 보므로 디스플레이 stream을 메인 창 슬롯으로 고르지 않는다.
+- 번호: 새 디스플레이 번호는 장부에 있는 모든 번호(은퇴·손상 포함)와 예약 중인 번호보다 크다. 은퇴하거나 손상된 번호도 다시 쓰지 않는다. u32 끝에 닿으면 발급하지 않는다.
+- 보관 목록 요약: 창이 없는 디스플레이 레이아웃의 이름·부제는 부팅 때 받은 확정 구조에서 한 번 읽는다. 읽을 워크스페이스가 없으면 그 항목만 손상으로 두고 목록에서 뺀다. 손상 항목의 기록은 지우지 않는다.
+- 저장 자격: 저장 타이머와 capture는 슬롯이 아니라 engine의 영속 레이아웃 stream(슬롯이나 디스플레이)이 있는지로 판단한다. 영속 레이아웃이 없는 engine은 capture 이유와 관계없이 capture하지 않는다. 정기 저장 capture는 `general.restore_layout`을 따르고, 보관 capture(`PreserveClose`)는 디스플레이 레이아웃이면 `general.restore_layout`과 관계없이 한다. 메인 창의 규칙은 위 "창 닫힘 시 슬롯 처리" 그대로다.
+- 자식 터미널 관계: 관계 파일의 항목은 메인 슬롯(`slot_of`)이나 디스플레이 레이아웃(`display_of`) 중 한 곳에만 속한다. 부팅 정리는 은퇴하지 않은 슬롯과 장부의 디스플레이 레이아웃(손상 포함)에 속한 관계를 남기고, 두 표 어디에도 속하지 않은 이전 형식 항목만 첫 복원 engine에 넣는다.
+- `general.restore_layout`이 꺼져 있으면 종료할 때 창이 없는 보관 디스플레이 레이아웃도 은퇴하고, 레이아웃을 여는 부팅은 비정상 종료로 남은 보관 디스플레이 레이아웃을 은퇴한다. 종료의 판단은 마지막으로 적용한 설정을 쓰므로 engine이 모두 닫힌 뒤의 종료에도 같다. 여는 중이거나 engine이 가진 레이아웃은 고르지 않는다. 은퇴 전에 worker가 그 stream이 살아 있고 장부가 본 incarnation인지, 이번 실행에서 engine이 묶이지 않았는지, 요약을 읽을 수 있는지 확인하며, 하나라도 맞지 않으면 아무것도 기록하지 않는다.
+
 ### Surface 내용 복원 (현재: 터미널 scrollback)
 
 `general.restore_surface_content`(기본 on)가 켜져 있으면 터미널 capture가 scrollback과 화면 라인을 journal의 불변 surface payload에 담는다. payload는 cwd·`restore.command`와 함께 직렬화한 scrollback 바이트(`TSSB` 형식)를 가지며, 저장할 때마다 새 payload를 만들고 기존 payload를 고쳐 쓰지 않는다.
+`TSSB`는 버전 4이고 버전 3 payload도 그대로 읽는다. 버전 3에는 밑줄 종류(단일 외), 밑줄 색, 반전, 깜빡임, 숨김, 윗줄이 없어 그 줄은 기본값으로 복원된다. 저장 복원과 디스크 스크롤백 모두 위 값과 굵게·dim·기울임·취소선·색을 지키고, vertical_align과 하이퍼링크는 저장하지 않는다. 이 값들이 없는 런은 버전 3과 크기가 같고, 있는 런은 2~5바이트가 는다. 공백 칸뿐인 마지막 행은 저장에서 잘리지만 밑줄·취소선·윗줄·반전이 있는 칸은 공백으로 치지 않는다(배경색만 있는 칸은 공백으로 친다). 행 축소도 같은 판정을 쓴다. 버전 4를 모르는 옛 앱은 경고만 남기고 해당 스크롤백을 복원하지 않으며 저장된 payload를 고치지 않는다. 다만 옛 앱을 실행한 뒤 새 앱으로 돌아오면 그 스크롤백은 복원되지 않는다.
+
 전체 capture의 복사·직렬화·worker 쓰기 비용과 격리 측정 방법은 [capture 비용](../../architecture/surface-capture-cost.md)에 있다.
 전체 capture를 저장하는 코덱은 유지한다. 부분 scrollback delta로 바꾸면 복원·undo·pin 계약을
 함께 바꿔야 하므로 현재 압축과는 별도 최적화 영역이다. 정상 압축은 최근 유효 snapshot 두 개와
@@ -197,7 +218,7 @@ plugin이 시작하지 못하거나 해당 kind를 더 이상 제공하지 않�
 플러그인이 세션 시작 훅에서 surface meta의 `restore.command`를 기록하면 호스트는
 그 문자열을 터미널 복원에 사용한다. 에이전트 종류나 명령 내용은 호스트가 해석하지 않는다.
 Claude 프로필이 붙은 경우 `claude -r <id> --settings "<프로필 경로>"`처럼 기록한다.
-프로필 정보 복구는 [Claude 가이드](../../plugins/claude/index.md)의 해당 절을 따른다.
+프로필 정보 복구는 [Claude 가이드](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/docs/plugins/claude/index.md)의 해당 절을 따른다.
 
 호스트는 명령 뒤에 `\r`을 붙여 `TerminalConfig.initial_input`으로 전달한다.
 자식 셸을 생성한 뒤 writer 스레드를 시작하기 전에 PTY에 동기로 쓰고 flush한다.
@@ -349,11 +370,11 @@ source pin 해제 실패는 보수적으로 참조를 남기고 다음 같은 �
 
 복원 자료를 읽지 못한 경우처럼 오류 알림을 남기는 사건은 같은 원인·원본 경로를 창 오른쪽 위 안내 열에도 띄운다. 일부 손실(경고)은 알림 항목만 남긴다.
 
-- 위치: 작업 영역 오른쪽 위, 탭 바 아래에서 `notice-column-inset`만큼 들어간 열. 창 범위(View·Workspace) 배너나 열과 가로로 겹치는 열린 검색 막대가 열 시작점 위에서 시작하면 열은 그 아래 + inset에서 시작하며, 배너·검색 막대는 옮기지 않는다. pane·tab·surface 범위 배너는 열을 옮기지 않는다. 폭은 `notice-column-width`이며 작업 영역 − 2 × inset을 넘지 않는다. 여러 안내는 `notice-column-gap` 간격으로 쌓고, 제목·원인·경로가 같은 안내는 다시 쌓지 않는다.
-- 입력: 나타날 때 포커스를 가져가지 않고 scrim도 없다. 바깥의 키(Enter·Esc 포함)·선택·스크롤은 터미널로 그대로 간다. 안내 상자만 포인터를 받는다. 안내 상자 위의 누름은 그 아래 surface·pane을 활성화하거나 선택·분할선 드래그를 시작하지 않으며, 판정은 직전 프레임에 그린 카드 사각형과 현재 포인터 좌표로 한다. 안내 안쪽을 누르면 누른 컨트롤(컨트롤이 아닌 자리면 Continue)이 키보드 포커스를 받고, 그동안에만 키(Esc·Tab·Enter 등)가 안내로 간다. 안내 바깥을 누르면 안쪽 포커스를 내려놓고 키는 다시 터미널로 간다.
+- 위치: 작업 영역 오른쪽 위, 탭 바 아래에서 `notice-column-inset`만큼 들어간 열. 창 범위(View·Workspace) 배너나 열과 가로로 겹치는, 범위 위쪽에 붙은 팝업(열린 검색 막대 등)이 열 시작점 위에서 시작하면 열은 그 아래 + inset에서 시작하며, 배너·팝업은 옮기지 않는다. pane·tab·surface 범위 배너는 열을 옮기지 않는다. 폭은 `notice-column-width`이며 작업 영역 − 2 × inset을 넘지 않는다. 안내 한 장이 창 범위 팝업 인스턴스 하나이고, 여러 안내는 연 순서로 `notice-column-gap` 간격을 두고 쌓는다. 높이는 직전 프레임에 잰 값이라 새 안내가 나타난 첫 프레임에는 아래 안내가 한 번 움직일 수 있다. 제목·원인·경로가 같은 안내는 다시 쌓지 않는다. 안내는 다른 팝업 아래에 그린다.
+- 입력: 나타날 때 포커스를 가져가지 않고 scrim도 없다. 바깥의 키(Enter·Esc 포함)·선택·스크롤은 터미널로 그대로 간다. 안내 상자만 포인터를 받는다. 안내 상자 위의 누름은 그 아래 surface·pane을 활성화하거나 선택·분할선 드래그를 시작하지 않으며, 판정은 직전 프레임에 그린, 포커스를 받지 않는 팝업(안내·단축키 도움말)의 사각형과 현재 포인터 좌표로 한다. 안내를 눌러도 팝업 포커스는 바뀌지 않는다. 안내 안쪽을 누르면 누른 컨트롤(컨트롤이 아닌 자리면 Continue)이 키보드 포커스를 받고, 그동안에만 키(Esc·Tab·Enter 등)가 안내로 간다. 안내 바깥을 누르면 안쪽 포커스를 내려놓고 키는 다시 터미널로 간다.
 - 응답: ×, Continue, 안내 안쪽 컨트롤(×·경로·복사·Continue)에 포커스가 있을 때의 Esc는 같은 응답이다. 안내를 지우고 그대로 계속한다. 원본은 바꾸지 않으며 오류 항목은 알림에 남는다. 경로 복사 버튼은 원본 경로를 클립보드에 넣는다.
 - 안내를 받을 엔진이 아직 창에 붙기 전이면 창이 생길 때까지 알림과 안내를 미룬다.
-- native WebView(HTML·Markdown surface)가 안내와 겹치면 WebView의 bounds·표시·키보드 포커스는 그대로 두고, 안내 카드와 겹친 부분만 그 native 창의 그림과 포인터 입력에서 뺀다(`state::webview_edges::notice_clip_holes`, `PlatformWebView::set_native_holes`). 좁은 pane 전체가 안내 아래에 있어도 카드가 덮는 부분만 가려지고 안내가 보이며 닫을 수 있다. 카드 밖의 페이지는 계속 보이고 입력·스크롤을 받는다. 카드 사이 간격은 빼지 않는다. 카드 경계는 바깥쪽 정수 물리 px로 넓힌다. 안내를 닫으면 다음 프레임에 원래 사각형으로 돌아가고 페이지 폭은 바뀌지 않는다. Linux(X11)는 XFixes `ShapeBounding`·`ShapeInput`으로, Windows는 child HWND의 `CombineRgn(RGN_DIFF)`+`SetWindowRgn`으로, macOS는 `KeyWebView` layer의 `CAShapeLayer` mask(구멍을 뺀 겹치지 않는 사각형들)와 `hitTest:` 제외로 뺀다. Linux와 Windows는 격리 debug 인스턴스에서 측정했다. Windows 11 기기에서 markdown 페이지 위 안내 카드 하나만 띄웠을 때 WebView child HWND의 창 region은 카드 상자만 뺀 사각형이었고, 그 자리에 주 표면이 그린 카드가 보였다. 카드 안 점의 `WindowFromPoint`는 winit 창, 카드 밖 페이지 점은 WebView2 렌더 창이었다. 안내를 닫자 region이 지워지고 같은 점이 WebView2로 돌아왔다. 실제 마우스 장치 입력은 쓰지 않았다(OS hit test와 debug 입력 주입). macOS는 native 컴파일·검사를 통과했고 mask 계산을 입력 없는 소유 probe로 확인했다. Tasty 안내 카드 단독의 실제 동작과 입력은 측정하지 않았다. 적용에 실패하면 warn을 남기며 그 경우 페이지가 안내를 덮을 수 있다.
+- native WebView(HTML·Markdown surface)가 안내와 겹치면 WebView의 bounds·표시·키보드 포커스는 그대로 두고, 안내 카드와 겹친 부분만 그 native 창의 그림과 포인터 입력에서 뺀다(`PopupManager::quiet_popup_rects`, `state::webview_edges::notice_clip_holes`, `PlatformWebView::set_native_holes`). 안내는 키를 받지 않는다고 선언한 팝업이라 열려 있어도 WebView 키보드 포커스 회수와 오버레이 숨김의 대상이 아니다. 단축키 도움말도 같은 규칙이다. 좁은 pane 전체가 안내 아래에 있어도 카드가 덮는 부분만 가려지고 안내가 보이며 닫을 수 있다. 카드 밖의 페이지는 계속 보이고 입력·스크롤을 받는다. 카드 사이 간격은 빼지 않는다. 카드 경계는 바깥쪽 정수 물리 px로 넓힌다. 안내를 닫으면 다음 프레임에 원래 사각형으로 돌아가고 페이지 폭은 바뀌지 않는다. Linux(X11)는 XFixes `ShapeBounding`·`ShapeInput`으로, Windows는 child HWND의 `CombineRgn(RGN_DIFF)`+`SetWindowRgn`으로, macOS는 `KeyWebView` layer의 `CAShapeLayer` mask(구멍을 뺀 겹치지 않는 사각형들)와 `hitTest:` 제외로 뺀다. Linux와 Windows는 격리 debug 인스턴스에서 측정했다. Windows 11 기기에서 markdown 페이지 위 안내 카드 하나만 띄웠을 때 WebView child HWND의 창 region은 카드 상자만 뺀 사각형이었고, 그 자리에 주 표면이 그린 카드가 보였다. 카드 안 점의 `WindowFromPoint`는 winit 창, 카드 밖 페이지 점은 WebView2 렌더 창이었다. 안내를 닫자 region이 지워지고 같은 점이 WebView2로 돌아왔다. 실제 마우스 장치 입력은 쓰지 않았다(OS hit test와 debug 입력 주입). macOS는 native 컴파일·검사를 통과했고 mask 계산을 입력 없는 소유 probe로 확인했다. Tasty 안내 카드 단독의 실제 동작과 입력은 측정하지 않았다. 적용에 실패하면 warn을 남기며 그 경우 페이지가 안내를 덮을 수 있다.
 
 ### 실행 중 halt 안내
 

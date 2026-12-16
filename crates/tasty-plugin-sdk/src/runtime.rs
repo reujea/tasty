@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::io::BufRead;
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use anyhow::Result;
@@ -73,15 +74,38 @@ impl DispatchError {
     }
 }
 
+/// hello 에 실을 선택 기능 목록.
+fn hello_capabilities<P: Plugin>(plugin: &P) -> Vec<String> {
+    // 초기화 끝 이벤트는 런타임이 늘 보낸다 — 플러그인이 고르는 기능이 아니다.
+    let mut capabilities = vec![tasty_plugin_protocol::CAPABILITY_START_FINISHED.to_string()];
+    if plugin.reports_edit_outcomes() {
+        capabilities.push(tasty_plugin_protocol::CAPABILITY_EDIT_OUTCOME.to_string());
+    }
+    capabilities
+}
+
 pub fn run<P: Plugin>(plugin: P) -> Result<()> {
+    tasty_utils::path_resolve::init_from_env();
     let env = PluginEnv::load()?;
-    run_with_env(plugin, &env)
+    run_with_env(plugin, &env, send_start_finished)
+}
+
+/// `on_start` 가 돌아온 뒤 끝 이벤트를 보내는 함수. 시험은 송신 실패를 주입하려고 바꿔 끼운다.
+pub(crate) type StartFinishedSender = fn(&Arc<Mutex<TcpStream>>) -> Result<()>;
+
+/// 초기화 끝 이벤트([`PluginEvent::StartFinished`])를 보낸다.
+fn send_start_finished(writer: &Arc<Mutex<TcpStream>>) -> Result<()> {
+    send_event(writer, &PluginEvent::StartFinished)
 }
 
 /// [`run`] 의 본체 — 환경변수 대신 받은 [`PluginEnv`] 로 돈다. 프로세스 전역인
 /// 환경변수를 안 건드리고 가짜 호스트에 붙여 생명주기를 시험하려고 떼어 둔 것이다.
 #[allow(clippy::cognitive_complexity)] // complexity-exempt: plugin 부트스트랩(connect/handshake/스레드 기동) 순차 설정 + 단일 while 메인 recv 루프 안의 host 라인 파싱·특수 메서드(ipc.result/shutdown) 분기. 루프 진입부터 worker join 까지가 한 함수의 생명주기라 쪼개면 reader/writer/pending/req_tx 전달만 늘어남.
-fn run_with_env<P: Plugin>(plugin: P, env: &PluginEnv) -> Result<()> {
+fn run_with_env<P: Plugin>(
+    plugin: P,
+    env: &PluginEnv,
+    start_finished: StartFinishedSender,
+) -> Result<()> {
     // macOS: 부모(tasty) 사망 감시 watchdog 시작. PDEATHSIG 등가물이 없어 자식
     // 측에서 부모 PID 변화를 폴링해 self-exit 한다. Windows(Job)/Linux(PDEATHSIG)
     // 는 호스트 측 메커니즘이 처리하므로 다른 OS 에선 no-op.
@@ -98,6 +122,7 @@ fn run_with_env<P: Plugin>(plugin: P, env: &PluginEnv) -> Result<()> {
     let hello = PluginEvent::Hello {
         plugin_id: plugin.id().to_string(),
         version: plugin.version().to_string(),
+        capabilities: hello_capabilities(&plugin),
     };
     send_event(&writer, &hello)?;
 
@@ -121,9 +146,19 @@ fn run_with_env<P: Plugin>(plugin: P, env: &PluginEnv) -> Result<()> {
     let host = host.with_self_invoke(req_tx.clone());
     let worker_writer = writer.clone();
     let worker_host = host.clone();
+    // worker 가 초기화 끝을 알리지 못했다는 표지. worker 는 연결도 닫지만, 다른 핸들로 연결을 닫아도
+    // 이 스레드의 읽기가 EOF·오류로 깨어나는지는 OS 마다 다르다(Windows 에서는 막힌 읽기가 깨어나지
+    // 않았다). 그래서 수신 루프는 읽기 timeout 마다 이 표지를 직접 보고 빠진다.
+    let start_not_reported = Arc::new(AtomicBool::new(false));
+    let worker_start_not_reported = start_not_reported.clone();
     let worker_handle = std::thread::Builder::new()
         .name("plugin-worker".into())
-        .spawn(move || worker_loop(plugin, req_rx, worker_writer, worker_host))?;
+        .spawn(move || {
+            let exit = worker_loop(plugin, req_rx, worker_writer, worker_host, start_finished);
+            if exit == WorkerExit::StartNotReported {
+                worker_start_not_reported.store(true, Ordering::SeqCst);
+            }
+        })?;
 
     // 메인 recv loop. 줄 버퍼는 루프 밖에 둔다 — read timeout 이 줄 중간에 걸리면
     // `read_until` 은 이미 소비한 앞부분을 버퍼에 남긴 채 에러를 돌려주므로, 다음 회가 그
@@ -132,6 +167,10 @@ fn run_with_env<P: Plugin>(plugin: P, env: &PluginEnv) -> Result<()> {
     // 조각을 UTF-8 검사로 **지워** 버린다.
     let mut line_buf: Vec<u8> = Vec::new();
     loop {
+        // 줄 하나를 처리한 뒤와 읽기 시간 초과 뒤 모두 여기로 돌아온다.
+        if start_not_reported.load(Ordering::SeqCst) {
+            break;
+        }
         match reader.read_until(b'\n', &mut line_buf) {
             Ok(0) => break, // host closed
             Ok(_) => {
@@ -426,15 +465,34 @@ fn close_orphan_handle(handle: u64) {
     }
 }
 
+/// [`worker_loop`] 가 끝난 이유.
+#[derive(Debug, PartialEq, Eq)]
+enum WorkerExit {
+    /// 초기화 끝을 호스트에 알리지 못해 요청을 하나도 받지 않고 끝났다.
+    StartNotReported,
+    /// 요청 큐가 닫혔거나 멈춤 표지·송신 실패로 끝났다.
+    Stopped,
+}
+
 fn worker_loop<P: Plugin>(
     mut plugin: P,
     req_rx: mpsc::Receiver<WorkerItem>,
     writer: Arc<Mutex<TcpStream>>,
     host: HostHandle,
-) {
+    start_finished: StartFinishedSender,
+) -> WorkerExit {
     // 첫 요청 전에 플러그인을 초기화한다. 호스트 응답은 별도 메인 스레드가 읽는다.
     let bus = crate::bus::BusHandle::new(writer.clone(), plugin.id().to_string());
     plugin.on_start(host.clone(), bus);
+    // 초기화가 끝났음을 같은 writer 로 알린다. on_start 안에서 응답을 기다려 보낸 호출 줄은 이
+    // 줄보다 앞에 있다. 알리지 못하면 호스트가 초기화 단계를 닫지 못하므로 요청을 받지 않고
+    // 연결을 끊는다 — 호스트는 연결 끊김을 보고, 메인 수신 루프는 돌려준 값으로 세운 표지를 보고
+    // 빠져 기존 정리로 끝난다.
+    if let Err(e) = start_finished(&writer) {
+        tracing::warn!("plugin could not report the end of on_start to the host: {e}; stopping");
+        close_connection(&writer);
+        return WorkerExit::StartNotReported;
+    }
     for item in req_rx.iter() {
         match item {
             WorkerItem::Host(req) => {
@@ -447,7 +505,9 @@ fn worker_loop<P: Plugin>(
                 if req.method == METHOD_IPC_INVOKE {
                     crate::deferred::open(host.reply_slot(), req.id);
                 }
-                let result = dispatch(&mut plugin, &req.method, &req.params, &host);
+                let result = crate::host::with_request(req.id, || {
+                    dispatch(&mut plugin, &req.method, &req.params, &host)
+                });
                 // 처리기가 답을 미뤘다 — 그 답은 처리기가 넘긴 스레드가 보낸다.
                 if crate::deferred::close(host.reply_slot()) {
                     continue;
@@ -472,6 +532,7 @@ fn worker_loop<P: Plugin>(
             WorkerItem::Stop => break,
         }
     }
+    WorkerExit::Stopped
 }
 
 fn handle_ipc_result_request(
@@ -502,6 +563,15 @@ fn handle_ipc_result_request(
     };
     if let Err(e) = send_response(writer, &ack) {
         tracing::trace!("ipc.result ack send failed: {e}");
+    }
+}
+
+/// 연결을 양쪽 모두 닫아 호스트에 끊김을 알린다. 이 프로세스의 수신 루프가 이것으로 깨어난다고
+/// 기대하지 않는다 — 루프는 [`WorkerExit::StartNotReported`] 로 세운 표지를 보고 끝난다.
+fn close_connection(writer: &Arc<Mutex<TcpStream>>) {
+    let w = writer.lock().expect("writer lock");
+    if let Err(e) = w.shutdown(std::net::Shutdown::Both) {
+        tracing::debug!("plugin connection shutdown failed: {e}");
     }
 }
 
@@ -564,12 +634,15 @@ pub(crate) fn dispatch<P: Plugin>(
                 .get("cwd")
                 .and_then(|v| v.as_str())
                 .map(std::path::PathBuf::from);
-            let result = plugin.create_surface(SurfaceCreateCtx {
-                surface_id,
-                kind,
-                cwd,
-                params: params.clone(),
-            });
+            let result = plugin.create_surface_with_focus(
+                SurfaceCreateCtx {
+                    surface_id,
+                    kind,
+                    cwd,
+                    params: params.clone(),
+                },
+                params.get("focused").and_then(Value::as_bool),
+            );
             serde_json::to_value(result).map_err(|e| DispatchError::from_anyhow(e.into()))
         }
         METHOD_SURFACE_RESTORE => {
@@ -580,11 +653,14 @@ pub(crate) fn dispatch<P: Plugin>(
                 .unwrap_or("")
                 .to_string();
             let data = params.get("data").cloned().unwrap_or(Value::Null);
-            let result = plugin.restore_surface(SurfaceRestoreCtx {
-                surface_id,
-                kind,
-                data,
-            });
+            let result = plugin.restore_surface_with_focus(
+                SurfaceRestoreCtx {
+                    surface_id,
+                    kind,
+                    data,
+                },
+                params.get("focused").and_then(Value::as_bool),
+            );
             serde_json::to_value(result).map_err(|e| DispatchError::from_anyhow(e.into()))
         }
         METHOD_SURFACE_SNAPSHOT => {
@@ -636,7 +712,7 @@ pub(crate) fn dispatch<P: Plugin>(
                 method: parsed.method,
                 params: parsed.params,
                 caller_plugin_id: parsed.caller_plugin_id,
-                host: host.clone(),
+                host: host.for_reply(host.open_reply_id()),
             }) {
                 Ok(value) => Ok(value),
                 Err(err) => Err(DispatchError::with_code(err.message, err.code)),
@@ -733,6 +809,7 @@ pub(crate) fn dispatch<P: Plugin>(
                 DispatchError::with_code(format!("invalid banner.open params: {e}"), -32602)
             })?;
             plugin.open_banner(crate::plugin::BannerOpenCtx {
+                target: parsed.target,
                 banner_id: parsed.banner_id,
                 instance_id: parsed.instance_id,
                 context: parsed.context,

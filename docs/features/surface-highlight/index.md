@@ -13,7 +13,7 @@
 
 ## 내부 동작 (headless-valid)
 
-`CoreState.attention`의 `AttentionStore`는 surface마다 `{ kind, raised_at }` 하나를 보관한다.
+`LiveDomainState.attention`의 `AttentionStore`는 surface마다 `{ kind, raised_at }` 하나를 보관한다.
 `raise_attention`은 ID 0을 무시하고 기존 레코드를 새 kind와 시각으로 교체한다.
 높은 우선순위의 kind도 다음 raise로 교체될 수 있다. 우선순위는 여러 surface를 함께 표시할 때 사용한다.
 
@@ -35,7 +35,6 @@ attention만으로 알림 패널 항목을 만들지 않으며, 필요하면 발
   busy를 나타내는 녹색 점과는 별도다.
 - 펼친 사이드바는 kind별 숫자 배지를 표시하고 99를 넘으면 `99+`로 표시한다.
   둘 다 있으면 NeedsInput이 왼쪽, Completion이 오른쪽이다. 하나뿐이면 기존 오른쪽 위치를 쓴다.
-- 접힌 사이드바의 점은 NeedsInput, Completion, running 순서로 대표색을 고른다. 점은 6px이고 아바타와 겹쳐도 떨어져 보이도록 모든 점을 사이드바 배경색 1.5px 고리로 두른다.
 
 ### 해제
 
@@ -44,14 +43,14 @@ attention만으로 알림 패널 항목을 만들지 않으며, 필요하면 발
 
 | 경로 | 동작 |
 |---|---|
-| 실제 렌더에서 surface에 포커스 | 포커스 pane·현재 workspace의 surface이고 창이 OS 포커스를 가지면 kind와 관계없이 해제 |
+| 실제 렌더에서 surface에 키 포커스 | 그 프레임의 host 키 포커스 surface(키를 가진 팝업·무대·튜토리얼 말풍선·복원 안내 안쪽 컨트롤이 키를 가지면 없다)이고, 창이 OS 포커스를 가지며, 그 surface가 내용을 숨기는 점유(hard lock, 점유 workspace의 멤버) 중이 아니면 kind와 관계없이 해제 |
 | 알림 한 개 또는 모두 읽음 | 해당 surface에 안 읽은 알림이 남지 않았을 때 해제 |
 | `surface.attention.clear` | 지정한 surface를 해제; 선택 kind가 있으면 정확히 일치할 때만 해제 |
 
-창이 OS 포커스를 잃은 동안에는 보이는 포커스 탭도 attention을 지우지 않는다. webview 자식이 키보드 포커스를 쥔 경우는 창이 포커스를 가진 것으로 본다. 창이 포커스를 되찾으면 다음 렌더에서 해제한다. 그래서 화면에 보이는 포커스 탭은 attention 색을 띠지 않지만, 포커스가 없는 pane이나 다른 workspace의 활성 탭은 순위 사다리에 따라 attention 색을 유지한다.
+창이 OS 포커스를 잃은 동안에는 보이는 포커스 탭도 attention을 지우지 않는다. webview 자식이 키보드 포커스를 쥔 경우는 창이 포커스를 가진 것으로 본다. 키를 가진 팝업(검색 바 등)이 열린 동안에도 밑 surface의 attention을 지우지 않는다. 위 세 조건은 렌더마다 함께 본다. 창이 포커스를 되찾아도 팝업이 키를 계속 가지면 해제할 surface가 없고, 팝업이 키를 돌려줘도 창이 비활성이거나 그 surface가 내용을 숨기는 점유 중이면 해제하지 않는다. 세 조건이 모두 맞는 첫 렌더에서 키 포커스 surface 하나의 attention을 해제한다. 해제는 surface 단위라, 같은 탭의 다른 leaf에 남은 attention은 탭 제목색에 그대로 남는다(탭 제목색은 탭의 모든 surface 중 우선 kind를 고른다). 그래서 키 포커스 surface 자신은 attention 색을 띠지 않지만, 포커스가 없는 pane이나 다른 workspace의 활성 탭은 순위 사다리에 따라 attention 색을 유지한다.
 
 hard 점유 중에는 서버 로컬 사용자가 보거나 알림을 읽어도 attention을 지우지 않는다.
-`clear_attention_local`이 이 조건을 검사한다. 알림 자체는 읽음으로 처리하며 soft 점유에는 제한하지 않는다.
+`clear_attention_local`이 이 조건을 검사한다. 렌더의 키 포커스 해제는 점유 workspace의 멤버(surface lock 없음)도 hard 점유처럼 보고 미룬다(`src/app/frame_effect.rs`의 `FocusObserved`, `is_content_hidden`). 알림 자체는 읽음으로 처리하며 soft 점유에는 제한하지 않는다.
 점유가 풀리면 다음 로컬 확인부터 다시 해제할 수 있다.
 
 검증된 holder의 clear는 기본 `clear_attention`을 직접 부른다.
@@ -79,7 +78,7 @@ mirror 사용자가 실제로 보거나 로컬 알림을 읽어 레코드를 지
 스트림 손실의 감지와 재동기화는 [attach 손실 처리](../../dev-guide/attach-behavior.md#통지를-받은-client-가-하는-일-재동기화-계약)를 따른다.
 clear 전송 실패는 재시도하지 않는다. 오래된 확인을 나중에 적용해 새 attention을 지우지 않기 위해서다.
 
-- 이미 포커스된 mirror에 새 attention이 오면 다음 렌더에서 바로 확인 처리한다. 로컬과 같은 규칙이다.
+- 이미 키 포커스를 가진 mirror에 새 attention이 오면 다음 렌더에서 바로 확인 처리한다. 로컬과 같은 규칙이다.
 - surface 삭제와 세션 정리에서는 attention도 지운다. kind 변환은 같은 surface이므로 지우지 않는다.
 - surface 단위 raw attach에는 workspace 기반 clear 전달과 GUI 확인 경로가 없다.
   이 경우 점유가 끝난 뒤 서버 로컬 확인으로 해제한다.
@@ -92,7 +91,7 @@ clear 전송 실패는 재시도하지 않는다. 오래된 확인을 나중에 
 | 신규 toast 알림, Windows 절전 복귀 알림 | Completion | 별도 생성 |
 | completion IPC/CLI | 요청 kind; 기본 Completion | 만들지 않음 |
 | Claude stop, stop-failure, session-end | Completion | 훅별 알림 정책을 따름 |
-| Claude notification(입력 대기 유형, [유형별 상태](../../plugins/claude/index.md#notification-유형별-상태)), AskUserQuestion pre-tool-use | NeedsInput | 훅별 알림 정책을 따름 |
+| Claude notification(입력 대기 유형, [유형별 상태](https://github.com/tasty-terminal/tasty-official-plugins/blob/develop/docs/plugins/claude/index.md#notification-유형별-상태)), AskUserQuestion pre-tool-use | NeedsInput | 훅별 알림 정책을 따름 |
 | Codex PermissionRequest | NeedsInput | plugin 정책을 따름 |
 | OSC 133 D 명령 종료 | 성공·실패와 관계없이 Completion | 만들지 않음 |
 | 서버 Attention push | 서버 값 그대로 | 만들지 않음 |
@@ -131,7 +130,7 @@ clear는 알림 패널의 읽음 상태를 바꾸지 않는다.
 - mirror 로컬 raise는 attention을 만들지 않고 서버 push는 적용한다.
 - mirror에서 attention 레코드를 실제로 지운 경우에만 clear를 한 번 전송한다. 서버 push와 teardown은 전송하지 않는다.
 - 같은 값은 다음 tick에 반복 전송하지 않는다. holder 교체는 같은 값이라도 전송한다.
-- Given 창이 OS 포커스를 잃은 상태에서 포커스 surface에 attention이 올 때 When 화면을 그리면 Then attention이 남고, 창이 포커스를 되찾은 뒤의 렌더에서 해제된다.
+- Given 창이 OS 포커스를 잃은 상태에서 포커스 surface에 attention이 올 때 When 화면을 그리면 Then attention이 남고, 창이 포커스를 되찾은 뒤 그 surface가 host 키 포커스 surface이고 내용을 숨기는 점유 중이 아닌 렌더에서 해제된다. 창이 포커스를 되찾아도 키를 가진 팝업이 열려 있거나 내용을 숨기는 점유가 남아 있으면 해제되지 않는다.
 - NeedsInput 테두리는 점유 중에도 보이고 Completion 테두리는 점유 표시 아래에 있다.
 - Given hard 점유 surface에 NeedsInput이 있을 때 When 화면을 그리면 Then 가장자리에는 2px 입력 요청선만 있고 1px 점유선은 겹쳐 그려지지 않는다.
 

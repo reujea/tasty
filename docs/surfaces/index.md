@@ -18,15 +18,15 @@ Surface 종류(kind)마다 명세를 한 곳에 둔다. host 내장인지 번들
 | `terminal` | [terminal](terminal/index.md) | host 내장 | GPU 셀 그리드 (`host-egui` 로 등록, 콘텐츠는 GPU 셰이더) |
 | `empty` | [empty](empty/index.md) | host 내장 | `host-egui` |
 | `explorer` | [explorer](explorer/index.md) — 내부 탭별 선택·스크롤·Find·X11 이름 변경 IME, 미리보기 옆 목록 테두리, 원격 진행·호스트 툴팁·작은 칸 안 대기열 버튼, 보이는 행 조회, [OS별 확인 범위와 Wayland 한계](explorer/file-operations.md#확인된-linux-범위와-한계) | host 내장 | `host-egui` |
-| `dag_graph` | [dag-graph](dag-graph/index.md) | host 내장 | `host-egui` |
+| `child_graph` | [자식 그래프](../features/child-terminal/index.md#자식-그래프) | host 내장 | `host-egui` |
+| `workflow_graph` | [workflow-graph](workflow-graph/index.md) | host 내장 | `host-egui` |
 | `markdown` | [markdown](markdown/index.md) | 번들 plugin `com.tasty.markdown` | `webview` |
 | `image` | [image](image/index.md) | 번들 plugin `com.tasty.image` | `egui-mesh` |
 | `html` | [html](html/index.md) — 로컬 문서·Linux 원격 파일 entry | 번들 plugin `com.tasty.html` | `webview` |
 
 - host 내장 4종은 `register_builtin_kinds`(`src/runtime/surface_registry/builtins.rs`)가 부팅 때 등록한다.
-- plugin kind는 매니페스트(`crates/tasty-plugin-<id>/tasty-plugin.toml`)의 `[[surface_kinds]]`가 선언하고, plugin이 연결된 뒤 host가 등록한다. 실제로 등록된 kind와 렌더 경로는 `tasty list surface-kinds`(IPC `surface.kinds`)가 런타임 기준으로 알려 준다. 헤드리스도 `webview`·`remote`·`egui-mesh` kind를 GUI와 같이 등록한다([작업 영역](../features/work-area/index.md#surface-종류)).
+- plugin kind는 매니페스트(공식 플러그인 레포의 `crates/tasty-plugin-<id>/tasty-plugin.toml`)의 `[[surface_kinds]]`가 선언하고, plugin이 연결된 뒤 host가 등록한다. 실제로 등록된 kind와 렌더 경로는 `tasty list surface-kinds`(IPC `surface.kinds`)가 런타임 기준으로 알려 준다. 헤드리스도 `webview`·`remote`·`egui-mesh` kind를 GUI와 같이 등록한다([작업 영역](../features/work-area/index.md#surface-종류)).
 - `agent_session`(`dev.reujea.agent-session`)과 `mdedit`(`dev.reujea.mdedit`)은 이 레포 밖의 서드파티 plugin이 등록하는 kind라 이 카탈로그에 넣지 않는다. 코드와 명세는 [reujea/tasty-plugin](https://github.com/reujea/tasty-plugin) 레포에 있다.
-- `mesh_demo`(`com.tasty.mesh-demo`)는 egui-mesh 채널 검증용 개발 kind다. 매니페스트가 `bundle = false`라 배포 패키지에 들어가지 않으므로 이 카탈로그에 넣지 않는다. 동작은 [egui-mesh 채널](../dev-guide/egui-mesh-channel.md)에 있다.
 
 번들 plugin의 다른 기여(파일 핸들러, CLI, 설정 페이지, popup)는 그 plugin이 제공하는 surface 문서에 함께 적는다. plugin 목록과 surface가 없는 plugin은 [번들 플러그인](../plugins/index.md)에 있다.
 

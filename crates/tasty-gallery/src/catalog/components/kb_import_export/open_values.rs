@@ -8,8 +8,11 @@ use crate::catalog::icons;
 use crate::catalog::spec::{self, StageVariant, TokenChip};
 
 use super::entry::action_row;
-use super::notices::{dropped_notice, notice_block, notice_line, parse_failure};
-use super::paint::{caption, intro_secondary};
+use super::notices::{
+    bundle_notices_ink, dropped_notice, export_failure_block, failure_body, notice_block,
+    notice_body_ink, notice_line, parse_failure,
+};
+use super::paint::caption;
 use super::{IE_FILE, NOTICE_FOLD_AT, SPECIMEN_W, STATE, State};
 
 /// 경고 블록 데모 줄 — 고정 순서(스키마 → 모르는 액션 → 빈 그룹). 넷째 줄은 접힌다.
@@ -52,7 +55,11 @@ pub fn draw_open_values(ui: &mut egui::Ui, theme: &Theme) {
         &[
             ("export success", "toast with the resolved path"),
             ("export failure", "inline danger block in the Export row"),
-            ("failure actions", "Try again · Choose another location…"),
+            (
+                "failure actions",
+                "Try again (secondary) · Choose another location… (ghost) · under the tint, on \
+                 the raised card, ground=raised",
+            ),
             ("info line", "dropped overrides — muted, unchanged"),
             (
                 "warning block",
@@ -69,12 +76,12 @@ pub fn draw_open_values(ui: &mut egui::Ui, theme: &Theme) {
             TokenChip::new(
                 "accent-warning",
                 "warning block",
-                theme.accent_warning().to_egui(),
+                theme.accent_warning_raised().to_egui(),
             ),
             TokenChip::new(
                 "accent-danger",
                 "failure blocks",
-                theme.accent_danger().to_egui(),
+                theme.accent_danger_raised().to_egui(),
             ),
             TokenChip::without_color(
                 "kb-ie-notice-inset",
@@ -116,18 +123,15 @@ fn export_failure_row(ui: &mut egui::Ui, theme: &Theme, st: &mut State) {
     let failed = st.export_failed;
     let mut dismissed = false;
     let mut notice = |ui: &mut egui::Ui| {
-        let clicked = notice_block(
+        let clicked = export_failure_block(
             ui,
             theme,
-            theme.accent_danger().to_egui(),
-            icons::ALERT_CIRCLE,
-            crate::i18n::t("settings.keybindings.ie_export_failure_title"),
-            None,
             |ui| {
-                intro_secondary(
+                failure_body(
                     ui,
                     theme,
                     &format!("~/tasty/{IE_FILE} — the folder is read-only. Nothing was written."),
+                    notice_body_ink(theme),
                 );
             },
             &[
@@ -184,7 +188,7 @@ fn bundle_notices(ui: &mut egui::Ui, theme: &Theme, st: &mut State) {
     let clicked = notice_block(
         ui,
         theme,
-        theme.accent_warning().to_egui(),
+        bundle_notices_ink(theme),
         icons::ALERT_TRIANGLE,
         "Read with warnings",
         Some(&crate::i18n::t_count(

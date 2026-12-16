@@ -4,33 +4,57 @@
 //! 파일 감지 규칙 등 호스트 타입이 필요한 추가 검증은 plugin_bridge::manifest_validate에서 한다.
 
 pub mod caller_context;
-pub mod gates;
 pub mod host_actions;
+pub mod host_version;
+pub mod kind_capabilities;
 pub mod package;
+pub mod popup;
 pub mod remote_attach;
 mod settings_groups;
+pub mod settings_rule;
 pub mod types;
 pub mod validate;
 pub mod validators;
 
 #[cfg(test)]
+mod hyphen_values_tests;
+#[cfg(test)]
+mod min_tasty_version_tests;
+#[cfg(test)]
+mod settings_conform_tests;
+#[cfg(test)]
+mod settings_relation_tests;
+#[cfg(test)]
 mod tests;
 
 pub use caller_context::{CallerContextDecl, CallerIdFormat, CallerPathEnvDecl};
-pub use gates::{ContributesGate, GateToken};
 pub use host_actions::{INHERITABLE_HOST_ACTIONS, is_inheritable};
+pub use host_version::{
+    TastyVersionTooOld, VersionShortfall, check_min_tasty_version_source, host_tasty_version,
+    set_host_tasty_version,
+};
+pub use kind_capabilities::SurfaceKindCapabilityDecl;
 pub use package::PluginPackage;
+/// Runtime plugin UI declarations share the same local id grammar.
+pub fn is_valid_banner_id(id: &str) -> bool {
+    validators::is_valid_tool_id(id)
+}
+
+pub use popup::{DEFAULT_POPUP_SIZE, PopupLayout, is_valid_popup_id, validate_popup_decl};
 pub use remote_attach::RemoteAttachDecl;
+pub use settings_rule::{
+    ConformedSetting, DeclaredNumber, IntegerRule, NumberRule, NumberVerdict, RelationMismatch,
+    SettingValue, TypedInteger, conform_pages, judge_relations, keep_integer_chars,
+};
 pub use types::{
-    AutoWaitDecl, BannerContribute, BannerRendering, BannerScopeDecl, BannerSizeHint,
-    BannerTrigger, BindingMode, CliArg, CliArgGroup, CliArgType, CliCommandDecl, CliSubcommandDecl,
-    CommandDecl, CommandScope, CompletionStrategyDecl, Contributes, Entry, EnvValuePrefixDecl,
-    EventEmittedDecl, EventHookDecl, EventStability, ExtendsDecl, HOOK_TIMEOUT_MS_MAX,
-    HOST_API_VERSION, HookEventDecl, HookMode, IpcHookDecl, IpcNamespaceDecl, MANIFEST_VERSION,
-    Manifest, MenuItemDecl, Permission, PollingDecl, PopupAnchor, PopupContribute, PopupRendering,
-    PopupScopeDecl, PopupSizeHint, PopupTrigger, PresetFieldDecl, PresetFieldInputType,
-    SelectOptionDecl, SettingsCategory, SettingsEntry, SettingsItemDecl, SettingsPageContribute,
-    StripInheritedEnvDecl, SurfaceKindDecl, SurfaceKindRendering, ToolAction, ToolContribute,
-    WEBVIEW_COLOR_SCHEMES, WEBVIEW_ZOOM_MAX, WEBVIEW_ZOOM_MIN, WebViewDefaultsDecl,
-    WindowContribute, WindowSizeHint,
+    AutoWaitDecl, BindingMode, CliArg, CliArgGroup, CliArgType, CliCommandDecl, CliOutputDecl,
+    CliSubcommandDecl, CommandDecl, CommandScope, CompletionStrategyDecl, Contributes, Entry,
+    EnvValuePrefixDecl, EventEmittedDecl, EventHookDecl, EventStability, ExtendsDecl,
+    HOOK_TIMEOUT_MS_MAX, HOST_API_VERSION, HookEventDecl, HookMode, IpcHookDecl, IpcNamespaceDecl,
+    MANIFEST_VERSION, Manifest, MenuItemDecl, Permission, PollingDecl, PopupAnchor,
+    PopupContribute, PopupRendering, PopupScopeDecl, PopupSizeHint, PresetFieldDecl,
+    PresetFieldInputType, SelectOptionDecl, SettingsCategory, SettingsConditionDecl, SettingsEntry,
+    SettingsItemDecl, SettingsPageContribute, SettingsRuleDecl, StripInheritedEnvDecl,
+    SurfaceKindDecl, SurfaceKindRendering, ToolAction, ToolContribute, WEBVIEW_COLOR_SCHEMES,
+    WEBVIEW_ZOOM_MAX, WEBVIEW_ZOOM_MIN, WebViewDefaultsDecl, WindowContribute, WindowSizeHint,
 };

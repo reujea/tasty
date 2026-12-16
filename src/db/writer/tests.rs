@@ -53,44 +53,46 @@ fn release(clock: &ManualClock) {
 /// `kind`의 확정 revision이 `target`이 될 때까지 결과를 거둔다.
 fn settle_to(f: &mut Fixture, kind: &str, target: u64) {
     let deadline = Instant::now() + WAIT;
-    while f.shared.recent.revisions(kind).committed < target {
-        assert!(
-            Instant::now() < deadline,
-            "{kind} never reached revision {target}"
-        );
-        f.parts.poll();
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    // 원래 순서는 읽기 → 기한 검사 → 거두기 → 쉼이다. 거두기는 검사를 통과한 뒤에만 돌리고,
+    // 기한 뒤 관측 읽기에서는 끝난 결과만 거둔 뒤 한 번 더 읽는다.
+    let mut started = false;
+    assert!(
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::ZERO, |last| {
+            if last || std::mem::replace(&mut started, true) {
+                f.parts.poll();
+                if !last {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            f.shared.recent.revisions(kind).committed >= target
+        }),
+        "{kind} never reached revision {target}"
+    );
 }
 
 /// 쓰기 결과가 모두 거둬질 때까지 기다린다(성공 여부와 무관).
 fn settle_all(f: &mut Fixture) {
     let deadline = Instant::now() + WAIT;
-    loop {
-        f.parts.poll();
-        if f.shared.recent.pending() == 0 {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "recent results were never reaped"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    assert!(
+        tasty_utils::test_wait::holds_by_every(deadline, Duration::from_millis(1), |_| {
+            f.parts.poll();
+            f.shared.recent.pending() == 0
+        }),
+        "recent results were never reaped"
+    );
 }
 
 fn wait(receipt: &TutorialReceipt) -> Result<Reply, String> {
     let deadline = Instant::now() + WAIT;
-    loop {
-        if let Some(result) = receipt.try_take() {
-            return result;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "tutorial receipt never completed"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    let mut taken = None;
+    assert!(
+        tasty_utils::test_wait::holds_by(deadline, || {
+            taken = receipt.try_take();
+            taken.is_some()
+        }),
+        "tutorial receipt never completed"
+    );
+    taken.expect("the wait held")
 }
 
 fn saved(result: Result<Reply, String>) -> (Record, bool) {
@@ -102,10 +104,10 @@ fn saved(result: Result<Reply, String>) -> (Record, bool) {
 
 fn shutdown(f: &mut Fixture) {
     let deadline = Instant::now() + WAIT;
-    while f.parts.poll_shutdown() != 0 {
-        assert!(Instant::now() < deadline, "state writer did not join");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    assert!(
+        tasty_utils::test_wait::holds_by(deadline, || f.parts.poll_shutdown() == 0),
+        "state writer did not join"
+    );
 }
 
 /// 디스크의 행을 저장한 목록 순서(순서 정보가 없으면 최신순)로 읽는다. writer가 살아 있어도 된다.
@@ -157,7 +159,7 @@ fn save(
         StateRequest::TutorialSave {
             owner: owner.clone(),
             save: Save {
-                topic,
+                topic: topic.into(),
                 revision: 1,
                 step,
                 completed,
@@ -173,7 +175,7 @@ fn load(queue: &StateQueue, owner: &Arc<()>, topics: &[&'static str]) -> Tutoria
         queue,
         StateRequest::TutorialLoad {
             owner: owner.clone(),
-            topics: topics.iter().map(|t| (*t, 1)).collect(),
+            topics: topics.iter().map(|t| ((*t).into(), 1)).collect(),
         },
     )
     .unwrap()
@@ -253,10 +255,10 @@ fn entries(list: &[(&str, i64)]) -> Vec<Entry> {
 
 fn stop(mut parts: StateWriterParts) {
     let deadline = Instant::now() + WAIT;
-    while parts.poll_shutdown() != 0 {
-        assert!(Instant::now() < deadline, "state writer did not join");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    assert!(
+        tasty_utils::test_wait::holds_by(deadline, || parts.poll_shutdown() == 0),
+        "state writer did not join"
+    );
 }
 
 /// 같은 초에 연 항목을 저장·재실행·순서 변경·추가로 여러 번 돌려도 목록 순서가 그대로이다. 디스크에는
@@ -302,11 +304,21 @@ fn reopening_many_times_keeps_the_order_and_the_open_times() {
         recent.add("markdown", opened.clone());
         let after = wall_secs();
         let deadline = Instant::now() + WAIT;
-        while shared.recent.revisions("markdown").committed < 1 {
-            assert!(Instant::now() < deadline, "round {round} never committed");
-            parts.poll();
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        // 원래 순서는 읽기 → 기한 검사 → 거두기 → 쉼이다. 거두기는 검사를 통과한 뒤에만 돌리고,
+        // 기한 뒤 관측 읽기에서는 끝난 결과만 거둔 뒤 한 번 더 읽는다.
+        let mut started = false;
+        assert!(
+            tasty_utils::test_wait::holds_by_every(deadline, Duration::ZERO, |last| {
+                if last || std::mem::replace(&mut started, true) {
+                    parts.poll();
+                    if !last {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                shared.recent.revisions("markdown").committed >= 1
+            }),
+            "round {round} never committed"
+        );
         expected = recent.get("markdown");
         let on_disk: std::collections::HashMap<String, i64> =
             disk(&path, "markdown").into_iter().collect();
@@ -538,7 +550,7 @@ fn a_commit_that_fails_is_not_reported_as_saved() {
         .submit(StateRequest::TutorialSave {
             owner: owner.clone(),
             save: Save {
-                topic: "basics",
+                topic: "basics".into(),
                 revision: 1,
                 step: "one",
                 completed: false,
@@ -599,7 +611,7 @@ fn lock_contention_maps_to_busy_with_nothing_written() {
     let request = || StateRequest::TutorialSave {
         owner: owner.clone(),
         save: Save {
-            topic: "basics",
+            topic: "basics".into(),
             revision: 1,
             step: "one",
             completed: false,
@@ -748,7 +760,7 @@ fn a_full_queue_refuses_without_losing_the_visible_list_and_reaping_frees_the_bu
             &f.shared.queue,
             StateRequest::TutorialLoad {
                 owner: Arc::new(()),
-                topics: vec![("basics", 1)],
+                topics: vec![("basics".into(), 1)],
             }
         ),
         Err(SubmitError::Saturated { .. })
@@ -790,7 +802,7 @@ fn shutdown_drains_accepted_saves_and_refuses_later_ones() {
             &f.shared.queue,
             StateRequest::TutorialLoad {
                 owner,
-                topics: vec![("basics", 1)],
+                topics: vec![("basics".into(), 1)],
             }
         ),
         Err(SubmitError::Closed)

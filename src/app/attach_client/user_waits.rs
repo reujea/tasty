@@ -1,7 +1,6 @@
 //! User request admission and observable waits. View-only; never journals a preview.
 use super::forward::find_mirror_session_and_remote_id;
 use crate::app::App;
-use crate::app::attach_client::GIT_VIEWER_PLUGIN_ID;
 use crate::ipc::stream::StructuralOp;
 use crate::runtime::engine_session::EngineId;
 use crate::state::attach_pending::waits::{Wait, WaitKind};
@@ -45,6 +44,7 @@ impl App {
     }
     pub(crate) fn sync_attach_waits(&mut self) {
         use crate::view::ui::View as _;
+        self.settle_attach_copies();
         let (waits, epochs): (HashMap<_, _>, HashMap<_, _>) = self
             .remote
             .sessions
@@ -71,15 +71,21 @@ impl App {
                 )
             })
             .unzip();
+        // 대기는 요청한 plugin의 popup에만 걸었으므로 열린 popup인지만 본다.
         let git_consumers: std::collections::HashSet<_> = self
             .plugin_manager
             .as_ref()
             .into_iter()
             .flat_map(|manager| manager.popup_instances())
-            .filter(|(_, instance)| instance.plugin_id == GIT_VIEWER_PLUGIN_ID)
             .map(|(id, _)| id)
             .collect();
-        for (_, main, engine) in self.engines_mut().window_pairs() {
+        let copies = &self.attach_copies;
+        for (_, main, engine) in crate::app::window_access::engines_mut!(self).window_pairs() {
+            let copy_waits = Self::attach_copy_waits(copies, &engine);
+            if main.state.attach_copy_waits != copy_waits {
+                main.state.attach_copy_waits = copy_waits;
+                main.mark_dirty();
+            }
             let mut waits = waits.clone();
             main.state.attach_pending.queries.retain(|query| {
                 query.epoch.is_active()
@@ -109,15 +115,18 @@ impl App {
                         .push(Wait::new(WaitKind::Folder, since));
                 }
             }
-            if let Some(picker) = &main.state.dialogs.file_picker
-                && let Some(workspace) = picker.mirror_ws_id
-                && waits.contains_key(&workspace)
-                && let crate::state::FpLoadState::Loading { sent_at, .. } = picker.load
+            for (_, picker) in
+                crate::adapters::ui::popup::file_picker::instances::open_pickers(&main.state)
             {
-                waits
-                    .entry(workspace)
-                    .or_default()
-                    .push(Wait::new(WaitKind::Folder, sent_at));
+                if let Some(workspace) = picker.mirror_ws_id
+                    && waits.contains_key(&workspace)
+                    && let crate::state::FpLoadState::Loading { sent_at, .. } = picker.load
+                {
+                    waits
+                        .entry(workspace)
+                        .or_default()
+                        .push(Wait::new(WaitKind::Folder, sent_at));
+                }
             }
             for (workspace, times) in &mut waits {
                 if let Some(began) = epochs.get(workspace) {

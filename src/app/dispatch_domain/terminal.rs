@@ -37,6 +37,9 @@ impl App {
                     body,
                     source: "host".to_string(),
                     merge: crate::app::command::NotificationMerge::Coalesce,
+                    terminal_event: true,
+                    belonging: crate::app::command::NotificationBelonging::Workspace,
+                    sound: true,
                 }
                 .from_system(),
             );
@@ -63,6 +66,27 @@ impl App {
         else {
             return;
         };
+        // 터미널 벨 소리는 알림과 별개다. 이 BEL을 받은 창이 OS 포커스를 가졌고 그 창에서 키 입력을 받는 터미널이
+        // 이 surface일 때만 낸다(키를 가진 팝업 뒤의 선택 터미널은 아니다). 첫 포커스 사건 전의 창 상태 값 대신 창에 직접 묻는다.
+        let window_focused = dirty_main
+            .as_ref()
+            .is_some_and(|base| base.winit.has_focus());
+        // 설정 창 열기 요청이 걸려 있으면 키는 그 요청에서 끝나므로 키를 받는 터미널이 없다.
+        let key_terminal = {
+            let core = engine.read();
+            match state.focus_node(&core) {
+                crate::state::focus_node::FocusNode::SettingsRequest => None,
+                _ => state.key_focus_surface(&core),
+            }
+        };
+        if bell_sound_due(
+            engine.runtime.settings.general.bell_sound,
+            window_focused,
+            key_terminal,
+            surface_id,
+        ) {
+            self.services.sound_player().play();
+        }
         // 사용자가 등록한 Bell 훅은 알림·벨 표시 설정을 꺼도 실행한다.
         if engine.runtime.settings.notification.enabled
             && engine.runtime.settings.general.bell_notification
@@ -84,6 +108,9 @@ impl App {
                     body: String::new(),
                     source: "host".to_string(),
                     merge: crate::app::command::NotificationMerge::Coalesce,
+                    terminal_event: true,
+                    belonging: crate::app::command::NotificationBelonging::Workspace,
+                    sound: false,
                 }
                 .from_system(),
             );
@@ -232,7 +259,7 @@ impl App {
     ) {
         let Some(DispatchCtx {
             state,
-            engine: _,
+            engine,
             view: dirty_main,
             ..
         }) = engines_mut!(self).resolve(source.engine())
@@ -242,9 +269,15 @@ impl App {
         if !state.take_first_shell_integration_hint(surface_id) {
             return;
         }
-        state
-            .banners
-            .push(shell_integration_hint_banner(surface_id));
+        state.banners.push_from(
+            engine
+                .live
+                .shell_origins
+                .get(&surface_id)
+                .copied()
+                .unwrap_or_default(),
+            shell_integration_hint_banner(surface_id),
+        );
         if let Some(base) = dirty_main {
             base.state.dirty = true;
         }
@@ -257,20 +290,23 @@ impl App {
         surface_id: u32,
         result: Result<(), crate::clipboard::error::ClipboardError>,
     ) {
+        // attach mirror가 진행 표시하던 원격 복사라면 가장 오래된 건이 이 결과로 끝난다.
+        let attach = self.attach_copies.settle_write(surface_id);
         let Some(DispatchCtx {
             state,
-            engine: _,
+            engine,
             view: _,
             ..
         }) = engines_mut!(self).resolve(source.engine())
         else {
             return;
         };
+        let scope = Self::copy_result_scope(attach, state, engine.core, surface_id);
         state.clipboard_copy_feedback(
             result,
-            "toast.copied_osc52",
+            crate::clipboard::copy::CopyToast::CopiedOsc52,
             Vec::new(),
-            crate::adapters::ui::ToastScope::Surface(surface_id),
+            scope,
         );
     }
 
@@ -311,6 +347,17 @@ fn shell_integration_hint_banner(surface_id: u32) -> crate::adapters::ui::Banner
     )
 }
 
+/// 터미널 벨 소리를 낼지. 설정이 켜져 있고, BEL을 받은 창이 OS 포커스를 가졌고, 그 창에서 키 입력을
+/// 받는 터미널이 BEL을 낸 surface일 때만이다. 알림 설정과 무관하다.
+fn bell_sound_due(
+    enabled: bool,
+    window_focused: bool,
+    focused_surface: Option<u32>,
+    surface_id: u32,
+) -> bool {
+    enabled && window_focused && focused_surface == Some(surface_id)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::adapters::ui::BannerScope;
@@ -323,5 +370,23 @@ mod tests {
         assert_eq!(banner.scope, BannerScope::Surface(7));
         assert_eq!(banner.ttl_ms, Some(10_000.0));
         assert_eq!(banner.remaining_ms, 10_000.0);
+    }
+
+    #[test]
+    fn only_the_focused_terminal_of_a_focused_window_rings() {
+        assert!(super::bell_sound_due(true, true, Some(7), 7));
+        assert!(
+            !super::bell_sound_due(true, true, Some(3), 7),
+            "다른 터미널이 포커스"
+        );
+        assert!(
+            !super::bell_sound_due(true, true, None, 7),
+            "포커스 터미널 없음"
+        );
+        assert!(
+            !super::bell_sound_due(true, false, Some(7), 7),
+            "창이 비활성"
+        );
+        assert!(!super::bell_sound_due(false, true, Some(7), 7), "설정 끔");
     }
 }

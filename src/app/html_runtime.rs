@@ -41,9 +41,7 @@ impl NativeWebviewBinding {
             };
             if !session.is_current() {
                 let frozen = engine
-                    .runtime
-                    .surfaces
-                    .get(&self.surface)
+                    .surface_object(self.surface)
                     .and_then(|surface| surface.as_any().downcast_ref::<RemoteSurface>())
                     .is_some_and(|remote| {
                         remote
@@ -69,9 +67,7 @@ impl NativeWebviewBinding {
     ) -> bool {
         self.target.current(engine)
             && engine
-                .runtime
-                .surfaces
-                .get(&self.surface)
+                .surface_object(self.surface)
                 .and_then(|surface| surface.as_any().downcast_ref::<RemoteSurface>())
                 .is_some_and(|remote| {
                     Arc::downgrade(&remote.webview_url).ptr_eq(&self.source)
@@ -272,7 +268,7 @@ mod tests {
     #[test]
     fn native_entry_binding_retires_when_only_the_mirror_body_owner_changes() {
         let (_state, mut session) = crate::state::tests::test_state();
-        let engine = session.borrow_mut();
+        let mut engine = session.borrow_mut();
         let sid = engine.workspace_at(0).unwrap().all_surface_ids()[0];
         let (sender, _frames) = tasty_remote::connection::channel();
         let mirror = || {
@@ -282,15 +278,19 @@ mod tests {
                 sender.epoch(),
             )))
         };
-        let mut remote = RemoteSurface::new(sid, "html", "com.tasty.html".into(), "html".into());
+        let mut remote = RemoteSurface::new(sid, "html", "com.tasty.html".into(), "html".into())
+            .with_capabilities(
+                crate::runtime::surface_registry::KindCapabilities::undeclared(
+                    "html",
+                    "com.tasty.html",
+                ),
+            );
         remote.html_mirror = Some(mirror());
-        engine.runtime.surfaces.insert(sid, Box::new(remote));
+        engine.install_surface_object(sid, Box::new(remote));
         let binding = NativeWebviewBinding::capture(&engine.as_ref(), sid).unwrap();
         assert!(binding.current(&engine.as_ref()));
         let remote = engine
-            .runtime
-            .surfaces
-            .get_mut(&sid)
+            .surface_object_mut(sid)
             .unwrap()
             .as_any_mut()
             .downcast_mut::<RemoteSurface>()

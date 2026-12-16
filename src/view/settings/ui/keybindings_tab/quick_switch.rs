@@ -178,7 +178,7 @@ fn bare_display_label(target: BareTarget) -> String {
             t("settings.keybindings.category_switch_prev_label").to_string()
         }
     };
-    raw.trim_end_matches(':').trim().to_string()
+    crate::i18n::command_label(&raw)
 }
 
 /// 모든 quick-switch bare 타겟 목록(슬롯 간 중복 검사용 — 탭·워크스페이스·카테고리 교차 포함).
@@ -478,12 +478,8 @@ fn consume_capture(
             };
             if let Some((cf, ci)) = keybindings.find_conflict("", &combo) {
                 // 일반 액션과 충돌.
-                let label = KeybindingSettings::label_key_for(cf)
-                    .map(t)
-                    .unwrap_or(cf)
-                    .trim_end_matches(':')
-                    .trim()
-                    .to_string();
+                let raw = KeybindingSettings::label_key_for(cf).map(t).unwrap_or(cf);
+                let label = crate::i18n::command_label(raw);
                 *pending_binding = Some(PendingBinding {
                     target_field: String::new(),
                     target_idx: 0,

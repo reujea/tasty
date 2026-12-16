@@ -51,8 +51,13 @@ pub(crate) struct Lost {
 }
 
 impl Lost {
+    /// 호스트 글자가 비면(프로필 이름이 없는 attach) 자리표시 없는 제목이다.
     pub(super) fn title(&self) -> String {
-        crate::i18n::t_fmt("explorer.remote.lost_title", &self.host)
+        if self.host.is_empty() {
+            crate::i18n::t("explorer.remote.lost_title_no_host").to_string()
+        } else {
+            crate::i18n::t_fmt("explorer.remote.lost_title", &self.host)
+        }
     }
     pub(super) fn body(&self) -> String {
         crate::i18n::t_fmt("explorer.remote.lost_body", crate::i18n::t(self.verb))
@@ -259,7 +264,7 @@ impl super::ExplorerFiles {
             seen: Default::default(),
             cancel_sent: false,
             result: None,
-            host: sess.state.remote_label.clone(),
+            host: sess.state.host_text(),
             verb,
         });
         Ok(())
@@ -345,10 +350,7 @@ impl crate::app::App {
             .filter(|s| {
                 s.transport.explorer_write
                     && s.state.phase == tasty_remote::client_session::SessionState::Connected
-                    && !s
-                        .transport
-                        .disconnected
-                        .load(std::sync::atomic::Ordering::Acquire)
+                    && !s.transport.end.is_ending()
             })
             .map(|s| s.state.local_workspace)
             .collect();
@@ -360,14 +362,11 @@ impl crate::app::App {
             .map(|s| {
                 let connected = s.state.phase
                     == tasty_remote::client_session::SessionState::Connected
-                    && !s
-                        .transport
-                        .disconnected
-                        .load(std::sync::atomic::Ordering::Acquire);
+                    && !s.transport.end.is_ending();
                 (
                     s.state.local_workspace,
                     crate::remote::state::ExplorerRemoteHost {
-                        label: s.state.remote_label.clone(),
+                        label: s.state.host_text(),
                         needs_update: connected && !s.transport.explorer_write,
                     },
                 )

@@ -48,38 +48,24 @@ pub fn handle_navigate(
         None,
         None,
     ) {
-        crate::file::dispatch::FileDispatchOrigin::PluginUnverified
+        crate::file::dispatch::FileDispatchOrigin::Agent
             if picked_by_user(caller, req.picker_request_id, &req.path) =>
         {
             crate::file::dispatch::FileDispatchOrigin::User
         }
         origin => origin,
     };
-    let intent = crate::intent::Intent::ConvertSurface {
-        surface_id: req.surface_id,
-        target: crate::intent::ConvertTarget::Kind {
-            cwd: None,
-            kind: "markdown".to_string(),
-            params: json!({ "file": req.path }),
-        },
+    let target = crate::intent::ConvertTarget::Kind {
+        cwd: None,
+        kind: "markdown".to_string(),
+        params: json!({ "file": req.path }),
     };
     let run = crate::request_runs::begin(
         "markdown.navigate",
         crate::request_runs::reader_of(caller),
         json!({ "path": req.path, "surface_id": req.surface_id }),
     );
-    out.push(
-        match origin {
-            crate::file::dispatch::FileDispatchOrigin::User => {
-                intent.from_user_menu("plugin_popup")
-            }
-            crate::file::dispatch::FileDispatchOrigin::Agent
-            | crate::file::dispatch::FileDispatchOrigin::PluginUnverified => {
-                intent.from_agent_ipc()
-            }
-        }
-        .with_completion(Some(run)),
-    );
+    out.convert(req.surface_id, target, origin, run);
     JsonRpcResponse::success(id, json!({ "accepted": true, "run": run }))
 }
 
@@ -117,7 +103,6 @@ mod tests {
     fn plugin_caller(plugin_id: &str) -> CallerContext {
         CallerContext::Plugin {
             plugin_id: plugin_id.to_string(),
-            permissions: std::sync::Arc::new(std::collections::HashSet::new()),
         }
     }
 
@@ -149,7 +134,7 @@ mod tests {
             p.extend(e.clone());
         }
         let mut out = crate::ipc::window_port::IntentOutbox::default();
-        let mut scope = crate::ipc::request_scope::RequestScope::capture(&mut state, &engine, None);
+        let mut scope = crate::ipc::request_scope::RequestScope::capture(&state, &engine, None);
         let resp = handle_navigate(
             &mut out,
             &mut scope,
@@ -267,6 +252,7 @@ mod tests {
             plugin_id: PLUGIN.to_string(),
             request_id,
             owner_popup_instance: None,
+            origin_surface_id: None,
         };
         let deliver = |request_id, result| {
             super::super::file_picker::deliver_result(

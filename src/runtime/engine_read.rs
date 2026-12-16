@@ -21,6 +21,8 @@ pub(crate) struct EngineRead<'a> {
     pub(crate) live: &'a LiveDomainState,
     pub(crate) settings: &'a crate::settings::Settings,
     pub(crate) terminals: TerminalRead<'a>,
+    /// engine의 미배치 mirror 보관(`EngineRuntime::unplaced_mirror_objects`). 객체 조회가 잎 칸 다음에 본다.
+    unplaced_mirror_objects: &'a [Box<dyn crate::model::Surface>],
     pub(crate) surface_registry: super::kind_catalog::KindCatalog,
     #[cfg(feature = "gui")]
     pub(crate) file_handler: HandlerCatalog<'a>,
@@ -35,16 +37,28 @@ pub(crate) struct EngineRead<'a> {
     #[cfg(feature = "gui")]
     explorer_hosts: &'a HashMap<u32, crate::remote::state::ExplorerRemoteHost>,
     #[cfg(feature = "gui")]
+    mirror_workspace_ids: &'a HashMap<u32, u32>,
+    #[cfg(feature = "gui")]
+    mirror_locations: &'a HashMap<u32, crate::remote::state::MirrorLocation>,
+    /// 저장된 원격 행의 연결 상태 이름(`workspace.list`의 `remote_state`와 같은 값).
+    #[cfg(feature = "gui")]
+    row_states: &'a HashMap<u32, &'static str>,
+    #[cfg(feature = "gui")]
+    row_views: &'a HashMap<u32, crate::remote::state::RowView>,
+    #[cfg(feature = "gui")]
     mirror_capture_pastes: &'a HashMap<u32, crate::remote::state::MirrorCapturePaste>,
-    surfaces: &'a HashMap<u32, Box<dyn Surface>>,
     mirror_cwd: &'a HashMap<u32, crate::core::state::RemoteCwd>,
     #[cfg(feature = "gui")]
     html_entry_hosts: &'a HashSet<u32>,
     mirror_busy: &'a HashSet<u32>,
     #[cfg(feature = "gui")]
+    mirror_foreground: &'a crate::core::state::MirrorForegrounds,
+    #[cfg(feature = "gui")]
     readonly: &'a HashMap<u32, tasty_terminal::Terminal>,
     #[cfg(feature = "gui")]
-    dag_source: super::dag_query::DagSource<'a>,
+    child_registry: &'a super::child_terminal::ChildTerminalRegistry,
+    #[cfg(feature = "gui")]
+    workflow_source: super::workflow_query::WorkflowSource<'a>,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct TerminalRead<'a>(&'a TerminalStore);
@@ -88,6 +102,7 @@ impl<'a> EngineRef<'a> {
             live: self.live,
             settings: &self.runtime.settings,
             terminals: TerminalRead(&self.runtime.terminals),
+            unplaced_mirror_objects: &self.runtime.unplaced_mirror_objects,
             surface_registry: super::kind_catalog::KindCatalog::new(
                 self.runtime.surface_registry.clone(),
             ),
@@ -104,27 +119,141 @@ impl<'a> EngineRef<'a> {
             #[cfg(feature = "gui")]
             explorer_hosts: &self.remote.explorer_hosts,
             #[cfg(feature = "gui")]
+            mirror_workspace_ids: &self.remote.mirror_workspace_ids,
+            #[cfg(feature = "gui")]
+            mirror_locations: &self.remote.mirror_locations,
+            #[cfg(feature = "gui")]
+            row_states: &self.remote.row_states,
+            #[cfg(feature = "gui")]
+            row_views: &self.remote.row_views,
+            #[cfg(feature = "gui")]
             mirror_capture_pastes: &self.remote.mirror_capture_pastes,
-            surfaces: &self.runtime.surfaces,
             mirror_cwd: &self.remote.mirror_surface_cwd,
             #[cfg(feature = "gui")]
             html_entry_hosts: &self.remote.html_entry_hosts,
             mirror_busy: &self.remote.mirror_busy_surfaces,
             #[cfg(feature = "gui")]
+            mirror_foreground: &self.remote.mirror_foreground,
+            #[cfg(feature = "gui")]
             readonly: &self.runtime.readonly_views,
             #[cfg(feature = "gui")]
-            dag_source: self.runtime.dag_reads.source(self.journal_binding),
+            child_registry: &self.runtime.child_terminals,
+            #[cfg(feature = "gui")]
+            workflow_source: self.runtime.workflow_reads.source(self.journal_binding),
         }
     }
 }
 #[cfg(feature = "gui")]
 impl EngineRead<'_> {
+    pub(crate) fn graph_relations(&self) -> super::child_terminal::Relations {
+        self.child_registry.relations()
+    }
+
+    pub(crate) fn child_evidence(
+        &self,
+        id: u32,
+    ) -> (
+        crate::core::state::child_liveness::ChildLiveness,
+        Option<u64>,
+    ) {
+        use crate::core::state::child_liveness::{ChildObservation, derive_child_state};
+        let observation = ChildObservation {
+            surface_live: self.find_surface_by_id(id).is_some(),
+            pty_ready: self.terminals.contains(id),
+            busy: self.is_surface_busy(id),
+            foreground_is_shell: self
+                .foreground_name(id)
+                .map(tasty_terminal::foreground_process::is_known_shell_name),
+            output_silence: self
+                .find_terminal_by_id(id)
+                .map(|t| t.silence_since().elapsed()),
+            hook_silence: self
+                .child_registry
+                .hook_silence(id, super::child_terminal::now_epoch_ms()),
+        };
+        (
+            derive_child_state(self.child_registry.state_of(id), &observation),
+            self.child_registry.last_state_report_at(id),
+        )
+    }
+
     /// surface 가 든 mirror workspace 의 로컬 ID. 로컬 surface 거나 찾지 못하면 None.
     pub(crate) fn mirror_workspace_of(&self, surface_id: u32) -> Option<u32> {
         let (idx, _) = self.find_workspace_index_for_surface(surface_id)?;
         self.workspace_at(idx)
             .filter(|ws| ws.mirror)
             .map(|ws| ws.id)
+    }
+
+    /// 저장된 원격 행의 연결 상태. 아직 상태가 실리지 않은 행은 연결 전으로 본다.
+    pub(crate) fn remote_row_state(&self, workspace_id: u32) -> tasty_ui_widgets::RemoteRowState {
+        use tasty_ui_widgets::RemoteRowState as S;
+        match self.row_states.get(&workspace_id).copied() {
+            Some("connected") => S::Connected,
+            Some("connecting") => S::Connecting,
+            Some("reconnecting") => S::Reconnecting,
+            Some("disconnected") => S::Disconnected,
+            _ => S::NotConnected,
+        }
+    }
+
+    /// 저장된 원격 행의 사용자 끊음·다른 곳에서 닫힘·시도 시작 시각. 저장 행이 아니면 기본값이다.
+    pub(crate) fn remote_row_view(&self, workspace_id: u32) -> crate::remote::state::RowView {
+        self.row_views
+            .get(&workspace_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// surface 가 든 mirror workspace 의 원격 위치. 로컬 surface 이거나 연결 정보가 없으면 None.
+    pub(crate) fn mirror_location_of(
+        &self,
+        surface_id: u32,
+    ) -> Option<&crate::remote::state::MirrorLocation> {
+        self.mirror_workspace_of(surface_id)
+            .and_then(|ws| self.mirror_location_in(ws))
+    }
+
+    /// 명시된 원격 대상은 같은 프로필의 유일한 mirror로만 옮긴다. 프로필이 없으면 자기 연결만 안다.
+    #[cfg(feature = "gui")]
+    pub(crate) fn graph_mirror_target(&self, origin: u32, remote: u32) -> Option<u32> {
+        if self.mirror_workspace_ids.get(&origin) == Some(&remote) {
+            return Some(origin);
+        }
+        let profile = &self.mirror_locations.get(&origin)?.host;
+        if profile.is_empty() {
+            return None;
+        }
+        let mut matches = self
+            .mirror_workspace_ids
+            .iter()
+            .filter_map(|(&local, &server)| {
+                (server == remote
+                    && self
+                        .mirror_locations
+                        .get(&local)
+                        .is_some_and(|loc| loc.host == *profile))
+                .then_some(local)
+            });
+        let only = matches.next()?;
+        matches.next().is_none().then_some(only)
+    }
+
+    /// mirror workspace 의 원격 위치. 연결 정보가 없으면 None.
+    pub(crate) fn mirror_location_in(
+        &self,
+        workspace_id: u32,
+    ) -> Option<&crate::remote::state::MirrorLocation> {
+        self.mirror_locations.get(&workspace_id)
+    }
+
+    /// 원격 위치 표시(링크 툴팁, 원격 picker·다운로드 대화상자 경로 줄 앞 표지)의 호스트 글자
+    /// ([원격 위치 표시](../../docs/features/remote-attach/index.md#원격-위치-표시)).
+    /// 연결 정보가 아직 없으면 빈 글자이고 화면은 `Remote` 낱말을 쓴다.
+    pub(crate) fn mirror_host_text(&self, surface_id: u32) -> String {
+        self.mirror_location_of(surface_id)
+            .map(|location| location.host.clone())
+            .unwrap_or_default()
     }
 
     /// 이 mirror workspace에 아직 붙여넣을 수 있는 스크린샷 기록.
@@ -172,8 +301,8 @@ impl<'a> EngineRead<'a> {
         sid: u32,
     ) -> Option<crate::runtime::html_receive::ReceiveSnapshot> {
         let remote = self
-            .surfaces
-            .get(&sid)?
+            .core
+            .leaf_object(sid)?
             .as_any()
             .downcast_ref::<crate::plugin_bridge::remote_surface::RemoteSurface>()?;
         let target = crate::runtime::surface_binding::SurfaceBinding::capture(self, sid)?;
@@ -185,11 +314,11 @@ impl<'a> EngineRead<'a> {
         sid: u32,
     ) -> Option<crate::runtime::html_script::HtmlSnapshot> {
         let remote = self
-            .surfaces
-            .get(&sid)?
+            .core
+            .leaf_object(sid)?
             .as_any()
             .downcast_ref::<crate::plugin_bridge::remote_surface::RemoteSurface>()?;
-        if remote.kind_static != "html" {
+        if !remote.capabilities.script_gate {
             return None;
         }
         let target = crate::runtime::surface_binding::SurfaceBinding::capture(self, sid)?;
@@ -199,10 +328,20 @@ impl<'a> EngineRead<'a> {
     pub(crate) fn as_ref(&self) -> Self {
         self.clone()
     }
+    /// A routed editor identified this concrete leaf while walking the event branch.
+    #[cfg(feature = "gui")]
+    pub(crate) fn read_surface_key(&self, key: tasty_model::NodeKey) -> Option<SurfaceRead<'a>> {
+        let index = self.core.tree_snapshot();
+        let address = index.address_of(key)?;
+        let inner = self.core.surface_at(address, key)?.object()?;
+        Some(SurfaceRead { inner })
+    }
     pub(crate) fn find_surface_by_id(&self, id: u32) -> Option<SurfaceRead<'a>> {
-        self.surfaces.get(&id).map(|surface| SurfaceRead {
-            inner: surface.as_ref(),
-        })
+        let unplaced = self.unplaced_mirror_objects;
+        self.core
+            .leaf_object(id)
+            .or_else(|| super::surface_objects::unplaced_object(unplaced, id))
+            .map(|surface| SurfaceRead { inner: surface })
     }
     #[cfg(feature = "gui")]
     pub(crate) fn find_terminal_by_id(&self, id: u32) -> Option<&'a tasty_terminal::Terminal> {
@@ -264,9 +403,21 @@ impl<'a> EngineRead<'a> {
     pub(crate) fn busy_count(&self, ids: &[u32]) -> usize {
         ids.iter().filter(|id| self.is_surface_busy(**id)).count()
     }
+    /// 로컬 폴링 값이 없으면 원격 mirror가 받은 값을 돌려준다.
     #[cfg(feature = "gui")]
     pub(crate) fn foreground_name(&self, id: u32) -> Option<&str> {
-        self.live.foreground_names.get(&id).map(String::as_str)
+        self.live
+            .foreground_names
+            .get(&id)
+            .map(String::as_str)
+            .or_else(|| self.mirror_foreground.name(id))
+    }
+    /// mirror는 로컬 PTY가 없어 1Hz 캐시 값만 있다. 로컬은 PTY를 직접 조회한다.
+    #[cfg(feature = "gui")]
+    pub(crate) fn foreground_process_name_now(&self, id: u32) -> Option<String> {
+        self.terminals
+            .foreground_process_name(id)
+            .or_else(|| self.mirror_foreground.name(id).map(str::to_owned))
     }
     #[cfg(feature = "gui")]
     pub(crate) fn foreground_generation(&self, id: u32) -> u64 {
@@ -274,14 +425,31 @@ impl<'a> EngineRead<'a> {
             .foreground_generation
             .get(&id)
             .copied()
+            .or_else(|| self.mirror_foreground.generation(id))
             .unwrap_or(0)
     }
     pub(crate) fn is_surface_mouse_capture_disabled(&self, id: u32) -> bool {
         self.live.mouse_capture_disabled_surfaces.contains(&id)
     }
     #[cfg(feature = "gui")]
-    pub(crate) fn dag_source(&self) -> super::dag_query::DagSource<'_> {
-        self.dag_source
+    pub(crate) fn request_workflows(
+        &self,
+        workspaces: Vec<u32>,
+    ) -> super::workflow_query::WorkflowQuery {
+        let (remote, local): (Vec<_>, Vec<_>) = workspaces.into_iter().partition(|id| {
+            self.find_workspace_index_for_id(*id)
+                .and_then(|i| self.workspace_at(i))
+                .is_some_and(|ws| ws.mirror)
+        });
+        if remote.is_empty() {
+            self.workflow_source.request(local)
+        } else {
+            self.workflow_source.request_with_mirrors(local, remote)
+        }
+    }
+    #[cfg(feature = "gui")]
+    pub(crate) fn workflow_source(&self) -> super::workflow_query::WorkflowSource<'_> {
+        self.workflow_source
     }
 }
 
@@ -327,7 +495,11 @@ impl<'a> SurfaceRead<'a> {
         self.inner.as_any().downcast_ref()
     }
     #[cfg(feature = "gui")]
-    pub(crate) fn dag(&self) -> Option<&'a crate::model::DagGraphSurface> {
+    pub(crate) fn child_graph(&self) -> Option<&'a crate::model::ChildGraphSurface> {
+        self.inner.as_any().downcast_ref()
+    }
+    #[cfg(feature = "gui")]
+    pub(crate) fn workflow(&self) -> Option<&'a crate::model::WorkflowGraphSurface> {
         self.inner.as_any().downcast_ref()
     }
     #[cfg(feature = "gui")]
@@ -353,8 +525,19 @@ pub(crate) struct WebviewRead<'a> {
 }
 #[cfg(feature = "gui")]
 impl WebviewRead<'_> {
+    pub(crate) fn viewed_for_receive_notice(&self) -> bool {
+        self.inner
+            .with_html_script(|state| state.viewed_for_receive_notice())
+    }
+
+    pub(crate) fn plugin_id(&self) -> &str {
+        &self.inner.plugin_id
+    }
     pub(crate) fn kind(&self) -> &'static str {
         self.inner.kind_static
+    }
+    pub(crate) fn capabilities(&self) -> crate::runtime::surface_registry::KindCapabilities {
+        self.inner.capabilities
     }
     pub(crate) fn url(&self) -> Option<String> {
         self.inner.webview_url()
@@ -369,4 +552,44 @@ impl WebviewRead<'_> {
     pub(crate) fn nav_info(&self) -> tasty_model::WebViewNavInfo {
         self.inner.webview_nav()
     }
+}
+
+#[cfg(all(test, feature = "gui"))]
+mod tests {
+    /// 클릭 커서 이동의 셸 판정: mirror 는 로컬 PTY 가 없어 서버가 보낸 이름을 쓴다.
+    #[test]
+    fn foreground_process_name_now_falls_back_to_the_mirror_name() {
+        let (_, mut session) = crate::state::tests::test_state();
+        let mut e = session.borrow_mut();
+        assert_eq!(e.read().foreground_process_name_now(4242), None);
+        e.set_mirror_surface_foreground(4242, Some("zsh".into()));
+        assert_eq!(
+            e.read().foreground_process_name_now(4242).as_deref(),
+            Some("zsh")
+        );
+        e.set_mirror_surface_foreground(4242, None);
+        assert_eq!(e.read().foreground_process_name_now(4242), None);
+    }
+}
+
+#[cfg(all(test, feature = "gui"))]
+#[test]
+fn remote_graph_targets_never_fall_back_to_an_unrelated_workspace() {
+    let (_, mut session) = crate::state::tests::test_state();
+    let e = session.borrow_mut();
+    let location = |name: &str| crate::remote::state::MirrorLocation {
+        guess_paths: false,
+        host: name.to_owned(),
+        reconnecting: false,
+    };
+    for (local, remote, profile) in [(10, 1, "A"), (11, 2, "A"), (12, 2, "B"), (13, 4, "")] {
+        e.remote.mirror_workspace_ids.insert(local, remote);
+        e.remote.mirror_locations.insert(local, location(profile));
+    }
+    assert_eq!(e.read().graph_mirror_target(10, 2), Some(11));
+    assert_eq!(e.read().graph_mirror_target(10, 1), Some(10));
+    assert_eq!(e.read().graph_mirror_target(10, 3), None);
+    assert_eq!(e.read().graph_mirror_target(13, 2), None);
+    e.remote.mirror_locations.remove(&11);
+    assert_eq!(e.read().graph_mirror_target(10, 2), None);
 }

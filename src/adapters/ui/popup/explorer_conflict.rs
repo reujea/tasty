@@ -14,16 +14,23 @@ use crate::theme;
 
 pub(crate) const EXPLORER_CONFLICT_POPUP_ID: super::PopupId = "explorer_conflict";
 
-/// 답을 기다리는 칸. 파일 작업은 앱 전체에서 하나만 돌므로 질문하는 칸도 하나다.
-/// draw 동안에는 popup 관리자가 state 밖으로 옮겨져 있어 열린 범위를 읽을 수 없다.
-fn asking_surface(state: &MainViewState) -> Option<u32> {
-    state.explorer_views.cached_surfaces().find(|sid| {
-        state
-            .explorer_views
-            .get(*sid)
-            .and_then(|v| v.ops.running.as_ref())
-            .is_some_and(|r| r.shared.pending_ask().is_some())
-    })
+/// 질문을 띄운 칸. 인스턴스 데이터가 가진다.
+fn asking_surface(payload: &super::PopupPayload) -> Option<u32> {
+    match payload {
+        super::PopupPayload::ExplorerConflict { surface_id } => Some(*surface_id),
+        _ => None,
+    }
+}
+
+/// 충돌 질문을 그 칸에 띄우는 요청.
+pub(crate) fn open_request(surface_id: u32) -> crate::intent::OpenRequest {
+    crate::intent::OpenRequest::new(
+        EXPLORER_CONFLICT_POPUP_ID,
+        crate::model::popup_kind::PopupScope::Surface(surface_id),
+    )
+    .centered()
+    .focused()
+    .with_payload(super::PopupPayload::ExplorerConflict { surface_id })
 }
 
 /// 첫 프레임 크기. 높이는 다음 프레임부터 잰 카드 높이를 쓴다.
@@ -39,8 +46,9 @@ pub fn default_size() -> egui::Vec2 {
 pub fn sizer(
     state: &MainViewState,
     _engine: &crate::runtime::engine_read::EngineRead<'_>,
+    payload: &crate::adapters::ui::popup::PopupPayload,
 ) -> egui::Vec2 {
-    let measured = asking_surface(state)
+    let measured = asking_surface(payload)
         .and_then(|sid| state.explorer_views.get(sid))
         .map(|v| v.ops.conflict_height)
         .filter(|h| *h > 0.0);
@@ -49,8 +57,7 @@ pub fn sizer(
 }
 
 fn when(modified: Option<SystemTime>) -> Option<String> {
-    let local: chrono::DateTime<chrono::Local> = modified?.into();
-    Some(local.format("%Y-%m-%d %H:%M").to_string())
+    crate::clock::local_system_time(modified?, "%Y-%m-%d %H:%M")
 }
 
 /// 비교 줄의 값: 파일은 크기 · 수정 시각, 폴더는 항목 수.
@@ -114,13 +121,13 @@ fn texts(ask: &Ask) -> Texts {
 /// PopupDef::draw_fn entry.
 pub fn draw(
     ui: &mut egui::Ui,
-    state: &mut MainViewState,
-    _engine: &crate::runtime::engine_read::EngineRead<'_>,
+    views: &mut crate::adapters::ui::surface::explorer::view::ExplorerViewStore,
+    cx: &mut crate::adapters::ui::popup::PopupCx<'_>,
 ) -> PopupAction {
-    let Some(sid) = asking_surface(state) else {
+    let Some(sid) = asking_surface(cx.payload) else {
         return PopupAction::Close;
     };
-    let Some(view) = state.explorer_views.get_mut(sid) else {
+    let Some(view) = views.get_mut(sid) else {
         return PopupAction::Close;
     };
     let Some(shared) = view.ops.running.as_ref().map(|r| r.shared.clone()) else {
@@ -146,7 +153,10 @@ pub fn draw(
     };
     let th = theme::theme();
     let mut apply_all = view.ops.conflict_apply_all;
-    let shown = ui.scope(|ui| conflict_card(ui, &th, &props, &mut apply_all));
+    // 카드는 키를 읽지 않는다. Enter 는 이 팝업의 키 통로가 판정한다(소비하지 않아 포커스된 버튼의 Enter 는 그 버튼이
+    // 받는다). Esc 는 선언 Ignore 라 창이 받지 않는다.
+    let confirm = cx.keys.pressed(super::keys::BasicKey::Confirm);
+    let shown = ui.scope(|ui| conflict_card(ui, &th, &props, &mut apply_all, confirm));
     view.ops.conflict_height = shown.response.rect.height();
     view.ops.conflict_apply_all = apply_all;
     let Some(pick) = shown.inner else {
@@ -161,27 +171,188 @@ pub fn draw(
     PopupAction::Close
 }
 
-/// 답하지 않고 닫혔으면 남은 작업을 멈춘다. 닫힌 뒤에는 범위를 알 수 없어 작업을 가진 칸을 찾는다.
+/// 답하지 않고 닫혔으면 질문을 띄운 칸의 남은 작업을 멈춘다.
 /// 답하고 닫은 경우는 그 사이 다음 충돌이 올라왔어도 건드리지 않는다.
 pub fn on_close(
     _ctx: &egui::Context,
     state: &mut MainViewState,
     _engine: &crate::runtime::engine_read::EngineRead<'_>,
+    closed: &crate::adapters::ui::popup::ClosedPopup,
 ) {
-    for sid in state.explorer_views.cached_surfaces().collect::<Vec<_>>() {
-        let Some(view) = state.explorer_views.get_mut(sid) else {
-            continue;
+    let Some(view) =
+        asking_surface(&closed.payload).and_then(|sid| state.explorer_views.get_mut(sid))
+    else {
+        return;
+    };
+    if view.ops.running.is_none() || std::mem::take(&mut view.ops.conflict_answered) {
+        return;
+    }
+    if let Some(running) = &view.ops.running
+        && running.shared.pending_ask().is_some()
+    {
+        running.shared.answer(Answer {
+            choice: Choice::CancelRest,
+            apply_all: true,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::app::explorer_files::job::{EntryFacts, Shared, Snapshot};
+
+    /// `sid` 칸에 충돌 질문을 기다리는 작업을 둔다.
+    fn waiting(state: &mut MainViewState, sid: u32) -> Arc<Shared> {
+        let panel = crate::model::ExplorerPanel::new(sid, "/w".into());
+        state.explorer_views.get_or_init(&panel, None);
+        let shared = Arc::new(Shared::interactive(|| {}));
+        let facts = EntryFacts {
+            is_dir: false,
+            size: Some(1),
+            items: None,
+            modified: None,
         };
-        if view.ops.running.is_none() || std::mem::take(&mut view.ops.conflict_answered) {
-            continue;
-        }
-        if let Some(running) = &view.ops.running
-            && running.shared.pending_ask().is_some()
-        {
-            running.shared.answer(Answer {
+        shared.mirror(
+            &Snapshot {
+                files: None,
+                items_done: 0,
+                items_total: 1,
+                bytes_done: 0,
+                bytes_total: 1,
+                current: "a.txt".into(),
+                removing: false,
+            },
+            Some(Ask {
+                name: "a.txt".into(),
+                folder: "/w".into(),
+                existing: facts.clone(),
+                incoming: facts,
+                folder_conflict: false,
+                remaining: 0,
+            }),
+        );
+        let view = state.explorer_views.get_mut(sid).expect("explorer view");
+        view.ops.running = Some(crate::explorer_ui::view::ops::Running {
+            shared: shared.clone(),
+            kind: crate::app::explorer_files::job::OpKind::Copy,
+            dest: None,
+            total: 1,
+            in_history: false,
+        });
+        shared
+    }
+
+    /// 답하지 않고 닫은 질문은 그 질문을 띄운 칸의 남은 작업만 멈춘다.
+    #[test]
+    fn closing_an_unanswered_question_stops_only_its_own_job() {
+        let (mut state, session) = crate::state::tests::test_state();
+        let left = waiting(&mut state, 1);
+        let right = waiting(&mut state, 2);
+        let closed = crate::adapters::ui::popup::ClosedPopup {
+            payload: super::super::PopupPayload::ExplorerConflict { surface_id: 1 },
+            ..crate::adapters::ui::popup::ClosedPopup::test(EXPLORER_CONFLICT_POPUP_ID)
+        };
+
+        on_close(
+            &egui::Context::default(),
+            &mut state,
+            &session.read(),
+            &closed,
+        );
+
+        assert_eq!(
+            left.take_answer(),
+            Some(Answer {
                 choice: Choice::CancelRest,
-                apply_all: true,
-            });
+                apply_all: true
+            })
+        );
+        assert_eq!(right.take_answer(), None);
+        assert!(right.pending_ask().is_some());
+    }
+
+    /// T-6b-1: Given 포커스를 받은 충돌 질문(제품 정의, 선언 Ignore), When 수식키 없는 Esc 가 오면, Then 질문은
+    /// Esc 수신자가 아니고 그 Esc 는 부모 경로로 가 egui 에 실리지 않는다. 사건 시점에 포커스가 그대로이고, 그린
+    /// 뒤에도 남은 작업을 취소하지 않고 질문이 열린 채다.
+    #[test]
+    fn escape_does_nothing_on_the_conflict_question() {
+        use crate::adapters::ui::popup::window_input_test_support::layer_frame;
+        crate::i18n::init("en");
+        let (mut state, mut session) = crate::state::tests::test_state();
+        for def in super::super::defs::all_defs() {
+            state.popups.register_def(def, 1.0);
         }
+        let engine = session.borrow_mut();
+        let read = engine.read();
+        let sid = state.focused_surface_id(&read).expect("surface");
+        let shared = waiting(&mut state, sid);
+        let iid = state
+            .popups
+            .open_request(&open_request(sid), true)
+            .expect("question opens");
+        state.popups.set_instance_focused(iid, true);
+        let ctx = egui::Context::default();
+        layer_frame(&ctx, &mut state, &read, Vec::new());
+        assert!(
+            state.popups.is_instance_focused(iid),
+            "질문이 포커스를 가진다"
+        );
+        let mut events = vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        let egui_surface =
+            crate::adapters::ui::input::key_nodes::focused_surface_takes_egui(&state, &read);
+        let decision = crate::adapters::ui::input::key_nodes::bare_escape_decision(
+            &state,
+            &read,
+            egui_surface,
+        );
+        assert!(
+            matches!(
+                decision,
+                crate::adapters::ui::input::key_nodes::KeyDecision::Path(routed)
+                    if !routed.receiver.is_egui()
+            ),
+            "Esc 는 질문을 지나 부모 경로로 간다: {decision:?}"
+        );
+        assert!(
+            !crate::adapters::ui::popup::window_input_test_support::window_escape_step(
+                &mut state,
+                &read,
+                &mut events,
+                false
+            ),
+            "창의 Esc 적용은 처리하지 않고 단축키·끝 목적지 단계로 넘긴다"
+        );
+        assert!(
+            state.popups.is_instance_focused(iid),
+            "사건 시점에 포커스가 그대로다"
+        );
+        // egui 수신자가 아닌 Esc 는 egui 입력에 실리지 않는다(단계 8).
+        layer_frame(&ctx, &mut state, &read, Vec::new());
+        layer_frame(&ctx, &mut state, &read, Vec::new());
+        assert_eq!(shared.take_answer(), None, "남은 작업을 취소하지 않는다");
+        assert!(
+            state.popups.instance(iid).is_some_and(|p| p.open),
+            "질문이 열린 채다"
+        );
+    }
+
+    /// 비교 줄의 수정 시각은 로컬 시간대의 `YYYY-MM-DD HH:MM` 이다.
+    #[test]
+    fn the_modified_time_is_a_local_date_and_minute() {
+        assert_eq!(when(None), None);
+        let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_794_963_723);
+        let at = jiff::Timestamp::from_second(1_794_963_723).unwrap();
+        let local = crate::clock::format_in(at, &crate::clock::local_zone(), "%Y-%m-%d %H:%M");
+        assert_eq!(when(Some(t)).as_deref(), Some(local.as_str()));
+        assert_eq!(local.len(), 16, "{local}");
     }
 }

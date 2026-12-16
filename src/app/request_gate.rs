@@ -9,9 +9,106 @@ use std::collections::VecDeque;
 use tasty_host_plugin::manager::PendingPluginCall;
 
 use crate::app::services::AppServices;
-use crate::ipc::handler::gate::GateProgress;
+use crate::ipc::caller::CallerContext;
+use crate::ipc::handler::gate::{self, GateProgress, Step};
 use crate::ipc::protocol::JsonRpcRequest;
 use crate::ipc::server::IpcCommand;
+
+/// Claim and prepare an external IPC request before selecting a session or entering
+/// a window handler. Pending requests keep their original progress in the gate queue.
+pub(crate) fn prepare_ipc(
+    services: &AppServices,
+    journal: &super::journal::JournalApplication,
+    plugins: Option<&mut crate::plugin::PluginManager>,
+    cmd: &mut IpcCommand,
+    progress: &mut GateProgress,
+) -> Step<Option<CallerContext>> {
+    if progress.claim_once() && !super::ipc_round::claim_or_answer(cmd, services.dispatch()) {
+        return Step::Ready(None);
+    }
+    let caller = match gate::resolve_caller(services, &cmd.request, progress) {
+        Step::Ready(Ok(caller)) => caller,
+        Step::Ready(Err(response)) => {
+            crate::ipc::server::send_response(&cmd.response_tx, response);
+            return Step::Ready(None);
+        }
+        Step::Pending => return Step::Pending,
+    };
+    if let Some(response) = journal.reject_halted_request(&cmd.request) {
+        crate::ipc::server::send_response(&cmd.response_tx, response);
+        return Step::Ready(None);
+    }
+    if let Step::Pending = gate::prepare(services, &mut cmd.request, &caller, progress) {
+        return Step::Pending;
+    }
+    // plugin을 내리는 요청이면 바쁜지 먼저 묻는다. 거절은 권한 게이트 뒤에 낸다([`refuse_if_busy`]).
+    match progress.ask_busy(plugins, &cmd.request) {
+        Step::Ready(()) => Step::Ready(Some(caller)),
+        Step::Pending => Step::Pending,
+    }
+}
+
+/// Admit one transport command on its engine owner. The caller keeps progress on a pending
+/// decision and delivers any approval/notification effects to the source window independently.
+pub(crate) fn admit_on_session(
+    services: &mut AppServices,
+    journal: &super::journal::JournalApplication,
+    plugins: Option<&mut crate::plugin::PluginManager>,
+    session: &mut crate::runtime::engine_session::EngineSession,
+    scope: &mut crate::ipc::request_scope::GateScope,
+    mut cmd: IpcCommand,
+    progress: &mut GateProgress,
+) -> crate::ipc::handler::IpcAdmission {
+    use crate::ipc::handler::IpcAdmission;
+    let caller = match prepare_ipc(services, journal, plugins, &mut cmd, progress) {
+        Step::Ready(Some(caller)) => caller,
+        Step::Ready(None) => return IpcAdmission::Answered,
+        Step::Pending => return IpcAdmission::Pending(cmd),
+    };
+    admit_prepared(
+        services,
+        &mut session.borrow_mut(),
+        scope,
+        cmd,
+        caller,
+        progress,
+    )
+}
+
+pub(crate) fn admit_prepared(
+    services: &mut AppServices,
+    engine: &mut crate::runtime::engine_access::EngineMut<'_>,
+    scope: &mut crate::ipc::request_scope::GateScope,
+    cmd: IpcCommand,
+    caller: CallerContext,
+    progress: &mut GateProgress,
+) -> crate::ipc::handler::IpcAdmission {
+    let decision = crate::ipc::handler::AdmittedIpc::check(cmd, caller, |request, caller| {
+        gate::decide_scoped(services, scope, engine, request, caller, progress)
+    });
+    refuse_if_busy(decision, progress)
+}
+
+/// 권한 게이트를 통과한 요청이 바쁜 plugin을 내리려는 것이면 거절 응답을 보내고 `Answered`로 바꾼다
+/// (`plugin_busy`). 권한이 없는 호출자는 바쁨이 아니라 권한 거절을 받는다.
+pub(crate) fn refuse_if_busy(
+    decision: crate::ipc::handler::IpcAdmission,
+    progress: &mut GateProgress,
+) -> crate::ipc::handler::IpcAdmission {
+    use crate::ipc::handler::IpcAdmission;
+    let IpcAdmission::Admitted(admitted) = decision else {
+        return decision;
+    };
+    let cmd = admitted.command();
+    let id = cmd.request.id.clone().unwrap_or(serde_json::Value::Null);
+    match progress.busy_refusal(id) {
+        Some(response) => {
+            crate::ipc::server::send_response(&cmd.response_tx, response);
+            IpcAdmission::Answered
+        }
+        None => IpcAdmission::Admitted(admitted),
+    }
+}
 
 /// 게이트를 진행 중인 요청과 그 진행 상태.
 pub(crate) enum Gated {
@@ -42,6 +139,11 @@ pub(crate) struct GateQueue {
 impl GateQueue {
     pub(crate) fn is_empty(&self) -> bool {
         self.waiting.is_empty()
+    }
+
+    #[cfg(feature = "gui")]
+    pub(in crate::app) fn front(&self) -> Option<&Gated> {
+        self.waiting.front()
     }
 
     /// 새 요청은 뒤에 둔다. 맨 앞에서 꺼내 진행하다 다시 기다리게 된 요청은 앞자리로 돌려놓는다.

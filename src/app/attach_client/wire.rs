@@ -7,16 +7,39 @@ mod tests;
 use crate::ipc::stream::{StreamControl, StreamTag};
 use list_dir::parse_list_dir_result;
 use serde_json::Value;
+use std::time::Instant;
 use tasty_remote::client_session::{MirrorEvent, OutFrame, SharedFrameSender};
 
 /// 제어 프레임을 mirror 이벤트로 변환한다. 어느 파서에서도 인식하지 못하면 무시한다.
 pub(super) fn mirror_event_from_control(payload: &[u8]) -> Option<MirrorEvent> {
     match serde_json::from_slice::<StreamControl>(payload) {
+        Ok(StreamControl::MeshEditSupport {
+            surface_id,
+            enabled,
+        }) => Some(MirrorEvent::MeshEditSupport(surface_id, enabled)),
+        Ok(StreamControl::MeshEditOutcome {
+            surface_id,
+            edit_id,
+            acted,
+            index,
+            last,
+            copied,
+        }) => Some(MirrorEvent::MeshEditOutcome {
+            surface_id,
+            edit_id,
+            acted,
+            index,
+            last,
+            copied,
+        }),
         Ok(StreamControl::Resize {
             surface_id,
             cols,
             rows,
-        }) => Some(MirrorEvent::Resize(surface_id, cols, rows)),
+        }) => Some(MirrorEvent::Resize(surface_id, cols, rows, Instant::now())),
+        Ok(StreamControl::ResizeRedraw { surface_id }) => {
+            Some(MirrorEvent::ResizeRedraw(surface_id, Instant::now()))
+        }
         Ok(StreamControl::ResizeRejected {
             surface_id,
             cols,
@@ -28,7 +51,13 @@ pub(super) fn mirror_event_from_control(payload: &[u8]) -> Option<MirrorEvent> {
         Ok(StreamControl::Attention { surface_id, kind }) => {
             Some(MirrorEvent::Attention(surface_id, kind))
         }
+        Ok(StreamControl::NotificationSound { surface_id }) => {
+            Some(MirrorEvent::NotificationSound(surface_id))
+        }
         Ok(StreamControl::Cwd { surface_id, cwd }) => Some(MirrorEvent::Cwd(surface_id, cwd)),
+        Ok(StreamControl::Foreground { surface_id, name }) => {
+            Some(MirrorEvent::Foreground(surface_id, name))
+        }
         // 무엇을 잃었는지 알 수 없는 연결 단위 통지라 세션 전체를 재동기화한다.
         Ok(StreamControl::Loss { frames }) => Some(MirrorEvent::Desynced { frames }),
         Ok(StreamControl::StructuralResult {
@@ -42,11 +71,13 @@ pub(super) fn mirror_event_from_control(payload: &[u8]) -> Option<MirrorEvent> {
             op_id,
             created_surface_id,
             history_omitted,
+            workspace_closed,
             ..
         }) => Some(MirrorEvent::StructuralSucceeded(
             op_id,
             created_surface_id,
             history_omitted.unwrap_or(0),
+            workspace_closed.unwrap_or(false),
         )),
         Ok(StreamControl::StructuralDelta {
             workspace_id,
@@ -69,7 +100,25 @@ pub(super) fn mirror_event_from_control(payload: &[u8]) -> Option<MirrorEvent> {
                     .ok()
                     .map(MirrorEvent::AgentChild)
             })
-            .or_else(|| parse_terminal_read_result(payload)),
+            .or_else(|| {
+                tasty_ipc::graph_hop::GraphHopMsg::decode(payload).map(MirrorEvent::GraphHop)
+            })
+            .or_else(|| parse_terminal_read_result(payload))
+            .or_else(|| parse_file_download_result(payload)),
+    }
+}
+
+fn parse_file_download_result(payload: &[u8]) -> Option<MirrorEvent> {
+    use tasty_ipc::file_download::FileDownloadMsg;
+    match serde_json::from_slice::<FileDownloadMsg>(payload).ok()? {
+        FileDownloadMsg::FileDownloadResult {
+            request_id,
+            outcome,
+        } => Some(MirrorEvent::FileDownload {
+            request_id,
+            outcome,
+        }),
+        FileDownloadMsg::FileDownloadRequest { .. } => None,
     }
 }
 

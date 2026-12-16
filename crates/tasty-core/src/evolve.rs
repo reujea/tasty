@@ -114,7 +114,7 @@ fn apply(m: &mut JournalModel, event: DomainEvent) -> Result<()> {
             replacement,
             removed,
         } => {
-            let (after, actual) = replacement
+            let (mut after, actual) = replacement
                 .simulate(m)
                 .map_err(|error| EvolveError::InvalidFact(error.to_string()))?;
             if actual != removed {
@@ -122,6 +122,8 @@ fn apply(m: &mut JournalModel, event: DomainEvent) -> Result<()> {
                     "replacement removal set differs from its fact".into(),
                 ));
             }
+            // 마지막 pane 을 옮겨 없어진 로컬 뒤의 저장 행도 닫기와 같은 자리에 남는다.
+            reanchor_rows(&mut after, &m.workspace_order);
             *m = after;
             Ok(())
         }
@@ -184,8 +186,18 @@ fn apply(m: &mut JournalModel, event: DomainEvent) -> Result<()> {
             workspace.description = description;
             Ok(())
         }
-        DomainEvent::WorkspaceAttachMappingSet { id, mapping } => {
-            get_mut(&mut m.workspaces, IdKind::Workspace, id)?.attach_mapping = mapping;
+        // 옛 매핑 기록은 읽고 버린다.
+        DomainEvent::WorkspaceAttachMappingSet { .. } => Ok(()),
+        DomainEvent::RemoteRowSet { id, row } => {
+            if m.workspaces.contains_key(&id) {
+                return Err(EvolveError::Duplicate(format!("workspace:{id}")));
+            }
+            m.remote_rows.insert(id, row);
+            Ok(())
+        }
+        DomainEvent::RemoteRowRemoved { id } => {
+            remove(&mut m.remote_rows, IdKind::Workspace, id)?;
+            renumber_rows(m);
             Ok(())
         }
         DomainEvent::WorkspaceMoved {
@@ -373,6 +385,10 @@ fn close_category(m: &mut JournalModel, id: WorkspaceCategoryId) -> Result<()> {
     }
     m.categories.remove(&id);
     m.category_order.retain(|c| *c != id);
+    // 원격 행은 카테고리 닫기를 막지 않고 기본 카테고리로 돌아간다.
+    for row in m.remote_rows.values_mut().filter(|row| row.category == id) {
+        row.category = tasty_model::NORMAL_CATEGORY_ID;
+    }
     Ok(())
 }
 
@@ -396,7 +412,6 @@ fn create_workspace(
             layout: SplitTree::Leaf(pane),
             subtitle: String::new(),
             description: String::new(),
-            attach_mapping: None,
             metadata: Default::default(),
         },
     );
@@ -423,11 +438,56 @@ fn move_workspace(
 
 fn close_workspace(m: &mut JournalModel, id: WorkspaceId) -> Result<()> {
     let workspace = remove(&mut m.workspaces, IdKind::Workspace, id)?;
+    let old_order = m.workspace_order.clone();
     m.workspace_order.retain(|w| *w != id);
+    reanchor_rows(m, &old_order);
     for pane in workspace.layout.leaves() {
         drop_pane(m, pane)?;
     }
     Ok(())
+}
+
+/// 없어진 로컬 뒤에 있던 저장 행을 `old_order`에서 그 앞에 남은 가장 가까운 로컬 뒤로 옮긴다.
+/// 화면에서도 같은 자리다. 앞에 남은 로컬이 없으면 맨 앞이다.
+fn reanchor_rows(m: &mut JournalModel, old_order: &[WorkspaceId]) {
+    let workspaces = &m.workspaces;
+    for row in m.remote_rows.values_mut() {
+        let Some(gone) = row.after.filter(|after| !workspaces.contains_key(after)) else {
+            continue;
+        };
+        row.after = old_order
+            .iter()
+            .position(|w| *w == gone)
+            .and_then(|index| {
+                old_order[..index]
+                    .iter()
+                    .rev()
+                    .find(|w| workspaces.contains_key(w))
+            })
+            .copied();
+    }
+}
+
+/// 남은 저장 행의 `rank`를 화면 순서대로 빈칸 없이 다시 매긴다. 새 행의 rank 는 화면에서 앞에 있는
+/// 저장 행의 수라, 지운 행의 빈칸이 남으면 새 행이 그 뒤 행보다 앞에 복원된다. 순서는 bootstrap 과 같다.
+fn renumber_rows(m: &mut JournalModel) {
+    let order = &m.workspace_order;
+    let slot = |after: Option<WorkspaceId>| {
+        after
+            .and_then(|after| order.iter().position(|w| *w == after))
+            .map_or(0, |index| index + 1)
+    };
+    let mut rows: Vec<_> = m
+        .remote_rows
+        .iter()
+        .map(|(id, row)| (slot(row.after), row.rank, *id))
+        .collect();
+    rows.sort_unstable();
+    for (rank, (_, _, id)) in rows.into_iter().enumerate() {
+        if let Some(row) = m.remote_rows.get_mut(&id) {
+            row.rank = rank;
+        }
+    }
 }
 
 fn split_pane(m: &mut JournalModel, target: PaneId, pane: PaneId, split: SplitSpec) -> Result<()> {

@@ -24,14 +24,9 @@ fn app_version() -> &'static str {
 }
 
 /// crash · hang 보고서가 공유하는 머리(제목 · 시각 · 버전 · OS)를 쓴다.
-fn write_report_header(out: &mut impl Write, title: &str, timestamp: &str) {
+fn write_report_header(out: &mut impl Write, title: &str, time: &ReportTime) {
     writeln!(out, "=== {title} ===").ok();
-    writeln!(
-        out,
-        "Timestamp: {}",
-        timestamp.replace('T', " ").replace('-', ":")
-    )
-    .ok();
+    writeln!(out, "Timestamp: {}", time.body_text()).ok();
     writeln!(out, "Version: {}", app_version()).ok();
     writeln!(
         out,
@@ -48,25 +43,52 @@ fn crash_report_dir() -> Option<PathBuf> {
     tasty_home().map(|dir| dir.join("crash-reports"))
 }
 
-/// Format a `SystemTime` as `YYYY-MM-DDTHH-MM-SS` without external crates.
-fn format_timestamp(time: SystemTime) -> String {
-    let duration = time
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = duration.as_secs();
+/// 보고서 하나의 시각. UTC이고 초 단위다. 파일 이름과 본문이 같은 순간을 서로 다른 글자로 쓰고 둘 다 `Z` 로 끝난다.
+#[derive(Clone, Copy)]
+struct ReportTime {
+    year: u64,
+    month: u64,
+    day: u64,
+    hour: u64,
+    minute: u64,
+    second: u64,
+}
 
-    let days = secs / 86400;
-    let time_of_day = secs % 86400;
-    let hours = time_of_day / 3600;
-    let minutes = (time_of_day % 3600) / 60;
-    let seconds = time_of_day % 60;
+impl ReportTime {
+    /// 외부 크레이트 없이 계산한다. epoch 이전 시각은 epoch로 본다.
+    fn from_system_time(time: SystemTime) -> Self {
+        let duration = time
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        let secs = duration.as_secs();
 
-    let (year, month, day) = days_to_date(days);
+        let time_of_day = secs % 86400;
+        let (year, month, day) = days_to_date(secs / 86400);
+        Self {
+            year,
+            month,
+            day,
+            hour: time_of_day / 3600,
+            minute: (time_of_day % 3600) / 60,
+            second: time_of_day % 60,
+        }
+    }
 
-    format!(
-        "{:04}-{:02}-{:02}T{:02}-{:02}-{:02}",
-        year, month, day, hours, minutes, seconds
-    )
+    /// 파일 이름에 쓰는 `YYYY-MM-DDTHH-MM-SSZ`. 파일 이름에 쓸 수 없는 `:` 대신 `-` 를 쓴다.
+    fn file_name_text(&self) -> String {
+        format!(
+            "{:04}-{:02}-{:02}T{:02}-{:02}-{:02}Z",
+            self.year, self.month, self.day, self.hour, self.minute, self.second
+        )
+    }
+
+    /// 보고서 본문에 쓰는 rfc3339 `YYYY-MM-DDTHH:MM:SSZ`.
+    fn body_text(&self) -> String {
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            self.year, self.month, self.day, self.hour, self.minute, self.second
+        )
+    }
 }
 
 fn days_to_date(days: u64) -> (u64, u64, u64) {
@@ -188,7 +210,7 @@ impl PanicLog {
 
 /// 보고서 하나의 내용. 시각과 PID를 값으로 받아 시험에서 이름 충돌을 강제할 수 있다.
 struct PanicReport<'a> {
-    timestamp: &'a str,
+    time: ReportTime,
     pid: u32,
     sequence: u32,
     /// 이 패닉이 프로세스의 첫 패닉이면 None이다.
@@ -199,7 +221,8 @@ struct PanicReport<'a> {
 }
 
 /// 같은 시각 · PID 안에서 이름순이 순번순이 되도록 순번을 u32 최대 자릿수로 맞춘다.
-fn report_file_name(timestamp: &str, pid: u32, sequence: u32, attempt: u32) -> String {
+fn report_file_name(time: &ReportTime, pid: u32, sequence: u32, attempt: u32) -> String {
+    let timestamp = time.file_name_text();
     if attempt == 0 {
         format!("crash-{timestamp}-p{pid}-{sequence:010}.log")
     } else {
@@ -210,7 +233,7 @@ fn report_file_name(timestamp: &str, pid: u32, sequence: u32, attempt: u32) -> S
 /// 이미 있는 보고서를 비우지 않도록 언제나 새 파일로 연다.
 fn create_report_file(dir: &Path, report: &PanicReport<'_>) -> Option<(fs::File, PathBuf)> {
     for attempt in 0..REPORT_NAME_ATTEMPTS {
-        let name = report_file_name(report.timestamp, report.pid, report.sequence, attempt);
+        let name = report_file_name(&report.time, report.pid, report.sequence, attempt);
         let path = dir.join(name);
         match fs::OpenOptions::new()
             .write(true)
@@ -231,7 +254,7 @@ fn write_panic_report(dir: &Path, report: &PanicReport<'_>) -> Option<PathBuf> {
     fs::create_dir_all(dir).ok()?;
     let (mut file, path) = create_report_file(dir, report)?;
 
-    write_report_header(&mut file, "Tasty Crash Report", report.timestamp);
+    write_report_header(&mut file, "Tasty Crash Report", &report.time);
 
     writeln!(file, "=== Process ===").ok();
     writeln!(file, "PID: {}", report.pid).ok();
@@ -272,9 +295,8 @@ fn record_panic(
         return None;
     }
     let dir = crash_report_dir()?;
-    let timestamp = format_timestamp(SystemTime::now());
     let report = PanicReport {
-        timestamp: &timestamp,
+        time: ReportTime::from_system_time(SystemTime::now()),
         pid: std::process::id(),
         sequence,
         first: (sequence != 1).then_some(&first.summary),
@@ -285,23 +307,51 @@ fn record_panic(
     write_panic_report(&dir, &report)
 }
 
-/// 이벤트 루프 무응답 보고서를 별도 hang 파일로 남긴다.
-/// 호스트 재시작이 공유 로그를 덮어써도 보고서는 유지된다.
+/// 새 hang 보고서의 자리. 경로를 먼저 정해 두면 같은 이름을 쓰는 부속 파일(스택 표본)을
+/// 보고서를 쓰기 전에 시작할 수 있다.
 #[cfg(feature = "gui")]
-pub fn write_hang_report(site: &str, phase: &str, stuck_ms: u64) -> Option<PathBuf> {
+pub struct HangReportTarget {
+    pub path: PathBuf,
+    time: ReportTime,
+}
+
+/// 보고서 폴더를 만들고 이번 hang 보고서의 경로를 정한다.
+#[cfg(feature = "gui")]
+pub fn hang_report_target() -> Option<HangReportTarget> {
     let dir = crash_report_dir()?;
     fs::create_dir_all(&dir).ok()?;
+    Some(hang_report_target_at(&dir, SystemTime::now()))
+}
 
-    let timestamp = format_timestamp(SystemTime::now());
-    let path = dir.join(format!("hang-{timestamp}.log"));
-    let mut file = fs::File::create(&path).ok()?;
+/// `dir` 아래에서 `time` 에 난 hang 보고서의 자리. 폴더는 만들지 않는다.
+#[cfg(feature = "gui")]
+fn hang_report_target_at(dir: &Path, time: SystemTime) -> HangReportTarget {
+    let time = ReportTime::from_system_time(time);
+    HangReportTarget {
+        path: dir.join(format!("hang-{}.log", time.file_name_text())),
+        time,
+    }
+}
 
-    write_report_header(&mut file, "Tasty Hang Report", &timestamp);
+/// 이벤트 루프 무응답 보고서를 별도 hang 파일로 남긴다.
+/// 호스트 재시작이 공유 로그를 덮어써도 보고서는 유지된다. `details`는 stall 절 뒤에 그대로 붙인다.
+#[cfg(feature = "gui")]
+pub fn write_hang_report(
+    target: &HangReportTarget,
+    site: &str,
+    phase: &str,
+    stuck_ms: u64,
+    details: &str,
+) -> Option<PathBuf> {
+    let mut file = fs::File::create(&target.path).ok()?;
+
+    write_report_header(&mut file, "Tasty Hang Report", &target.time);
 
     writeln!(file, "=== Stall ===").ok();
     writeln!(file, "Callback: {site}").ok();
     writeln!(file, "Render phase: {phase}").ok();
     writeln!(file, "Stuck for: {stuck_ms} ms").ok();
+    write!(file, "{details}").ok();
     writeln!(file).ok();
     writeln!(
         file,
@@ -312,7 +362,7 @@ pub fn write_hang_report(site: &str, phase: &str, stuck_ms: u64) -> Option<PathB
     )
     .ok();
 
-    Some(path)
+    Some(target.path.clone())
 }
 
 /// panic hook과 stderr·파일 로그 레이어를 설치한다. app_version은 본체 버전이다.
@@ -595,7 +645,7 @@ mod tests {
     fn the_report_header_carries_the_version_given_to_init() {
         with_test_version();
         let mut out = Vec::new();
-        write_report_header(&mut out, "Tasty Crash Report", "2026-09-21T00-00-00");
+        write_report_header(&mut out, "Tasty Crash Report", &FIXED_TIME);
         let text = String::from_utf8(out).expect("utf-8");
         assert!(
             text.lines()
@@ -612,14 +662,22 @@ mod tests {
         }
     }
 
-    const FIXED_TIME: &str = "2026-11-09T01-02-03";
+    /// 2026-11-09T01:02:03Z
+    const FIXED_TIME: ReportTime = ReportTime {
+        year: 2026,
+        month: 11,
+        day: 9,
+        hour: 1,
+        minute: 2,
+        second: 3,
+    };
     const FIXED_PID: u32 = 4242;
 
     fn write_fixed(dir: &Path, sequence: u32, panic: &PanicSummary) -> Option<PathBuf> {
         write_panic_report(
             dir,
             &PanicReport {
-                timestamp: FIXED_TIME,
+                time: FIXED_TIME,
                 pid: FIXED_PID,
                 sequence,
                 first: None,
@@ -651,7 +709,7 @@ mod tests {
     fn running_out_of_names_writes_nothing_and_keeps_every_report() {
         let dir = tempfile::tempdir().expect("temp dir");
         for attempt in 0..REPORT_NAME_ATTEMPTS {
-            let name = report_file_name(FIXED_TIME, FIXED_PID, 1, attempt);
+            let name = report_file_name(&FIXED_TIME, FIXED_PID, 1, attempt);
             fs::write(dir.path().join(name), "kept").expect("seed report");
         }
         let panic = summary("a.rs:1", "no room");
@@ -667,7 +725,7 @@ mod tests {
         let sequences = [1, 2, 9, 10, 99, 100, 1000, 65_536, u32::MAX];
         let names: Vec<String> = sequences
             .iter()
-            .map(|sequence| report_file_name(FIXED_TIME, FIXED_PID, *sequence, 0))
+            .map(|sequence| report_file_name(&FIXED_TIME, FIXED_PID, *sequence, 0))
             .collect();
         let mut sorted = names.clone();
         sorted.sort();
@@ -679,9 +737,9 @@ mod tests {
             "{}",
             names[0]
         );
-        assert_ne!(names[0], report_file_name(FIXED_TIME, FIXED_PID + 1, 1, 0));
+        assert_ne!(names[0], report_file_name(&FIXED_TIME, FIXED_PID + 1, 1, 0));
 
-        let collided = report_file_name(FIXED_TIME, FIXED_PID, 1, 3);
+        let collided = report_file_name(&FIXED_TIME, FIXED_PID, 1, 3);
         for name in names.iter().chain([&collided]) {
             assert!(name.starts_with("crash-"), "{name}");
             assert!(name.ends_with(".log"), "{name}");
@@ -702,7 +760,7 @@ mod tests {
         let text = fs::read_to_string(path).expect("read report");
         for line in [
             "=== Tasty Crash Report ===",
-            "Timestamp: 2026:11:09 01:02:03",
+            "Timestamp: 2026-11-09T01:02:03Z",
             "PID: 4242",
             "Panic sequence: 1",
             "=== Panic ===",
@@ -720,6 +778,151 @@ mod tests {
         assert!(text.lines().any(|l| l.starts_with("Version: ")), "{text}");
         assert!(text.lines().any(|l| l.starts_with("OS: ")), "{text}");
         assert!(!text.contains("First panic"), "{text}");
+    }
+
+    /// [`FIXED_TIME`] 과 같은 순간(2026-11-09T01:02:03Z)의 unix 초.
+    const FIXED_UNIX_SECONDS: u64 = 1_794_186_123;
+
+    fn at_unix(seconds: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds)
+    }
+
+    /// 파일 이름에 들어가는 시각 글자.
+    fn file_name_stamp(time: SystemTime) -> String {
+        ReportTime::from_system_time(time).file_name_text()
+    }
+
+    fn file_name_of(path: &Path) -> &str {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .expect("utf-8 file name")
+    }
+
+    #[test]
+    fn the_file_name_stamp_of_a_given_instant_is_utc_seconds_with_dashes_and_z() {
+        assert_eq!(
+            file_name_stamp(at_unix(FIXED_UNIX_SECONDS)),
+            "2026-11-09T01-02-03Z"
+        );
+        // 윤년의 2월 29일 마지막 초와 그다음 초.
+        assert_eq!(
+            file_name_stamp(at_unix(1_709_251_199)),
+            "2024-02-29T23-59-59Z"
+        );
+        assert_eq!(
+            file_name_stamp(at_unix(1_709_251_200)),
+            "2024-03-01T00-00-00Z"
+        );
+        assert_eq!(
+            file_name_stamp(SystemTime::UNIX_EPOCH),
+            "1970-01-01T00-00-00Z"
+        );
+    }
+
+    /// 한 순간에서 나온 파일 이름용 글자와 본문용 글자는 시 · 분 · 초 구분자만 다르다.
+    #[test]
+    fn one_instant_gives_the_file_name_text_and_the_body_text() {
+        for (seconds, file_name, body) in [
+            (
+                FIXED_UNIX_SECONDS,
+                "2026-11-09T01-02-03Z",
+                "2026-11-09T01:02:03Z",
+            ),
+            (
+                1_709_251_199,
+                "2024-02-29T23-59-59Z",
+                "2024-02-29T23:59:59Z",
+            ),
+            (
+                1_709_251_200,
+                "2024-03-01T00-00-00Z",
+                "2024-03-01T00:00:00Z",
+            ),
+            (0, "1970-01-01T00-00-00Z", "1970-01-01T00:00:00Z"),
+        ] {
+            let time = ReportTime::from_system_time(at_unix(seconds));
+            assert_eq!(time.file_name_text(), file_name, "{seconds}");
+            assert_eq!(time.body_text(), body, "{seconds}");
+        }
+        let fixed = ReportTime::from_system_time(at_unix(FIXED_UNIX_SECONDS));
+        assert_eq!(fixed.file_name_text(), FIXED_TIME.file_name_text());
+        assert_eq!(fixed.body_text(), FIXED_TIME.body_text());
+    }
+
+    /// 실제로 만든 파일의 이름 전체다. 같은 시각 · PID · 순번이 다시 나오면 끝에 시도 번호가 붙는다.
+    #[test]
+    fn written_crash_reports_get_these_exact_names() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let panic = summary("a.rs:1", "named");
+        let first = write_fixed(dir.path(), 1, &panic).expect("first report");
+        assert_eq!(
+            file_name_of(&first),
+            "crash-2026-11-09T01-02-03Z-p4242-0000000001.log"
+        );
+        let second = write_fixed(dir.path(), 1, &panic).expect("second report");
+        assert_eq!(
+            file_name_of(&second),
+            "crash-2026-11-09T01-02-03Z-p4242-0000000001-1.log"
+        );
+        let third = write_fixed(dir.path(), 1, &panic).expect("third report");
+        assert_eq!(
+            file_name_of(&third),
+            "crash-2026-11-09T01-02-03Z-p4242-0000000001-2.log"
+        );
+    }
+
+    /// hang 보고서와 그 경로에서 파생하는 스택 표본의 이름이다. 제품 함수가 돌려준 경로를 본다.
+    #[cfg(feature = "gui")]
+    #[test]
+    fn the_hang_report_path_is_named_by_the_time_of_the_call() {
+        let home = tasty_test_support::TastyHomeGuard::new();
+        let before = SystemTime::now();
+        let target = hang_report_target().expect("hang report 자리");
+        let after = SystemTime::now();
+
+        assert_eq!(
+            target.path.parent(),
+            Some(home.path().join("crash-reports").as_path())
+        );
+        let name = file_name_of(&target.path).to_string();
+        let stamp = name
+            .strip_prefix("hang-")
+            .and_then(|rest| rest.strip_suffix(".log"))
+            .unwrap_or_else(|| panic!("{name}"));
+        // 호출이 초 경계를 넘을 수 있으므로 앞뒤에 읽은 두 시각의 글자 사이에 있는지 본다.
+        let (low, high) = (file_name_stamp(before), file_name_stamp(after));
+        assert_eq!(stamp.len(), low.len(), "{name}");
+        assert!(
+            low.as_str() <= stamp && stamp <= high.as_str(),
+            "{low} <= {stamp} <= {high}"
+        );
+
+        let sample = target.path.with_extension("sample.txt");
+        assert_eq!(file_name_of(&sample), format!("hang-{stamp}.sample.txt"));
+    }
+
+    /// 정한 시각으로 만든 hang 보고서의 이름 · 표본 이름과 실제로 쓴 본문의 시각 줄이다.
+    #[cfg(feature = "gui")]
+    #[test]
+    fn a_hang_report_of_a_given_instant_has_this_name_and_timestamp_line() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let target = hang_report_target_at(dir.path(), at_unix(FIXED_UNIX_SECONDS));
+        assert_eq!(
+            target.path,
+            dir.path().join("hang-2026-11-09T01-02-03Z.log")
+        );
+        assert_eq!(
+            file_name_of(&target.path.with_extension("sample.txt")),
+            "hang-2026-11-09T01-02-03Z.sample.txt"
+        );
+
+        let path = write_hang_report(&target, "redraw", "present", 5000, "").expect("hang report");
+        assert_eq!(path, target.path);
+        let text = fs::read_to_string(&path).expect("read hang report");
+        assert!(
+            text.lines().any(|l| l == "Timestamp: 2026-11-09T01:02:03Z"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -779,15 +982,30 @@ mod tests {
     fn a_hang_report_written_under_tasty_home_carries_the_version_given_to_init() {
         with_test_version();
         let home = tasty_test_support::TastyHomeGuard::new();
-        let path =
-            write_hang_report("redraw", "present", 5000).expect("hang report 가 써져야 한다");
+        let target = hang_report_target().expect("hang report 자리");
+        let path = write_hang_report(&target, "redraw", "present", 5000, "Extra: 1\n")
+            .expect("hang report 가 써져야 한다");
         assert!(path.starts_with(home.path().join("crash-reports")));
         let text = fs::read_to_string(&path).expect("read hang report");
         assert!(text.starts_with("=== Tasty Hang Report ==="));
+        // 본문의 시각 줄은 파일 이름의 시각과 같은 순간이고 날짜의 `-` 와 끝의 `Z` 가 남는다.
+        let name = file_name_of(&path);
+        let (date, time) = name
+            .strip_prefix("hang-")
+            .and_then(|rest| rest.strip_suffix("Z.log"))
+            .and_then(|stamp| stamp.split_once('T'))
+            .unwrap_or_else(|| panic!("{name}"));
+        let timestamp_line = format!("Timestamp: {date}T{}Z", time.replace('-', ":"));
+        assert!(text.lines().any(|l| l == timestamp_line), "{text}");
+        assert_eq!(date.matches('-').count(), 2, "{name}");
         assert!(
             text.lines()
                 .any(|l| l == format!("Version: {TEST_VERSION}")),
             "hang 보고서 머리에 넘긴 버전이 없다:\n{text}"
+        );
+        assert!(
+            text.contains("Stuck for: 5000 ms\nExtra: 1\n\nThe event loop"),
+            "stall 절 뒤에 details 가 그대로 붙어야 한다:\n{text}"
         );
     }
 }

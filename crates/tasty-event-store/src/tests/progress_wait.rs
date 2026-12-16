@@ -90,6 +90,8 @@ impl<T: PartialEq + Debug> ProgressWait<T> {
             self.last,
             self.idle
         );
+        // 기한 뒤 재읽기를 넣지 않는다. CEILING 은 감시 시작부터의 벽시계 경과 자체를 판정하는 계약이고,
+        // 끝 판정(호출자의 cut 읽기)은 이 함수 밖에 있어 여기서 다시 읽을 관측 경로가 없다.
         assert!(
             self.started.elapsed() < Self::CEILING,
             "stalled at {:?}: still waiting after {:?} (progress too slow or the watched thread never slept)",

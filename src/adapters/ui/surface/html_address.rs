@@ -78,6 +78,8 @@ pub(crate) struct HtmlAddressSource<'a> {
     pub received: Option<&'a crate::runtime::html_receive::ReceiveSnapshot>,
     /// 주소 칸 끝 원격 콘텐츠 표지. 원격 안내가 화면에 있으면 호출자가 `None`을 넣는다.
     pub remote_marker: Option<tasty_ui_widgets::HtmlRemoteMarkerKind>,
+    /// 화면 문서가 `http(s)` 페이지다. allowed 표지 툴팁이 페이지 문구를 쓴다.
+    pub web_page: bool,
     /// egui 위에 그려지는 WebView 영역. 표지 툴팁이 피한다.
     pub native: &'a [egui::Rect],
 }
@@ -202,10 +204,11 @@ impl Band {
         }
     }
 
-    /// 기다리던 파일 확인이 끝났으면 결과를 돌려준다. 확인 중에 입력이 바뀌었으면 버린다.
+    /// 기다리던 파일 확인이 끝났으면 결과를 돌려준다. 확인 중에 사용자가 입력을 고쳤으면 버린다. 편집을 끝낸
+    /// 되돌리기(포커스 해제·잃음)는 확정한 입력을 지우지 않으므로, 확인 결과가 오면 그 입력을 연다.
     fn poll_lookup(&mut self) -> Option<Result<String, AddressError>> {
         let lookup = self.lookup.as_ref()?;
-        if lookup.input != self.field.buffer {
+        if self.field.editing && lookup.input != self.field.buffer {
             self.lookup = None;
             return None;
         }
@@ -278,6 +281,23 @@ impl HtmlAddressBands {
         self.focus_request = Some(sid);
     }
 
+    /// 시험용: `sid` 띠가 지난 프레임에 키보드 포커스를 가졌던 것으로 둔다.
+    #[cfg(test)]
+    pub(crate) fn set_focused_for_test(&mut self, sid: u32) {
+        self.focused = Some((sid, false));
+    }
+
+    /// 시험용: `sid` 띠가 이번 프레임에 키보드 포커스를 새로 얻은 것으로 둔다.
+    #[cfg(test)]
+    pub(crate) fn set_newly_focused_for_test(&mut self, sid: u32) {
+        self.focused = Some((sid, true));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn focus_requested(&self) -> Option<u32> {
+        self.focus_request
+    }
+
     /// WebView 동기화가 부른다. `page_holds`는 그 surface의 페이지가 OS 키보드 포커스를 가졌는지다.
     /// 띠가 포커스를 새로 얻었고 페이지가 포커스를 가졌으면 회수할 surface를 돌려준다.
     /// 띠가 포커스를 가진 동안 페이지 포커스가 새로 생기면(페이지 클릭) 다음에 그릴 때 편집을 끝낸다.
@@ -305,6 +325,14 @@ impl HtmlAddressBands {
         self.focused.is_some()
     }
 
+    /// 띠의 키보드 포커스를 놓는다. 입력 시점의 소유권은 바로 놓고(`has_keyboard_focus`), 입력칸의 편집은 놓은 뒤
+    /// 그리는 몫에서 끝낸다(`draw` 의 `pass_keys`). 팝업이 창의 포커스 노드가 되면 부른다(포커스 노드는 창에 하나다).
+    pub(crate) fn release_focus(&mut self) {
+        if let Some((sid, _)) = self.focused.take() {
+            self.drop_focus = Some(sid);
+        }
+    }
+
     /// 키보드 포커스를 가진 띠의 surface. 공통 새로고침이 그 surface 를 대상으로 삼는다.
     pub(crate) fn focused_surface(&self) -> Option<u32> {
         self.focused.map(|(s, _)| s)
@@ -329,7 +357,9 @@ impl HtmlAddressBands {
         self.bands.retain(|sid, _| live(*sid));
     }
 
-    /// 띠 하나를 그린다. `rect`는 띠가 놓일 패널 위쪽 영역이다.
+    /// 띠 하나를 그린다. `rect`는 띠가 놓일 패널 위쪽 영역이다. `pass_keys` 는 그리는 입력 몫의 포커스 노드가 이 띠의
+    /// 주소 입력칸인지다(`MainViewState::pass_key_node`). 입력 시점에 포커스를 놓았어도(`release_focus`) 놓기 전 몫을
+    /// 그리는 동안에는 입력칸이 그 몫의 키(편집 중 Enter 등)를 받고, 놓은 뒤 몫에서 편집을 끝낸다.
     pub(crate) fn draw(
         &mut self,
         ui: &mut egui::Ui,
@@ -337,6 +367,7 @@ impl HtmlAddressBands {
         sid: u32,
         rect: egui::Rect,
         source: &HtmlAddressSource<'_>,
+        pass_keys: bool,
     ) -> BandFrame {
         let id = egui::Id::new(("html_address", sid));
         let field_id = html_address_field_id(id);
@@ -363,7 +394,10 @@ impl HtmlAddressBands {
         } else {
             kind
         };
-        if self.drop_focus.take_if(|s| *s == sid).is_some() {
+        // 놓은 포커스의 편집 끝내기를 미루는 몫: 입력 시점에 이미 놓았고(소유권 없음) 이 몫은 놓기 전 몫이다.
+        let released_before =
+            pass_keys && self.drop_focus == Some(sid) && self.focused.is_none_or(|(s, _)| s != sid);
+        if !released_before && self.drop_focus.take_if(|s| *s == sid).is_some() {
             html_address_surrender_focus(ui, id);
             if band.field.error.is_none() {
                 band.field.revert(&committed_display);
@@ -389,7 +423,8 @@ impl HtmlAddressBands {
             loading: source
                 .received
                 .map_or(source.nav == NavState::Loading, |r| {
-                    r.receiving && r.size_notice.is_none() && !r.paused && r.connected
+                    (r.receiving && r.size_notice.is_none() && !r.paused && r.connected)
+                        || published_body_loading(r.ready, r.receiving, r.connected, source.nav)
                 }),
             disconnected: source.received.is_some_and(|r| !r.connected),
             skipped: skipped.as_deref().zip(declined.as_deref()),
@@ -397,6 +432,9 @@ impl HtmlAddressBands {
                 kind,
                 tooltip: t(match kind {
                     HtmlRemoteMarkerKind::Blocked => "banner.html_remote.marker_blocked",
+                    HtmlRemoteMarkerKind::Allowed if source.web_page => {
+                        "banner.html_remote.marker_allowed_web"
+                    }
                     HtmlRemoteMarkerKind::Allowed => "banner.html_remote.marker_allowed",
                 }),
                 force_hover: false,
@@ -421,7 +459,9 @@ impl HtmlAddressBands {
             &mut band.field,
             &view,
         );
-        if out.has_keyboard_focus {
+        if released_before {
+            // 입력 시점의 소유권은 이미 놓았다. 앞 몫의 키를 받은 입력칸이 소유권을 다시 얻지 않는다.
+        } else if out.has_keyboard_focus {
             self.focused = Some((sid, !had_focus));
         } else if had_focus {
             self.focused = None;
@@ -461,6 +501,12 @@ impl HtmlAddressBands {
             remote_reshow: out.remote_marker_clicked,
         }
     }
+}
+
+/// 원격 entry 본문을 다 받아 게시했고 더 받는 파일이 없는데 native가 아직 그 본문을 싣는 중이다.
+/// 이 구간은 host 수신 화면도 숨긴 페이지도 그리지 않으므로 로컬 문서처럼 주소 띠가 로드 중을 보인다.
+fn published_body_loading(ready: bool, receiving: bool, connected: bool, nav: NavState) -> bool {
+    ready && !receiving && connected && nav == NavState::Loading
 }
 
 #[cfg(test)]

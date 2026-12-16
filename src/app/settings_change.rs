@@ -4,6 +4,8 @@
 //! 접수(intent를 넣음)·메모리 적용·파일 저장을 구분하며 계약은 docs/architecture/data-flows.md의
 //! "에이전트·plugin 설정 변경 요청의 완료 의미" 절에 있다.
 
+pub(crate) mod plugin_changes;
+
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 
@@ -25,6 +27,14 @@ pub(crate) enum SettingsChange {
         newline: bool,
     },
     WebhookAllowExternal(bool),
+    /// 장비 예산(`agent.budget_*`). 바깥 `None` 은 그 축을 그대로 두고, 안쪽 `None` 은 비운다.
+    /// `session` 이 있으면 예산이 아니라 그 세션 종류의 사용량 값(`agent.budget_sessions.<종류>`)을
+    /// 고친다. 그때 비운 축은 0 이다.
+    AgentBudget {
+        cpu: Option<Option<u32>>,
+        memory: Option<Option<u32>>,
+        session: Option<String>,
+    },
     /// debug 전용 전체 교체. 호출자가 이미 합친 설정이다.
     #[cfg(debug_assertions)]
     Replace(Box<Settings>),
@@ -70,6 +80,43 @@ impl SettingsChange {
                 settings.webhook.allow_external = *allow;
                 Ok(true)
             }
+            Self::AgentBudget {
+                cpu,
+                memory,
+                session: None,
+            } => {
+                let agent = &mut settings.agent;
+                let before = agent.clone();
+                if let Some(cpu) = cpu {
+                    agent.budget_cpu_millicores = *cpu;
+                }
+                if let Some(memory) = memory {
+                    agent.budget_memory_mib = *memory;
+                }
+                Ok(*agent != before)
+            }
+            // 세션 종류 하나의 사용량 값. 비운 축은 0 이고, 두 축이 모두 0 이면 그 종류를 지운다.
+            Self::AgentBudget {
+                cpu,
+                memory,
+                session: Some(kind),
+            } => {
+                let agent = &mut settings.agent;
+                let before = agent.clone();
+                let mut value = agent.budget_sessions.get(kind).copied().unwrap_or_default();
+                if let Some(cpu) = cpu {
+                    value.cpu_millicores = cpu.unwrap_or(0);
+                }
+                if let Some(memory) = memory {
+                    value.memory_mib = memory.unwrap_or(0);
+                }
+                if value.is_zero() {
+                    agent.budget_sessions.remove(kind);
+                } else {
+                    agent.budget_sessions.insert(kind.clone(), value);
+                }
+                Ok(*agent != before)
+            }
             #[cfg(debug_assertions)]
             Self::Replace(new) => {
                 let observation = settings.file_observation.clone();
@@ -112,8 +159,26 @@ impl SettingsOutcome {
 /// 결과를 넣는 쪽. 처음 넣은 결과만 유효하다. 결과 없이 모든 사본이 버려지면 받는 쪽은 그 사실을 안다.
 #[derive(Clone)]
 pub(crate) struct SettingsDone {
+    #[cfg(feature = "gui")]
+    setup_installs: Vec<String>,
     tx: SyncSender<SettingsOutcome>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// 원 요청에 이미 답한 접수의 결과. 받는 쪽이 없으므로 자체 로그 없이 끝나는 결과를 여기서 남긴다.
+    detached: Option<Arc<DetachedResult>>,
+}
+
+/// 받는 쪽 없는 결과의 기록. 모든 사본이 결과 없이 버려지면 경고를 남긴다.
+struct DetachedResult {
+    what: &'static str,
+    finished: std::sync::atomic::AtomicBool,
+}
+
+impl Drop for DetachedResult {
+    fn drop(&mut self) {
+        if !self.finished.load(std::sync::atomic::Ordering::SeqCst) {
+            tracing::warn!("{} was dropped without being applied", self.what);
+        }
+    }
 }
 
 impl std::fmt::Debug for SettingsDone {
@@ -123,9 +188,63 @@ impl std::fmt::Debug for SettingsDone {
 }
 
 impl SettingsDone {
+    #[cfg(feature = "gui")]
+    pub(crate) fn for_setup(ids: Vec<String>) -> Option<Self> {
+        if ids.is_empty() {
+            return None;
+        }
+        let mut done = Self::detached("reopened plugin setup");
+        done.setup_installs = ids;
+        Some(done)
+    }
+
+    /// 이미 접수 응답을 보낸 변경의 결과 자리. 결과를 받는 쪽이 없다. `what`은 경고에 쓰는 변경 이름이다.
+    pub(crate) fn detached(what: &'static str) -> Self {
+        let (tx, _rx) = sync_channel(1);
+        Self {
+            tx,
+            #[cfg(feature = "gui")]
+            setup_installs: Vec::new(),
+            wake: Arc::new(|| {}),
+            detached: Some(Arc::new(DetachedResult {
+                what,
+                finished: std::sync::atomic::AtomicBool::new(false),
+            })),
+        }
+    }
+
     pub(crate) fn finish(self, outcome: SettingsOutcome) {
+        if let Some(detached) = &self.detached {
+            detached
+                .finished
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            // 적용 거절은 적용 지점([`Self::note_rejected`])이, admission 실패는 그 자리의 오류 로그가,
+            // 저장 실패는 file writer 가 남긴다. 밀려 버려진 결과만 여기서 남긴다.
+            if matches!(outcome, SettingsOutcome::Superseded) {
+                tracing::warn!("{} was superseded before it was applied", detached.what);
+            }
+            return;
+        }
         if self.tx.try_send(outcome).is_ok() {
             (self.wake)();
+        }
+    }
+
+    /// 실행하지 않기로 한 접수 결과를 조용히 끝낸다. 회신을 큐에 넣지 못해 버리는 변경에 쓴다 — 그
+    /// 실패는 회신 쪽이 이미 경고 한 줄로 남겼다. 받는 쪽이 있는 결과에는 아무것도 하지 않는다.
+    pub(crate) fn withdraw(self) {
+        if let Some(detached) = &self.detached {
+            detached
+                .finished
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// 실행 설정 검사에서 거절된 변경을 알린다. 받는 쪽이 없는 결과만 경고를 남긴다 — 받는 쪽이 있으면
+    /// 그 요청의 오류 응답이 사유를 전한다.
+    pub(crate) fn note_rejected(&self, reason: &str) {
+        if let Some(detached) = &self.detached {
+            tracing::warn!("{} was not applied: {reason}", detached.what);
         }
     }
 }
@@ -156,7 +275,16 @@ impl SettingsWait {
 /// `wake`는 결과를 넣은 뒤 메인 루프가 응답을 거두도록 깨운다.
 pub(crate) fn pair(wake: Arc<dyn Fn() + Send + Sync>) -> (SettingsDone, SettingsWait) {
     let (tx, rx) = sync_channel(1);
-    (SettingsDone { tx, wake }, SettingsWait { rx })
+    (
+        SettingsDone {
+            tx,
+            #[cfg(feature = "gui")]
+            setup_installs: Vec::new(),
+            wake,
+            detached: None,
+        },
+        SettingsWait { rx },
+    )
 }
 
 #[cfg(feature = "gui")]
@@ -178,6 +306,11 @@ impl crate::app::App {
             );
         }
         if let Some(done) = done {
+            if saved.is_ok() {
+                for id in &done.setup_installs {
+                    self.register_setup_install(id.clone());
+                }
+            }
             done.finish(SettingsOutcome::Applied {
                 changed: true,
                 saved,
@@ -205,6 +338,10 @@ impl crate::app::App {
                 });
             }
         }
+        plugin_changes::announce_written_plugin_settings(
+            self.services.settings_saves_mut(),
+            self.plugin_manager.as_mut(),
+        );
     }
 
     pub(super) fn settle_settings_rejected(
@@ -224,23 +361,31 @@ impl crate::app::App {
         }
     }
 
-    /// 설정 결과 토스트는 포커스된 메인 창에, 없으면 첫 메인 창에 띄운다.
+    /// 적용한 글꼴 값을 판정해 처음 거절된 값을 값마다 카드 한 장으로 알린다.
+    pub(crate) fn report_rejected_fonts(
+        &mut self,
+        origin: &crate::intent::IntentOrigin,
+        prev: Option<&crate::settings::AppearanceSettings>,
+        next: &crate::settings::AppearanceSettings,
+    ) {
+        for value in self.font_rejections.after_apply(origin, prev, next) {
+            self.toast_settings_result(
+                crate::i18n::t_fmt_fit("toast.font_rejected", &value),
+                crate::adapters::ui::ToastKind::Warning,
+            );
+        }
+    }
+
+    /// 설정 결과 토스트는 포커스된 작업 공간 창에, 없으면 첫 메인 창에 띄운다.
     pub(super) fn toast_settings_result(
         &mut self,
         message: String,
         kind: crate::adapters::ui::ToastKind,
     ) {
-        let focused = self.view.focused_view_id;
-        let main = match focused.and_then(|id| self.view.views.get(&id)) {
-            Some(view) if view.as_main().is_some() => focused,
-            _ => None,
-        }
-        .or_else(|| {
-            self.view
-                .views
-                .iter()
-                .find_map(|(id, view)| view.as_main().map(|_| *id))
-        });
+        let main = crate::view::main::role::focused_or_first_main(
+            self.view.focused_view_id,
+            &self.window_roles(),
+        );
         let Some(main) = main.and_then(|id| self.view.views.get_mut(&id)) else {
             tracing::warn!("settings result without a main window: {message}");
             return;
@@ -259,10 +404,13 @@ impl crate::app::App {
 pub(super) fn announce_shortcut_change(
     mgr: &mut crate::plugin::PluginManager,
     prev: Option<&crate::settings::KeybindingSettings>,
+    mapping_changed: bool,
     next: &crate::settings::KeybindingSettings,
 ) {
     let changed = prev
-        .map(|prev| crate::adapters::ipc::handler::keybinding::changed_actions(prev, next))
+        .map(|prev| {
+            crate::adapters::ipc::handler::keybinding::changed_actions(prev, next, mapping_changed)
+        })
         .unwrap_or_default();
     if !changed.is_empty() {
         mgr.emit_host_event(
@@ -273,6 +421,43 @@ pub(super) fn announce_shortcut_change(
     }
 }
 
+/// 시험이 설정 변경을 실행 설정에 적용하기 직전의 상태를 보려고 거는 관측점. 두 빌드의 적용 경로가 모두
+/// [`crate::app::services::AppServices::apply_live`]를 지나므로 그 첫머리에서 부른다. 스레드마다 따로 건다.
+#[cfg(test)]
+pub(crate) mod apply_probe {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static PROBE: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
+    }
+
+    /// 이 스레드의 관측점을 건다. 돌려받은 값을 놓으면 풀린다. 쓰는 진입 시험(GUI는 linux, headless)과
+    /// 같은 조건에서만 빌드한다.
+    #[cfg(any(target_os = "linux", not(feature = "gui")))]
+    pub(crate) fn set(probe: impl FnMut() + 'static) -> Guard {
+        PROBE.with(|p| *p.borrow_mut() = Some(Box::new(probe)));
+        Guard
+    }
+
+    pub(crate) fn fire() {
+        PROBE.with(|p| {
+            if let Some(probe) = p.borrow_mut().as_mut() {
+                probe();
+            }
+        });
+    }
+
+    #[cfg(any(target_os = "linux", not(feature = "gui")))]
+    pub(crate) struct Guard;
+
+    #[cfg(any(target_os = "linux", not(feature = "gui")))]
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            PROBE.with(|p| *p.borrow_mut() = None);
+        }
+    }
+}
+
 /// 핸들러 시험이 요청을 headless 적용 경로로 끝까지 실행할 때 쓴다.
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -280,6 +465,34 @@ pub(crate) mod test_support {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use tasty_settings::{Settings, SettingsStorage};
+
+    /// 이 스레드에서 `f`가 남긴 로그를 모은다. 경고 줄 수를 재는 시험이 쓴다.
+    pub(crate) fn capture_logs(f: impl FnOnce()) -> String {
+        use std::sync::Mutex;
+        #[derive(Clone)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buf = Buf(Arc::new(Mutex::new(Vec::new())));
+        let sink = buf.clone();
+        let sub = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        tracing::subscriber::with_default(sub, || {
+            tracing::callsite::rebuild_interest_cache();
+            f()
+        });
+        String::from_utf8(buf.0.lock().unwrap().clone()).unwrap()
+    }
 
     /// 저장 횟수를 세고, `fail`이면 저장을 실패시킨다.
     #[derive(Default)]
@@ -413,27 +626,29 @@ mod boundary_tests {
         core.poll_file_writer(); // Another event-loop turn can run before storage is released.
         release_tx.send(()).expect("storage waits");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while core.file_writer_stats().unwrap().1.replaced
-            + core.file_writer_stats().unwrap().1.failed
-            == 0
-        {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "writer did not finish"
-            );
-            std::thread::yield_now();
-        }
-        let outcome = loop {
-            crate::intent::headless::settle_settings_saves(&mut core);
-            if let SettingsPoll::Ready(outcome) = wait.poll() {
-                break outcome;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "receipt did not settle"
-            );
-            std::thread::yield_now();
-        };
+        assert!(
+            tasty_utils::test_wait::holds_by(deadline, || {
+                let stats = core.file_writer_stats().unwrap().1;
+                stats.replaced + stats.failed != 0
+            }),
+            "writer did not finish"
+        );
+        // settle_settings_saves 는 끝난 저장 영수증을 거둘 뿐 새 저장을 만들지 않는다.
+        let mut settled = None;
+        assert!(
+            tasty_utils::test_wait::holds_by(deadline, || {
+                crate::intent::headless::settle_settings_saves(&mut core);
+                match wait.poll() {
+                    SettingsPoll::Ready(outcome) => {
+                        settled = Some(outcome);
+                        true
+                    }
+                    _ => false,
+                }
+            }),
+            "receipt did not settle"
+        );
+        let outcome = settled.expect("the wait held");
 
         assert_eq!(
             engine.runtime.settings.remote_transfer.max_mb, 4242,

@@ -12,6 +12,10 @@ use tasty_ipc::protocol::JsonRpcResponse;
 /// 회차에 묶인 결과 쓰기(완료 보고·결과 제출)를 거절했다. approval.* 의 `-32014`(store_poisoned)와
 /// 뜻이 달라 따로 둔다. 도메인 코드 표는 docs/dev-guide/api-conventions.md 에 있다.
 const AGENT_ATTEMPT_REJECTED: i32 = -32018;
+/// 입력 대기의 답을 받지 않았다.
+const AGENT_ANSWER_REFUSED: i32 = -32025;
+/// workflow 실행이 실행 task 에 대한 명령이나 실행 단위 삭제를 받지 않았다.
+const AGENT_WORKFLOW_REFUSED: i32 = -32023;
 
 pub(super) fn now_ms() -> u64 {
     SystemTime::now()
@@ -54,6 +58,24 @@ pub(super) fn agent_err_to_response(id: Value, err: AgentError) -> JsonRpcRespon
             serde_json::json!({ "referenced_by": referenced_by }),
         ),
         TaskRunning(_) => JsonRpcResponse::error(id, -32011, msg),
+        // workflow 실행이 요청을 받지 않았다. 사유와 실행·job·task 로 호출자가 다음 행동을 정한다.
+        WorkflowRefused {
+            run_id,
+            job_id,
+            task_id,
+            reason,
+            ..
+        } => JsonRpcResponse::error_with_data(
+            id,
+            AGENT_WORKFLOW_REFUSED,
+            msg,
+            serde_json::json!({
+                "reason": reason,
+                "run_id": run_id,
+                "job_id": job_id,
+                "task_id": task_id,
+            }),
+        ),
         // 요청의 durability 를 고치면 받는다. 대체 모드의 원인을 함께 싣는다.
         StoreNotDurable { cause } => JsonRpcResponse::error_with_data(
             id,
@@ -215,6 +237,8 @@ pub(super) fn name_param(params: &Value, id: &Value) -> Result<String, JsonRpcRe
 
 mod agent_turn;
 mod barrier;
+pub(super) mod budget;
+mod input_wait;
 mod lease;
 mod ratelimit;
 mod report;
@@ -222,15 +246,18 @@ mod semaphore;
 pub(crate) mod task;
 mod task_graph_submit;
 mod task_graph_view;
+mod workflow_run;
 
 pub use agent_turn::*;
 pub use barrier::*;
+pub use input_wait::{handle_task_answer, handle_task_await_input, handle_task_input_state};
 pub use lease::*;
 pub use ratelimit::*;
 pub use report::*;
 pub use semaphore::*;
 pub use task::*;
 pub use task_graph_submit::*;
+pub use workflow_run::{handle_workflow_delete, handle_workflow_submit};
 
 #[path = "agent/postprocess_ipc_tests.rs"]
 #[cfg(test)]
@@ -251,6 +278,22 @@ mod record_limit_ipc_tests;
 #[path = "agent/terminal_recovery_ipc_tests.rs"]
 #[cfg(test)]
 mod terminal_recovery_ipc_tests;
+
+#[path = "agent/task_run_stop_ipc_tests.rs"]
+#[cfg(test)]
+mod task_run_stop_ipc_tests;
+
+#[path = "agent/creator_ipc_tests.rs"]
+#[cfg(test)]
+mod creator_ipc_tests;
+
+#[path = "agent/input_wait_ipc_tests.rs"]
+#[cfg(test)]
+mod input_wait_ipc_tests;
+
+#[path = "agent/workflow_run_ipc_tests.rs"]
+#[cfg(test)]
+mod workflow_run_ipc_tests;
 
 #[cfg(test)]
 mod tests {

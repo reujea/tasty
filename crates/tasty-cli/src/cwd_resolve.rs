@@ -8,7 +8,8 @@
 //!
 //! 검증 실패는 `bail!` — 호출자가 stderr 출력 + exit 1.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 
@@ -19,14 +20,8 @@ use anyhow::{Context, Result, bail};
 /// `not_accessible_key` 는 실패 문구의 번역 키다 — 대상 종류(cwd/파일)를 부르는 말이
 /// 언어마다 달라, 영어 라벨을 인자로 끼워 넣으면 번역문 안에 영어가 남는다.
 fn canonicalize_from_cwd(raw: &str, not_accessible_key: &str) -> Result<PathBuf> {
-    let p = Path::new(raw);
-    let base: PathBuf = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .with_context(|| tasty_i18n::t("cli.cwd_resolve.current_dir_failed").to_string())?
-            .join(p)
-    };
+    let base = tasty_utils::path_resolve::resolve_path(raw)
+        .with_context(|| tasty_i18n::t_fmt(not_accessible_key, raw))?;
     base.canonicalize()
         .with_context(|| tasty_i18n::t_fmt(not_accessible_key, raw))
 }
@@ -42,7 +37,7 @@ fn strip_verbatim(p: &Path) -> String {
 /// raw 값을 호출자 cwd 기준 absolute path 로 정규화 + 디렉토리 존재 검증.
 ///
 /// - 절대경로 → `canonicalize()` (symlink 해석) 후 dir 검증.
-/// - 상대경로 → `env::current_dir()?.join(raw).canonicalize()` 후 dir 검증.
+/// - 상대경로 → 실행 폴더 기준으로 해석하고 canonicalize 후 dir 검증.
 /// - 비존재 / file / 권한 부족 → `Err`.
 pub fn normalize_cwd_arg(raw: &str) -> Result<String> {
     if raw.is_empty() {
@@ -70,7 +65,7 @@ pub fn normalize_cwd_arg(raw: &str) -> Result<String> {
 /// raw 값을 호출자 cwd 기준 absolute path 로 정규화 + **파일** 존재 검증
 /// (`path_kind = "file"`, `normalize_cwd_arg` 의 파일 버전 — 디렉토리면 거부).
 /// 파일 *내용* 검증(JSON 파싱 등)은 하지 않는다 — 그건 그 내용을 아는 plugin 핸들러
-/// 몫이다(예: claude 세션 프로필의 JSON 유효성은 `tasty-plugin-claude` 가 검증).
+/// 몫이다(예: claude 세션 프로필의 JSON 유효성은 공식 claude 플러그인이 검증).
 pub fn normalize_file_arg(raw: &str) -> Result<String> {
     if raw.is_empty() {
         bail!("{}", tasty_i18n::t("cli.cwd_resolve.path_empty"));
@@ -92,6 +87,48 @@ pub fn normalize_file_arg(raw: &str) -> Result<String> {
         );
     }
     Ok(strip_verbatim(&canon))
+}
+
+/// raw 값을 경로 유틸(`path_resolve::resolve_path`, docs/concepts/path-resolution.md)로 이 CLI 의 실행
+/// 폴더 기준 절대 경로로 바꾼다. 결과는 어휘적 경로라 링크를 따라가지 않는다(canonicalize 없음). `~`·`~/x`는
+/// 홈으로 편다. Windows 의 드라이브 상대 경로(`C:record.json`)와 루트 상대 경로(`\record.json`)도 같은 유틸
+/// 규칙(문서 "Windows" 절)으로 풀어 그 파일을 가리킨다.
+/// 경로 끝이 링크인지·권한이 맞는지는 이 경로를 읽는 쪽(연결 레코드 reader 의 링크 거절)이 판정한다.
+/// 없는 경로와 디렉토리는 [`normalize_file_arg`] 와 같은 문구로 여기서 거절한다. 링크는 그대로 넘긴다.
+/// 풀린 경로가 UTF-8이 아니면(실행 폴더나 홈 이름) 같은 문구로 거절한다.
+pub fn absolute_file_arg_no_follow(raw: &str) -> Result<String> {
+    if raw.is_empty() {
+        bail!("{}", tasty_i18n::t("cli.cwd_resolve.path_empty"));
+    }
+    let path: PathBuf = tasty_utils::path_resolve::resolve_path(raw).map_err(|error| {
+        let message = match error {
+            tasty_utils::path_resolve::PathResolveError::LaunchDirUnavailable(_) => {
+                tasty_i18n::t("cli.cwd_resolve.current_dir_failed").to_string()
+            }
+            _ => tasty_i18n::t_fmt("cli.cwd_resolve.file_not_accessible", raw),
+        };
+        anyhow::Error::new(error).context(message)
+    })?;
+    let meta = path
+        .symlink_metadata()
+        .with_context(|| tasty_i18n::t_fmt("cli.cwd_resolve.file_not_accessible", raw))?;
+    if meta.is_dir() {
+        bail!(
+            "{}",
+            tasty_i18n::t_fmt(
+                "cli.cwd_resolve.file_not_regular",
+                &path.display().to_string()
+            )
+        );
+    }
+    // 요청은 문자열로 가므로 UTF-8이 아닌 경로는 바꿔 보내지 않고 거절한다. 바뀐 문자열은 다른 파일을 가리킨다.
+    match path.to_str() {
+        Some(text) => Ok(text.to_owned()),
+        None => bail!(
+            "{}",
+            tasty_i18n::t_fmt("cli.cwd_resolve.file_not_accessible", raw)
+        ),
+    }
 }
 
 /// `scheme://` 로 시작하는 값인지. RFC 3986 scheme(영문자로 시작, 영숫자·`+`·`-`·`.`) 뒤에 `://`가 와야
@@ -117,40 +154,7 @@ pub fn normalize_url_or_file_arg(raw: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    /// cwd를 바꾸는 이 테스트 바이너리의 모든 시험은 CwdGuard로 직렬화한다.
-    static CWD_LOCK: Mutex<()> = Mutex::new(());
-
-    /// 이전 cwd를 저장하고 패닉 시에도 복원한다. 락만으로는 복원을 보장하지 않는다.
-    /// Drop 본문이 필드보다 먼저 실행되므로 복원은 CWD_LOCK을 잡은 상태에서 이루어진다.
-    struct CwdGuard {
-        prev: std::path::PathBuf,
-        /// 가드 수명 동안 `CWD_LOCK` 을 쥔다. **복원이 락 안에서 나는 근거는 필드
-        /// 순서가 아니다** — `Drop::drop` 이 필드보다 먼저 돌기 때문에 이 핸들이
-        /// 어느 자리에 있든 [`Drop::drop`] 본문 뒤에 풀린다(아래에서 실측).
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl CwdGuard {
-        fn enter(dir: &Path) -> Self {
-            // 락을 먼저 잡는다 — 아래 `current_dir()` 읽기까지 직렬화 범위에 넣는다.
-            let lock = CWD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-            let prev = std::env::current_dir().expect("cwd");
-            std::env::set_current_dir(dir).expect("set_current_dir");
-            Self { prev, _lock: lock }
-        }
-    }
-
-    impl Drop for CwdGuard {
-        fn drop(&mut self) {
-            // 이유: CWD_LOCK은 Drop 본문 뒤에 해제된다.
-            // 복원 실패를 알리되 이미 unwind 중이면 두 번째 패닉으로 abort하지 않는다.
-            if std::env::set_current_dir(&self.prev).is_err() && !std::thread::panicking() {
-                panic!("cwd 를 {} 로 되돌리지 못했다", self.prev.display());
-            }
-        }
-    }
+    use crate::cwd_test::CwdGuard;
 
     #[test]
     fn absolute_existing_directory_is_returned_canonicalized() {
@@ -159,6 +163,99 @@ mod tests {
         // canonicalize 는 symlink 해석 → 정확 비교 대신 dir 존재 + dir 인지만 확인.
         assert!(Path::new(&out).is_absolute());
         assert!(Path::new(&out).is_dir());
+    }
+
+    /// 이 스레드의 경로 유틸 실행 폴더·홈을 바꾸고 drop에서 되돌린다.
+    struct LaunchAt;
+
+    impl LaunchAt {
+        fn new(dir: &Path, home: &Path) -> Self {
+            use tasty_utils::path_resolve::{
+                LaunchDir, push_launch_dir_override, push_os_home_override,
+            };
+            push_launch_dir_override(LaunchDir::Known(dir.to_path_buf()));
+            push_os_home_override(Some(home.to_path_buf()));
+            LaunchAt
+        }
+    }
+
+    impl Drop for LaunchAt {
+        fn drop(&mut self) {
+            tasty_utils::path_resolve::pop_os_home_override();
+            tasty_utils::path_resolve::pop_launch_dir_override();
+        }
+    }
+
+    /// Given 실행 폴더 `<tmp>\launch`와 그 안의 레코드, 그리고 `<tmp>` 바로 아래의 다른 레코드, When 실행
+    /// 드라이브의 드라이브 상대 경로와 드라이브 없는 루트 상대 경로를 주면, Then 앞은 실행 폴더 아래 파일,
+    /// 뒤는 실행 드라이브 루트에서 내려간 파일의 절대 경로다.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_relative_or_rooted_record_resolves_to_the_file_it_names() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let launch = tmp.path().join("launch");
+        std::fs::create_dir(&launch).unwrap();
+        std::fs::write(launch.join("record.json"), b"{}").unwrap();
+        std::fs::write(tmp.path().join("rooted.json"), b"{}").unwrap();
+        let text = tmp.path().to_str().expect("unicode tempdir");
+        assert!(
+            text.as_bytes()[1] == b':' && text.as_bytes()[2] == b'\\',
+            "the temp folder is not a drive path: {text}"
+        );
+        let (drive, rooted) = text.split_at(2);
+        let _launch = LaunchAt::new(&launch, tmp.path());
+        let out = absolute_file_arg_no_follow(&format!("{drive}record.json")).expect("ok");
+        assert_eq!(Path::new(&out), launch.join("record.json"));
+        let out = absolute_file_arg_no_follow(&format!(r"{rooted}\rooted.json")).expect("ok");
+        assert_eq!(Path::new(&out), tmp.path().join("rooted.json"));
+    }
+
+    /// 접두사 없는 상대 이름은 실행 폴더의 절대 경로이고, `~/x`는 홈 아래다.
+    #[test]
+    fn a_relative_or_home_record_is_sent_as_an_absolute_path() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let launch = tmp.path().join("launch");
+        let home = tmp.path().join("home");
+        std::fs::create_dir(&launch).unwrap();
+        std::fs::create_dir(&home).unwrap();
+        std::fs::write(launch.join("record.json"), b"{}").unwrap();
+        std::fs::write(home.join("record.json"), b"{}").unwrap();
+        let _launch = LaunchAt::new(&launch, &home);
+        let out = absolute_file_arg_no_follow("record.json").expect("ok");
+        assert_eq!(Path::new(&out), launch.join("record.json"));
+        let out = absolute_file_arg_no_follow("~/record.json").expect("ok");
+        assert_eq!(Path::new(&out), home.join("record.json"));
+    }
+
+    /// 마지막 이름이 링크여도 따라가지 않고 링크 경로를 그대로 보낸다(레코드 reader가 링크를 거절한다).
+    #[cfg(unix)]
+    #[test]
+    fn a_record_link_is_sent_without_following_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(tmp.path().join("real.json"), b"{}").unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("real.json"), tmp.path().join("link.json"))
+            .unwrap();
+        let _launch = LaunchAt::new(tmp.path(), tmp.path());
+        let out = absolute_file_arg_no_follow("link.json").expect("ok");
+        assert_eq!(Path::new(&out), tmp.path().join("link.json"));
+    }
+
+    /// Given 이름이 UTF-8이 아닌 실행 폴더와 그 안의 레코드, When 상대 이름을 주면, Then 글자를 바꾼 경로를
+    /// 보내지 않고 거절한다. UTF-8이 아닌 이름의 폴더를 만들지 못하는 파일 시스템(macOS APFS)에서는 잴 것이
+    /// 없어 그대로 끝낸다.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_under_a_folder_that_is_not_utf8_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let launch = tmp.path().join(std::ffi::OsStr::from_bytes(b"launch-\xff"));
+        if std::fs::create_dir(&launch).is_err() {
+            return;
+        }
+        std::fs::write(launch.join("record.json"), b"{}").unwrap();
+        let _launch = LaunchAt::new(&launch, tmp.path());
+        assert!(launch.join("record.json").symlink_metadata().is_ok());
+        assert!(absolute_file_arg_no_follow("record.json").is_err());
     }
 
     #[test]
@@ -276,115 +373,5 @@ mod tests {
         let out = normalize_cwd_arg(tmp.path().to_str().unwrap()).expect("ok");
         assert!(!out.starts_with(r"\\?\"), "verbatim prefix leaked: {out}");
         assert!(Path::new(&out).is_dir());
-    }
-
-    /// 주석·문자열을 제외한 코드에서 set_current_dir 호출 줄을 센다.
-    fn cwd_mutation_call_lines(text: &str) -> usize {
-        tasty_doc_guards::source_text::mask_non_code(text)
-            .lines()
-            .filter(|l| l.contains("set_current_dir("))
-            .count()
-    }
-
-    /// 레포 소스 트리를 훑어 `set_current_dir(` 호출이 있는 `.rs` 파일의 상대경로를
-    /// 모은다. 텍스트 스캔(런타임 `read_dir`/`read_to_string` + `CARGO_MANIFEST_DIR`)이라
-    /// cfg 로 컴파일에서 빠지는 파일도 디스크에서 그대로 읽는다 — 두 CI 채널에서 같은
-    /// 것을 본다.
-    fn scan_cwd_mutations(dir: &Path, base: &Path, out: &mut std::collections::BTreeSet<String>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                // 빌드 산출물과 점 디렉터리의 로컬 사본은 검사하지 않는다.
-                let skip = path.file_name().is_some_and(|n| {
-                    let n = n.to_string_lossy();
-                    n == "target" || n.starts_with('.')
-                });
-                if !skip {
-                    scan_cwd_mutations(&path, base, out);
-                }
-                continue;
-            }
-            if path.extension().is_none_or(|e| e != "rs") {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            if cwd_mutation_call_lines(&text) > 0 {
-                let rel = path.strip_prefix(base).unwrap_or(&path);
-                out.insert(rel.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-
-    fn repo_root() -> std::path::PathBuf {
-        // CARGO_MANIFEST_DIR = <repo>/crates/tasty-cli → 레포 루트는 그 조부모.
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(|p| p.parent())
-            .expect("repo root (crates/tasty-cli/../..)")
-            .to_path_buf()
-    }
-
-    /// cwd 변경 파일의 추가와 삭제를 모두 확인한다. 새 호출은 직렬화한 뒤 등록한다.
-    #[test]
-    fn set_current_dir_is_confined_to_serialized_tests() {
-        let root = repo_root();
-        let mut found = std::collections::BTreeSet::new();
-        scan_cwd_mutations(&root, &root, &mut found);
-
-        let expected: std::collections::BTreeSet<String> =
-            ["crates/tasty-cli/src/cwd_resolve.rs".to_string()]
-                .into_iter()
-                .collect();
-
-        assert_eq!(
-            found, expected,
-            "set_current_dir 를 만지는 소스 집합이 바뀌었다. 새로 생긴 것은 CWD_LOCK \
-             같은 직렬화 처방을 적용한 뒤 이 집합에 등재하고, 사라진 것은 지워라 \
-             (unit-test-isolation.md §7)."
-        );
-    }
-
-    #[test]
-    fn cwd_guard_detector_counts_calls_not_mentions() {
-        // 언급은 세지 않는다 — 주석이든 문자열이든, 괄호가 붙어 있든.
-        assert_eq!(cwd_mutation_call_lines("// set_current_dir 를 조심"), 0);
-        assert_eq!(
-            cwd_mutation_call_lines("let s = \"set_current_dir call\";"),
-            0
-        );
-        assert_eq!(
-            cwd_mutation_call_lines("const NEEDLE: &str = \"set_current_dir(\";"),
-            0
-        );
-        assert_eq!(
-            cwd_mutation_call_lines("let s = r#\"call set_current_dir(p) here\"#;"),
-            0
-        );
-        assert_eq!(
-            cwd_mutation_call_lines("let x = 1; // set_current_dir(p)"),
-            0
-        );
-        assert_eq!(
-            cwd_mutation_call_lines("    std::env::set_current_dir(p).unwrap();"),
-            1
-        );
-    }
-
-    #[test]
-    fn cwd_guard_scan_root_is_intact() {
-        // 스캔 루트가 통째로 깨지면(경로 오류 등) 집합이 비어 위 가드가 거짓 통과할 수
-        // 있다 — 최소한 이 파일(실제 호출 보유)을 잡는지로 스캔이 살아있음을 고정한다.
-        let root = repo_root();
-        let mut found = std::collections::BTreeSet::new();
-        scan_cwd_mutations(&root, &root, &mut found);
-        assert!(
-            found.contains("crates/tasty-cli/src/cwd_resolve.rs"),
-            "스캔이 자기 파일도 못 찾았다 — 스캔 루트가 깨졌다"
-        );
     }
 }

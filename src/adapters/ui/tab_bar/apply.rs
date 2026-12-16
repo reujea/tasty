@@ -39,17 +39,17 @@ pub fn apply_tab_bar_actions(
             state.attach_pending.deselect();
         }
         if let Some(pane_id) = action.focus_target_pane() {
-            state
-                .navigation
-                .select_pane(state.active_workspace(engine), pane_id);
+            state.navigation.select_pane(
+                &engine.workspaces(),
+                state.active_workspace(engine),
+                pane_id,
+            );
         }
         match action {
             TabBarAction::SwitchTab { pane_id, tab_index } => {
-                let before = state.tutorial_tab_snapshot(engine);
                 if let Some(pane) = engine.find_pane_by_id(pane_id) {
-                    state.navigation.goto_tab(pane, tab_index);
+                    state.select_committed_tab(engine, pane, tab_index);
                 }
-                state.observe_tutorial_tab_switch(engine, before);
             }
             TabBarAction::CloseTab { pane_id, tab_index } => {
                 state.close_tab(engine, pane_id, tab_index);
@@ -59,32 +59,18 @@ pub fn apply_tab_bar_actions(
                     .find_pane_by_id(pane_id)
                     .and_then(|pane| pane.tabs.get(state.navigation.tab_index(pane)))
                     .and_then(|tab| state.navigation.surface_id(tab));
-                let cwd = selected
-                    .and_then(|surface| state.resolve_inherit_cwd_from_surface(engine, surface));
+                // 누른 pane 에 연다. cwd 원본은 그때 그 pane 에서 선택된 surface 이고 cwd 는 처리할 때 읽는다.
                 state.dispatch_intent(
-                    crate::app::command::DomainIntent::CreateTab {
-                        pane_id,
-                        cwd,
-                        kind: "terminal".into(),
-                        name: None,
-                        surface_params: serde_json::json!({}),
-                        activate: true,
+                    crate::intent::Intent::NewTab {
+                        kind: None,
+                        params: serde_json::Value::Null,
+                        target: crate::intent::StructureTarget {
+                            pane: Some(pane_id),
+                            cwd_source: selected,
+                        },
                     }
                     .from_user_menu("tab.create"),
                 );
-            }
-            TabBarAction::RequestSplit { pane_id: _ } => {
-                use crate::intent::Intent;
-                use crate::model::SplitDirection;
-                state.dispatch_intent(
-                    Intent::SplitPane {
-                        direction: SplitDirection::Vertical,
-                    }
-                    .from_user_shortcut("split_pane_vertical"),
-                );
-            }
-            TabBarAction::OpenSearch { pane_id: _ } => {
-                open_search_for_focused_terminal(state, engine);
             }
             TabBarAction::ScrollLeft { pane_id } => {
                 let offset = state.tab_bar_scroll.entry(pane_id).or_default();
@@ -174,21 +160,6 @@ fn show_html_script_banner(
         )
         .from_user_menu("html-script-marker"),
     );
-}
-
-/// 검색 버튼은 터미널에서만 동작한다. 검색창은 terminal 데이터만 읽는다.
-fn open_search_for_focused_terminal(
-    state: &mut MainViewState,
-    engine: &crate::runtime::engine_read::EngineRead<'_>,
-) {
-    if !matches!(
-        state.focused_surface_type(engine),
-        crate::state::FocusedSurfaceType::Terminal
-    ) {
-        return;
-    }
-    let focused = state.focused_surface_id(engine);
-    crate::adapters::ui::search_bar::open_or_focus_for(state, focused, "find");
 }
 
 /// 화면에서 계산한 자동 스크롤 오프셋을 pane에 반영한다.

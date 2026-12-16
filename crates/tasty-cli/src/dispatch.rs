@@ -49,7 +49,7 @@ impl Commands {
 fn classify(command: &Commands) -> Result<Option<Box<dyn ClientCommand + '_>>> {
     let driven: Box<dyn ClientCommand + '_> = match command {
         // ── 로컬 파일/프로세스 (통신 없음) ──────────────────────────────────
-        Commands::Port => Box::new(crate::local::Port),
+        Commands::Port { record } => Box::new(crate::local::Port { record: *record }),
         Commands::Tool {
             command: ToolCommands::Ssh { profile, command },
         } => Box::new(crate::local::ToolSsh { profile, command }),
@@ -59,6 +59,9 @@ fn classify(command: &Commands) -> Result<Option<Box<dyn ClientCommand + '_>>> {
         Commands::Tool {
             command: ToolCommands::Passkey { command },
         } => Box::new(crate::local::ToolPasskey { command }),
+        Commands::Tool {
+            command: ToolCommands::Machine { command },
+        } => Box::new(crate::local::ToolMachine { command }),
         Commands::Plugin {
             command: PluginCommands::Doctor { id },
         } => Box::new(crate::local::PluginDoctor { id }),
@@ -68,6 +71,27 @@ fn classify(command: &Commands) -> Result<Option<Box<dyn ClientCommand + '_>>> {
                     command: ReportCommands::Usage,
                 },
         } => Box::new(crate::local::ReportUsage),
+        Commands::Agent {
+            command:
+                AgentCommands::WorkflowDefSave {
+                    file,
+                    name,
+                    save_version,
+                },
+        } => Box::new(crate::local::workflow_defs::Save {
+            file,
+            name: name.as_deref(),
+            version: save_version.as_deref(),
+        }),
+        Commands::Agent {
+            command: AgentCommands::WorkflowDefList,
+        } => Box::new(crate::local::workflow_defs::List),
+        Commands::Agent {
+            command: AgentCommands::WorkflowDefDelete { definition, all },
+        } => Box::new(crate::local::workflow_defs::Delete {
+            definition,
+            all: *all,
+        }),
 
         // ── raw 스트림 / 터널 경유 조회 ─────────────────────────────────────
         Commands::Tool {
@@ -104,13 +128,11 @@ fn classify(command: &Commands) -> Result<Option<Box<dyn ClientCommand + '_>>> {
                     send,
                     send_to,
                     raw,
-                    ssh,
                     profile,
-                    remote_tasty,
-                    remote_port_mode,
                     no_reconnect,
                     into_gui: false,
                     target_port: _,
+                    record: _,
                     new_workspace: _,
                     name: _,
                     cwd: _,
@@ -122,61 +144,37 @@ fn classify(command: &Commands) -> Result<Option<Box<dyn ClientCommand + '_>>> {
             send,
             send_to: *send_to,
             raw: *raw,
-            ssh,
             profile,
-            remote_tasty,
-            remote_port_mode,
             no_reconnect: *no_reconnect,
         }),
-        Commands::Remote { command: remote } if remote.gui_opens_tunnel() => {
+        Commands::Remote { command: remote }
+            if remote.gui_opens_tunnel() || matches!(remote, RemoteCommands::Connect { .. }) =>
+        {
             Box::new(crate::local::remote_gui_attach::RemoteGuiAttach { command })
         }
+        // 전부 끊기는 attach.list를 읽은 뒤 대상마다 호출한다(local::remote_detach).
         Commands::Remote {
-            command:
-                RemoteCommands::Check {
-                    ssh,
-                    profile,
-                    remote_tasty,
-                    remote_port_mode,
-                },
-        } => Box::new(crate::local::RemoteCheck {
-            ssh,
-            profile,
-            remote_tasty,
-            remote_port_mode,
-        }),
+            command: RemoteCommands::Detach { all: true, .. },
+        } => Box::new(crate::local::remote_detach::RemoteDetachAll),
         Commands::Remote {
-            command:
-                RemoteCommands::Workspaces {
-                    ssh,
-                    profile,
-                    remote_tasty,
-                    remote_port_mode,
-                    json,
-                },
+            command: RemoteCommands::Check { profile },
+        } => Box::new(crate::local::RemoteCheck { profile }),
+        Commands::Remote {
+            command: RemoteCommands::Workspaces { profile, json },
         } => Box::new(crate::local::RemoteWorkspaces {
-            ssh,
             profile,
-            remote_tasty,
-            remote_port_mode,
             json: *json,
         }),
         Commands::Remote {
             command:
                 RemoteCommands::NewWorkspace {
-                    ssh,
                     profile,
-                    remote_tasty,
-                    remote_port_mode,
                     name,
                     cwd,
                     json,
                 },
         } => Box::new(crate::local::RemoteNewWorkspace {
-            ssh,
             profile,
-            remote_tasty,
-            remote_port_mode,
             name,
             cwd,
             json: *json,
@@ -189,6 +187,16 @@ fn classify(command: &Commands) -> Result<Option<Box<dyn ClientCommand + '_>>> {
         Commands::FileHandler {
             command: crate::commands::FileHandlerCommands::Dispatch { no_wait: false, .. },
         } => Box::new(crate::local::file_dispatch::FileDispatch { command }),
+        Commands::Agent {
+            command: AgentCommands::TaskAwaitInput { wait: true, .. },
+        } => Box::new(crate::local::input_wait::InputWait {
+            request: crate::request::command_to_request(command),
+        }),
+        Commands::Agent {
+            command: AgentCommands::BudgetReserve { .. },
+        } => Box::new(crate::local::budget_wait::BudgetReserveWait {
+            request: crate::request::command_to_request(command),
+        }),
         Commands::Plugin {
             command: PluginCommands::Logs { id, follow },
         } => Box::new(crate::local::PluginLogs {
@@ -244,7 +252,6 @@ fn classify(command: &Commands) -> Result<Option<Box<dyn ClientCommand + '_>>> {
         Commands::Debug {
             command: crate::commands::DebugCommands::Sim { cmd },
         } => Box::new(crate::local::DebugSim { cmd }),
-        // debug의 force-detach는 단발 RPC(debug.attach.*)로 처리한다.
         #[cfg(debug_assertions)]
         Commands::Debug {
             command:
@@ -255,7 +262,6 @@ fn classify(command: &Commands) -> Result<Option<Box<dyn ClientCommand + '_>>> {
                     send,
                     send_to,
                     raw,
-                    force_detach: false,
                 },
         } => Box::new(crate::local::DebugAttach {
             surface: *surface,

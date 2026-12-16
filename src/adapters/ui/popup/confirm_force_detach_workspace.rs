@@ -1,5 +1,5 @@
 //! 사이드바에서 워크스페이스 점유를 강제로 해제하기 전 확인한다.
-//! 대상 워크스페이스로 전환하지 않아도 보여야 하므로 Window 범위로 연다.
+//! 워크스페이스 자체를 다루므로 그 워크스페이스가 보이는 창 범위로 연다. 활성 워크스페이스가 아니어도 지금 창에 보인다.
 //! 서버는 SSH 터널 밖의 사용자를 식별할 수 없어 워크스페이스 이름과 해제 결과만 안내한다.
 //! 대상이 사라졌거나 이미 점유가 풀렸으면 닫는다.
 
@@ -15,17 +15,36 @@ pub const CONFIRM_FORCE_DETACH_WORKSPACE_POPUP_ID: &str = "confirm_force_detach_
 /// 다이얼로그 폭 (destructive confirm 공통 380px).
 const WIDTH: LogicalPx = LogicalPx(380.0);
 
-/// 화면에 표시할 대상 이름. 실제 해제 대상 ID는 실행할 때 보류 상태에서 다시 읽는다.
+/// 대상 워크스페이스를 인스턴스 데이터로 실어 창 범위로 확인을 연다. 열려 있던 확인은 새 대상으로 바뀐다.
+/// 확인을 기다리는 동안 인덱스가 바뀔 수 있으므로 ID를 보관한다.
+pub(crate) fn open(state: &mut MainViewState, workspace_id: u32) {
+    crate::adapters::ui::workspace_action_popup::open(
+        state,
+        CONFIRM_FORCE_DETACH_WORKSPACE_POPUP_ID,
+        popup::PopupPayload::ConfirmForceDetach(workspace_id),
+        |intent| intent.from_user_menu("workspace/force-detach"),
+    );
+}
+
+/// 인스턴스가 확인하는 workspace.
+pub(crate) fn target_id(payload: &popup::PopupPayload) -> Option<crate::model::WorkspaceId> {
+    match payload {
+        popup::PopupPayload::ConfirmForceDetach(id) => Some(*id),
+        _ => None,
+    }
+}
+
+/// 화면에 표시할 대상 이름. 실제 해제 대상 ID는 실행할 때 인스턴스 데이터에서 다시 읽는다.
 struct Target {
     name: String,
 }
 
 /// 대상이 없거나 점유가 이미 풀렸으면 None을 반환한다.
 fn resolve_target(
-    state: &MainViewState,
+    payload: &popup::PopupPayload,
     engine: &crate::runtime::engine_read::EngineRead<'_>,
 ) -> Option<Target> {
-    let ws_id = state.dialogs.pending_force_detach_workspace?;
+    let ws_id = target_id(payload)?;
     let ws = engine.workspaces().into_iter().find(|w| w.id == ws_id)?;
     engine.live.occupancy.workspace_holder(ws_id)?;
     Some(Target {
@@ -37,6 +56,7 @@ fn resolve_target(
 pub fn confirm_force_detach_workspace_title(
     _state: &MainViewState,
     _engine: &crate::runtime::engine_read::EngineRead<'_>,
+    _payload: &crate::adapters::ui::popup::PopupPayload,
 ) -> String {
     t("attach.force_detach_confirm_title").to_string()
 }
@@ -55,7 +75,7 @@ fn size_for(body_len: usize) -> egui::Vec2 {
     )
 }
 
-/// PopupDef.default_size — 등록 시점의 placeholder. 대상이 아직 없을 때 sizer 가 내는
+/// PopupDef.decl.size — 등록 시점의 placeholder. 대상이 아직 없을 때 sizer 가 내는
 /// 값과 **같은 식에서** 나온다.
 pub fn confirm_force_detach_workspace_default_size() -> egui::Vec2 {
     size_for(BASE_BODY_LEN)
@@ -63,36 +83,32 @@ pub fn confirm_force_detach_workspace_default_size() -> egui::Vec2 {
 
 /// PopupDef.sizer — 본문 길이에 따라 height 조정(소형 모달).
 pub fn confirm_force_detach_workspace_sizer(
-    state: &MainViewState,
+    _state: &MainViewState,
     engine: &crate::runtime::engine_read::EngineRead<'_>,
+    payload: &crate::adapters::ui::popup::PopupPayload,
 ) -> egui::Vec2 {
-    let body_len = resolve_target(state, engine)
+    let body_len = resolve_target(payload, engine)
         .map(|tgt| tgt.name.chars().count() + BASE_BODY_LEN)
         .unwrap_or(BASE_BODY_LEN);
     size_for(body_len)
 }
 
-/// PopupDef::on_close entry point — 어떤 경로로 닫히든(취소/외부/Escape) 대상을 비운다.
-pub fn on_close_confirm_force_detach_workspace(
-    _ctx: &egui::Context,
-    state: &mut MainViewState,
-    _engine: &crate::runtime::engine_read::EngineRead<'_>,
-) {
-    state.dialogs.pending_force_detach_workspace = None;
+/// 확인할 workspace 가 아직 있고 점유돼 있는지. 범위가 창이라 팝업 정리 단계가 인스턴스마다 매 프레임 부른다.
+pub(crate) fn target_alive(
+    payload: &popup::PopupPayload,
+    engine: &crate::runtime::engine_read::EngineRead<'_>,
+) -> bool {
+    resolve_target(payload, engine).is_some()
 }
 
 pub fn draw_confirm_force_detach_workspace(
     ui: &mut egui::Ui,
-    state: &mut MainViewState,
+    detach: impl FnOnce(crate::model::WorkspaceId),
     engine: &crate::runtime::engine_read::EngineRead<'_>,
+    cx: &mut crate::adapters::ui::popup::PopupCx<'_>,
 ) -> PopupAction {
-    let ctx = ui.ctx().clone();
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        state.dialogs.pending_force_detach_workspace = None;
-        return PopupAction::Close;
-    }
-    let Some(target) = resolve_target(state, engine) else {
-        state.dialogs.pending_force_detach_workspace = None;
+    let (Some(ws_id), Some(target)) = (target_id(cx.payload), resolve_target(cx.payload, engine))
+    else {
         return PopupAction::Close;
     };
     let th = theme::theme();
@@ -148,29 +164,28 @@ pub fn draw_confirm_force_detach_workspace(
     });
 
     if cancel {
-        state.dialogs.pending_force_detach_workspace = None;
         return PopupAction::Close;
     }
     if confirm {
-        apply_force_detach(state, engine);
+        detach(ws_id);
         return PopupAction::Close;
     }
     PopupAction::None
 }
 
-/// 보류 대상의 점유를 해제하고 대상을 비운다. 실제 해제된 holder를 반환하며
-/// 이미 풀렸으면 None이다. 버튼 클릭 재현 없이도 해제 동작을 검사할 수 있다.
+/// 대상의 점유를 해제하는 요청을 보낸다. 이미 풀렸으면 아무것도 보내지 않는다.
+/// 버튼 클릭 재현 없이도 해제 동작을 검사할 수 있다.
 pub(crate) fn apply_force_detach(
     state: &mut MainViewState,
     engine: &crate::runtime::engine_read::EngineRead<'_>,
+    workspace: crate::model::WorkspaceId,
 ) {
-    if let Some(workspace) = state.dialogs.pending_force_detach_workspace.take()
-        && let Some((_, lock)) = engine
-            .live
-            .occupancy
-            .workspaces_snapshot()
-            .into_iter()
-            .find(|(id, _)| *id == workspace)
+    if let Some((_, lock)) = engine
+        .live
+        .occupancy
+        .workspaces_snapshot()
+        .into_iter()
+        .find(|(id, _)| *id == workspace)
     {
         state.dispatch_intent(
             crate::intent::Intent::Engine(
@@ -182,5 +197,65 @@ pub(crate) fn apply_force_detach(
             )
             .from_user_context_menu(),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 분리할 workspace 자체를 다루므로 창 범위로 연다.
+    #[test]
+    fn the_confirm_opens_in_the_window() {
+        let (mut state, _session) = crate::state::tests::two_pane_fixture();
+        open(&mut state, 7);
+        let intents = state.take_pending_intents();
+        assert!(
+            matches!(
+                &intents[..],
+                [crate::intent::DispatchedIntent {
+                    body: crate::intent::Intent::Ui(crate::intent::UiIntent::ReopenPopup(
+                        crate::intent::OpenRequest {
+                            id: CONFIRM_FORCE_DETACH_WORKSPACE_POPUP_ID,
+                            scope: crate::model::popup_kind::PopupScope::Window,
+                            placement: crate::intent::PopupPlacement::ScopeCenter,
+                            focus: true,
+                            ..
+                        }
+                    )),
+                    ..
+                }]
+            ),
+            "{intents:?}"
+        );
+        let crate::intent::Intent::Ui(crate::intent::UiIntent::ReopenPopup(request)) =
+            &intents[0].body
+        else {
+            unreachable!("matched above");
+        };
+        assert_eq!(request.payload.peek(target_id), Some(7));
+    }
+
+    /// W1 에서 연 확인창에 W2 요청이 오면 범위는 창 그대로이고 대상만 W2 로 바뀐다.
+    #[test]
+    fn a_second_request_for_another_workspace_retargets_the_confirm() {
+        let (mut state, mut session) = crate::state::tests::two_pane_fixture();
+        for ws in [7, 8] {
+            open(&mut state, ws);
+            crate::intent::popup::apply_pending(&mut state, &mut session);
+        }
+        assert_eq!(
+            state
+                .popups
+                .open_scope(CONFIRM_FORCE_DETACH_WORKSPACE_POPUP_ID),
+            Some(&crate::model::popup_kind::PopupScope::Window)
+        );
+        let targets: Vec<_> = state
+            .popups
+            .instances_of(CONFIRM_FORCE_DETACH_WORKSPACE_POPUP_ID)
+            .map(|p| target_id(&p.payload))
+            .collect();
+        assert_eq!(targets, [Some(8)]);
+        assert!(state.popups.take_closed_ids().is_empty());
     }
 }

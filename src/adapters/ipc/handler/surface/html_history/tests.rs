@@ -82,7 +82,7 @@ fn rejects_a_missing_surface_a_non_html_surface_and_no_target() {
     );
     assert!(queue.is_empty());
 
-    let mut scope = crate::ipc::request_scope::RequestScope::capture(&mut state, &engine, None);
+    let mut scope = crate::ipc::request_scope::RequestScope::capture(&state, &engine, None);
     let resp = handle_html_history(
         &mut scope,
         &engine.as_ref(),
@@ -100,17 +100,14 @@ fn rejects_a_missing_surface_a_non_html_surface_and_no_target() {
 #[test]
 fn rejects_a_mirror_placeholder_without_forwarding() {
     let (mut state, mut engine_session) = crate::state::tests::test_mirror_state();
-    let engine = engine_session.borrow_mut();
+    let mut engine = engine_session.borrow_mut();
     let sid = *state
         .active_workspace(&engine)
         .all_surface_ids()
         .first()
         .expect("fixture surface");
     assert!(engine.is_mirror_surface(sid));
-    engine
-        .runtime
-        .surfaces
-        .insert(sid, Box::new(crate::model::EmptySurface::new(sid)));
+    engine.install_surface_object(sid, Box::new(crate::model::EmptySurface::new(sid)));
     assert_eq!(
         engine.find_surface_by_id(sid).map(|s| s.kind()),
         Some("empty")
@@ -129,4 +126,36 @@ fn rejects_a_mirror_placeholder_without_forwarding() {
         intents_before,
         "원격 전달 intent가 생겼다"
     );
+}
+
+/// 문서 주소·탐색 IPC는 `address_band`를, 스크립트 IPC는 `script_gate`를 선언한 kind를 대상으로 한다.
+#[test]
+fn navigation_follows_the_address_band_and_scripts_follow_the_gate() {
+    use crate::adapters::ipc::handler::surface::{handle_html_nav, handle_html_script};
+    use crate::plugin_bridge::remote_surface::RemoteSurface;
+    use crate::runtime::surface_registry::KindCapabilities;
+    let (mut state, mut engine_session, _) = state_with_html_tab();
+    let mut engine = engine_session.borrow_mut();
+    let surface = RemoteSurface::new(5, "my-web", "com.example.web".into(), "web".into())
+        .with_capabilities(KindCapabilities {
+            address_band: true,
+            ..KindCapabilities::default()
+        });
+    engine.install_surface_object_in_new_leaf(5, Box::new(surface));
+    let params = json!({ "surface_id": 5 });
+    assert!(
+        handle_html_nav(&engine.as_ref(), json!(1), &params)
+            .error
+            .is_none(),
+        "html_nav"
+    );
+    assert!(
+        handle_html_script(&engine.as_ref(), json!(1), &params)
+            .error
+            .is_some(),
+        "html_script"
+    );
+    let (resp, queue) = step_on(&mut state, &engine, 5, WebViewHistoryStep::Back);
+    assert!(resp.error.is_none(), "html_back");
+    assert_eq!(queue, vec![(5, WebViewHistoryStep::Back)]);
 }

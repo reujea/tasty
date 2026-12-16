@@ -1,12 +1,12 @@
-//! HTML surface의 스크립트 차단 안내 — 배너 시스템의 첫 inset 배치 예제.
+//! HTML surface의 스크립트 차단 안내 — 페이지 위의 카드.
 //! 배너·마커는 본체와 같은 `tasty_ui_widgets` 함수로 그리고, 탭 스트립과 WebView 자리만 여기서 흉내 낸다.
-//! 상태를 나란히 보여 주는 정적 예제라 재로드 완료 뒤 페이드와 실제 WebView는 재현하지 않는다.
+//! 상태를 나란히 보여 주는 정적 예제라 실제 WebView는 재현하지 않는다.
 
 use tasty_type_appearance::theme::Theme;
 use tasty_type_geometry::length::LogicalPx;
 use tasty_ui_widgets::{
-    HtmlScriptBannerState, HtmlScriptBannerView, HtmlScriptMarkerKind, Tooltip, html_script_banner,
-    html_script_banner_is_narrow, html_script_marker, inset_banner_zone, inset_content_rect,
+    HtmlScriptBannerState, HtmlScriptBannerView, HtmlScriptMarkerKind, Tooltip,
+    floating_banner_zone, html_script_banner, html_script_banner_is_narrow, html_script_marker,
 };
 
 use crate::catalog::icons::{self, MockGlyph};
@@ -91,7 +91,7 @@ pub(crate) fn caption(ui: &mut egui::Ui, theme: &Theme, text: &str) {
 
 /// 스트립 왼쪽 끝에 탭 하나(디자인 `HsTab`)를 그린다.
 /// 라벨 뒤 오른쪽 끝에 고정 cluster [마커 · 닫기 슬롯]을 두고, 라벨이 먼저 말줄임된다.
-fn tab(
+pub(crate) fn tab(
     ui: &mut egui::Ui,
     theme: &Theme,
     strip: egui::Rect,
@@ -210,7 +210,7 @@ pub(crate) fn tab_strip(
 }
 
 /// WebView가 그릴 페이지 자리(디자인 `HsPage`). tasty chrome이 아닌 중립 대역이다.
-pub(crate) fn page_stand_in(ui: &egui::Ui, theme: &Theme, rect: egui::Rect) {
+pub(crate) fn page_stand_in(ui: &egui::Ui, theme: &Theme, rect: egui::Rect, label: &str) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme.surface("terminal").focused_bg.to_egui());
     let pad = theme.spacing_md.value();
@@ -219,7 +219,7 @@ pub(crate) fn page_stand_in(ui: &egui::Ui, theme: &Theme, rect: egui::Rect) {
     let label = painter.text(
         egui::pos2(rect.left() + pad, rect.top() + pad),
         egui::Align2::LEFT_TOP,
-        "WebView — report.html",
+        format!("WebView — {label}"),
         egui::FontId::monospace(theme.font_size_micro.value()),
         theme.text_placeholder().to_egui(),
     );
@@ -288,7 +288,7 @@ fn failed_stand_in(ui: &mut egui::Ui, theme: &Theme, rect: egui::Rect) {
     );
 }
 
-/// HTML surface 하나(디자인 `HtmlSurfaceG`): 탭 스트립 → inset 배너 → 줄어든 WebView 자리.
+/// HTML surface 하나(디자인 `HtmlSurfaceG`): 탭 스트립 → 주소 띠 → WebView 위 배너.
 /// `failed`면 페이지 자리에 로드 실패 상태를 그린다.
 fn html_surface(
     ui: &mut egui::Ui,
@@ -301,21 +301,28 @@ fn html_surface(
     ui.painter()
         .rect_filled(rect, 0.0, theme.bg_panel().to_egui());
     let scope = tab_strip(ui, theme, rect, "report.html", icons::HTML, true, marker);
-    let page = match banner {
-        Some(mut v) => {
-            v.narrow = html_script_banner_is_narrow(rect.width(), theme);
-            let mut child =
-                ui.new_child(egui::UiBuilder::new().max_rect(inset_banner_zone(scope, theme)));
-            child.set_clip_rect(rect);
-            let out = html_script_banner(&mut child, theme, &v);
-            inset_content_rect(scope, out.rect, theme)
-        }
-        None => scope,
-    };
+    let mut band = ui.new_child(egui::UiBuilder::new().max_rect(scope));
+    let out = tasty_ui_widgets::html_address_bar(
+        &mut band,
+        theme,
+        ui.id()
+            .with(("script_band", rect.left() as i32, rect.top() as i32)),
+        LogicalPx(scope.width()),
+        &mut Default::default(),
+        &super::html_remote_banner::address_view(false, None, None),
+    );
+    let page = scope.with_min_y(out.rect.bottom());
     if failed {
         failed_stand_in(ui, theme, page);
     } else {
-        page_stand_in(ui, theme, page);
+        page_stand_in(ui, theme, page, "report.html");
+    }
+    if let Some(mut v) = banner {
+        v.narrow = html_script_banner_is_narrow(rect.width(), theme);
+        let mut card =
+            ui.new_child(egui::UiBuilder::new().max_rect(floating_banner_zone(page, theme)));
+        card.set_clip_rect(ui.clip_rect().intersect(page));
+        html_script_banner(&mut card, theme, &v);
     }
 }
 
@@ -353,7 +360,7 @@ pub(crate) fn framed(
     paint(&mut child, inner);
 }
 
-/// Spec 1 — inset 배치. 두 surface를 나란히 두고 HTML 쪽에만 배너를 그린다.
+/// Spec 1 — 페이지 위 배치. 두 surface를 나란히 두고 HTML 쪽에만 배너를 그린다.
 pub fn draw_placement(ui: &mut egui::Ui, theme: &Theme) {
     let latte = crate::host_shell::latte_theme();
     let mocha = mocha();
@@ -404,15 +411,14 @@ pub fn draw_placement(ui: &mut egui::Ui, theme: &Theme) {
         ui,
         theme,
         &[
-            ("approach", "a — egui banner + WebView rect inset"),
-            ("placement", "inset (banner variant) · floating unchanged"),
-            ("margin", "8 top / sides / bottom"),
+            ("approach", "native WebView overlay"),
+            ("placement", "one floating card"),
+            ("margin", "8 top / sides"),
             ("scope", "the HTML surface only"),
             ("focus", "never takes it · clicks don't reach the page"),
             ("TTL", "none — stays until allow or ×"),
         ],
         &[
-            TokenChip::without_color("banner-inset-gap", "8 — banner → page (new)"),
             TokenChip::without_color("banner-margin", "8 top / sides"),
             TokenChip::new("banner-bg", "shell", theme.banner_bg().to_egui()),
             TokenChip::new("banner-border", "edge", theme.banner_border().to_egui()),
@@ -499,7 +505,7 @@ pub fn draw_states(ui: &mut egui::Ui, theme: &Theme) {
             ("reloading", "spinner + label · no × · fade out on commit"),
             (
                 "loading (still blocked)",
-                "Allow disabled from load start to commit · no delay · tooltip (top) \"Available when the document finishes loading\" · × kept",
+                "Allow disabled from load start to commit · no delay · tooltip (top) \"Available when loading finishes\" · × kept",
             ),
             (
                 "narrow",
@@ -816,7 +822,7 @@ pub(crate) fn themed_card(ui: &mut egui::Ui, theme: &Theme, add: impl FnOnce(&mu
 /// 탭 스트립 툴팁 예제 창 하나. 툴팁은 본체와 같은 규칙으로 WebView 자리를 피한다.
 /// `stacked`가 거짓이면 제목 영역 → 탭 스트립 → WebView 자리라 버블이 위로 뜬다.
 /// 참이면 위 pane의 WebView → 탭 스트립 → 자기 WebView라 위·아래가 막혀 버블이 스트립 안에 뜬다.
-/// 이때 스트립 아래 separator는 없고 자기 WebView가 스트립 바로 아래에서 시작한다(앱 기하).
+/// 이때 스트립 아래 선은 없고 자기 WebView가 스트립 바로 아래에서 시작한다(앱 기하).
 fn strip_tooltip_window(ui: &mut egui::Ui, theme: &Theme, id: &str, stacked: bool) {
     let bw = theme.border_width.value();
     let strip_h = theme.tab_height().value();
@@ -892,12 +898,13 @@ fn strip_tooltip_window(ui: &mut egui::Ui, theme: &Theme, id: &str, stacked: boo
     );
     let second = egui::Rect::from_min_max(egui::pos2(cell.right(), strip.top()), strip.max);
     tab(ui, theme, second, "shell", icons::TERMINAL, false, None);
-    // 쌓인 예제는 앱 기하를 따른다. 자기 WebView가 스트립 바로 아래에서 시작한다(간격 0, separator 없음).
+    // 쌓인 예제는 앱 기하를 따른다. 자기 WebView가 스트립 바로 아래에서 시작한다(간격 0, 스트립 아래 선 없음).
     if !stacked {
+        // raised 띠 아래선이라 border-strong이다.
         painter.hline(
             strip.x_range(),
             strip.bottom() + bw / 2.0,
-            egui::Stroke::new(bw, theme.separator.to_egui_premultiplied()),
+            egui::Stroke::new(bw, theme.border_strong().to_egui()),
         );
     }
 
@@ -1052,5 +1059,32 @@ mod tests {
             assert!(!text.is_empty(), "{key}");
         }
         assert_eq!(t(TITLE), crate::i18n::t("banner.html_script.title"));
+    }
+
+    /// 툴팁 창 표본: 홀로 선 예제의 raised 탭 띠 아래선은 border-strong이다. 쌓인 예제는 띠 아래선이 없고,
+    /// 위 pane(bg-panel) 아래 선은 separator로 남는다.
+    #[test]
+    fn the_tooltip_window_strip_rule_is_border_strong() {
+        for theme in [
+            tasty_themes::mocha_fallback(),
+            crate::host_shell::latte_theme(),
+        ] {
+            let strong = theme.border_strong().to_egui();
+            let sep = theme.separator.to_egui_premultiplied();
+            assert_ne!(strong, sep);
+            let inner_w = STRIP_TOOLTIP_W.value() - theme.border_width.value() * 2.0;
+            for (stacked, want) in [(false, strong), (true, sep)] {
+                let p = crate::catalog::components::painted::paint(|ui| {
+                    strip_tooltip_window(ui, &theme, "strip-tip-test", stacked)
+                });
+                let rules: Vec<_> = p
+                    .segments()
+                    .into_iter()
+                    .filter(|(a, b, _)| a.y == b.y && (b.x - a.x).abs() == inner_w)
+                    .collect();
+                assert_eq!(rules.len(), 1, "stacked={stacked}: {rules:?}");
+                assert_eq!(rules[0].2, want, "stacked={stacked}");
+            }
+        }
     }
 }

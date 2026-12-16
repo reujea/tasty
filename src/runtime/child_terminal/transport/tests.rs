@@ -1,3 +1,4 @@
+mod nickname;
 mod state_intents;
 
 use super::*;
@@ -7,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tasty_utils::batch_writer::SystemClock;
+use tasty_utils::test_wait::holds_by_every;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -63,15 +65,27 @@ impl Fixture {
             self.hub.poll();
             self.hub.admission_drained()
         });
-        until(|| {
-            let remaining = self.parts.writer.poll_shutdown();
-            self.hub.poll();
-            remaining == 0
-        });
+        // writer.poll_shutdown 은 끝난 worker 를 join 만 해 기한 뒤 관측 읽기에서도 부른다. 그 뒤의 hub.poll 은
+        // child cleanup 을 제출할 수 있어 관측 읽기에서는 부르지 않는다.
+        let end = Instant::now() + UNTIL_LIMIT;
+        assert!(
+            holds_by_every(end, Duration::ZERO, |last| {
+                let remaining = self.parts.writer.poll_shutdown();
+                if !last {
+                    self.hub.poll();
+                }
+                remaining == 0
+            }),
+            "receipt deadline"
+        );
     }
 }
+const UNTIL_LIMIT: Duration = Duration::from_secs(5);
+/// holds_by 로 바꾸지 않는다. 호출자 조건(hub.ready, admission_drained, ticket.poll 등)이 안에서 hub.poll 로
+/// child cleanup 을 제출할 수 있어 기한 뒤 관측 읽기에서 부를 수 없고, 부르지 않고 볼 수 있는 저장 상태로는
+/// 완료를 알 수 없다. 진행 없는 조건(gate_done 의 영수증 poll 등)은 이 도우미 대신 holds_by_every 로 기다린다.
 fn until(mut ready: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + UNTIL_LIMIT;
     while !ready() {
         assert!(Instant::now() < end, "receipt deadline");
         std::thread::yield_now();
@@ -96,7 +110,13 @@ fn entry(child: u32, index: u32) -> super::super::ChildEntry {
 }
 fn gate_done(release: mpsc::SyncSender<()>, receipt: command::Ticket<()>) {
     release.send(()).unwrap();
-    until(|| receipt.poll().is_some());
+    // writer 명령 영수증의 poll 은 이미 나온 결과만 꺼낸다. 원래 간격(yield)을 지킨다.
+    assert!(
+        holds_by_every(Instant::now() + UNTIL_LIMIT, Duration::ZERO, |_| {
+            receipt.poll().is_some()
+        }),
+        "receipt deadline"
+    );
 }
 #[test]
 fn reservation_and_register_publish_only_after_real_file_receipts() {
@@ -191,22 +211,23 @@ fn dropped_reply_and_owner_still_drain_the_accepted_command() {
 }
 #[test]
 fn failed_admission_keeps_baseline_and_explicit_retry_does_not_replay_old_command() {
-    let mut limits = Limits::default();
-    limits.queue_items = 1;
+    let limits = Limits {
+        queue_items: 1,
+        ..Limits::default()
+    };
     let mut f = Fixture::limits(limits);
     let mut client = f.client();
     let (release, gate) = f.gate();
     client.set_idle(100, true);
     assert!(client.submit().is_err());
     assert!(
-        client
+        !client
             .client
             .lock()
             .unwrap()
             .accepted
             .idle
-            .get(&100)
-            .is_none()
+            .contains_key(&100)
     );
     gate_done(release, gate);
     wait(&client.submit().unwrap()).unwrap();
@@ -228,8 +249,10 @@ fn corrupt_latest_refuses_reservation_without_index_or_replacement() {
 }
 #[test]
 fn pending_adopt_close_retains_cleanup_until_admitted_before_shutdown_fence() {
-    let mut limits = Limits::default();
-    limits.queue_items = 2;
+    let limits = Limits {
+        queue_items: 2,
+        ..Limits::default()
+    };
     let mut f = Fixture::limits(limits);
     let mut client = f.client();
     let (release, gate) = f.gate();
@@ -375,8 +398,10 @@ fn engine_retirement_reports_saved_but_unapplied_and_never_hangs_the_original_ti
 #[cfg(feature = "gui")]
 #[test]
 fn atomic_adopt_tags_new_identities_and_pending_window_retirement_removes_counters() {
-    let mut limits = Limits::default();
-    limits.queue_items = 2;
+    let limits = Limits {
+        queue_items: 2,
+        ..Limits::default()
+    };
     let mut f = Fixture::limits(limits);
     let mut client = f.client();
     client.bind_slot(Some(17));
@@ -394,9 +419,9 @@ fn atomic_adopt_tags_new_identities_and_pending_window_retirement_removes_counte
     wait(&next).unwrap();
     let disk = f.disk();
     assert!(disk.parent_of_child(200).is_none());
-    assert!(disk.next_index.get(&20).is_none());
+    assert!(!disk.next_index.contains_key(&20));
     assert!(disk.parent_of_child(100).is_none());
-    assert!(disk.next_index.get(&10).is_none());
+    assert!(!disk.next_index.contains_key(&10));
     assert!(disk.slot_of.values().all(|slot| *slot != 17));
 }
 
@@ -428,8 +453,10 @@ fn retirement_keeps_other_engines_unregistered_numeric_and_external_reservations
 #[cfg(feature = "gui")]
 #[test]
 fn existing_owner_retirement_survives_full_queue_and_owner_drop_until_final_drain() {
-    let mut limits = Limits::default();
-    limits.queue_items = 1;
+    let limits = Limits {
+        queue_items: 1,
+        ..Limits::default()
+    };
     let mut f = Fixture::limits(limits);
     let mut owner = f.client();
     owner.bind_slot(Some(17));
@@ -449,4 +476,69 @@ fn existing_owner_retirement_survives_full_queue_and_owner_drop_until_final_drai
     assert_eq!(f.disk().parent_of_child(303), Some(88.into()));
     assert!(f.hub.state.lock().unwrap().pending.is_empty());
     assert!(f.hub.state.lock().unwrap().retirements.is_empty());
+}
+
+#[cfg(feature = "gui")]
+#[test]
+fn same_numbered_main_and_display_owners_write_and_release_separately() {
+    use crate::runtime::layout_stream::{DisplayId, LayoutStream};
+    let mut f = Fixture::new();
+    let mut display = f.client();
+    display.bind_owner(Some(LayoutStream::Display(DisplayId(3))));
+    display.register_child(10, entry(100, 0));
+    wait(&display.submit().unwrap()).unwrap();
+    let mut main = f.client();
+    main.bind_slot(Some(3));
+    main.register_child(20, entry(200, 0));
+    wait(&main.submit().unwrap()).unwrap();
+    let disk = f.disk();
+    assert_eq!(disk.display_of.get(&100), Some(&DisplayId(3)));
+    assert_eq!(disk.slot_of.get(&100), None);
+    assert_eq!(disk.slot_of.get(&200), Some(&3));
+    assert_eq!(disk.display_of.get(&200), None);
+
+    display.release_owned();
+    f.drain();
+    let disk = f.disk();
+    assert!(disk.parent_of_child(100).is_none());
+    assert_eq!(disk.parent_of_child(200), Some(20.into()));
+    assert_eq!(disk.slot_of.get(&200), Some(&3));
+    assert!(disk.display_of.is_empty());
+}
+
+#[cfg(feature = "gui")]
+#[test]
+fn late_load_of_display_tagged_file_keeps_owner() {
+    use crate::runtime::layout_stream::{DisplayId, LayoutStream};
+    let mut f = Fixture::new();
+    let mut first_display = f.client();
+    first_display.bind_owner(Some(LayoutStream::Display(DisplayId(3))));
+    first_display.register_child(10, entry(100, 0));
+    wait(&first_display.submit().unwrap()).unwrap();
+    let mut first_main = f.client();
+    first_main.bind_slot(Some(3));
+    first_main.register_child(20, entry(200, 0));
+    wait(&first_main.submit().unwrap()).unwrap();
+
+    // 다시 읽는 파일이 늦게 도착한다. 그 전에 소유자를 정한 클라이언트는 읽은 뒤에도 자기 소유만 가진다.
+    let (release, gate) = f.gate();
+    f.hub.prepare(false);
+    let mut display = f.client();
+    display.bind_owner(Some(LayoutStream::Display(DisplayId(3))));
+    let mut main = f.client();
+    main.bind_slot(Some(3));
+    gate_done(release, gate);
+    until(|| {
+        f.hub.poll();
+        f.hub.state.lock().unwrap().loading.is_none()
+    });
+
+    display.release_owned();
+    f.drain();
+    let disk = f.disk();
+    assert!(disk.parent_of_child(100).is_none());
+    assert!(disk.display_of.is_empty());
+    assert_eq!(disk.parent_of_child(200), Some(20.into()));
+    assert_eq!(disk.slot_of.get(&200), Some(&3));
+    drop((first_display, first_main, main));
 }

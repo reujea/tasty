@@ -71,7 +71,7 @@ impl TaskScope {
         &self.runner_registry
     }
 
-    /// 화면은 표시 중인 DAG의 task만 세므로 러너 실행·crash 여부만 반환한다.
+    /// 화면은 표시 중인 workflow의 task만 세므로 러너 실행·crash 여부만 반환한다.
     pub fn runner_liveness(&self, workspace_id: u32) -> (bool, bool) {
         self.runner_registry
             .scoped_liveness(&self.waker_hub, workspace_id)
@@ -91,8 +91,12 @@ pub struct TaskService {
     completion: Arc<dyn crate::completion::CompletionResolver>,
     /// 설정이 정하는 report 상한. 러너 스레드와 IPC 처리가 공유한다.
     report_limits: Arc<crate::runner_host::SharedReportLimits>,
+    /// 설정이 정하는 장비 예산과 메모리 측정기. 러너 스레드와 IPC 처리가 공유한다.
+    pub(crate) budget_runtime: Arc<crate::budget::BudgetRuntime>,
     /// 저장소가 memory 대체 모드면 그 원인. 재시작 복구를 요구한 그래프를 거절하는 데 쓴다.
     store_fallback: Option<String>,
+    /// 러너의 host IPC 응답 대기 상한(밀리초). 다음에 시작하는 러너부터 쓴다. 시험만 바꾼다.
+    host_dispatch_timeout_ms: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl TaskService {
@@ -109,7 +113,11 @@ impl TaskService {
             hook_task_waits: Arc::new(HookTaskWaits::new()),
             agent_turns: Arc::new(crate::agent_turns::AgentTurns::new()),
             report_limits: Default::default(),
+            budget_runtime: Default::default(),
             store_fallback: None,
+            host_dispatch_timeout_ms: Arc::new(std::sync::atomic::AtomicU64::new(
+                crate::runner_host::HOST_DISPATCH_TIMEOUT.as_millis() as u64,
+            )),
         }
     }
 
@@ -157,7 +165,22 @@ impl TaskService {
             agent_turns: self.agent_turns.clone(),
             completion: self.completion.clone(),
             report_limits: self.report_limits.clone(),
+            budget: self.budget_runtime.clone(),
+            host_dispatch_timeout: std::time::Duration::from_millis(
+                self.host_dispatch_timeout_ms
+                    .load(std::sync::atomic::Ordering::Acquire),
+            ),
         }
+    }
+
+    /// 시험 전용. 다음에 시작하는 러너의 host IPC 응답 대기 상한을 바꾼다. 시험이 쥔 요청보다 상한이
+    /// 먼저 끝나 러너가 그 dispatch 를 벗어나지 않게 길게 둘 때 쓴다.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_host_dispatch_timeout(&self, timeout: std::time::Duration) {
+        self.host_dispatch_timeout_ms.store(
+            u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Release,
+        );
     }
 
     /// 받은 workspace에 남은 runner 상태를 정리한다. runner 스레드를 자동 시작하지는 않는다.
@@ -202,11 +225,9 @@ impl TaskService {
             .start(self.runner_context(scope), workspace_id)
     }
 
-    /// runner 스레드만 멈춘다. 작업 상태를 바꾸거나 실행 중인 자식 프로세스를 종료하지 않는다.
-    pub fn runner_stop(&self, workspace_id: u32) -> bool {
-        self.runner_registry.stop(workspace_id)
-    }
-
+    /// runner 스레드에 정지만 요청하고 바로 돌아온다. 작업 상태를 바꾸거나 실행 중인 자식 프로세스를
+    /// 종료하지 않는다. 끝난 worker 는 메인 루프의 [`Self::poll_runner_stops`] 가 회수한다. 러너 스레드가
+    /// 끝날 때까지는 [`Self::runner_status`] 가 `stopping` 으로 보고한다. 끝나는 시간의 상한은 없다.
     pub fn request_stop_workspace(&self, scope: &TaskScope, workspace: u32) -> RunnerStopReceipt {
         self.runner_registry
             .request_stop(scope.waker_hub(), Some(workspace))
@@ -217,13 +238,14 @@ impl TaskService {
             .store(true, std::sync::atomic::Ordering::Release);
         self.runner_registry.request_stop(scope.waker_hub(), None)
     }
-    /// Explicit compatibility stop, fenced to the supplied scope rather than only the numeric ID.
-    pub fn runner_stop_scoped(&self, scope: &TaskScope, workspace: u32) -> bool {
-        self.runner_registry
-            .stop_scoped(scope.waker_hub(), workspace)
-    }
     pub fn poll_runner_stops(&self) -> usize {
         self.runner_registry.poll_stops()
+    }
+
+    /// 시험 전용. workspace 러너 스레드가 실제로 끝났는가. 회수하지 않는다.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn runner_worker_finished(&self, workspace_id: u32) -> Option<bool> {
+        self.runner_registry.worker_finished(workspace_id)
     }
 
     /// 러너가 꺼져 있어도 저장소를 조회해 실제 작업 수를 채운다.

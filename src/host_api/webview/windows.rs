@@ -5,14 +5,25 @@
 // 이유: native 포인터·핸들 호출을 묶는 FFI 모듈이다. 파일 단위 면제는 새 코드에도 적용되므로 안전 래퍼로 옮기면 범위를 줄여야 한다.
 #![allow(clippy::multiple_unsafe_ops_per_block)]
 
+mod bed_focus;
+mod copy_feedback;
+#[cfg(debug_assertions)]
+mod debug_host_input;
+mod edit_command;
 mod eval;
+mod host_document;
 mod host_input;
 mod http;
+mod key_give;
+mod key_replay;
 mod keyboard;
 mod navigation;
 mod overlay;
+mod parent_press;
 mod remote_block;
+mod retire;
 mod same_document;
+mod view_navigation;
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -21,25 +32,34 @@ use std::sync::mpsc;
 
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{RDW_INTERNALPAINT, RedrawWindow};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use self::keyboard::{current_winit_mods, vk_to_winit_key, win32_scancode_to_physical};
+#[cfg(test)]
+use self::keyboard::vk_to_winit_key;
 use self::navigation::{
-    complete_requests, replay_navigation, set_js, stop_navigation, webview_source,
+    complete_requests, process_end, replay_navigation, set_js, stop_navigation, webview_source,
 };
 use super::entry_response::{EntryResponseSource, windows as entry_adapter};
+use super::host_document::{HostDocuments, StartDecision, is_reserved};
 use super::keys::WebViewKeySink;
-use super::load_generation::{is_current_load, nav_state_after_end};
-use super::scan_resume::{HistoryStep, RequestAction, ScanResume, Start, StartKind};
+use super::load_generation::{chrome_state_after_end, is_current_load};
+use super::process_end::end_process;
+use super::scan_resume::{RequestAction, ScanResume, Start, StartKind};
 use super::script_gate::ScriptGate;
 use super::window_region::{PointerGate, WindowRegion};
 use super::{NavState, PendingNavigation, WebViewBounds};
+use tasty_html_script::top_level::{SubframeNavigations, TopLevelAdmission};
+
+/// host 전용 주소의 view 인스턴스 번호(`PlatformWebView::host_document_view`).
+static NEXT_HOST_DOCUMENT_VIEW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub(crate) use host_input::filter_message as filter_host_input;
+pub(crate) use key_replay::entering_nested_message_loop;
 
 pub struct PlatformWebView {
     hwnd: HWND,
@@ -52,11 +72,25 @@ pub struct PlatformWebView {
     /// The remote HTTP document this view shows through its endpoint proxy.
     http: Option<Rc<super::http_native::NativeDocument>>,
     allow_remote: Rc<Cell<bool>>,
+    /// 원격 차단 중 연 top-level 탐색(remote_block).
+    top_level: Rc<RefCell<TopLevelAdmission>>,
     nav_state: Rc<Cell<NavState>>,
     /// 렌더 process가 끝났고 동기화 루프가 아직 꺼내 가지 않았다.
     content_process_ended: Rc<Cell<bool>>,
+    /// view를 닫는 중이다(retire). 닫기 전 빈 문서 탐색이 끊은 옛 탐색의 끝은 실패로 알리지 않는다.
+    closing: Rc<Cell<bool>>,
     /// 마지막에 시작한 main frame 탐색의 NavigationId. chrome 상태는 이 탐색의 종료만 따른다.
     chrome_generation: Rc<Cell<Option<u64>>>,
+    /// 마지막에 요청한 호스트 로드(`load_url`·`load_html`)의 번호. 거절된 호출이 새 로드를 덮지 않게 한다.
+    host_load: Rc<Cell<u64>>,
+    /// 상한을 넘어 거절된 host HTML을 다시 싣는 host 전용 문서 표(`super::host_document`).
+    host_documents: Rc<RefCell<HostDocuments>>,
+    /// 예약 호스트 처리를 달았다. 없으면 host 전용 주소로 다시 싣지 않는다.
+    host_document_ready: bool,
+    /// 호출자가 이 view의 다시 싣기를 허용했다(`set_host_document_allowed`).
+    host_document_allowed: Rc<Cell<bool>>,
+    /// host 전용 주소의 호스트명에 넣는 view 인스턴스 번호. 같은 view의 문서는 출처가 같다.
+    host_document_view: u64,
     /// 원격 차단 여부와 별도로 기록한 탐색 시도 큐(NavigationStarting과 같은 문서 fragment 이동).
     pending_navigations: Rc<RefCell<Vec<PendingNavigation>>>,
     /// html surface의 문서 단위 스크립트 허용. 없으면 JS는 설정값을 그대로 따른다.
@@ -77,41 +111,13 @@ pub struct PlatformWebView {
     pointer: RefCell<PointerGate>,
     /// host 입력 경로(winit 메시지 훅) 등록. 옵션을 쓰지 못한 view는 None이고 accelerator 경로를 쓴다.
     host_input: Option<host_input::RouteGuard>,
-}
-
-/// WebView2에는 편집 명령 API가 없어 DevTools `Input.dispatchKeyEvent`의 `commands`로 엔진 편집
-/// 명령을 실행한다. 페이지 스크립트 허용과 무관하게 포커스 frame에서 실행되며, 선택 없는 복사나
-/// 읽기 전용 대상의 잘라내기·붙여넣기는 아무것도 바꾸지 않는다.
-pub(super) fn run_editing_command(
-    webview: &ICoreWebView2,
-    action: super::WebViewEditAction,
-    surface_id: u32,
-) {
-    use super::WebViewEditAction as A;
-    let command = match action {
-        A::Copy => "copy",
-        A::Cut => "cut",
-        A::Paste => "paste",
-        A::SelectAll => "selectAll",
-        A::Undo => "undo",
-        A::Redo => "redo",
-    };
-    let params = HSTRING::from(format!(
-        r#"{{"type":"rawKeyDown","commands":["{command}"]}}"#
-    ));
-    let done =
-        CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, _json| {
-            if let Err(e) = result {
-                tracing::warn!("WebView surface {surface_id}: edit command {command} failed: {e}");
-            }
-            Ok(())
-        }));
-    // SAFETY: GUI 스레드에서 살아 있는 WebView에 호출하며 HSTRING은 호출 동안 유지된다.
-    let sent =
-        unsafe { webview.CallDevToolsProtocolMethod(w!("Input.dispatchKeyEvent"), &params, &done) };
-    if let Err(e) = sent {
-        tracing::warn!("WebView surface {surface_id}: edit command {command} failed: {e}");
-    }
+    /// host 입력 경로가 없는 view의 누름 알림(자식 창 `WM_PARENTNOTIFY`). host 입력 경로가 있는 view는 None이다.
+    /// 놓을 때 등록을 지우려고만 쥔다.
+    _parent_press: Option<parent_press::ParentPressGuard>,
+    /// host가 가져간 키를 결과까지 붙잡는다. 훅과 accelerator 경로가 같이 쓴다.
+    key_replay: Rc<key_replay::KeyReplay>,
+    page_feedback: super::copy_feedback::Feedback,
+    bed_focus: bed_focus::BedFocusScript,
 }
 
 /// 창 핸들·종류 오류는 Permanent, 이후 native 생성·등록 오류는 Transient로 분류한다.
@@ -209,21 +215,14 @@ impl PlatformWebView {
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 style: CS_HREDRAW | CS_VREDRAW,
-                lpfnWndProc: Some(std::mem::transmute::<
-                    usize,
-                    unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
-                >(DefWindowProcW as *const () as usize)),
+                lpfnWndProc: Some(parent_press::webview_window_proc),
                 hInstance: GetModuleHandleW(None).unwrap_or_default().into(),
                 lpszClassName: class_name,
                 ..Default::default()
             };
             RegisterClassExW(&wc);
 
-            let physical = bounds.to_physical(scale_factor);
-            let x = physical.x as i32;
-            let y = physical.y as i32;
-            let w = physical.width as i32;
-            let h = physical.height as i32;
+            let (x, y, w, h) = bounds.to_physical(scale_factor).pixels();
 
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
@@ -262,6 +261,7 @@ impl PlatformWebView {
             )
             .map_err(|e| transient(format!("CreateEnvironment failed: {e}")))?;
 
+            key_replay::entering_nested_message_loop();
             let env = webview2_com::wait_with_pump(env_rx)
                 .map_err(|e| transient(format!("Environment wait failed: {e}")))?
                 .ok_or_else(|| transient("No environment returned"))?;
@@ -304,6 +304,7 @@ impl PlatformWebView {
             }
 
             let nav_state = Rc::new(Cell::new(NavState::Idle));
+            let host_documents: Rc<RefCell<HostDocuments>> = Rc::default();
             let content_process_ended = Rc::new(Cell::new(false));
             let script_gate: Rc<RefCell<Option<ScriptGate>>> = Rc::new(RefCell::new(None));
             let scan_resume = Rc::new(RefCell::new(ScanResume::new(surface_id)));
@@ -313,12 +314,35 @@ impl PlatformWebView {
             // 차단 상태에서 http(s) 요청을 빈 403 응답으로 대체한다. 앞 스캔 결과를 받은 탐색의 file
             // 문서 요청은 지문을 확인할 때까지 붙잡는다(scan_resume).
             let allow_remote = Rc::new(Cell::new(false));
+            let top_level: Rc<RefCell<TopLevelAdmission>> = Rc::default();
+            let top_request = top_level.clone();
+            let frames: Rc<RefCell<SubframeNavigations>> = Rc::default();
+            let frames_request = frames.clone();
             // A remote HTTP document's requests all reach its endpoint, which decides them.
             if http.is_none() {
                 webview
                     .AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
                     .map_err(|e| transient(format!("AddWebResourceRequestedFilter failed: {e}")))?;
             }
+            // 예약 호스트 요청은 이 view에서 로컬로 응답한다. 요청 정보 조회(Request·Uri·Method·
+            // ResourceContext)나 `SetResponse`가 실패하면 응답을 설정하지 못한 채 반환한다(그 뒤 WebView2의
+            // 동작은 확인하지 않았다. entry·HTTP view는 자기 경로가 맡는다).
+            let host_responder = if http.is_none() && entry_source.is_none() {
+                match host_document::install(&webview, &env) {
+                    Ok(responder) => Some(Rc::new(responder)),
+                    Err(e) => {
+                        tracing::warn!(
+                            "WebView surface {surface_id}: host document address unavailable \
+                             ({e}); host HTML over the NavigateToString limit ends as failed"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let host_request = host_responder.clone();
+            let docs_request = host_documents.clone();
             let env_cb = env.clone();
             let entry_pending = Rc::new(RefCell::new(Vec::new()));
             let pending_request = Rc::clone(&entry_pending);
@@ -343,9 +367,31 @@ impl PlatformWebView {
                             &pending_request,
                         );
                     }
+                    if let Some(responder) = &host_request
+                        && is_reserved(&uri_str)
+                    {
+                        let subframe = frames_request.borrow().claims(&uri_str);
+                        return responder.answer(
+                            &docs_request,
+                            &nav_request,
+                            subframe,
+                            surface_id,
+                            &uri_str,
+                            &args,
+                        );
+                    }
                     let is_remote =
                         uri_str.starts_with("http://") || uri_str.starts_with("https://");
-                    if is_remote && remote_block::refuse(&allow_cb, &gate_request, &args) {
+                    if is_remote
+                        && remote_block::refuse(
+                            &allow_cb,
+                            &gate_request,
+                            &top_request,
+                            &frames_request,
+                            &uri_str,
+                            &args,
+                        )
+                    {
                         let resp =
                             env_cb.CreateWebResourceResponse(None, 403, w!("Blocked"), w!(""))?;
                         args.SetResponse(&resp)?;
@@ -416,8 +462,29 @@ impl PlatformWebView {
             // 로드 시작과 응답 결정을 여기서 함께 한다(docs/surfaces/html/index.md 후보 이벤트, 미측정).
             let entry_navigation = entry_source.clone();
             let http_start = http.as_ref().map(Rc::downgrade);
+            let top_start = top_level.clone();
+            let allow_start = allow_remote.clone();
+            // host 입력 경로는 아래에서 등록하므로 입력 증명은 등록 뒤에 채운다.
+            let click_slot: remote_block::ClickSlot = Rc::default();
+            let click_start = click_slot.clone();
+            let docs_start = host_documents.clone();
+            let host_load: Rc<Cell<u64>> = Rc::default();
+            let load_start = host_load.clone();
             let h_start = NavigationStartingEventHandler::create(Box::new(
                 move |sender, args| -> windows::core::Result<()> {
+                    // 호스트가 보내지 않은 host 전용 주소 탐색(본문 안 상대 링크 등)은 chrome을 바꾸기 전에 취소한다.
+                    let chrome = (&*nav_start, &*chrome_start);
+                    let host_start = host_document::start(
+                        &docs_start,
+                        chrome,
+                        &top_start,
+                        load_start.get(),
+                        surface_id,
+                        args.as_ref(),
+                    )?;
+                    if host_start == StartDecision::Cancel {
+                        return Ok(());
+                    }
                     tracing::debug!("WebView surface {surface_id}: load started");
                     nav_start.set(NavState::Loading);
                     if let Some(args) = args {
@@ -427,7 +494,8 @@ impl PlatformWebView {
                             Err(e) => {
                                 tracing::warn!(
                                     "WebView surface {surface_id}: NavigationId failed ({e}); \
-                                     any navigation end counts as this load"
+                                     a navigation end with a known id counts as this load, an end \
+                                     without one leaves the chrome as it is"
                                 );
                                 None
                             }
@@ -438,6 +506,7 @@ impl PlatformWebView {
                         let uri_str = uri.to_string().unwrap_or_default();
                         // 반환 URI의 할당은 호출자가 해제한다.
                         CoTaskMemFree(Some(uri.0 as *const c_void));
+                        let host_load = host_start == StartDecision::HostLoad;
                         if entry_navigation
                             .as_ref()
                             .is_some_and(|source| source.main_resource(&uri_str))
@@ -448,8 +517,9 @@ impl PlatformWebView {
                         }
                         // 제스처 여부 조회 실패도 탐색 자체는 기록하되 false로 남긴다.
                         let mut user_initiated = BOOL(0);
+                        // host 전용 주소로의 다시 싣기는 API Navigate라 사용자 시작으로 보고되지만 사용자 탐색이 아니다.
                         let user_gesture = match args.IsUserInitiated(&mut user_initiated) {
-                            Ok(()) => user_initiated.as_bool(),
+                            Ok(()) => user_initiated.as_bool() && !host_load,
                             Err(e) => {
                                 tracing::warn!(
                                     "WebView surface {surface_id}: IsUserInitiated failed ({e}); \
@@ -466,6 +536,18 @@ impl PlatformWebView {
                                 a.NavigationKind(&mut k).map(|()| k)
                             })
                             .ok();
+                        remote_block::navigation_starting(
+                            &top_start,
+                            &args,
+                            &uri_str,
+                            kind,
+                            remote_block::Gesture {
+                                initiated: user_gesture,
+                                click: &click_start,
+                            },
+                            remote_block::origin(allow_start.get(), gate_start.borrow().as_ref()),
+                            surface_id,
+                        );
                         let skip = kind.is_some_and(|k| k != COREWEBVIEW2_NAVIGATION_KIND_RELOAD)
                             && gate_start
                                 .borrow()
@@ -541,6 +623,10 @@ impl PlatformWebView {
                 .map_err(|e| transient(format!("add_NavigationStarting failed: {e}")))?;
 
             // ContentLoading을 main frame commit으로 본다(docs/surfaces/html/index.md 후보 이벤트, 미측정).
+            let page_feedback = super::copy_feedback::Feedback::default();
+            let reset_feedback = page_feedback.clone();
+            let document = Rc::new(Cell::new(0u64));
+            let committed_document = document.clone();
             let gate_commit = script_gate.clone();
             if entry_source.is_some() {
                 entry_adapter::deny_new_windows(&webview).map_err(|error| {
@@ -557,6 +643,9 @@ impl PlatformWebView {
             let resume_content = scan_resume.clone();
             let nav_content = nav_state.clone();
             let http_commit = http.as_ref().map(Rc::downgrade);
+            let top_commit = top_level.clone();
+            let frames_commit = frames.clone();
+            let docs_commit = host_documents.clone();
             let mut tok_content: i64 = 0;
             let h_content = ContentLoadingEventHandler::create(Box::new(
                 move |sender, args| -> windows::core::Result<()> {
@@ -567,6 +656,7 @@ impl PlatformWebView {
                         let mut id = 0u64;
                         a.NavigationId(&mut id).ok().map(|()| id)
                     });
+                    host_document::committed(&docs_commit, nav_id, args.as_ref());
                     // 앞 스캔 결과를 받은 탐색이 문서 요청 확인 없이 commit했으면 멈추고 다시 읽는다.
                     let (stop, release) = resume_content.borrow_mut().content_loading(nav_id);
                     complete_requests(surface_id, release);
@@ -581,6 +671,11 @@ impl PlatformWebView {
                             &nav_content,
                         );
                     }
+                    top_commit.borrow_mut().end();
+                    // 앞 문서의 frame은 사라진다.
+                    reset_feedback.clear();
+                    committed_document.set(committed_document.get().wrapping_add(1));
+                    frames_commit.borrow_mut().clear();
                     let uri_str = webview_source(wv)?;
                     *commit_url.borrow_mut() = uri_str.clone();
                     if let Some(gate) = gate_commit.borrow().as_ref()
@@ -598,12 +693,23 @@ impl PlatformWebView {
                 .add_ContentLoading(&h_content, &mut tok_content)
                 .map_err(|e| transient(format!("add_ContentLoading failed: {e}")))?;
 
+            let bed_focus = bed_focus::BedFocusScript::default();
+            let bed_done = bed_focus.clone();
             let nav_done = nav_state.clone();
             let gate_done = script_gate.clone();
             let generation_done = gate_generation.clone();
             let chrome_done = chrome_generation.clone();
             let resume_done = scan_resume.clone();
             let http_done = http.as_ref().map(Rc::downgrade);
+            let top_done = top_level.clone();
+            let docs_done = host_documents.clone();
+            let closing = Rc::new(Cell::new(false));
+            if let Err(error) =
+                copy_feedback::install(&webview, page_feedback.clone(), parent, closing.clone())
+            {
+                tracing::warn!("WebView copy feedback unavailable: {error}");
+            }
+            let closing_done = closing.clone();
             let mut tok_done: i64 = 0;
             let h_done = NavigationCompletedEventHandler::create(Box::new(
                 move |sender, args| -> windows::core::Result<()> {
@@ -614,6 +720,10 @@ impl PlatformWebView {
                     {
                         return Ok(());
                     }
+                    if closing_done.get() {
+                        tracing::debug!("WebView surface {surface_id}: load ended while closing");
+                        return Ok(());
+                    }
                     let nav_id = args.as_ref().and_then(|a| {
                         let mut id = 0u64;
                         match a.NavigationId(&mut id) {
@@ -621,12 +731,17 @@ impl PlatformWebView {
                             Err(e) => {
                                 tracing::warn!(
                                     "WebView surface {surface_id}: NavigationId failed on \
-                                     completion ({e}); the gate treats it as the current load"
+                                     completion ({e}); the gate treats it as the current load, \
+                                     the chrome state ignores it"
                                 );
                                 None
                             }
                         }
                     });
+                    // 표에 없는 host 전용 주소라 시작 전에 취소한 탐색의 완료는 보이던 문서의 chrome을 바꾸지 않는다.
+                    if docs_done.borrow_mut().take_cancelled(nav_id) {
+                        return Ok(());
+                    }
                     // 스캔을 기다리려고 취소한 탐색의 완료(OPERATION_CANCELED)와, 지문이 달라 멈춘
                     // 탐색의 완료는 로드 종료가 아니다. 게이트 대기와 chrome의 Loading을 그대로 둔다.
                     // 멈춘 탐색이 끝났으므로 붙잡은 요청을 놓아 주고 같은 종류로 다시 시작한다.
@@ -655,6 +770,10 @@ impl PlatformWebView {
                         return Ok(());
                     }
                     let current = is_current_load(generation_done.get(), nav_id);
+                    // 앞 로드의 늦은 종료는 새 로드의 top-level 허용을 닫지 않는다.
+                    if is_current_load(chrome_done.get(), nav_id) {
+                        top_done.borrow_mut().end();
+                    }
                     if current {
                         if let (Some(js), Some(wv)) = (
                             gate_done.borrow().as_ref().and_then(|g| g.finished()),
@@ -670,8 +789,15 @@ impl PlatformWebView {
                     let Some(args) = args else { return Ok(()) };
                     let mut is_success = BOOL(0);
                     args.IsSuccess(&mut is_success)?;
-                    if is_success.as_bool() {
+                    let success = host_document::completed(
+                        &docs_done,
+                        surface_id,
+                        nav_id,
+                        is_success.as_bool(),
+                    );
+                    if success {
                         tracing::debug!("WebView surface {surface_id}: load finished");
+                        bed_done.document_loaded();
                     } else {
                         let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
                         if let Err(e) = args.WebErrorStatus(&mut status) {
@@ -691,7 +817,7 @@ impl PlatformWebView {
                         }
                     }
                     // 앞 로드의 늦은 종료는 새 로드의 Loading을 Done이나 Failed로 덮지 않는다.
-                    match nav_state_after_end(chrome_done.get(), nav_id, is_success.as_bool()) {
+                    match chrome_state_after_end(chrome_done.get(), nav_id, success) {
                         Some(state) => nav_done.set(state),
                         None => tracing::debug!(
                             "WebView surface {surface_id}: keeping the chrome state of the newer load"
@@ -708,6 +834,8 @@ impl PlatformWebView {
             // NavigationCompleted가 뒤따라 와도 finished()는 로드 중이 아닐 때 아무것도 하지 않는다.
             // iframe·GPU·utility process 종료는 main frame 로드를 끝내지 않으므로 건너뛴다.
             let nav_failed = nav_state.clone();
+            let docs_failed = host_documents.clone();
+            let bed_failed = bed_focus.clone();
             let ended_failed = content_process_ended.clone();
             let gate_failed = script_gate.clone();
             let resume_failed = scan_resume.clone();
@@ -720,27 +848,39 @@ impl PlatformWebView {
                     tracing::warn!(
                         "WebView surface {surface_id}: WebView2 process failed: kind={kind:?}"
                     );
-                    if kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
-                        && kind != COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
-                    {
-                        return Ok(());
-                    }
-                    nav_failed.set(NavState::Failed);
-                    // 렌더 process만 끝났으면 같은 WebView에 다시 탐색해 복구할 수 있다.
-                    // browser process가 끝난 WebView는 다시 만들어야 하므로 표시하지 않는다.
-                    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
-                        ended_failed.set(true);
-                    }
-                    resume_failed.borrow_mut().clear();
-                    if let Some(gate) = gate_failed.borrow().as_ref() {
-                        gate.failed();
-                    }
-                    if let (Some(js), Some(wv)) = (
-                        gate_failed.borrow().as_ref().and_then(|g| g.finished()),
-                        &sender,
-                    ) {
-                        set_js(wv, js || http_js);
-                    }
+                    end_process(
+                        process_end(kind),
+                        &nav_failed,
+                        &ended_failed,
+                        |renderer| {
+                            host_document::process_ended(&docs_failed, renderer);
+                            if renderer {
+                                bed_failed.renderer_ended(surface_id);
+                            }
+                            resume_failed.borrow_mut().clear();
+                            if let Some(gate) = gate_failed.borrow().as_ref() {
+                                gate.failed();
+                            }
+                            if let (Some(js), Some(wv)) = (
+                                gate_failed.borrow().as_ref().and_then(|g| g.finished()),
+                                &sender,
+                            ) {
+                                set_js(wv, js || http_js);
+                            }
+                        },
+                        // Windows에는 WebView 폴링이 없어 깨우지 않으면 다음 입력까지 WebView2 오류 페이지가
+                        // 남는다. winit `request_redraw`와 같은 요청이다(same_document.rs). parent는 이 view를
+                        // 만든 winit 창이며 GUI 스레드 호출이다.
+                        || {
+                            if !RedrawWindow(Some(parent), None, None, RDW_INTERNALPAINT).as_bool()
+                            {
+                                tracing::warn!(
+                                    "WebView surface {surface_id}: RedrawWindow failed; the ended \
+                                     process waits for the next frame"
+                                );
+                            }
+                        },
+                    );
                     Ok(())
                 },
             ));
@@ -748,45 +888,18 @@ impl PlatformWebView {
                 .add_ProcessFailed(&h_failed, &mut tok_failed)
                 .map_err(|e| transient(format!("add_ProcessFailed failed: {e}")))?;
 
-            let key_bridge_cb = key_bridge.clone();
-            let edit_target = webview.clone();
-            let mut tok_key: i64 = 0;
-            let h_key = AcceleratorKeyPressedEventHandler::create(Box::new(
-                move |_sender, args| -> windows::core::Result<()> {
-                    let Some(args) = args else { return Ok(()) };
-                    let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
-                    args.KeyEventKind(&mut kind)?;
-                    if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
-                        && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
-                    {
-                        return Ok(());
-                    }
-                    let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
-                    args.PhysicalKeyStatus(&mut status)?;
-                    let mut vk: u32 = 0;
-                    args.VirtualKey(&mut vk)?;
-                    let Some(key) = vk_to_winit_key(vk) else {
-                        return Ok(());
-                    };
-                    let physical =
-                        win32_scancode_to_physical(status.ScanCode, status.IsExtendedKey.as_bool());
-                    let mods = current_winit_mods();
-                    // host 입력 경로의 view도 판정한다. 훅이 소비한 키는 여기로 오지 않고, 훅을 지나지 않은
-                    // 키(중첩 메시지 루프)는 여기서 받는다(host_input 모듈 설명).
-                    if super::keys::route_key_down(
-                        &*key_bridge_cb,
-                        surface_id,
-                        key,
-                        physical,
-                        mods,
-                        status.WasKeyDown.as_bool(),
-                        |action| run_editing_command(&edit_target, action, surface_id),
-                    ) {
-                        args.SetHandled(true)?;
-                    }
-                    Ok(())
-                },
+            let key_replay = Rc::new(key_replay::KeyReplay::new(
+                surface_id,
+                webview.clone(),
+                key_bridge.clone(),
             ));
+            let h_key = key_replay::accelerator_key_handler(
+                key_bridge.clone(),
+                document.clone(),
+                key_replay.clone(),
+                surface_id,
+            );
+            let mut tok_key: i64 = 0;
             controller
                 .add_AcceleratorKeyPressed(&h_key, &mut tok_key)
                 .map_err(|e| transient(format!("add_AcceleratorKeyPressed failed: {e}")))?;
@@ -804,13 +917,26 @@ impl PlatformWebView {
                 .map_err(|e| transient(format!("add_GotFocus failed: {e}")))?;
 
             let host_input = host_input_on.then(|| {
-                host_input::register(hwnd, surface_id, key_bridge.clone(), webview.clone())
+                host_input::register(
+                    hwnd,
+                    surface_id,
+                    key_bridge.clone(),
+                    document,
+                    key_replay.clone(),
+                )
             });
+            let parent_press = host_input
+                .is_none()
+                .then(|| parent_press::register(hwnd, surface_id, key_bridge.clone()));
             let click = host_input.as_ref().map(host_input::RouteGuard::click);
+            click_slot.borrow_mut().clone_from(&click);
             same_document::install(&webview, surface_id, parent, &pending_navigations, click)
                 .map_err(|e| transient(format!("same-document navigation setup failed: {e}")))?;
+            remote_block::install(&webview, &top_level, &frames, surface_id)
+                .map_err(|e| transient(format!("top-level navigation setup failed: {e}")))?;
 
             Ok(Self {
+                page_feedback,
                 hwnd,
                 controller,
                 webview,
@@ -822,9 +948,17 @@ impl PlatformWebView {
                     .or(http_environment.map(|http| http.profile)),
                 http,
                 allow_remote,
+                top_level,
                 nav_state,
                 content_process_ended,
+                closing,
                 chrome_generation,
+                host_load,
+                host_documents,
+                host_document_ready: host_responder.is_some(),
+                host_document_allowed: Rc::default(),
+                host_document_view: NEXT_HOST_DOCUMENT_VIEW
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 pending_navigations,
                 script_gate,
                 scan_resume,
@@ -836,10 +970,29 @@ impl PlatformWebView {
                 region: RefCell::new(WindowRegion::default()),
                 pointer: RefCell::new(PointerGate::default()),
                 host_input,
+                _parent_press: parent_press,
+                key_replay,
+                bed_focus,
             })
         }
     }
 
+    /// host가 이 WebView에서 가져간 일련번호 `id`의 키를 처리했다. 처리하지 못했으면(`replay`) 붙잡은 원래
+    /// 키를 다시 넘겨 엔진·페이지로 보낸다(`key_replay`). 짝이 되는 키가 없으면 아무것도 하지 않는다.
+    pub fn finish_forwarded_key(&self, id: u64, replay: bool) {
+        self.key_replay.finish(id, replay);
+    }
+
+    /// host 가 처리하지 않은 일련번호 `id` 의 사본을 지운다(사본 상한으로 버린 키). 붙잡은 key-up 도 넘기지 않는다.
+    pub fn discard_forwarded_key(&self, id: u64) {
+        self.key_replay.discard(id);
+    }
+
+    pub(crate) fn release_page_keys(&self) {
+        if let Some(route) = &self.host_input {
+            route.release_page_keys();
+        }
+    }
     /// 이 WebView 또는 자손이 키보드 포커스를 가졌을 때만 부모로 돌린다.
     pub fn release_keyboard_focus(&self) {
         if !self.focus_is_inside() {
@@ -887,11 +1040,7 @@ impl PlatformWebView {
     }
 
     pub fn set_bounds(&self, bounds: WebViewBounds, scale_factor: f64) {
-        let physical = bounds.to_physical(scale_factor);
-        let x = physical.x as i32;
-        let y = physical.y as i32;
-        let w = physical.width as i32;
-        let h = physical.height as i32;
+        let (x, y, w, h) = bounds.to_physical(scale_factor).pixels();
         self.size.set((w, h));
 
         // SAFETY: SetBounds/SetWindowPos는 self가 살아있는 동안 hwnd/controller가 valid
@@ -948,98 +1097,6 @@ impl PlatformWebView {
         }
     }
 
-    pub fn nav_state(&self) -> NavState {
-        self.nav_state.get()
-    }
-
-    /// 마지막 호출 뒤 렌더 process가 끝났는지 돌려주고 기록을 지운다.
-    pub fn take_content_process_ended(&self) -> bool {
-        self.content_process_ended.replace(false)
-    }
-
-    /// 스캔을 기다리려고 취소한 탐색을 읽기가 끝났으면 같은 종류로 다시 시작한다.
-    /// webview 동기화마다 부른다. 표가 낡았으면 다시 시작하지 않는다(더 새 탐색이 화면을 맡는다).
-    pub fn resume_script_decision(&self) {
-        if let Some(source) = &self.entry_source {
-            entry_adapter::poll(source, &self._environment, &self.entry_pending);
-        }
-        // 지문 확인이 끝난 문서 요청: 같으면 놓아 주고, 다르면 본문을 넘기기 전에 멈춘다.
-        let verified = self.scan_resume.borrow_mut().poll_verify();
-        complete_requests(self.surface_id, verified.complete);
-        if verified.stop {
-            stop_navigation(
-                self.surface_id,
-                &self.webview,
-                true,
-                &self.scan_resume,
-                self.script_gate.borrow().as_ref(),
-                &self.nav_state,
-            );
-        }
-        let Some((replay, url)) = self.scan_resume.borrow_mut().poll() else {
-            return;
-        };
-        if let Err(e) = replay_navigation(&self.webview, replay, &url) {
-            tracing::warn!(
-                "WebView surface: replaying the navigation after its scan failed ({replay:?}): {e}"
-            );
-            self.scan_resume.borrow_mut().replay_failed();
-            if let Some(gate) = self.script_gate.borrow().as_ref() {
-                gate.failed();
-                if let Some(js) = gate.finished() {
-                    set_js(&self.webview, js);
-                }
-            }
-            self.nav_state.set(NavState::Failed);
-        }
-    }
-
-    pub fn take_pending_navigations(&self) -> Vec<PendingNavigation> {
-        std::mem::take(&mut *self.pending_navigations.borrow_mut())
-    }
-
-    /// 로드를 요청하며 chrome을 Loading으로 둔다. 시작 신호 없이 끝나는 로드가 Loading에 남지 않게
-    /// chrome 세대를 비워(모름 = 현재) 다음 시작 신호 전의 종료를 이 로드의 것으로 본다.
-    fn begin_load(&self) {
-        self.host_request(None);
-        self.nav_state.set(NavState::Loading);
-        self.chrome_generation.set(None);
-    }
-
-    pub fn load_url(&self, url: &str) {
-        if self
-            .entry_source
-            .as_ref()
-            .is_some_and(|source| source.response(url).is_none())
-        {
-            self.nav_state.set(NavState::Failed);
-            return;
-        }
-        self.begin_load();
-        // SAFETY: HSTRING은 호출 끝까지 살아있고 Navigate는 main thread 호출.
-        unsafe {
-            let url = HSTRING::from(url);
-            if let Err(e) = self.webview.Navigate(&url) {
-                tracing::warn!("WebView2 Navigate failed: {e}");
-            }
-        }
-    }
-
-    pub fn load_html(&self, html: &str) {
-        if self.entry_source.is_some() {
-            self.nav_state.set(NavState::Failed);
-            return;
-        }
-        self.begin_load();
-        // SAFETY: HSTRING은 호출 끝까지 살아있고 NavigateToString은 main thread 호출.
-        unsafe {
-            let html = HSTRING::from(html);
-            if let Err(e) = self.webview.NavigateToString(&html) {
-                tracing::warn!("WebView2 NavigateToString failed: {e}");
-            }
-        }
-    }
-
     pub fn set_zoom(&self, factor: f64) {
         // SAFETY: controller는 self가 살아있는 동안 valid, main thread 호출.
         unsafe {
@@ -1067,88 +1124,6 @@ impl PlatformWebView {
         *self.script_gate.borrow_mut() = Some(gate);
     }
 
-    /// 호스트 출처 로드·이동. 스캔 재시작 상태를 갱신하고 남은 사용자 클릭을 지운다.
-    fn host_request(&self, step: Option<HistoryStep>) {
-        self.scan_resume.borrow_mut().host_request(step);
-        if let Some(route) = &self.host_input {
-            route.cancel_click();
-        }
-    }
-
-    pub fn reload(&self) {
-        self.host_request(None);
-        // SAFETY: webview는 self가 살아있는 동안 valid, main thread 호출.
-        if let Err(e) = unsafe { self.webview.Reload() } {
-            tracing::warn!("WebView2 Reload failed: {e}");
-        }
-    }
-
-    /// 팔레트·host 키 경로의 편집 명령. 엔진이 포커스 frame과 편집 가능 여부를 판단한다.
-    pub fn execute_edit(&self, action: super::WebViewEditAction) {
-        run_editing_command(&self.webview, action, self.surface_id);
-    }
-
-    pub fn go_back(&self) {
-        self.host_request(Some(HistoryStep::Back));
-        // SAFETY: webview는 self가 살아있는 동안 valid, main thread 호출.
-        if let Err(e) = unsafe { self.webview.GoBack() } {
-            tracing::warn!("WebView2 GoBack failed: {e}");
-        }
-    }
-
-    pub fn go_forward(&self) {
-        self.host_request(Some(HistoryStep::Forward));
-        // SAFETY: webview는 self가 살아있는 동안 valid, main thread 호출.
-        if let Err(e) = unsafe { self.webview.GoForward() } {
-            tracing::warn!("WebView2 GoForward failed: {e}");
-        }
-    }
-
-    /// 주소 표시용 탐색 정보. 주소 선택 규칙은 `committed_document_url`이 정한다.
-    pub fn nav_info(&self) -> crate::model::WebViewNavInfo {
-        let live = webview_source(&self.webview).unwrap_or_else(|e| {
-            self.note_nav_info_failure("Source", &e);
-            None
-        });
-        let mut back = BOOL(0);
-        let mut forward = BOOL(0);
-        // SAFETY: webview는 self가 살아있는 동안 valid, main thread 호출. 출력 BOOL은 지역 변수다.
-        if let Err(e) = unsafe { self.webview.CanGoBack(&mut back) } {
-            self.note_nav_info_failure("CanGoBack", &e);
-        }
-        // SAFETY: 위와 같다.
-        if let Err(e) = unsafe { self.webview.CanGoForward(&mut forward) } {
-            self.note_nav_info_failure("CanGoForward", &e);
-        }
-        crate::model::WebViewNavInfo {
-            url: crate::model::committed_document_url(
-                self.nav_state.get(),
-                live,
-                self.committed_url.borrow().clone(),
-            ),
-            can_go_back: back.as_bool(),
-            can_go_forward: forward.as_bool(),
-        }
-    }
-
-    /// `nav_info` 실패를 웹뷰별 첫 번째만 warn, 이후는 debug로 남긴다.
-    fn note_nav_info_failure(&self, call: &str, e: &windows::core::Error) {
-        if self.nav_info_failed.replace(true) {
-            tracing::debug!("WebView2 {call} failed again: {e}");
-        } else {
-            tracing::warn!("WebView2 {call} failed: {e} (later failures are logged at debug)");
-        }
-    }
-
-    /// 사용자 탐색 조작에 없는 로드 중지를 debug IPC에서 재현한다.
-    #[cfg(debug_assertions)]
-    pub fn debug_stop(&self) {
-        // SAFETY: webview는 self가 살아있는 동안 valid, main thread 호출.
-        if let Err(e) = unsafe { self.webview.Stop() } {
-            tracing::warn!("WebView2 Stop failed: {e}");
-        }
-    }
-
     /// 현재 Windows에서는 적용하지 않고 로그만 남긴다.
     pub fn set_color_scheme(&self, scheme: super::ColorScheme) {
         tracing::debug!("set_color_scheme({scheme:?}) is not implemented for Windows WebView2");
@@ -1168,6 +1143,8 @@ impl PlatformWebView {
 
 impl Drop for PlatformWebView {
     fn drop(&mut self) {
+        // 붙잡은 탐색을 버리고, controller를 닫은 뒤 늦게 온 바탕 포커스 완료가 탐색을 보내지 않게 한다.
+        self.bed_focus.close();
         if let Some(source) = &self.entry_source {
             source.retire();
             entry_adapter::poll(source, &self._environment, &self.entry_pending);
@@ -1176,18 +1153,22 @@ impl Drop for PlatformWebView {
         drop(self.http.take());
         // 창을 없애기 전에 메시지 훅 등록을 지운다.
         drop(self.host_input.take());
-        // SAFETY: controller.Close()는 webview2 자원 해제, DestroyWindow는 child HWND 정리.
-        // 둘 다 self가 처음 만들어진 main thread에서 Drop이 호출된다는 전제 (PlatformWebView는
-        // !Send/!Sync 기본 — COM 객체 포함).
-        unsafe {
-            // 이미 닫힌 핸들 등 정리 오류도 trace에 남긴다.
-            if let Err(e) = self.controller.Close() {
-                tracing::trace!("WebView2 controller Close failed: {e}");
-            }
-            if let Err(e) = DestroyWindow(self.hwnd) {
-                tracing::trace!("DestroyWindow failed: {e}");
-            }
+        self.key_replay.forget_posted();
+        // 앱 종료 중에는 event loop가 끝나 retire의 탐색 완료·타이머가 오지 않으므로 바로 닫는다.
+        if crate::app::shutdown_trace::started_at().is_some() {
+            retire::close_now(self.hwnd, self.controller.clone(), self.surface_id);
+            return;
         }
+        // 바로 닫으면 걸려 있던 하위 요청이 차단 처리기를 거치지 않고 나갈 수 있어, 빈 문서로 바꾼 뒤
+        // controller와 child HWND를 닫는다(retire). Drop은 이 view를 만든 main thread에서 불린다.
+        self.closing.set(true);
+        retire::retire(
+            self.hwnd,
+            self.parent_hwnd,
+            self.controller.clone(),
+            &self.webview,
+            self.surface_id,
+        );
     }
 }
 
