@@ -987,6 +987,11 @@ impl PlatformWebView {
         self.key_replay.discard(id);
     }
 
+    pub(crate) fn release_page_keys(&self) {
+        if let Some(route) = &self.host_input {
+            route.release_page_keys();
+        }
+    }
     /// 이 WebView 또는 자손이 키보드 포커스를 가졌을 때만 부모로 돌린다.
     pub fn release_keyboard_focus(&self) {
         if !self.focus_is_inside() {

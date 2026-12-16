@@ -18,6 +18,12 @@ impl App {
         if let WindowEvent::Focused(focused) = *event
             && let Some(main) = self.view.views.get_mut(&id).and_then(|v| v.as_main_mut())
         {
+            #[cfg(any(windows, target_os = "macos"))]
+            if !focused {
+                for page in main.webviews.values() {
+                    page.release_page_keys();
+                }
+            }
             main.note_window_focus(focused);
         }
         if let WindowEvent::Focused(true) = event {

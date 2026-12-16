@@ -32,7 +32,13 @@ fn webview_combines_a_dead_acute_with_e() {
     run_probe(Probe::DeadKey);
 }
 
+#[test]
+#[ignore = "requires a private Windows desktop and the HTML plugin"]
+fn page_releases_a_key_after_switching_windows() {
+    run_probe(Probe::Lost);
+}
 enum Probe {
+    Lost,
     DeadKey,
     Paste,
     SwitchLayout,
@@ -59,6 +65,13 @@ fn run_probe(probe: Probe) {
       const input=document.querySelector('input');
       input.style.background='olive';
       input.onfocus=()=>input.style.background='blue';
+      let down=false,ups=0,lost=false;
+      window.addEventListener('blur',()=>{lost=true});
+      window.addEventListener('keydown',e=>{
+        if(e.code==='KeyA'){down=true;e.preventDefault();input.style.background='purple'}
+        if(e.code==='KeyB')input.style.background=down?(lost?'red':'yellow'):(ups===1?'lime':'orange');
+      });
+      window.addEventListener('keyup',e=>{if(e.code==='KeyA'){down=false;ups++}});
       input.onkeyup=e=>{
         if(e.key==='Home' && input.selectionStart===0) input.style.background='yellow';
         if(e.key==='End' && input.selectionStart===1) input.style.background='aqua';
@@ -182,6 +195,55 @@ fn run_probe(probe: Probe) {
     keys.button(Button::Left, Direction::Click).unwrap();
     expect_color(0xff0000);
     expect_focus(sid);
+    if matches!(probe, Probe::Lost) {
+        let second = TastyInstance::spawn();
+        if super::debug_host_popup(&second, "info_modal")["open"] == true {
+            second.call("debug.host_popup.close", json!({"popup_id":"info_modal"}));
+        }
+        let mut list = serde_json::Value::Null;
+        assert!(
+            tasty_utils::test_wait::holds_by_every(
+                Instant::now() + Duration::from_secs(8),
+                Duration::from_millis(80),
+                |_| {
+                    list = second.call("window.list", json!({}));
+                    list[0]["id"].as_u64().is_some()
+                }
+            ),
+            "{list}"
+        );
+        let other = HWND(list[0]["id"].as_u64().unwrap() as usize as _);
+        use windows::Win32::UI::WindowsAndMessaging::{SW_MINIMIZE, SW_RESTORE, ShowWindow};
+        let switch = |from, to, pid| {
+            // SAFETY: both windows belong to these two private test instances.
+            let _minimized = unsafe { ShowWindow(from, SW_MINIMIZE) };
+            // SAFETY: restore the other test window only.
+            let _restored = unsafe { ShowWindow(to, SW_RESTORE) };
+            activate(to, pid);
+            assert!(tasty_utils::test_wait::holds_by_every(
+                Instant::now() + Duration::from_secs(3),
+                Duration::from_millis(30),
+                |_| foreground() == to
+            ));
+        };
+        switch(other, hwnd, app.pid());
+        std::thread::sleep(Duration::from_millis(550));
+        aim_at(hwnd, point);
+        keys.button(Button::Left, Direction::Click).unwrap();
+        expect_focus(sid);
+        keys.raw(0x1e, Direction::Press).unwrap();
+        expect_color(0x800080);
+        switch(hwnd, other, second.pid());
+        keys.raw(0x1e, Direction::Release).unwrap();
+        switch(other, hwnd, app.pid());
+        std::thread::sleep(Duration::from_millis(550));
+        aim_at(hwnd, point);
+        keys.button(Button::Left, Direction::Click).unwrap();
+        expect_focus(sid);
+        keys.raw(0x30, Direction::Click).unwrap();
+        expect_color(0x00ff00);
+        return;
+    }
     if matches!(probe, Probe::DeadKey) {
         let layout = LayoutChange::for_window(hwnd, Some(0x0409));
         keys.raw(0x28, Direction::Click).unwrap(); // acute on US International

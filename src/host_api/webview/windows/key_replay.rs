@@ -475,6 +475,30 @@ impl KeyReplay {
         }
     }
 
+    pub(super) fn end_page_press(&self, id: KeyId, copy: MsgCopy) {
+        use super::keyboard::{key_down_message, vk_to_winit_key, win32_scancode_to_physical};
+        let Some(km) = key_down_message(copy.message, copy.wparam, copy.lparam) else {
+            return;
+        };
+        let Some(key) = vk_to_winit_key(km.vk) else {
+            return;
+        };
+        let physical = win32_scancode_to_physical(km.scan, km.extended);
+        let up = CdpKey::new(
+            true,
+            km.vk,
+            &key,
+            None,
+            &physical,
+            ModifiersState::empty(),
+            false,
+        );
+        if !self.release(id, WinKey::Cdp(up.clone())) {
+            self.echoes.borrow_mut().note(up.vk, true, Instant::now());
+            self.dispatch(&up);
+        }
+    }
+
     fn dispatch(&self, cdp: &CdpKey) {
         let surface_id = self.surface_id;
         let params = HSTRING::from(cdp.params());

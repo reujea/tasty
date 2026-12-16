@@ -43,6 +43,7 @@ use crate::host_api::webview::key_hold::RepeatRoute;
 use crate::host_api::webview::keys::{KeyDownRoute, WebViewKeySink, route_key_down};
 
 struct Route {
+    page_keys: RefCell<Vec<(KeyId, u64, MsgCopy)>>,
     root: HWND,
     surface_id: u32,
     sink: Rc<dyn WebViewKeySink>,
@@ -62,7 +63,49 @@ pub(super) struct RouteGuard {
     click: Rc<ClickGesture>,
 }
 
+fn release_for(root: HWND) {
+    let keys = route_of(root, |route| {
+        (
+            route.document.get(),
+            route.replay.clone(),
+            route.page_keys.take(),
+        )
+    });
+    if let Some((document, replay, keys)) = keys {
+        for (key, generation, copy) in keys {
+            if generation == document {
+                replay.end_page_press(key, copy);
+            }
+        }
+    }
+}
+
+fn release_inactive_pages() {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
+    let inactive = ROUTES.with(|routes| {
+        routes
+            .borrow()
+            .iter()
+            .filter_map(|r| {
+                if r.page_keys.borrow().is_empty() {
+                    return None;
+                }
+                // SAFETY: querying the GUI thread's registered root never changes foreground ownership.
+                let active = unsafe { GetAncestor(r.root, GA_ROOT) == GetForegroundWindow() };
+                (!active).then_some(r.root)
+            })
+            .collect::<Vec<_>>()
+    });
+    for root in inactive {
+        release_for(root);
+    }
+}
+
 impl RouteGuard {
+    pub(super) fn release_page_keys(&self) {
+        release_for(self.root);
+    }
+
     /// 이 WebView가 받은 OS 입력. 같은 문서 이동의 사용자 제스처 근거다.
     pub(super) fn click(&self) -> Rc<ClickGesture> {
         self.click.clone()
@@ -94,6 +137,7 @@ pub(super) fn register(
         let mut routes = routes.borrow_mut();
         routes.retain(|r| r.root != root);
         routes.push(Route {
+            page_keys: Default::default(),
             root,
             surface_id,
             sink,
@@ -152,8 +196,11 @@ fn hold_key_up(msg: &MSG) -> bool {
     let Some(key_id) = release_key(msg.message, msg.wParam.0, msg.lParam.0) else {
         return false;
     };
-    route_of(msg.hwnd, |r| r.replay.clone())
-        .is_some_and(|replay| replay.release(key_id, WinKey::Msg(MsgCopy::of(msg))))
+    route_of(msg.hwnd, |r| {
+        r.page_keys.borrow_mut().retain(|(k, _, _)| *k != key_id);
+        r.replay.clone()
+    })
+    .is_some_and(|replay| replay.release(key_id, WinKey::Msg(MsgCopy::of(msg))))
 }
 
 /// winit 메시지 훅. 등록한 WebView로 가는 key-down을 소비했으면 true를 돌려주고, winit은 그 메시지를
@@ -166,6 +213,7 @@ pub(crate) fn filter_message(msg: *const c_void) -> bool {
     // SAFETY: winit은 훅에 PeekMessage가 채운 유효한 MSG 포인터를 넘긴다.
     let msg = unsafe { &*msg.cast::<MSG>() };
     message_arrived();
+    release_inactive_pages();
     note_click(msg);
     note_key_up(msg);
     if take_posted(msg) {
@@ -236,6 +284,15 @@ pub(crate) fn filter_message(msg: *const c_void) -> bool {
         }
         route.consumed()
     };
+    if !km.repeat {
+        route_of(msg.hwnd, |r| {
+            let mut keys = r.page_keys.borrow_mut();
+            keys.retain(|(k, _, _)| *k != key_id);
+            if !consumed {
+                keys.push((key_id, r.document.get(), MsgCopy::of(msg)));
+            }
+        });
+    }
     // 이 함수가 돌아간 뒤에 메시지가 Dispatch되므로 페이지가 키를 보기 전에 기록된다.
     if proves_activation(km.vk, mods, consumed) {
         click.key_press(km.vk, Instant::now());

@@ -98,6 +98,12 @@ impl KeyReplay {
     }
 
     /// 그 자리에서 정한 첫 누름. 반복이 이 결과를 따른다.
+    pub(super) fn open_press(&self, code: u16) -> Option<super::super::press_book::PressId> {
+        self.sink
+            .native_open(self.surface_id, u64::from(code))
+            .map(|(id, _)| id)
+    }
+
     pub(super) fn decide(&self, code: u16, pass: bool) {
         (self.sink).native_decided(self.surface_id, u64::from(code), pass);
     }

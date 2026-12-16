@@ -523,6 +523,8 @@ impl NavDelegate {
 }
 
 struct KeyWebViewIvars {
+    page_keys:
+        RefCell<std::collections::BTreeMap<super::press_book::PressId, (u64, Retained<NSEvent>)>>,
     document: Rc<Cell<u64>>,
     surface_id: u32,
     key_bridge: Rc<WebViewKeyBridge>,
@@ -572,13 +574,20 @@ define_class!(
             if self.forward_key_to_host(event, key_replay::Entry::Down) {
                 return;
             }
-            // SAFETY: main thread AppKit responder chain. super 구현에 위임.
+            let ivars=self.ivars();
+            if !event.isARepeat() && let Some(press)=ivars.replay.open_press(event.keyCode()){
+                let mut copies=ivars.page_keys.borrow_mut();
+                copies.retain(|_,(_,old)|old.keyCode()!=event.keyCode());
+                copies.insert(press,(ivars.document.get(),event.retain()));
+            }
+            // SAFETY: the original key belongs to this view on the main thread.
             unsafe { msg_send![super(self), keyDown: event] }
         }
 
         /// 결과를 기다리는 누름의 key-up은 결과까지 붙잡는다(`key_replay`).
         #[unsafe(method(keyUp:))]
         fn key_up(&self, event: &NSEvent) {
+            if let Some(press)=self.ivars().replay.open_press(event.keyCode()){self.ivars().page_keys.borrow_mut().remove(&press);}
             let held = key_replay::HeldEvent {
                 event: event.retain(),
                 entry: key_replay::Entry::Up,
@@ -647,6 +656,7 @@ impl KeyWebView {
     ) -> Retained<Self> {
         let replay = key_replay::KeyReplay::new(surface_id, key_bridge.clone());
         let this = Self::alloc(mtm).set_ivars(KeyWebViewIvars {
+            page_keys: Default::default(),
             document: Rc::default(),
             surface_id,
             key_bridge,
@@ -885,6 +895,30 @@ impl PlatformWebView {
             if let Some(parent) = self.webview.superview() {
                 let frame = logical_to_nsrect(&parent, bounds, scale_factor);
                 self.webview.setFrame(frame);
+            }
+        }
+    }
+
+    /// The physical release may go to a different application. Finish only
+    /// keys that actually reached this page and have not already ended.
+    pub(crate) fn release_page_keys(&self) {
+        let ivars = self.webview.ivars();
+        let keys = std::mem::take(&mut *ivars.page_keys.borrow_mut());
+        for (press, (document, event)) in keys {
+            let code = event.keyCode();
+            if document != ivars.document.get() || ivars.replay.open_press(code) != Some(press) {
+                continue;
+            }
+            let (Some(chars), Some(plain)) =
+                (event.characters(), event.charactersIgnoringModifiers())
+            else {
+                continue;
+            };
+            if let Some(up)=NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                objc2_app_kit::NSEventType::KeyUp,event.locationInWindow(),event.modifierFlags(),event.timestamp(),event.windowNumber(),None,&chars,&plain,false,code
+            ){
+                // SAFETY: main thread, same WKWebView and original document.
+                let (): () = unsafe { msg_send![&*self.webview, keyUp: &*up] };
             }
         }
     }
