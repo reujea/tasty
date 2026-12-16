@@ -119,9 +119,17 @@ fn open_bulk_connection_bound(
     {
         anyhow::bail!(tasty_remote::outbound::ATTEMPT_RETIRED);
     }
+    let fallback;
+    let cancel = match attempt {
+        Some(token) => token.link_cancel(),
+        None => {
+            fallback = tasty_ipc::remote_link::AttemptCancel::new();
+            &fallback
+        }
+    };
     let mut conn = endpoint
         .opener
-        .open(endpoint.remote_ws)
+        .open(endpoint.remote_ws, cancel)
         .map_err(|error| tasty_remote::outbound::retired_or(attempt, error))?;
     if let Some(attempt) = attempt {
         attempt.register_closer(conn.closer())?;

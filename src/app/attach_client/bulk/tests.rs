@@ -98,6 +98,13 @@ mod peer {
     pub(super) fn linked<T: Send + 'static>(
         serve: impl FnOnce(BulkChannel) -> T + Send + 'static,
     ) -> Linked<T> {
+        linked_after(None, serve)
+    }
+
+    pub(super) fn linked_after<T: Send + 'static>(
+        stall: Option<std::sync::mpsc::Sender<()>>,
+        serve: impl FnOnce(BulkChannel) -> T + Send + 'static,
+    ) -> Linked<T> {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let token = ConnectionToken::issue().expect("token");
@@ -108,6 +115,22 @@ mod peer {
             let Accepted::Link(link) = accept(&listener, &config) else {
                 panic!("not an attach link");
             };
+            if let Some(ready) = stall {
+                // Hold the first socket before the handshake reply. The next one must still succeed.
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                use std::io::{BufRead, Read};
+                socket.set_read_timeout(Some(WAIT)).unwrap();
+                assert!(
+                    std::io::BufReader::new(&mut socket)
+                        .read_line(&mut line)
+                        .unwrap()
+                        > 0
+                );
+                ready.send(()).unwrap();
+                let mut rest = Vec::new();
+                let _closed = socket.read_to_end(&mut rest);
+            }
             let Accepted::Bulk(bulk) = accept(&listener, &config) else {
                 panic!("not a bulk channel");
             };
@@ -237,6 +260,37 @@ mod retired_attempt {
         )
         .expect("an active attempt opens");
         drop(linked.served.join().expect("server"));
+    }
+
+    #[test]
+    fn cancellation_during_bulk_handshake_keeps_the_parent_usable() {
+        let (ready, reading) = std::sync::mpsc::channel();
+        let linked = peer::linked_after(Some(ready), |bulk| bulk);
+        let mut remote = Remote::new();
+        let attempt = remote.begin_attempt(None, None).unwrap();
+        let token = attempt.clone();
+        let endpoint = BulkEndpoint {
+            opener: linked.opener.clone(),
+            remote_ws: 3,
+        };
+        let first = endpoint.clone();
+        let (send, recv) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let error = open_bulk_connection_bound(first, Some(&token))
+                .err()
+                .expect("retired");
+            send.send(error.to_string()).unwrap();
+        });
+        reading.recv_timeout(Duration::from_secs(5)).unwrap();
+        remote.cancel_attempt(&attempt);
+        assert_eq!(
+            recv.recv_timeout(Duration::from_secs(2)).unwrap(),
+            ATTEMPT_RETIRED
+        );
+        worker.join().unwrap();
+        let active = remote.begin_attempt(None, None).unwrap();
+        let _second = open_bulk_connection_bound(endpoint, Some(&active)).expect("same parent");
+        drop(linked.served.join().unwrap());
     }
 
     #[test]

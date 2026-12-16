@@ -197,7 +197,7 @@ pub struct BulkOpener(Weak<Mutex<Link>>);
 
 impl BulkOpener {
     /// `workspace`로 가는 bulk 채널. 부모 링크가 이미 끝났으면 오류다.
-    pub fn open(&self, workspace: u32) -> Result<BulkConnection> {
+    pub fn open(&self, workspace: u32, cancel: &AttemptCancel) -> Result<BulkConnection> {
         let Some(link) = self.0.upgrade() else {
             bail!("the parent attach link has ended");
         };
@@ -209,7 +209,9 @@ impl BulkOpener {
             bail!("the parent attach link has no connection number");
         };
         let ext = remote_link::bulk_ext(remote_link::BulkTarget { workspace, parent });
-        let channel = link.open_bulk(Some(&ext)).map_err(LinkError::from)?;
+        let channel = link
+            .open_bulk_with_cancel(Some(&ext), cancel)
+            .map_err(LinkError::from)?;
         Ok(BulkConnection {
             reader: channel.reader,
             writer: channel.writer,
