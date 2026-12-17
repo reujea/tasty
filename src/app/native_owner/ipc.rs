@@ -192,7 +192,8 @@ impl Domain {
         let decision = admit_on_session(
             &mut self.services,
             &self.journal,
-            None, // native owner 에는 plugin manager 가 없어 plugin 정지 전 바쁨 확인(plugin_busy)은 건너뛴다.
+            // plugin manager 는 이 소유자(Domain)가 쥐고 있다. 넘기지 않으면 plugin 정지 전 바쁨 확인(plugin_busy)이 건너뛰어진다.
+            self.plugins.as_mut(),
             session,
             scope.gate_scope(),
             cmd,

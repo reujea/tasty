@@ -350,15 +350,25 @@ mod tests {
             ask < gate_at && gate_at < refuse,
             "request_gate.rs: 묻기·게이트·거절 순서가 어긋났다"
         );
-        for (file, body) in [
-            ("src/app/ipc.rs", include_str!("../../../app/ipc.rs")),
+        for (file, body, needle) in [
+            (
+                "src/app/native_owner/ipc.rs",
+                include_str!("../../../app/native_owner/ipc.rs"),
+                "            self.plugins.as_mut(),\n            session,",
+            ),
+            (
+                "src/app/ipc.rs",
+                include_str!("../../../app/ipc.rs"),
+                "plugin_manager.as_mut()",
+            ),
             (
                 "src/boot/headless_dispatch.rs",
                 include_str!("../../../boot/headless_dispatch.rs"),
+                "plugin_manager.as_mut()",
             ),
         ] {
             assert!(
-                body.contains("plugin_manager.as_mut()"),
+                body.contains(needle),
                 "{file}: plugin manager 를 게이트에 넘기지 않는다"
             );
         }
