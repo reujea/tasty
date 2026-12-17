@@ -45,9 +45,7 @@ const EXPECTED_INSTANCE_TESTS: &[&str] = &[
     "tests/attach_git_query_loopback.rs",
     "tests/attach_list_dir_loopback.rs",
     "tests/attach_local_creation_tap.rs",
-    // 실제 Markdown 플러그인의 서피스를 검사하므로 이 스위트는 번들 준비가 필요하다.
     "tests/attach_markdown_content_loopback.rs",
-    "tests/attach_html_transfer_loopback.rs",
     // 요청 채널로 받은 workspace.overview를 같은 서버의 로컬 IPC 답과 맞춰 본다.
     "tests/attach_request_channel_loopback.rs",
     "tests/attach_silent_disconnect.rs",

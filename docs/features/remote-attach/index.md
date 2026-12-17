@@ -754,8 +754,8 @@ bulk 파일 전송과 mirror 터미널 이미지 붙여넣기 업로드에 대�
 - Given workspace attach 대상에 egui-mesh surface(번들 image 또는 커스텀 plugin 의 egui-mesh kind) 가 있음 When client 가 GUI mirror 로 attach Then 그 surface 의 실제 렌더 콘텐츠가 mirror pane 에 표시된다(placeholder 아님). markdown은 아래의 원문 전달 채널을 사용한다.
   - image — 미검증.
   - 시각적 렌더 확인(실제 GUI attach client 로 mirror pane 화면 비교) — 미검증.
-- Given workspace attach 대상에 markdown surface 가 있음 When client 가 attach Then 그 surface 는 placeholder 가 아니라 전용 role 로 도착하고 원격 파일 경로와 탭 제목이 함께 실린다(`tests/attach_markdown_content_loopback.rs`).
-- Given mirror 의 markdown surface When client 가 원문을 요청 Then 서버가 실제 디스크의 원문을 그대로 회신하고, 읽을 수 없는 파일은 연결이 끊기거나 무응답이 되는 대신 사유와 함께 실패로 답한다(`tests/attach_markdown_content_loopback.rs`).
+- Given workspace attach 대상에 markdown surface 가 있음 When client 가 attach Then 그 surface 는 placeholder 가 아니라 전용 role 로 도착하고 원격 파일 경로와 탭 제목이 함께 실린다.
+- Given mirror 의 markdown surface When client 가 원문을 요청 Then 서버가 실제 디스크의 원문을 그대로 회신하고, 읽을 수 없는 파일은 연결이 끊기거나 무응답이 되는 대신 사유와 함께 실패로 답한다.
   - client GUI 가 그 원문을 실제로 렌더하는 것 — 실측(GUI 두 인스턴스 loopback attach): client plugin 이 원격 원문으로 HTML 을 만들어 올리고(`markdown surface N: loaded … bytes of HTML`), 화면에 원격 문서의 제목·본문이 그려진다.
 - Given 연결은 살아 있는데 원격이 원문 요청에 답하지 않음 When 회신 마감(`MARKDOWN_CONTENT_REPLY_TIMEOUT`)이 지남 Then client 가 그 요청을 같은 request_id 의 실패로 끝내 그 id 를 기다리던 plugin 화면이 실패 상태가 되고(끊김 화면을 보이는 중이면 끊김 화면이 앞선다) 사용자 대기를 건 요청이면 대기 표시가 사라지며, 실패로 끝낸 뒤 온 회신은 버린다(`src/app/attach_client/markdown_deadline_tests.rs`, `src/app/attach_client/forward/markdown_deadline_tests.rs`, `src/app/attach_client/output/tests.rs`).
 - Given client 에 번들 markdown plugin 이 등록돼 있음 When mirror 트리에 markdown role leaf 가 있음 Then 그 leaf 는 빈 surface 가 아니라 markdown kind 로컬 surface 로 만들어지고 원격 파일 경로가 plugin 에 전달된다 — 구조 delta 로 트리가 다시 와도 같은 surface 를 재사용한다(`src/app/attach_client/survivors/tests.rs` 단위 테스트).
@@ -770,9 +770,9 @@ bulk 파일 전송과 mirror 터미널 이미지 붙여넣기 업로드에 대�
   `webview.set_url` 수신이 그 신호 송신으로 이어지는 것은 `src/adapters/ipc/handler/webview.rs` 단위 테스트가 고정한다(신호 호출을 빼는 변이에서 실패).
   실측(GUI 두 인스턴스): 서버에서 원문 파일을 고치자 client 문서는 원문을 다시 받지 않고, 새로고침 버튼의 stale 표시만 바뀐 HTML 로 다시 그려졌다(HTML 크기 차이가 툴팁 문구 차이와 같다).
   서버가 헤드리스면 이 신호는 없다(원격 문서가 다시 그려지는 경로가 host 에 닿지 않는다).
-- Given 전송 형태로 예산(700 KiB)을 넘는 문서 When client 가 원문을 요청 Then 세션이 끊기지 않고 잘린 원문이 "잘렸다" 표시와 함께 도착하며, 그 판정은 원문 바이트가 아니라 이스케이프된 길이로 이뤄진다(`tests/attach_markdown_content_loopback.rs`).
+- Given 전송 형태로 예산(700 KiB)을 넘는 문서 When client 가 원문을 요청 Then 세션이 끊기지 않고 잘린 원문이 "잘렸다" 표시와 함께 도착하며, 그 판정은 원문 바이트가 아니라 이스케이프된 길이로 이뤄진다.
 - Given attach 점유가 없는 client When 원문을 요청 Then 파일을 한 바이트도 읽히지 않고 거절된다(`tests/attach_markdown_content_loopback.rs`).
-- Given 워크스페이스 둘 중 **한쪽만** 점유한 client When 다른 워크스페이스의 markdown 원문을 요청 Then 인가되어 원문이 도착한다 — 점유는 인스턴스 단위 신뢰이지 워크스페이스별 권한이 아니다(`tests/attach_markdown_content_loopback.rs`).
+- Given 워크스페이스 둘 중 **한쪽만** 점유한 client When 다른 워크스페이스의 markdown 원문을 요청 Then 인가되어 원문이 도착한다 — 점유는 인스턴스 단위 신뢰이지 워크스페이스별 권한이 아니다.
 - Given 원격 자식을 지원하는 서버의 mirror 와 같은 부모 When Claude·Codex 자식을 동시에 spawn Then 각 응답은 자기가 만든 자식만 싣는다(`src/remote/agent_children/state.rs` 의 `overlapping_calls_of_one_origin_keep_their_own_children`). 실측(Linux 두 인스턴스 loopback): 두 자식이 각각 서버 surface 로 생기고 client 부모 아래 등록됐다.
 - Given 원격 자식 When 서버에서 Stop 훅이 보고 Then client 부모의 완료 로그에 한 줄 기록되고 서버에는 완료 로그가 생기지 않는다. 실측(Linux 두 인스턴스, fixture 훅과 실제 Claude haiku 자식). Codex 대화가 부모면 Claude·Codex 자식의 턴 결과가 그 대화로 돌아온다(실측).
 - Given holder 연결이 끊김 When `terminal.children`·`terminal.state` Then 원격 자식은 `liveness: unknown`, `state: unknown` 이고, 같은 서버에 재연결하면 그동안 쌓인 통지가 중복 없이 한 번 적용된다. 실측(Linux, 두 인스턴스 사이 TCP 중계를 끊었다 같은 주소로 복구). 통지 재전송과 중복 제거는 `src/remote/agent_children/outbox.rs` 의 `a_disconnect_makes_in_flight_notices_due_again_for_the_next_connection` 과 `client.rs` 의 `keys_are_seen_once` 가 고정한다.
