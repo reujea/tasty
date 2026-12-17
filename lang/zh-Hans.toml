@@ -3645,16 +3645,6 @@ help = "Surface ID（必填）"
 [cli.help._root.surface.completion.arg.kind]
 help = "提醒种类：\"completion\"（默认值）或 \"needs_input\"。其他值均按 \"completion\" 处理"
 
-[cli.help._root.surface.set-busy]
-about = "将表面标记为忙碌或空闲，点亮或熄灭标签页和侧边栏的圆点"
-long = "将表面标记为忙碌或空闲，点亮或熄灭标签页和侧边栏的圆点。\n\n用于终端内长时间运行、仅凭前台进程看不出在工作的程序，例如正在等待网络回复的智能体。终端上的标记会在标记时位于前台的程序离开前台后自动清除。不带 --surface 时标记它所在的表面（TASTY_SURFACE_ID）。"
-
-[cli.help._root.surface.set-busy.arg.surface]
-help = "表面 ID（默认：TASTY_SURFACE_ID）"
-
-[cli.help._root.surface.set-busy.arg.busy]
-help = "true 表示标记为忙碌，false 表示清除标记"
-
 [cli.help._root.surface.cursor-position]
 about = "以列和行输出终端 Surface 中的光标位置"
 long = """
